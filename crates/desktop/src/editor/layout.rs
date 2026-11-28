@@ -1,11 +1,13 @@
-//! Dock layout version 4: the default arrangement and where a closed panel
+//! Dock layout version 5: the default arrangement and where a closed panel
 //! comes back. Pure so the rules can be tested without a window.
 use super::PanelKind;
+use gpui_kit::base::Placement;
+use gpui_kit::component::dock::DockPlacement;
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// Saved layouts from version 3 or earlier reset to the default arrangement.
-pub const LAYOUT_VERSION: usize = 4;
+/// Saved layouts from version 4 or earlier reset to the default arrangement.
+pub const LAYOUT_VERSION: usize = 5;
 
 pub fn accepts_saved_layout(version: Option<usize>) -> bool {
     version == Some(LAYOUT_VERSION)
@@ -36,17 +38,16 @@ pub fn save_overlays(path: &Path, viewport: &str, visible: bool) -> std::io::Res
     std::fs::rename(temporary, path)
 }
 
-/// The tab groups of the default arrangement:
+/// The tab groups of the default arrangement. Side panels live in the dock
+/// area's side docks, which sit outside the center's split tree: emptying one
+/// never flattens the splits around Scene and Render, so a reopened panel
+/// always has its default place.
 ///
 /// ```text
-/// h_split
-/// ├─ tabs[Hierarchy] 235px
-/// ├─ v_split flex
-/// │ ├─ h_split
-/// │ │ ├─ tabs[Scene] flex
-/// │ │ └─ tabs[Render] flex
-/// │ └─ tabs[Contents, Console, Jobs] 260px
-/// └─ tabs[Inspector] 330px
+/// left dock 235px   center: h_split            right dock 330px
+/// tabs[Hierarchy]   ├─ tabs[Scene]             tabs[Inspector]
+///                   └─ tabs[Render]
+///                   bottom dock 260px: tabs[Contents, Console, Jobs]
 /// ```
 pub const DEFAULT_GROUPS: [&[PanelKind]; 5] = [
     &[PanelKind::Hierarchy],
@@ -56,9 +57,7 @@ pub const DEFAULT_GROUPS: [&[PanelKind]; 5] = [
     &[PanelKind::Inspector],
 ];
 
-/// Panels sharing `kind`'s default tab group, in group order. A reopened panel
-/// joins the group of the first of these still in the dock; with none left it
-/// becomes a new tab in the center.
+/// Panels sharing `kind`'s default tab group, in group order.
 pub fn default_siblings(kind: PanelKind) -> Vec<PanelKind> {
     DEFAULT_GROUPS
         .iter()
@@ -73,33 +72,62 @@ pub fn default_siblings(kind: PanelKind) -> Vec<PanelKind> {
         .unwrap_or_default()
 }
 
-/// What a reopened panel splits beside when no panel of its default tab group
-/// is left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Beside {
-    /// The whole layout's edge.
-    Root,
-    /// The tab group holding this panel.
-    Panel(PanelKind),
+/// Where a panel lives in the default arrangement: the center, or a side dock.
+pub fn home(kind: PanelKind) -> DockPlacement {
+    match kind {
+        PanelKind::Hierarchy => DockPlacement::Left,
+        PanelKind::Inspector => DockPlacement::Right,
+        PanelKind::Contents | PanelKind::Console | PanelKind::Jobs => DockPlacement::Bottom,
+        PanelKind::Scene | PanelKind::Render => DockPlacement::Center,
+    }
 }
 
-/// Where a reopened panel goes when its default tab group is gone: beside
-/// where the default arrangement puts it, with its default size where it
-/// has one. Without this a lone panel (Render, Hierarchy, ...) landed in the
-/// narrow left column.
-pub fn reopen_split(kind: PanelKind) -> (Beside, gpui_kit::base::Placement, Option<f32>) {
-    use gpui_kit::base::Placement::{Bottom, Left, Right};
-    match kind {
-        PanelKind::Hierarchy => (Beside::Root, Left, Some(235.)),
-        PanelKind::Inspector => (Beside::Root, Right, Some(330.)),
-        PanelKind::Scene => (Beside::Panel(PanelKind::Render), Left, None),
-        PanelKind::Render => (Beside::Panel(PanelKind::Scene), Right, None),
-        // Below Scene: once the row is closed the dock flattens the split that
-        // held Scene and Render, and splitting either one cannot rebuild it.
-        // Reset Layout restores the row under both.
-        PanelKind::Contents | PanelKind::Console | PanelKind::Jobs => {
-            (Beside::Panel(PanelKind::Scene), Bottom, Some(260.))
+/// A side dock's default extent, used when the default arrangement or a
+/// reopened panel creates it.
+pub fn dock_size(placement: DockPlacement) -> Option<f32> {
+    match placement {
+        DockPlacement::Left => Some(235.),
+        DockPlacement::Right => Some(330.),
+        // Tall enough for the Contents search, path and one row of named items.
+        DockPlacement::Bottom => Some(260.),
+        DockPlacement::Center => None,
+    }
+}
+
+/// Where a reopened panel goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reopen {
+    /// Into the tab group holding this default sibling.
+    JoinGroupOf(PanelKind),
+    /// Into the side dock's first tab group, creating the dock if needed.
+    Dock(DockPlacement),
+    /// Split beside this center panel.
+    Beside(PanelKind, Placement),
+    /// A new tab in the center.
+    Center,
+}
+
+/// A closed panel comes back to its default place, as in Unity: its home side
+/// dock (beside a default sibling still there), or beside the other center
+/// panel. A sibling the user moved elsewhere is not followed. `location`
+/// answers where an open panel lives now, `None` when closed.
+pub fn reopen(kind: PanelKind, location: impl Fn(PanelKind) -> Option<DockPlacement>) -> Reopen {
+    match home(kind) {
+        DockPlacement::Center => {
+            let (other, placement) = match kind {
+                PanelKind::Scene => (PanelKind::Render, Placement::Left),
+                _ => (PanelKind::Scene, Placement::Right),
+            };
+            if location(other) == Some(DockPlacement::Center) {
+                Reopen::Beside(other, placement)
+            } else {
+                Reopen::Center
+            }
         }
+        side => default_siblings(kind)
+            .into_iter()
+            .find(|sibling| location(*sibling) == Some(side))
+            .map_or(Reopen::Dock(side), Reopen::JoinGroupOf),
     }
 }
 
@@ -108,31 +136,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lone_panel_reopens_beside_its_default_neighbour() {
-        use gpui_kit::base::Placement::{Bottom, Left, Right};
+    fn a_reopened_panel_returns_to_its_default_place() {
+        use DockPlacement::{Bottom, Center, Left, Right};
+        let closed = |_: PanelKind| None;
+        assert_eq!(reopen(PanelKind::Hierarchy, closed), Reopen::Dock(Left));
+        assert_eq!(reopen(PanelKind::Inspector, closed), Reopen::Dock(Right));
+        assert_eq!(reopen(PanelKind::Jobs, closed), Reopen::Dock(Bottom));
+        assert_eq!(reopen(PanelKind::Render, closed), Reopen::Center);
+        // A default sibling still in the bottom dock: join its tabs.
+        let console_below = |kind| (kind == PanelKind::Console).then_some(Bottom);
         assert_eq!(
-            reopen_split(PanelKind::Render),
-            (Beside::Panel(PanelKind::Scene), Right, None)
+            reopen(PanelKind::Jobs, console_below),
+            Reopen::JoinGroupOf(PanelKind::Console)
         );
+        // A sibling the user moved into the center is not followed.
+        let contents_moved = |kind| (kind == PanelKind::Contents).then_some(Center);
         assert_eq!(
-            reopen_split(PanelKind::Hierarchy),
-            (Beside::Root, Left, Some(235.))
+            reopen(PanelKind::Jobs, contents_moved),
+            Reopen::Dock(Bottom)
         );
+        let scene_open = |kind| (kind == PanelKind::Scene).then_some(Center);
         assert_eq!(
-            reopen_split(PanelKind::Inspector),
-            (Beside::Root, Right, Some(330.))
+            reopen(PanelKind::Render, scene_open),
+            Reopen::Beside(PanelKind::Scene, Placement::Right)
         );
-        assert_eq!(
-            reopen_split(PanelKind::Jobs),
-            (Beside::Panel(PanelKind::Scene), Bottom, Some(260.))
-        );
+        // Scene moved into a side dock: Render still opens in the center.
+        let scene_docked = |kind| (kind == PanelKind::Scene).then_some(Left);
+        assert_eq!(reopen(PanelKind::Render, scene_docked), Reopen::Center);
     }
 
     #[test]
-    fn layout_v3_resets_to_the_default_arrangement() {
-        assert!(!accepts_saved_layout(Some(3)));
+    fn every_side_dock_has_a_default_size() {
+        for kind in PanelKind::ALL {
+            let side = home(kind);
+            assert_eq!(dock_size(side).is_some(), side != DockPlacement::Center);
+        }
+    }
+
+    #[test]
+    fn layout_v4_resets_to_the_default_arrangement() {
+        assert!(!accepts_saved_layout(Some(4)));
         assert!(!accepts_saved_layout(None));
-        assert!(accepts_saved_layout(Some(4)));
+        assert!(accepts_saved_layout(Some(5)));
     }
 
     #[test]

@@ -154,12 +154,19 @@ impl Workspace {
         if !loaded {
             Self::reset(&dock, &panels, window, cx);
         }
+        // A saved dock may hold only editor tabs, which are never restored.
+        Self::settle_docks(&dock, window, cx);
         // Closing a tab or moving panels changes the Window menu checks.
-        cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
-            if matches!(event, DockEvent::LayoutChanged) {
-                this.refresh_menu(cx);
-            }
-        })
+        cx.subscribe_in(
+            &dock,
+            window,
+            |this, dock, event: &DockEvent, window, cx| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    Self::settle_docks(dock, window, cx);
+                    this.refresh_menu(cx);
+                }
+            },
+        )
         .detach();
         let recent_path = layout_path
             .as_ref()
@@ -839,8 +846,8 @@ impl Workspace {
         }
     }
 
-    /// Window > panel: close an open panel, or bring a closed one back into
-    /// its default tab group (a new center tab when that group is gone).
+    /// Window > panel: close an open panel, or bring a closed one back to its
+    /// default place (see [`layout::reopen`]).
     fn toggle_fixed_panel(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = PanelKind::ALL.get(index).copied() else {
             return;
@@ -854,10 +861,10 @@ impl Workspace {
         self.show_fixed_panel(kind, window, cx);
     }
 
-    /// Bring a closed panel back into its default tab group (a new
-    /// center tab when that group is gone). An open panel is left as
-    /// it is — a node editor's selection asks with this and must never
-    /// close what it wants shown.
+    /// Bring a closed panel back to its default place (see
+    /// [`layout::reopen`]). Callers check that it is closed — a node
+    /// editor's selection asks with this and must never close what it wants
+    /// shown.
     pub(super) fn show_fixed_panel(
         &mut self,
         kind: PanelKind,
@@ -866,36 +873,52 @@ impl Workspace {
     ) {
         let panel = self.panel(kind).clone();
         let id = PanelId::from(panel.entity_id());
-        let siblings = layout::default_siblings(kind)
-            .into_iter()
-            .map(|sibling| PanelId::from(self.panel(sibling).entity_id()))
-            .collect::<Vec<_>>();
-        let (beside, placement, size) = layout::reopen_split(kind);
-        let beside = match beside {
-            layout::Beside::Root => None,
-            layout::Beside::Panel(other) => Some(PanelId::from(self.panel(other).entity_id())),
+        let ids: Vec<PanelId> = PanelKind::ALL
+            .iter()
+            .map(|other| PanelId::from(self.panel(*other).entity_id()))
+            .collect();
+        let id_of = |other: PanelKind| {
+            ids[PanelKind::ALL
+                .iter()
+                .position(|candidate| *candidate == other)
+                .expect("every panel kind is created")]
         };
         self.dock.update(cx, |dock, cx| {
-            let tree = dock.layout(DockPlacement::Center);
-            let group = siblings
-                .iter()
-                .find_map(|sibling| tree?.find_panel_node(*sibling));
-            let target = match group {
-                Some(node) => Some(InsertTarget::Tabs {
-                    node,
-                    ix: None,
-                    activate: true,
-                }),
-                // No group left: split beside where the default arrangement has it.
-                None => match beside {
-                    None => tree.map(|tree| tree.root().id()),
-                    Some(other) => tree.and_then(|tree| tree.find_panel_node(other)),
+            let node_of = |dock: &DockArea, other: PanelKind| {
+                [
+                    DockPlacement::Center,
+                    DockPlacement::Left,
+                    DockPlacement::Right,
+                    DockPlacement::Bottom,
+                ]
+                .into_iter()
+                .find_map(|placement| {
+                    let node = dock.layout(placement)?.find_panel_node(id_of(other))?;
+                    Some((placement, node))
+                })
+            };
+            let target = match layout::reopen(kind, |other| node_of(dock, other).map(|(p, _)| p)) {
+                layout::Reopen::JoinGroupOf(sibling) => {
+                    node_of(dock, sibling).map(|(_, node)| InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: true,
+                    })
                 }
-                .map(|node| InsertTarget::Split {
-                    node,
-                    placement,
-                    size: size.map(px),
-                }),
+                layout::Reopen::Beside(other, placement) => {
+                    node_of(dock, other).map(|(_, node)| InsertTarget::Split {
+                        node,
+                        placement,
+                        size: None,
+                    })
+                }
+                layout::Reopen::Dock(side) => {
+                    // Joins the dock's first tab group, or creates the dock.
+                    let size = layout::dock_size(side).map(px);
+                    dock.add_panel_view(panel_handle(panel), side, size, window, cx);
+                    return;
+                }
+                layout::Reopen::Center => None,
             };
             dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
             if let Some(target) = target {
@@ -963,20 +986,48 @@ impl Workspace {
             })
         };
         let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::v_split()
-            .child(
-                DockLayout::h_split()
-                    .child(tabs(scene, cx), None)
-                    .child(tabs(render, cx), None),
-                None,
-            )
-            // Tall enough for the Contents search, path and one row of named items.
-            .child(tabs(bottom, cx), Some(px(260.)));
-        let layout = DockLayout::h_split()
-            .child(tabs(hierarchy, cx), Some(px(235.)))
-            .child(center, None)
-            .child(tabs(inspector, cx), Some(px(330.)));
-        dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
+        let center = DockLayout::h_split()
+            .child(tabs(scene, cx), None)
+            .child(tabs(render, cx), None);
+        let sides = [
+            (DockPlacement::Left, tabs(hierarchy, cx)),
+            (DockPlacement::Right, tabs(inspector, cx)),
+            (DockPlacement::Bottom, tabs(bottom, cx)),
+        ];
+        dock.update(cx, |dock, cx| {
+            dock.set_center(center, window, cx);
+            for (side, tabs) in sides {
+                dock.set_dock(side, tabs, window, cx);
+                if let Some(size) = layout::dock_size(side) {
+                    dock.set_dock_size(side, px(size), window, cx);
+                }
+            }
+        });
+    }
+
+    /// An emptied side dock leaves the area, so it takes no space (a closed
+    /// bottom dock would keep a strip); reopening a panel recreates it. The
+    /// rest never collapse: panels close from their tab, and a saved layout
+    /// does not keep that flag.
+    fn settle_docks(dock: &Entity<DockArea>, window: &mut Window, cx: &mut App) {
+        for side in [
+            DockPlacement::Left,
+            DockPlacement::Right,
+            DockPlacement::Bottom,
+        ] {
+            let area = dock.read(cx);
+            if !area.has_dock(side) {
+                continue;
+            }
+            let empty = area.is_empty(side, cx);
+            if empty {
+                dock.update(cx, |dock, cx| dock.remove_dock(side, window, cx));
+            } else if area.is_dock_collapsible(side) {
+                dock.update(cx, |dock, cx| {
+                    dock.set_dock_collapsible(side, false, window, cx)
+                });
+            }
+        }
     }
 
     pub(super) fn set_status(&mut self, status: String, cx: &mut Context<Self>) {
