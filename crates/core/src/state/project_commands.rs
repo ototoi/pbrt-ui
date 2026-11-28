@@ -102,6 +102,8 @@ pub(crate) struct IoTask {
     pub control: LoadTask,
     pub work: Work,
 }
+// Sent once per job, so the larger variant costs nothing worth a box at every match.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum IoCommand {
     Run(IoTask),
     Release(Uuid),
@@ -239,7 +241,7 @@ impl Projects {
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
         self.active.as_ref().and_then(|active| {
             (active.mode == dto::ProjectMode::Project)
-                .then(|| active.path.as_deref())
+                .then_some(active.path.as_deref())
                 .flatten()
                 .map(std::path::Path::new)
                 .filter(|path| path.is_dir())
@@ -488,7 +490,7 @@ impl CoreState {
             .for_project(self.projects.project_folder())
             .ok()?;
         let reference = self.projects.reference()?;
-        let active = self.projects.active.as_ref()?;
+        let active = self.projects.active.as_mut()?;
         if self.jobs.iter().any(|record| {
             record.job.kind == crate::state::ipr::IPR_JOB_KIND && !record.job.state.is_terminal()
         }) {
@@ -510,16 +512,18 @@ impl CoreState {
                     .or_else(|| active.session.active_scene())?,
             )
             .ok()?;
+        let store_id = active.store_id;
+        let job_path = active
+            .path
+            .clone()
+            .or_else(|| active.source_path.clone())
+            .unwrap_or_default();
         let value = self.project_job(
             crate::state::ipr::IPR_JOB_KIND,
-            active
-                .path
-                .clone()
-                .or_else(|| active.source_path.clone())
-                .unwrap_or_default(),
+            job_path,
             Some(reference.clone()),
             Work::Export {
-                store_id: active.store_id,
+                store_id,
                 snapshot,
                 destination,
             },

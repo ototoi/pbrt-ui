@@ -150,17 +150,30 @@ On macOS, use Cmd instead of Ctrl.
 | New group | Ctrl+Shift+N |
 | Duplicate / Delete / Rename (Hierarchy) | Ctrl+D / Delete / F2 |
 | Render scene camera / Render view / Cancel render | Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+. |
+| Align Camera to View | Ctrl+Shift+F |
+| Align View to Selected | — |
+| Pivot / Center | Z |
 
 In the Scene viewport:
+
+| Fly | Right drag + W/A/S/D, Q/E (Shift: faster) |
+
+Right drag orbits about the object under the cursor.
 
 | Action | Input |
 |---|---|
 | Orbit / Pan / Zoom | Right drag / Middle drag / Wheel |
+| Orbit / Pan without a middle button | Alt+left drag / Shift+right drag |
+| Pan on macOS / Linux / Windows | Option+Command+left drag / Alt+Ctrl+left drag |
+| Pinch zoom | Trackpad pinch |
 | Select | Click an object |
 | Frame selection / Frame all | F / Shift+F |
 | Move / Rotate / Scale / No tool | W / E / R / Q |
 | Switch local and world gizmo | X |
 | Cancel a drag | Esc |
+
+Choose View > Align View to Scene Camera to restore the camera from the scene. The `project view`
+command also moves the open desktop viewport when it sets a camera.
 
 Window lists every panel and brings back closed ones. Window > Reset Layout restores the default
 layout. The layout is saved in `layout.json` in the config folder:
@@ -172,7 +185,9 @@ layout. The layout is saved in `layout.json` in the config folder:
 
 The renderer always runs as a separate program, so a render never blocks editing. The Scene
 Inspector's Render Settings choose the camera Render Scene uses. The scene's Sampler and
-Integrator set the samples per pixel and the maximum depth. Leave Threads blank to use all cores.
+Integrator set samples per pixel and maximum depth by default; the Render panel can override
+samples per pixel for renders started in pbrt-ui. Leave Samples blank to use the scene Sampler,
+and Threads blank to use all cores.
 
 The Render panel shows intermediate images while the renderer works. Parts it has not reached
 yet show a grey checker. The panel shows the result tone-mapped. The full-range EXR is kept, and

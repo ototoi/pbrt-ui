@@ -98,7 +98,7 @@ fn run() -> Result<Value, ClientError> {
             }
             Some("--help") => {
                 return Ok(
-                    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads plus samples_per_pixel:null and max_depth:null; non-null quality overrides are rejected. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]}),
+                    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]}),
                 );
             }
             Some(value) if value.starts_with("--") => {
@@ -161,55 +161,30 @@ fn run() -> Result<Value, ClientError> {
     if positional.len() != expected {
         return Err(invalid("wrong number of command arguments"));
     }
-    if !query_options.is_empty()
-        && !(command == "project"
-            && [
-                "nodes",
-                "parameters",
-                "values",
-                "search",
-                "contents",
-                "list-references",
-            ]
-            .contains(&argument(1)?)
-            && query_options.keys().all(|key| key == "limit"))
-        && !(command == "project"
-            && ["nodes", "search"].contains(&argument(1)?)
-            && query_options
-                .keys()
-                .all(|key| key == "limit" || key == "view"))
-        && !(command == "project"
-            && argument(1)? == "create"
-            && query_options
-                .keys()
-                .all(|key| ["parent", "after", "definition"].contains(&key.as_str())))
-        && !(command == "project"
-            && argument(1)? == "new"
-            && query_options
-                .keys()
-                .all(|key| ["title", "up", "handedness"].contains(&key.as_str())))
-        && !(command == "project"
-            && ["render", "capture", "pick", "export"].contains(&argument(1)?)
-            && query_options.keys().all(|key| key == "scene"))
-        && !(command == "project"
-            && ["render", "capture"].contains(&argument(1)?)
-            && query_options
-                .keys()
-                .all(|key| ["scene", "camera"].contains(&key.as_str())))
-        && !(command == "project"
-            && ["import-scene", "import-resource"].contains(&argument(1)?)
-            && query_options.keys().all(|key| key == "folder"))
-        && !(command == "project"
-            && argument(1)? == "spectrum-color"
-            && query_options.keys().all(|key| key == "role"))
-        && !(command == "project"
-            && argument(1)? == "view"
-            && query_options
-                .keys()
-                .all(|key| ["mode", "size", "time"].contains(&key.as_str())))
-        && !(command == "ipr"
-            && argument(1)? == "submit"
-            && query_options.keys().all(|key| key == "scene"))
+    // The query options each command takes (all of them optional).
+    let allowed: &[&str] = if query_options.is_empty() {
+        &[]
+    } else {
+        match command {
+            "project" => match argument(1)? {
+                "nodes" | "search" => &["limit", "view"],
+                "parameters" | "values" | "contents" | "list-references" => &["limit"],
+                "create" => &["parent", "after", "definition"],
+                "new" => &["title", "up", "handedness"],
+                "render" | "capture" => &["scene", "camera"],
+                "pick" | "export" => &["scene"],
+                "import-scene" | "import-resource" => &["folder"],
+                "spectrum-color" => &["role"],
+                "view" => &["mode", "size", "time"],
+                _ => &[],
+            },
+            "ipr" if argument(1)? == "submit" => &["scene"],
+            _ => &[],
+        }
+    };
+    if !query_options
+        .keys()
+        .all(|key| allowed.contains(&key.as_str()))
     {
         return Err(invalid(
             "query options apply to project nodes, search, contents, parameters, spectrum-color, create, render, capture, pick, export, view and ipr submit",

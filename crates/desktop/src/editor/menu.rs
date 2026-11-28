@@ -56,6 +56,12 @@ actions!(
         UnpackObjectInstance,
         RenameHierarchyNode,
         AlignCameraToView,
+        AlignViewToSceneCamera,
+        AlignViewToSelected,
+        /// Shift+↑ / Shift+↓ in a spin box: a step of 10. Separate actions,
+        /// because the window's modifier state can lag a fresh focus.
+        StepUpTen,
+        StepDownTen,
     ]
 );
 
@@ -406,6 +412,10 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::action("Delete", DeleteNode).disabled(!state.node_edit()),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Align View to Scene Camera", AlignViewToSceneCamera)
+                .disabled(!state.document_action()),
+            MenuItem::action("Align View to Selected", AlignViewToSelected)
+                .disabled(!state.document_action()),
             MenuItem::action("Focus Selected", FrameSelected).disabled(!state.document_action()),
             MenuItem::action("Frame All", FrameAll).disabled(!state.document_action()),
             MenuItem::separator(),
@@ -591,6 +601,11 @@ pub fn bind_keys(cx: &mut App) {
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
+            &format!("{modifier}-shift-f"),
+            AlignCameraToView,
+            Some("EditorWorkspace"),
+        ),
+        KeyBinding::new(
             &format!("{modifier}-."),
             CancelRender,
             Some("EditorWorkspace"),
@@ -614,6 +629,10 @@ pub fn bind_keys(cx: &mut App) {
         // counts as the cancellation to win.
         KeyBinding::new("escape", Deselect, Some("HierarchyTree")),
         KeyBinding::new("f", FrameSelected, Some("SceneViewport")),
+        // Shift steps a spin box by 10 (Shift-click reads the modifier); the
+        // plain arrow bindings come with gpui-kit.
+        KeyBinding::new("shift-up", StepUpTen, Some("NumberInput")),
+        KeyBinding::new("shift-down", StepDownTen, Some("NumberInput")),
         KeyBinding::new("shift-f", FrameAll, Some("SceneViewport")),
         KeyBinding::new("escape", super::CancelGizmo, Some("SceneViewport")),
         KeyBinding::new("w", super::MoveTool, Some("SceneViewport")),
@@ -621,6 +640,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("r", super::ScaleTool, Some("SceneViewport")),
         KeyBinding::new("q", super::NoTool, Some("SceneViewport")),
         KeyBinding::new("x", super::ToggleGizmoSpace, Some("SceneViewport")),
+        KeyBinding::new("z", super::ToggleGizmoPivot, Some("SceneViewport")),
     ]);
 }
 
@@ -896,7 +916,7 @@ mod tests {
         state.mode = PreviewMode::Wireframe;
         let menus = build_menus(&state);
         let view = menus.iter().find(|menu| menu.name == "View").unwrap();
-        let MenuItem::Submenu(modes) = &view.items[3] else {
+        let MenuItem::Submenu(modes) = &view.items[5] else {
             panic!("expected the display-mode submenu");
         };
         let checked = modes.items.iter().filter(|item| item.is_checked()).count();
@@ -982,6 +1002,14 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(names[..2], ["Focus Selected", "Frame All"]);
+        assert_eq!(
+            names[..4],
+            [
+                "Align View to Scene Camera",
+                "Align View to Selected",
+                "Focus Selected",
+                "Frame All"
+            ]
+        );
     }
 }

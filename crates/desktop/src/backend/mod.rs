@@ -84,13 +84,25 @@ pub enum Command {
     CancelJob(String),
     Export(protocol::ArtifactId, PathBuf),
     Mode(PreviewMode),
+    /// Show or hide Scene viewport gizmos, light guides and selection outline.
+    Overlays(bool),
     Time(f64),
     FrameAll,
     FrameSelection,
+    ViewSceneCamera,
+    ViewSelectedCamera {
+        project: Value,
+        node_id: String,
+    },
     /// The Scene viewport's size in pixels.
     Resize([u32; 2]),
     Orbit(f64, f64),
+    RetargetAt {
+        frame_id: u64,
+        xy: [f64; 2],
+    },
     Pan(f64, f64),
+    Fly([f64; 3]),
     Dolly(f64),
     /// While a gizmo drags, draw the selection moved by this world
     /// matrix; `None` puts it back.
@@ -341,7 +353,8 @@ pub enum Update {
     Time(f64),
     Log(String),
     Status(String),
-    RenderRequestFailed,
+    /// A render request the core refused (no renderer, no camera, ...).
+    RenderRequestFailed(String),
     Project(protocol::project::ProjectState),
     RenderCamera(Option<String>),
     /// Lazy hierarchy: children of one node, one page at a time.
@@ -408,6 +421,8 @@ pub enum Update {
     /// `ProjectInspector` answer still queued from before the deselect,
     /// so a node that answer restored is cleared again.
     ProjectDeselected,
+    /// Centre of the selected node's preview bounds, including descendants.
+    SelectionBounds(Option<[f64; 3]>),
     /// In-place save finished; the window runs any pending action on success.
     SaveSettled {
         ok: bool,
@@ -678,6 +693,12 @@ struct Display {
     )>,
     preview_ready: bool,
     camera: ViewerCamera,
+    scene_camera: Option<ViewerCamera>,
+    /// The wire camera this display last wrote to, or adopted from, the shared
+    /// view. A shared camera that differs from it was set by another client.
+    synced_camera: Option<Value>,
+    /// When the idle, read-only look for an external camera runs next.
+    view_watch_due: Option<Instant>,
     mode: PreviewMode,
     size: [u32; 2],
     dirty: bool,
@@ -743,7 +764,8 @@ struct Display {
     /// Pick ids of the selected node and its descendants, outlined in the
     /// preview, and the they were computed for.
     highlight: BTreeSet<u32>,
-    highlight_key: Option<(Option<String>, Option<String>)>,
+    overlays_visible: bool,
+    highlight_key: Option<(Option<String>, Option<String>, f64)>,
     /// Lit notes already sent to the Console, so re-uploads after edits do
     /// not repeat them.
     logged_lit_notes: Vec<String>,

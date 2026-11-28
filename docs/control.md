@@ -87,6 +87,7 @@ them.
   - Rendering does not need the original PBRT files.
 - **`project view`** reads and sets the shared view (`project.get_view`, `set_camera`,
   `configure_view`).
+  Setting its camera also moves the open desktop window's viewport.
   - Its options are `[JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]`.
   - With no JSON and no flags it prints the view.
   - The JSON may be a camera, a view state, or a previous `project view` result. The flags
@@ -105,10 +106,9 @@ them.
   (`capture_job_id` in the result).
   - It is rejected before any edit if capture is unavailable.
   - Capture and pick need `pbrt-ui-capture` beside the host.
-- **Render settings:** `settings` keeps nullable `samples_per_pixel` and `max_depth` for
-  compatibility but rejects non-null values.
-  - Set them through the scene's Sampler and Integrator instead.
-  - Threads remains a shared setting. IPR keeps its own sample budget.
+- **Render settings:** `settings` accepts `samples_per_pixel` from 1 through 1,048,576;
+  null uses the scene's Sampler. `max_depth` must remain null and is controlled by the scene's
+  Integrator. Threads remains a shared setting. IPR keeps its own sample budget.
 
 ### Jobs and artifacts
 

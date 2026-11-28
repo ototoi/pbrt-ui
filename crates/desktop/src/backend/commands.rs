@@ -1,6 +1,30 @@
 //! Display adapter phase; state stays owned by Display.
 use super::*;
 use std::collections::BTreeSet;
+
+fn frame_request_is_fresh(
+    requested: u64,
+    current_frame: u64,
+    dirty: bool,
+    render_in_flight: bool,
+    preview_ready: bool,
+    preview_key: Option<&str>,
+    current_state: Result<Value, String>,
+) -> bool {
+    requested == current_frame
+        && !dirty
+        && !render_in_flight
+        && preview_ready
+        && current_state.is_ok_and(|state| {
+            Some(project_preview_key(
+                &state["context"]["project"],
+                &state["active_scene"],
+            ))
+            .as_deref()
+                == preview_key
+        })
+}
+
 impl Display {
     pub(super) fn handle_commands(&mut self, commands: impl IntoIterator<Item = Command>) {
         for command in commands {
@@ -40,6 +64,13 @@ impl Display {
                     let _ = self.tx.send(Update::Mode(value));
                     Ok(())
                 }
+                Command::Overlays(visible) => {
+                    if self.overlays_visible != visible {
+                        self.overlays_visible = visible;
+                        self.dirty = true;
+                    }
+                    Ok(())
+                }
                 Command::Time(value) => {
                     self.project_time = value;
                     self.dirty = true;
@@ -58,7 +89,26 @@ impl Display {
                     Ok(())
                 }
                 Command::Orbit(x,y) => if self.project_geometry.is_some() { self.camera.orbit(x,y).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
+                Command::RetargetAt { frame_id: requested, xy } => {
+                    let current = request(&self.core, Method::ProjectGetState, json!({}));
+                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
+                        && let Some(frame) = &self.last_frame
+                    {
+                        if let Ok(pick) = frame.pick_at(xy) {
+                            if let Some(node) = self.project_pick_nodes.get(&pick) {
+                                let ids = BTreeSet::from([node.clone()]);
+                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, self.project_time, &ids)) {
+                                    let centre = bounds.center();
+                                    self.camera.retarget_depth(centre).map(|()| { self.dirty = true; self.arm_ipr_submit(); })
+                                } else {
+                                    Ok(())
+                                }
+                            } else { Ok(()) }
+                        } else { Ok(()) }
+                    } else { Ok(()) }
+                }
                 Command::Pan(x,y) => if self.project_geometry.is_some() { self.camera.pan(x,y).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
+                Command::Fly(delta) => if self.project_geometry.is_some() { self.camera.fly_relative(delta).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
                 Command::Dolly(value) => if self.project_geometry.is_some() { self.camera.dolly(value).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
                 Command::GizmoPreview(delta) => {
                     self.gizmo_delta = delta;
@@ -73,6 +123,43 @@ impl Display {
                     } else {
                         Err("Wait for the project preview before framing".into())
                     }
+                }
+                Command::ViewSceneCamera => {
+                    if let Some(camera) = self.scene_camera {
+                        self.camera = camera;
+                        self.camera.mirror = self.scene_mirror();
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                        Ok(())
+                    } else {
+                        Err("Wait for the project preview before aligning to the scene camera".into())
+                    }
+                }
+                Command::ViewSelectedCamera { project, node_id } => {
+                    (|| {
+                        let id = uuid::Uuid::parse_str(&node_id).map_err(|error| error.to_string())?;
+                        let node = request(&self.core, Method::ProjectGetNode, json!({"project":project,"node_id":id}))?;
+                        if node["object"] != "camera" { return Err("Select a camera to align the view to".into()); }
+                        let world = node["components"].as_array().into_iter().flatten().find(|component| component["kind"] == "transform").map(|component| &component["world"]["start"]).ok_or("The selected camera has no evaluated world transform")?;
+                        let m: [f64; 16] = serde_json::from_value(world.clone()).map_err(|error| error.to_string())?;
+                        let camera_parameters = camera_parameter_page(&self.core, &project, &node_id).unwrap_or_else(|_| json!({"parameters":[]}));
+                        let parameter = |name: &str| camera_parameters["parameters"].as_array().into_iter().flatten().find(|p| p["name"] == name).and_then(|p| first_preview_number(&p["values"]));
+                        let screenwindow = camera_parameters["parameters"].as_array().into_iter().flatten().find(|p| p["name"] == "screenwindow").and_then(|p| preview_numbers(&p["values"])).and_then(|values| <[f64; 4]>::try_from(values).ok());
+                        // `halffov` wins when declared, as Align Camera to View writes it then.
+                        let fov = parameter("halffov").map(|half| half * 2.).or_else(|| parameter("fov")).unwrap_or(90.);
+                        let scene_id = self.last_project["active_scene"].as_str().unwrap_or_default();
+                        let aspect = film_aspect(&self.core, &project, scene_id).unwrap_or(self.size[0] as f64 / self.size[1].max(1) as f64);
+                        let distance = ((0..3).map(|i| (self.camera.eye[i] - self.camera.target[i]).powi(2)).sum::<f64>()).sqrt().max(1e-3);
+                        let (eye, target, camera_up, _) = crate::editor::view_from_camera(&m, fov, aspect, distance).ok_or("The selected camera's transform is degenerate")?;
+                        let vertical = protocol::view::camera_fov_y(Some(fov), screenwindow, parameter("frameaspectratio"), Some(aspect));
+                        // Orbit turns about the camera's up, so keep the scene's up axis
+                        // rather than the camera's own (tilted) up; a rolled camera loses its roll.
+                        self.camera.eye=eye; self.camera.target=target; self.camera.up=up_for_view(eye, target, self.scene_up().vector(), camera_up); self.camera.fov_y_degrees=vertical;
+                        let bounds = self.project_geometry.as_ref().and_then(|geometry| geometry.bounds.as_ref());
+                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.camera.mirror=self.scene_mirror();
+                        self.dirty=true; self.arm_ipr_submit(); Ok(())
+                    })()
                 }
                 // The F key frames the selection; with nothing
                 // selected it frames the whole scene, like Frame All.
@@ -106,8 +193,9 @@ impl Display {
                 },
                 Command::Pick { frame_id: requested, xy }=>{
                     let current = request(&self.core,Method::ProjectGetState,json!({}));
-                    if requested == self.frame_id && !self.dirty && !self.render_in_flight && self.preview_ready && current.is_ok_and(|state| Some(project_preview_key(&state["context"]["project"], &state["active_scene"])).as_deref() == self.project_preview_key.as_deref()) {
-                        if let Some(frame) = &self.last_frame {
+                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
+                        && let Some(frame) = &self.last_frame
+                    {
                             match frame.pick_at(xy) {
                                 Ok(pick) => {
                                     self.selected_project_node = self.project_pick_nodes.get(&pick).cloned();
@@ -126,7 +214,6 @@ impl Display {
                                 }
                                 Err(error) => {let _=self.tx.send(Update::Status(error));}
                             }
-                        }
                     }
                     Ok(())
                 }
@@ -177,22 +264,28 @@ impl Display {
                                     self.import_jobs.push(job_id.to_owned());
                                 }
                             }
-                            if save {
-                                if let Some(job_id) = response["job_id"].as_str() {
+                            if save
+                                && let Some(job_id) = response["job_id"].as_str() {
                                     self.save_job = Some(job_id.to_owned());
                                 }
-                            }
-                            if export {
-                                if let Some(job_id) = response["job_id"].as_str() {
+                            if export
+                                && let Some(job_id) = response["job_id"].as_str() {
                                     self.export_jobs.push(job_id.to_owned());
                                 }
-                            }
                             Ok(())
                         }
                         // The window asks before replacing a dirty document; a
                         // racing edit lands here instead of the status line.
                         Err(error) if error.code == protocol::ErrorCode::UnsavedChanges => {
                             let _ = self.tx.send(Update::UnsavedChanges);
+                            Ok(())
+                        }
+                        // A save refused before its job starts settles like a failed job.
+                        Err(error) if save => {
+                            let _ = self.tx.send(Update::SaveSettled {
+                                ok: false,
+                                error: Some(error.message),
+                            });
                             Ok(())
                         }
                         Err(error) => Err(error.message),
@@ -726,7 +819,7 @@ impl Display {
             };
             if let Err(error) = result {
                 if render_request {
-                    let _ = self.tx.send(Update::RenderRequestFailed);
+                    let _ = self.tx.send(Update::RenderRequestFailed(error.clone()));
                 }
                 let _ = self.tx.send(Update::Status(error));
             }
@@ -760,14 +853,14 @@ impl Display {
         match follow {
             Follow::Nothing => {}
             Follow::OpenScene => {
-                if let Some(scene) = created.iter().find(|item| item["kind"] == "scene") {
-                    if let Err(error) = request(
+                if let Some(scene) = created.iter().find(|item| item["kind"] == "scene")
+                    && let Err(error) = request(
                         &self.core,
                         Method::ProjectOpenScene,
                         json!({"project":project,"scene":scene["id"]}),
-                    ) {
-                        let _ = self.tx.send(Update::Status(error));
-                    }
+                    )
+                {
+                    let _ = self.tx.send(Update::Status(error));
                 }
             }
             Follow::RevealFirstCreated { parent } => {
@@ -981,9 +1074,45 @@ fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<Str
     }
 }
 
+fn clipping_for_eye(eye: [f64; 3], bounds: Option<&protocol::geometry::Bounds>) -> (f64, f64) {
+    let (center, radius) = bounds
+        .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
+        .unwrap_or(([0.; 3], 1.));
+    let distance = (0..3)
+        .map(|axis| (eye[axis] - center[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    ((distance - radius * 2.).max(0.001), distance + radius * 2.)
+}
+
+/// Keep the scene axis as screen-up unless it would make the view basis
+/// degenerate; top-down views need the camera's own world-space up vector.
+fn up_for_view(
+    eye: [f64; 3],
+    target: [f64; 3],
+    scene_up: [f64; 3],
+    camera_up: [f64; 3],
+) -> [f64; 3] {
+    let forward = std::array::from_fn::<_, 3, _>(|i| target[i] - eye[i]);
+    let length = |vector: [f64; 3]| vector.iter().map(|value| value * value).sum::<f64>().sqrt();
+    let forward_length = length(forward);
+    let scene_length = length(scene_up);
+    let parallel = forward_length > 0.
+        && scene_length > 0.
+        && (forward
+            .iter()
+            .zip(scene_up)
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            / (forward_length * scene_length))
+            .abs()
+            > 0.999;
+    if parallel { camera_up } else { scene_up }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reveal_candidate;
+    use super::{clipping_for_eye, reveal_candidate, up_for_view};
     use serde_json::json;
 
     #[test]
@@ -1005,6 +1134,31 @@ mod tests {
             reveal_candidate("group", &json!({"kind":"scope"})).unwrap(),
             (3, "group".into(), None)
         );
+    }
+
+    #[test]
+    fn top_down_camera_uses_camera_up_when_scene_up_is_parallel() {
+        let up = up_for_view([0., 2., 0.], [0., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+        assert_eq!(up, [0., 0., 1.]);
+        let forward = [0., -2., 0.];
+        let cross = [
+            forward[1] * up[2] - forward[2] * up[1],
+            forward[2] * up[0] - forward[0] * up[2],
+            forward[0] * up[1] - forward[1] * up[0],
+        ];
+        assert!(cross.iter().map(|value| value * value).sum::<f64>() >= 1e-18);
+    }
+
+    #[test]
+    fn selected_camera_clipping_contains_distant_scene_bounds() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-1., -1., -1.],
+            max: [1., 1., 1.],
+        };
+        let (near, far) = clipping_for_eye([0., 0., 1000.], Some(&bounds));
+        assert!(near > 990.);
+        assert!(far > 1000.);
+        assert!(near < far);
     }
 }
 
@@ -1101,5 +1255,54 @@ pub(super) fn import_failure_message(job: &Value) -> String {
         format!("Import failed: {reason}. The open project is unchanged.")
     } else {
         format!("Import failed: {file}: {reason}. The open project is unchanged.")
+    }
+}
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+
+    #[test]
+    fn frame_request_requires_the_displayed_clean_preview() {
+        let state = json!({"context":{"project":{}},"active_scene":null});
+        let key = project_preview_key(&state["context"]["project"], &state["active_scene"]);
+        let current_state = || Ok(state.clone());
+
+        assert!(frame_request_is_fresh(
+            7,
+            7,
+            false,
+            false,
+            true,
+            Some(&key),
+            current_state(),
+        ));
+        assert!(!frame_request_is_fresh(
+            6,
+            7,
+            false,
+            false,
+            true,
+            Some(&key),
+            current_state(),
+        ));
+        assert!(!frame_request_is_fresh(
+            7,
+            7,
+            true,
+            false,
+            true,
+            Some(&key),
+            current_state(),
+        ));
+        assert!(!frame_request_is_fresh(
+            7,
+            7,
+            false,
+            true,
+            true,
+            Some(&key),
+            current_state(),
+        ));
     }
 }

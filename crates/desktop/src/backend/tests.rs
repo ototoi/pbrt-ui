@@ -262,7 +262,7 @@ fn reload_camera_is_written_for_its_target_then_discarded_after_preview_cancel_a
 
     let mut original_camera = ViewerCamera::frame(None, 16. / 9.);
     original_camera.orbit(0.55, -0.18).unwrap();
-    display.camera = original_camera.clone();
+    display.camera = original_camera;
     let initial_view = request(
         &core,
         Method::ProjectGetView,
@@ -296,7 +296,7 @@ fn reload_camera_is_written_for_its_target_then_discarded_after_preview_cancel_a
         }),
         16. / 9.,
     );
-    assert!(display.choose_camera_for_preview(&reload_owner, manifest_camera.clone()));
+    assert!(display.choose_camera_for_preview(&reload_owner, manifest_camera));
     assert_eq!(display.camera.to_protocol(), original_camera.to_protocol());
     let reload_view = request(
         &core,
@@ -359,7 +359,7 @@ fn reload_camera_is_written_for_its_target_then_discarded_after_preview_cancel_a
     display.reconcile_camera_preservation();
     let external_project = display.last_project["context"]["project"].clone();
     let external_owner = camera_preservation::ProjectOwner::from_ref(&external_project).unwrap();
-    assert!(!display.choose_camera_for_preview(&external_owner, manifest_camera.clone()));
+    assert!(!display.choose_camera_for_preview(&external_owner, manifest_camera));
     let external_view = request(
         &core,
         Method::ProjectGetView,
@@ -2232,6 +2232,9 @@ fn an_export_puts_its_warnings_in_the_console() {
         gpu_rx: gpu::orphan_rx(),
         preview_ready: false,
         camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
         dirty: false,
@@ -2267,6 +2270,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
+        overlays_visible: true,
         highlight_key: None,
         logged_lit_notes: Vec::new(),
         logged_preview_warnings: Vec::new(),
@@ -2327,6 +2331,9 @@ fn a_settled_save_logs_one_console_line() {
         gpu_rx: gpu::orphan_rx(),
         preview_ready: false,
         camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
         dirty: false,
@@ -2362,6 +2369,7 @@ fn a_settled_save_logs_one_console_line() {
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
+        overlays_visible: true,
         highlight_key: None,
         logged_lit_notes: Vec::new(),
         logged_preview_warnings: Vec::new(),
@@ -2408,6 +2416,23 @@ fn a_settled_save_logs_one_console_line() {
         display.poll_results();
     }
     assert!(save_end_lines(&rx).is_empty(), "a job end logs once");
+
+    // A save the core refuses before any job starts still settles, as a
+    // failure the window shows (and not only as a Console line).
+    let mut stale = reference.clone();
+    stale["project_id"] = json!("00000000-0000-4000-8000-000000000000");
+    display.handle_commands([Command::Project(
+        Method::ProjectSave,
+        json!({"project": stale}),
+    )]);
+    let settled = rx
+        .try_iter()
+        .find_map(|update| match update {
+            Update::SaveSettled { ok, error } => Some((ok, error)),
+            _ => None,
+        })
+        .expect("a refused save settles");
+    assert!(!settled.0 && settled.1.is_some(), "{settled:?}");
 }
 
 /// A job sent from a form (the array editor) reports a refusal at
@@ -2438,6 +2463,9 @@ fn a_refused_job_submission_settles_its_form() {
         gpu_rx: gpu::orphan_rx(),
         preview_ready: false,
         camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
         dirty: false,
@@ -2473,6 +2501,7 @@ fn a_refused_job_submission_settles_its_form() {
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
+        overlays_visible: true,
         highlight_key: None,
         logged_lit_notes: Vec::new(),
         logged_preview_warnings: Vec::new(),
@@ -2527,6 +2556,9 @@ fn parallel_imports_each_deliver_their_reports() {
         gpu_rx: gpu::orphan_rx(),
         preview_ready: false,
         camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
         dirty: false,
@@ -2562,6 +2594,7 @@ fn parallel_imports_each_deliver_their_reports() {
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
+        overlays_visible: true,
         highlight_key: None,
         logged_lit_notes: Vec::new(),
         logged_preview_warnings: Vec::new(),
@@ -2719,6 +2752,9 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         gpu_rx: gpu::orphan_rx(),
         preview_ready: false,
         camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
         dirty: false,
@@ -2754,6 +2790,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
+        overlays_visible: true,
         highlight_key: None,
         logged_lit_notes: Vec::new(),
         logged_preview_warnings: Vec::new(),
@@ -3200,6 +3237,156 @@ fn display_with_gpu_channels(
     (display, updates, gpu_results, gpu_requests)
 }
 
+#[test]
+fn external_project_view_moves_the_desktop_camera() {
+    let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let mut display = bare_display(host.handle()).0;
+    display.last_project = json!({"context":{"project":project},"active_handedness":"right"});
+    display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
+    // The display first publishes its own camera.
+    display.view_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    let mut remote_camera = ViewerCamera::frame(None, 1.).to_protocol();
+    remote_camera.eye[0] += 10.;
+    let initial = request(
+        &display.core,
+        Method::ProjectGetView,
+        json!({"project":display.last_project["context"]["project"]}),
+    )
+    .unwrap();
+    request(
+        &display.core,
+        Method::ProjectSetCamera,
+        json!({
+            "project":display.last_project["context"]["project"],
+            "expected_view_revision":initial["view_revision"], "camera":remote_camera
+        }),
+    )
+    .unwrap();
+    remote_camera.mirror = true;
+    display.view_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    assert_eq!(display.camera.to_protocol(), remote_camera);
+    assert!(display.camera.mirror);
+    assert!(display.dirty);
+}
+
+#[test]
+fn desktop_view_write_is_not_adopted_as_an_external_camera() {
+    let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let mut display = bare_display(host.handle()).0;
+    display.last_project = json!({"context":{"project":project}});
+    display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
+    display.view_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    let written = display.camera.to_protocol();
+    display.dirty = false;
+    display.view_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    assert_eq!(display.camera.to_protocol(), written);
+    assert!(!display.dirty);
+}
+
+#[test]
+fn an_idle_display_keeps_looking_at_the_shared_view() {
+    let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let mut display = bare_display(host.handle()).0;
+    display.last_project = json!({"context":{"project":project}});
+    display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
+    assert!(display.view_due.is_none());
+    // Nothing moved here, yet the next look at the shared view is booked, so
+    // a camera set by another client is noticed.
+    display.poll_view_sync();
+    assert!(display.view_watch_due.is_some());
+    assert!(display.view_due.is_none());
+}
+
+#[test]
+fn an_idle_display_adopts_a_camera_without_overwriting_the_callers_view() {
+    let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let mut display = bare_display(host.handle()).0;
+    display.last_project = json!({"context":{"project":project}});
+    display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
+    display.view_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    display.view_due = None;
+    // Another client sets a camera and its own mode and size for a capture.
+    let project_ref = display.last_project["context"]["project"].clone();
+    let view = request(
+        &display.core,
+        Method::ProjectGetView,
+        json!({"project":project_ref}),
+    )
+    .unwrap();
+    let mut remote_camera = display.camera.to_protocol();
+    remote_camera.eye[1] += 5.;
+    let set = request(
+        &display.core,
+        Method::ProjectSetCamera,
+        json!({"project":project_ref,"expected_view_revision":view["view_revision"],"camera":remote_camera}),
+    )
+    .unwrap();
+    request(
+        &display.core,
+        Method::ProjectConfigureView,
+        json!({"project":project_ref,"expected_view_revision":set["view_revision"],"mode":"lit","size":[320,200]}),
+    )
+    .unwrap();
+    display.view_watch_due = Some(Instant::now() - Duration::from_millis(1));
+    display.poll_view_sync();
+    assert_eq!(display.camera.to_protocol().eye, remote_camera.eye);
+    let after = request(
+        &display.core,
+        Method::ProjectGetView,
+        json!({"project":project_ref}),
+    )
+    .unwrap();
+    assert_eq!(after["view"]["mode"], "lit");
+    assert_eq!(after["view"]["size"], json!([320, 200]));
+    assert!(display.view_due.is_none());
+}
+
+#[test]
+fn a_view_resize_does_not_make_the_next_orbit_snap_back() {
+    let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let mut display = bare_display(host.handle()).0;
+    display.last_project = json!({"context":{"project":project}});
+    display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
+    let tick = |display: &mut Display| {
+        display.view_due = Some(Instant::now() - Duration::from_millis(1));
+        display.poll_view_sync();
+    };
+    tick(&mut display);
+    // A new size goes out as configure_view, which bumps the view revision.
+    display.size = [640, 480];
+    tick(&mut display);
+    display.camera.orbit(0.3, 0.).unwrap();
+    let orbited = display.camera.to_protocol();
+    tick(&mut display);
+    assert_eq!(display.camera.to_protocol(), orbited);
+    let shared = request(
+        &display.core,
+        Method::ProjectGetView,
+        json!({"project":display.last_project["context"]["project"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        shared["view"]["camera"],
+        serde_json::to_value(orbited).unwrap()
+    );
+}
+
+#[test]
+fn view_scene_camera_restores_the_manifest_camera() {
+    let (_temp, host, _) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _) = bare_display(host.handle());
+    let manifest_camera = ViewerCamera::frame(None, 1.);
+    display.scene_camera = Some(manifest_camera);
+    display.handle_commands([Command::ViewSceneCamera]);
+    assert_eq!(display.camera, manifest_camera);
+    assert!(display.dirty);
+}
+
 fn tiny_frame() -> PreviewFrame {
     PreviewFrame {
         rgba: vec![1, 2, 3, 255],
@@ -3319,7 +3506,7 @@ fn rendered_applies_pick_state_and_publishes_frame() {
                 pick_ids: vec![7, 7],
                 ..tiny_frame()
             },
-            camera: camera.clone(),
+            camera,
         })
         .unwrap();
     display.poll_gpu();
@@ -4488,4 +4675,90 @@ fn a_fast_answer_naming_no_base_geometry_rebuilds_in_full() {
         display.project_preview_key.as_deref(),
         Some(key_of(&moved).as_str())
     );
+}
+
+/// A display thread state over `core`, sending its updates to `tx`.
+fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display {
+    Display {
+        core,
+        tx,
+        frames: Arc::new(Mutex::new(None)),
+        thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
+        stopping: false,
+        render_in_flight: false,
+        install_in_flight: false,
+        queued_install: None,
+        gpu: gpu::GpuHandle::orphan(),
+        gpu_rx: gpu::orphan_rx(),
+        preview_ready: false,
+        camera: ViewerCamera::frame(None, 16. / 9.),
+        scene_camera: None,
+        synced_camera: None,
+        view_watch_due: None,
+        mode: PreviewMode::Solid,
+        size: [1280, 720],
+        dirty: false,
+        frame_id: 0u64,
+        last_frame: None,
+        last_state: Value::Null,
+        last_jobs: Value::Null,
+        job_ages: Default::default(),
+        last_artifact: None,
+        last_settings: Value::Null,
+        last_project: Value::Null,
+        selected_project_node: None,
+        project_items: None,
+        project_preview_key: None,
+        project_camera_owner: None,
+        project_preview_job: None,
+        import_jobs: Vec::new(),
+        foreground_jobs: Vec::new(),
+        foreground_preview_pending: false,
+        last_foreground_jobs: Value::Null,
+        save_job: None,
+        export_jobs: Vec::new(),
+        preserve_camera: None,
+        project_preview_cleanup: Vec::new(),
+        preview_slot_owner: None,
+        project_geometry: None,
+        project_preview_base: None,
+        gizmo_delta: None,
+        project_pick_nodes: BTreeMap::new(),
+        project_tree_snapshot: Value::Null,
+        project_object_bounds: BTreeMap::new(),
+        project_time: 0.0,
+        ipr_due: None,
+        view_due: None,
+        highlight: BTreeSet::new(),
+        overlays_visible: true,
+        highlight_key: None,
+        logged_lit_notes: Vec::new(),
+        logged_preview_warnings: Vec::new(),
+        thumbnail_project: Value::Null,
+        thumbnail_generation: 0,
+        thumbnail_candidates: Default::default(),
+        thumbnail_flight: None,
+        preview_queue: Default::default(),
+        preview_flight: None,
+    }
+}
+
+/// A render the core refuses before any job starts (no renderer here)
+/// reaches the window with its reason, for the Render panel to show.
+#[test]
+fn a_refused_render_carries_its_reason() {
+    let (_temp, host, _reference) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\"\nWorldBegin\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let (tx, rx) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    display.handle_commands([Command::Render(false)]);
+    let reason = rx
+        .try_iter()
+        .find_map(|update| match update {
+            Update::RenderRequestFailed(reason) => Some(reason),
+            _ => None,
+        })
+        .expect("the refusal reaches the window");
+    assert!(reason.contains("--renderer-path"), "{reason}");
 }

@@ -315,7 +315,9 @@ fn evict_preview_images(
 /// Mean normalized RGB luminance of a decoded render, before channel reordering.
 fn mean_luminance(rgba: &[u8]) -> Option<f64> {
     let (sum, count) = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .fold((0., 0usize), |(sum, count), pixel| {
             (
                 sum + (0.2126 * f64::from(pixel[0])
@@ -989,6 +991,7 @@ impl Session {
                 | Command::FrameSelection
                 | Command::Orbit(..)
                 | Command::Pan(..)
+                | Command::Fly(..)
                 | Command::Dolly(_)
         ) {
             self.updating = true;
@@ -1028,6 +1031,7 @@ impl Session {
             return;
         }
         self.render_start.begin(&self.jobs, Instant::now());
+        self.render_request_error = None;
         cx.notify();
         self.send(Command::Render(current_view), cx);
     }
@@ -1127,6 +1131,7 @@ impl Session {
                             changed = true;
                             match update {
                                 Update::LayoutReset => this.layout_revision += 1,
+                                Update::SelectionBounds(bounds) => this.selection_bounds_center = bounds,
                                 Update::Quit => cx.quit(),
                                 Update::Jobs(jobs) => {
                                     this.render_start.observe_jobs(&jobs, Instant::now());
@@ -1147,7 +1152,7 @@ impl Session {
                                     this.render_project = project;
                                     this.render_received = received;
                                     this.render_mean_luminance = mean_luminance(&rgba);
-                                    for pixel in rgba.chunks_exact_mut(4) {
+                                    for pixel in rgba.as_chunks_mut::<4>().0 {
                                         pixel.swap(0, 2);
                                     }
                                     if let Some(buffer) =
@@ -1181,8 +1186,9 @@ impl Session {
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
                                 }
-                                Update::RenderRequestFailed => {
+                                Update::RenderRequestFailed(error) => {
                                     this.render_start.request_failed();
+                                    this.render_request_error = Some(error);
                                 }
                                 Update::Project(project) => {
                                     let old = &this.project.context.project;
@@ -1290,7 +1296,7 @@ impl Session {
                                     // changes, so follow the position file itself.
                                     let file = (this.project.mode
                                         == Some(protocol::project::ProjectMode::Project))
-                                    .then(|| this.project.path.as_deref())
+                                    .then_some(this.project.path.as_deref())
                                     .flatten()
                                     .map(std::path::Path::new)
                                     .map(super::graph_layout::position_file_path);
@@ -1481,15 +1487,14 @@ impl Session {
                                         &this.contents_search_query,
                                         this.contents_search_generation,
                                         &page,
-                                    ) {
-                                        if super::project_contents_search::apply_page(
+                                    )
+                                        && super::project_contents_search::apply_page(
                                             &mut this.contents_search,
                                             offset,
                                             &page,
                                         ) {
                                             this.contents_search_error = None;
                                         }
-                                    }
                                     this.contents_search_in_flight = None;
                                     this.contents_search_settled = Some((generation, offset));
                                 }
@@ -1759,12 +1764,11 @@ impl Session {
                                     // Only the current project's answer lands;
                                     // anything else stays a no-show.
                                     let asked = format!("{}:{}", item.0, item.1);
-                                    if let Some(entry) = this.item_references.get_mut(&asked) {
-                                        if entry.0 == project {
+                                    if let Some(entry) = this.item_references.get_mut(&asked)
+                                        && entry.0 == project {
                                             entry.1 = list;
                                             cx.notify();
                                         }
-                                    }
                                 }
                                 Update::Preview { project, id, result } => {
                                     // A reply the entry no longer wants
@@ -2099,6 +2103,7 @@ impl Session {
             render_mean_luminance: None,
             render_received: None,
             render_start: Default::default(),
+            render_request_error: None,
             backend,
             scene_key: "empty".into(),
             messages: Vec::new(),
@@ -2154,6 +2159,7 @@ impl Session {
             reveal_picked: None,
             selected_project_node: None,
             project_inspector: serde_json::json!({"message":"Select a project node"}),
+            selection_bounds_center: None,
             graph_value: None,
             node_editor_creates: Default::default(),
             node_editor_create_key: 0,

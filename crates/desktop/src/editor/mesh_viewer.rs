@@ -277,7 +277,7 @@ impl Render for MeshViewer {
                 Ok(mut frame) => {
                     self.message.clear();
                     self.cache(frame.rgba.clone(), frame.width, frame.height, cx);
-                    for pixel in frame.rgba.chunks_exact_mut(4) {
+                    for pixel in frame.rgba.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);
                     }
                     if let Some(buffer) =
@@ -364,8 +364,9 @@ impl Render for MeshViewer {
                             move |bounds, window, _| {
                                 // A new size is known only after layout:
                                 // draw again so render can request it.
+                                // refresh() is ignored mid-draw.
                                 if viewport.replace(bounds).size != bounds.size {
-                                    window.refresh();
+                                    window.request_animation_frame();
                                 }
                             },
                             |_, _, _, _| {},
@@ -417,7 +418,8 @@ impl Render for MeshViewer {
                             ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)) * 0.005,
                             ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
                         };
-                        this.move_camera(|camera| camera.dolly(-delta), cx);
+                        // Wheel up moves closer, matching the Scene viewport.
+                        this.move_camera(|camera| camera.dolly(delta), cx);
                         cx.notify();
                     })),
             )

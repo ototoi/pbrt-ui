@@ -1,6 +1,7 @@
 //! Native project viewport and controls.
 use super::Space;
 use super::coordinates::image_coordinates_for_size;
+use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
 use crate::editor::menu::{LitMode, NormalMode, SolidMode, WireframeMode};
@@ -15,6 +16,106 @@ use gpui_kit::*;
 use scene_view::PreviewMode;
 use scene_view::preview::gizmo::Tool;
 use scene_view::preview::light_gizmo::LightKind;
+use std::time::Instant;
+
+#[derive(Default)]
+pub(in crate::editor) struct FlyClock {
+    tick: Option<Instant>,
+}
+
+impl FlyClock {
+    pub(in crate::editor) fn start_if_idle(&mut self, now: Instant) {
+        self.tick.get_or_insert(now);
+    }
+
+    pub(in crate::editor) fn consume(&mut self, now: Instant) -> f64 {
+        let Some(tick) = self.tick.replace(now) else {
+            return 0.;
+        };
+        now.duration_since(tick).as_secs_f64().min(0.1)
+    }
+
+    pub(in crate::editor) fn reset(&mut self) {
+        self.tick = None;
+    }
+}
+
+#[derive(Default)]
+pub(in crate::editor) struct FlyKeys {
+    right_down: bool,
+    held: std::collections::BTreeSet<String>,
+}
+
+impl FlyKeys {
+    pub(in crate::editor) fn right_down(&mut self) {
+        self.right_down = true;
+    }
+    pub(in crate::editor) fn right_up(&mut self) {
+        self.right_down = false;
+        self.held.clear();
+    }
+    pub(in crate::editor) fn clear(&mut self) {
+        self.right_up();
+    }
+    pub(in crate::editor) fn key(&mut self, key: &str, pressed: bool) {
+        if !self.right_down {
+            return;
+        }
+        let key = key.to_ascii_lowercase();
+        if matches!(key.as_str(), "w" | "a" | "s" | "d" | "q" | "e" | "shift") {
+            if pressed {
+                self.held.insert(key);
+            } else {
+                self.held.remove(&key);
+            }
+        }
+    }
+    pub(in crate::editor) fn movement(&self) -> [f64; 3] {
+        let axis = |positive: &str, negative: &str| {
+            (if self.held.contains(positive) { 1. } else { 0. })
+                - (if self.held.contains(negative) { 1. } else { 0. })
+        };
+        [axis("d", "a"), axis("e", "q"), axis("w", "s")]
+    }
+    pub(in crate::editor) fn faster(&self) -> bool {
+        self.held.contains("shift")
+    }
+    pub(in crate::editor) fn is_down(&self) -> bool {
+        self.right_down
+    }
+    pub(in crate::editor) fn gizmo_shortcuts_allowed(&self) -> bool {
+        !self.right_down
+    }
+}
+
+impl EditorPanel {
+    fn begin_camera_drag(
+        &mut self,
+        drag: CameraDrag,
+        position: Point<Pixels>,
+        start_fly: bool,
+        retarget: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigation_drag = Some(drag);
+        self.last_mouse = Some(position);
+        if start_fly {
+            self.fly_keys.right_down();
+            self.fly_clock.start_if_idle(Instant::now());
+        }
+        if retarget {
+            let model = self.session.read(cx);
+            if crate::editor::session::scene_geometry_interactive(model.updating, model.stale_frame)
+                && let Some(xy) =
+                    image_coordinates_for_size(self.viewport.get(), position, model.image_size)
+            {
+                let frame_id = model.frame_id;
+                self.session
+                    .update(cx, |s, cx| s.send(Command::RetargetAt { frame_id, xy }, cx));
+            }
+        }
+    }
+}
 impl EditorPanel {
     pub(super) fn project_scene(&self, cx: &mut Context<Self>) -> AnyElement {
         // The preview draws at the viewport's size, known after layout.
@@ -176,6 +277,36 @@ impl EditorPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.gizmo_toggle_space(cx))),
             );
         }
+        let pivot_label = if self.gizmo_center { "Center" } else { "Pivot" };
+        let pivot_tooltip = format!("{pivot_label} (Z)");
+        toolbar = toolbar.child(
+            Button::new("gizmo-pivot")
+                .label(pivot_label)
+                .small()
+                .when(self.gizmo_center, |button| button.primary())
+                .toggled(self.gizmo_center)
+                .tooltip(pivot_tooltip.clone())
+                .accessibility_label(pivot_tooltip)
+                .on_click(cx.listener(|this, _, _, cx| this.gizmo_toggle_pivot(cx))),
+        );
+        toolbar = toolbar.child(
+            Button::new("scene-overlays")
+                .icon(if self.overlays_visible {
+                    assets::IconName::Eye
+                } else {
+                    assets::IconName::EyeOff
+                })
+                .small()
+                .when(self.overlays_visible, |button| button.primary())
+                .toggled(self.overlays_visible)
+                .accessibility_label("Overlays")
+                .tooltip(if self.overlays_visible {
+                    "Hide gizmo, light guides and selection outline"
+                } else {
+                    "Show gizmo, light guides and selection outline"
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
+        );
         if model.supported_times.len() > 1 {
             toolbar = toolbar
                 .child(div().text_xs().child(format!("t={:.3}", model.view_time)))
@@ -193,14 +324,31 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    let modifiers = window.modifiers();
+                    if let Some(drag) = camera_drag(
+                        MouseButton::Left,
+                        modifiers.shift,
+                        modifiers.alt,
+                        modifiers.control,
+                        modifiers.platform,
+                    ) {
+                        this.begin_camera_drag(
+                            drag,
+                            event.position,
+                            false,
+                            drag == CameraDrag::Orbit,
+                            cx,
+                        );
+                        return;
+                    }
                     // A press on a gizmo handle drags it instead of picking;
                     // then the light's own handles — the transform
                     // gizmo's press wins when both are under the pointer.
-                    if this.gizmo_press(event.position, cx) {
+                    if this.overlays_visible && this.gizmo_press(event.position, cx) {
                         cx.notify();
                         return;
                     }
-                    if this.light_press(event.position, cx) {
+                    if this.overlays_visible && this.light_press(event.position, cx) {
                         cx.notify();
                         return;
                     }
@@ -208,16 +356,14 @@ impl EditorPanel {
                     if crate::editor::session::scene_geometry_interactive(
                         model.updating,
                         model.stale_frame,
+                    ) && let Some(xy) = image_coordinates_for_size(
+                        this.viewport.get(),
+                        event.position,
+                        model.image_size,
                     ) {
-                        if let Some(xy) = image_coordinates_for_size(
-                            this.viewport.get(),
-                            event.position,
-                            model.image_size,
-                        ) {
-                            let frame_id = model.frame_id;
-                            this.session
-                                .update(cx, |s, cx| s.send(Command::Pick { frame_id, xy }, cx));
-                        }
+                        let frame_id = model.frame_id;
+                        this.session
+                            .update(cx, |s, cx| s.send(Command::Pick { frame_id, xy }, cx));
                     }
                 }),
             )
@@ -229,50 +375,97 @@ impl EditorPanel {
                     if this.gizmo_cancel(cx) {
                         return;
                     }
-                    this.last_mouse = Some(event.position)
+                    let modifiers = window.modifiers();
+                    let drag = camera_drag(
+                        MouseButton::Right,
+                        modifiers.shift,
+                        modifiers.alt,
+                        modifiers.control,
+                        modifiers.platform,
+                    )
+                    .expect("right button always starts camera navigation");
+                    let fly = drag == CameraDrag::Orbit;
+                    this.begin_camera_drag(drag, event.position, fly, fly, cx);
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.gizmo_release(cx)),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.navigation_drag = None;
+                    this.gizmo_release(cx)
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.gizmo_release(cx)),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.navigation_drag = None;
+                    this.gizmo_release(cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.last_mouse = None;
+                    this.navigation_drag = None;
+                    this.fly_keys.right_up();
+                    this.fly_clock.reset();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.last_mouse = None;
+                    this.navigation_drag = None;
+                    this.fly_keys.right_up();
+                    this.fly_clock.reset();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.last_mouse = None;
+                    this.navigation_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.last_mouse = None;
+                    this.navigation_drag = None;
+                }),
             )
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
-                    this.last_mouse = Some(event.position)
+                    this.begin_camera_drag(CameraDrag::Pan, event.position, false, false, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // Ctrl snaps the drag to the grid.
                 let snap = window.modifiers().secondary();
-                match event.pressed_button {
-                    Some(MouseButton::Left) => this.gizmo_move(event.position, true, snap, cx),
-                    None => this.gizmo_move(event.position, false, snap, cx),
-                    _ => {}
-                }
-                if this.gizmo_drag.is_none()
-                    && this.light_drag.is_none()
-                    && matches!(
-                        event.pressed_button,
-                        Some(MouseButton::Right | MouseButton::Middle)
-                    )
-                {
+                if let Some(drag) = this.navigation_drag {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
                         let dy = f64::from(f32::from(event.position.y - last.y));
-                        let command = if event.pressed_button == Some(MouseButton::Right) {
-                            Command::Orbit(-dx * 0.008, -dy * 0.008)
-                        } else {
-                            Command::Pan(-dx * 0.002, dy * 0.002)
+                        let command = match drag {
+                            CameraDrag::Orbit => Command::Orbit(-dx * 0.008, -dy * 0.008),
+                            CameraDrag::Pan => Command::Pan(-dx * 0.002, dy * 0.002),
                         };
                         this.session.update(cx, |s, cx| s.send(command, cx));
                     }
-                } else {
+                    return;
+                }
+                match event.pressed_button {
+                    Some(MouseButton::Left) if this.overlays_visible => {
+                        this.gizmo_move(event.position, true, snap, cx)
+                    }
+                    None if this.overlays_visible => {
+                        this.gizmo_move(event.position, false, snap, cx)
+                    }
+                    _ => {}
+                }
+                if this.gizmo_drag.is_some() || this.light_drag.is_some() {
                     this.last_mouse = None;
                 }
             }))
@@ -287,7 +480,16 @@ impl EditorPanel {
                     ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
                 };
                 this.session
-                    .update(cx, |s, cx| s.send(Command::Dolly(-delta), cx));
+                    // Wheel up (positive y) moves closer, as in Unity and Blender.
+                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+            }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                if this.gizmo_drag.is_some() || this.light_drag.is_some() || event.delta == 0. {
+                    return;
+                }
+                let delta = pinch_dolly(event.delta);
+                this.session
+                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
             }));
         if let Some(image) = image {
             viewport = viewport.child(
@@ -297,7 +499,7 @@ impl EditorPanel {
                     .object_fit(ObjectFit::Contain),
             );
         }
-        let gizmo = if stale_frame || updating {
+        let gizmo = if !self.overlays_visible || stale_frame || updating {
             None
         } else {
             self.gizmo_view(cx)
@@ -315,7 +517,7 @@ impl EditorPanel {
         // spot's cone drag in progress paints its own lines — but
         // a stale or updating frame hides them all, and gizmo_move
         // drops the drag on the same condition, like the gizmo's.
-        let light = if stale_frame || updating {
+        let light = if !self.overlays_visible || stale_frame || updating {
             None
         } else {
             self.light_view(cx)
@@ -334,8 +536,10 @@ impl EditorPanel {
         viewport = viewport.child(
             canvas(
                 move |rect, window, _| {
+                    // refresh() is ignored mid-draw, and the dock's cached
+                    // panel would be reused anyway: notify it next frame.
                     if bounds.replace(rect).size != rect.size {
-                        window.refresh();
+                        window.request_animation_frame();
                     }
                 },
                 move |rect, _, window, _| {
@@ -354,7 +558,7 @@ impl EditorPanel {
             .absolute()
             .size_full(),
         );
-        return div()
+        div()
             .size_full()
             .flex()
             .flex_col()
@@ -411,9 +615,12 @@ impl EditorPanel {
                         .text_ellipsis()
                         .text_color(rgb(0x9298a5))
                         .bg(rgb(0x17191e))
-                        .child(match gizmo_reason {
-                            Some(reason) => format!("No gizmo: {reason}"),
-                            None => {
+                        .child(if !self.overlays_visible {
+                            "Overlays hidden · click to select · F focus".to_owned()
+                        } else {
+                            match gizmo_reason {
+                                Some(reason) => format!("No gizmo: {reason}"),
+                                None => {
                                 let verb = match self.gizmo_tool {
                                     Tool::None => "W/E/R move/rotate/scale · click to select",
                                     Tool::Move => "Drag to move",
@@ -434,13 +641,36 @@ impl EditorPanel {
                                 // the generic keys, not it.
                                 let drag_hint = light_drag_hint(kind, editable).unwrap_or("");
                                 format!(
-                                    "{verb}{drag_hint} · Ctrl snap · X Local/World · Esc cancel · RMB orbit · F focus"
+                                    "{verb}{drag_hint} · Ctrl snap · X Local/World · Esc cancel · RMB/Alt+drag orbit · Shift+RMB pan · F focus"
                                 )
+                                }
                             }
                         }),
                 ),
             )
-            .into_any_element();
+            .into_any_element()
+    }
+}
+
+impl EditorPanel {
+    fn toggle_overlays(&mut self, cx: &mut Context<Self>) {
+        self.gizmo_cancel(cx);
+        self.gizmo_hover = None;
+        self.light_hover = None;
+        self.overlays_visible = !self.overlays_visible;
+        if let Some(path) = &self.overlays_path
+            && let Err(error) =
+                crate::editor::layout::save_overlays(path, self.kind.name(), self.overlays_visible)
+        {
+            self.session.update(cx, |session, cx| {
+                session.status = format!("Could not save viewport preferences: {error}");
+                cx.notify();
+            });
+        }
+        self.session.update(cx, |session, cx| {
+            session.send(Command::Overlays(self.overlays_visible), cx)
+        });
+        cx.notify();
     }
 }
 
@@ -470,8 +700,9 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
 
 #[cfg(test)]
 mod tests {
-    use super::{LightKind, gizmo_space_face, light_drag_hint};
+    use super::{FlyClock, FlyKeys, LightKind, gizmo_space_face, light_drag_hint};
     use gpui_kit::assets;
+    use std::time::{Duration, Instant};
 
     /// The icon and tooltip follow the space the toggle switches
     /// from — Local shows a box, World the globe — and each names the
@@ -519,5 +750,46 @@ mod tests {
         );
         assert_eq!(light_drag_hint(None, true), None);
         assert_eq!(light_drag_hint(None, false), None);
+    }
+
+    #[test]
+    fn fly_keys_track_press_release_and_clear_on_right_button_up() {
+        let mut keys = FlyKeys::default();
+        keys.key("w", true);
+        assert_eq!(keys.movement(), [0., 0., 0.]);
+        keys.right_down();
+        keys.key("W", true);
+        keys.key("d", true);
+        assert_eq!(keys.movement(), [1., 0., 1.]);
+        keys.key("w", false);
+        assert_eq!(keys.movement(), [1., 0., 0.]);
+        keys.key("shift", true);
+        assert!(keys.faster());
+        keys.right_up();
+        assert!(!keys.is_down());
+        assert_eq!(keys.movement(), [0., 0., 0.]);
+        assert!(!keys.faster());
+    }
+
+    #[test]
+    fn fly_clock_keeps_elapsed_time_across_repeated_keys_until_consumed() {
+        let start = Instant::now();
+        let mut clock = FlyClock::default();
+        clock.start_if_idle(start);
+        clock.start_if_idle(start + Duration::from_millis(20));
+        assert!((clock.consume(start + Duration::from_millis(50)) - 0.05).abs() < 0.001);
+        assert!((clock.consume(start + Duration::from_millis(80)) - 0.03).abs() < 0.001);
+    }
+
+    #[test]
+    fn gizmo_keys_do_not_dispatch_as_tools_while_flying() {
+        let mut keys = FlyKeys::default();
+        keys.right_down();
+        keys.key("w", true);
+        assert!(keys.is_down());
+        assert!(!keys.gizmo_shortcuts_allowed());
+        assert_eq!(keys.movement(), [0., 0., 1.]);
+        keys.right_up();
+        assert!(keys.gizmo_shortcuts_allowed());
     }
 }

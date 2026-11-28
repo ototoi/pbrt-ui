@@ -7,16 +7,17 @@ use super::document::{
     suggested_project_name,
 };
 use super::menu::{
-    self, AddSceneToProject, AlignCameraToView, CancelRender, CloseDocument, CloseScene,
-    ConfirmDeleteHierarchyNode, ContentsDelete, ContentsImportResource, ContentsMove,
-    ContentsNewFolder, ContentsOpen, ContentsRename, CreateDefinitionPreset, CreatePreset,
-    CreateResource, DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode,
-    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
-    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
-    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
+    self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
+    CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
+    ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen, ContentsRename,
+    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
+    DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
+    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
+    OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
+    RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
+    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu,
+    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
+    WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -30,6 +31,7 @@ use gpui_kit::component::dock::{
     PanelStyle, panel_handle, register_panel,
 };
 use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable, WindowExt as _, button::Button, spinner::Spinner};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -102,16 +104,21 @@ impl Workspace {
                 let pending = this.pending.take();
                 if !ok {
                     let error = error.unwrap_or_else(|| "unsaved changes kept".into());
+                    // The Console is often behind another tab; a failed save must be seen.
+                    window.push_notification(
+                        Notification::error(error.clone())
+                            .title("Save failed")
+                            .autohide(false),
+                        cx,
+                    );
                     this.set_status(format!("Save failed — {error}"), cx);
                 }
                 if let AfterSave::Run(action) = after_save(ok, pending) {
                     this.run_pending(action, false, window, cx);
                 }
             }
-            if unsaved {
-                if let Some(action) = this.last_attempt.take() {
-                    this.open_unsaved_dialog(action, window, cx);
-                }
+            if unsaved && let Some(action) = this.last_attempt.take() {
+                this.open_unsaved_dialog(action, window, cx);
             }
             cx.notify();
         })
@@ -127,7 +134,9 @@ impl Workspace {
         let panels = PanelKind::ALL
             .into_iter()
             .map(|kind| {
-                let panel = cx.new(|cx| EditorPanel::new(kind, session.clone(), window, cx));
+                let panel = cx.new(|cx| {
+                    EditorPanel::new(kind, session.clone(), layout_path.clone(), window, cx)
+                });
                 let handle = panel.clone();
                 register_panel(cx, kind.name(), move |_, _, _| panel_handle(handle.clone()));
                 panel
@@ -145,12 +154,19 @@ impl Workspace {
         if !loaded {
             Self::reset(&dock, &panels, window, cx);
         }
+        // A saved dock may hold only editor tabs, which are never restored.
+        Self::settle_docks(&dock, window, cx);
         // Closing a tab or moving panels changes the Window menu checks.
-        cx.subscribe(&dock, |this, _, event: &DockEvent, cx| {
-            if matches!(event, DockEvent::LayoutChanged) {
-                this.refresh_menu(cx);
-            }
-        })
+        cx.subscribe_in(
+            &dock,
+            window,
+            |this, dock, event: &DockEvent, window, cx| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    Self::settle_docks(dock, window, cx);
+                    this.refresh_menu(cx);
+                }
+            },
+        )
         .detach();
         let recent_path = layout_path
             .as_ref()
@@ -202,15 +218,14 @@ impl Workspace {
                                     super::editor_panels::strip_editors(&mut state);
                                     if let (Some(parent), Ok(bytes)) =
                                         (path.parent(), serde_json::to_vec_pretty(&state))
+                                        && std::fs::create_dir_all(parent).is_ok()
                                     {
-                                        if std::fs::create_dir_all(parent).is_ok() {
-                                            let temporary = path.with_extension(format!(
-                                                "{}.tmp",
-                                                uuid::Uuid::new_v4()
-                                            ));
-                                            if std::fs::write(&temporary, bytes).is_ok() {
-                                                let _ = std::fs::rename(temporary, path);
-                                            }
+                                        let temporary = path.with_extension(format!(
+                                            "{}.tmp",
+                                            uuid::Uuid::new_v4()
+                                        ));
+                                        if std::fs::write(&temporary, bytes).is_ok() {
+                                            let _ = std::fs::rename(temporary, path);
                                         }
                                     }
                                 })
@@ -275,13 +290,12 @@ impl Workspace {
             self.set_status("That item is not listed in Contents".into(), cx);
             return;
         };
-        if !self.panel_open(PanelKind::Contents, cx) {
-            if let Some(index) = PanelKind::ALL
+        if !self.panel_open(PanelKind::Contents, cx)
+            && let Some(index) = PanelKind::ALL
                 .iter()
                 .position(|k| *k == PanelKind::Contents)
-            {
-                self.toggle_fixed_panel(index, window, cx);
-            }
+        {
+            self.toggle_fixed_panel(index, window, cx);
         }
         let contents = PanelId::from(self.panel(PanelKind::Contents).entity_id());
         self.dock
@@ -330,13 +344,12 @@ impl Workspace {
         if !project.is_object() {
             return;
         }
-        if !self.panel_open(PanelKind::Hierarchy, cx) {
-            if let Some(index) = PanelKind::ALL
+        if !self.panel_open(PanelKind::Hierarchy, cx)
+            && let Some(index) = PanelKind::ALL
                 .iter()
                 .position(|k| *k == PanelKind::Hierarchy)
-            {
-                self.toggle_fixed_panel(index, window, cx);
-            }
+        {
+            self.toggle_fixed_panel(index, window, cx);
         }
         let hierarchy = PanelId::from(self.panel(PanelKind::Hierarchy).entity_id());
         self.dock
@@ -452,19 +465,14 @@ impl Workspace {
         let previous_request = self
             .latest_editor_requests
             .insert(identity.clone(), request_id);
-        let existing = if let Some(editor) = self
+        let existing = self
             .editors
             .iter()
             .find(|editor| {
                 let editor = editor.read(cx);
                 super::editor_panels::identity(editor.kind(), &editor.entry) == identity
             })
-            .cloned()
-        {
-            Some(editor)
-        } else {
-            None
-        };
+            .cloned();
         let requested_entry = entry.clone();
         let sent = self.session.update(cx, |session, _| {
             let project = session.project_value();
@@ -792,7 +800,7 @@ impl Workspace {
             .recent
             .iter()
             .map(|entry| menu::RecentItem {
-                label: entry.path.display().to_string(),
+                label: recent::menu_label(&entry.path, &home_directory()),
                 missing: !entry.path.exists(),
             })
             .collect();
@@ -838,8 +846,8 @@ impl Workspace {
         }
     }
 
-    /// Window > panel: close an open panel, or bring a closed one back into
-    /// its default tab group (a new center tab when that group is gone).
+    /// Window > panel: close an open panel, or bring a closed one back to its
+    /// default place (see [`layout::reopen`]).
     fn toggle_fixed_panel(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = PanelKind::ALL.get(index).copied() else {
             return;
@@ -853,10 +861,10 @@ impl Workspace {
         self.show_fixed_panel(kind, window, cx);
     }
 
-    /// Bring a closed panel back into its default tab group (a new
-    /// center tab when that group is gone). An open panel is left as
-    /// it is — a node editor's selection asks with this and must never
-    /// close what it wants shown.
+    /// Bring a closed panel back to its default place (see
+    /// [`layout::reopen`]). Callers check that it is closed — a node
+    /// editor's selection asks with this and must never close what it wants
+    /// shown.
     pub(super) fn show_fixed_panel(
         &mut self,
         kind: PanelKind,
@@ -865,27 +873,56 @@ impl Workspace {
     ) {
         let panel = self.panel(kind).clone();
         let id = PanelId::from(panel.entity_id());
-        let siblings = layout::default_siblings(kind)
-            .into_iter()
-            .map(|sibling| PanelId::from(self.panel(sibling).entity_id()))
-            .collect::<Vec<_>>();
+        let ids: Vec<PanelId> = PanelKind::ALL
+            .iter()
+            .map(|other| PanelId::from(self.panel(*other).entity_id()))
+            .collect();
+        let id_of = |other: PanelKind| {
+            ids[PanelKind::ALL
+                .iter()
+                .position(|candidate| *candidate == other)
+                .expect("every panel kind is created")]
+        };
         self.dock.update(cx, |dock, cx| {
-            let group = siblings.iter().find_map(|sibling| {
-                dock.layout(DockPlacement::Center)?
-                    .find_panel_node(*sibling)
-            });
-            dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
-            if let Some(node) = group {
-                dock.move_panel(
-                    id,
-                    InsertTarget::Tabs {
+            let node_of = |dock: &DockArea, other: PanelKind| {
+                [
+                    DockPlacement::Center,
+                    DockPlacement::Left,
+                    DockPlacement::Right,
+                    DockPlacement::Bottom,
+                ]
+                .into_iter()
+                .find_map(|placement| {
+                    let node = dock.layout(placement)?.find_panel_node(id_of(other))?;
+                    Some((placement, node))
+                })
+            };
+            let target = match layout::reopen(kind, |other| node_of(dock, other).map(|(p, _)| p)) {
+                layout::Reopen::JoinGroupOf(sibling) => {
+                    node_of(dock, sibling).map(|(_, node)| InsertTarget::Tabs {
                         node,
                         ix: None,
                         activate: true,
-                    },
-                    window,
-                    cx,
-                );
+                    })
+                }
+                layout::Reopen::Beside(other, placement) => {
+                    node_of(dock, other).map(|(_, node)| InsertTarget::Split {
+                        node,
+                        placement,
+                        size: None,
+                    })
+                }
+                layout::Reopen::Dock(side) => {
+                    // Joins the dock's first tab group, or creates the dock.
+                    let size = layout::dock_size(side).map(px);
+                    dock.add_panel_view(panel_handle(panel), side, size, window, cx);
+                    return;
+                }
+                layout::Reopen::Center => None,
+            };
+            dock.add_panel_view(panel_handle(panel), DockPlacement::Center, None, window, cx);
+            if let Some(target) = target {
+                dock.move_panel(id, target, window, cx);
             }
         });
     }
@@ -949,19 +986,48 @@ impl Workspace {
             })
         };
         let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::v_split()
-            .child(
-                DockLayout::h_split()
-                    .child(tabs(scene, cx), None)
-                    .child(tabs(render, cx), None),
-                None,
-            )
-            .child(tabs(bottom, cx), Some(px(180.)));
-        let layout = DockLayout::h_split()
-            .child(tabs(hierarchy, cx), Some(px(235.)))
-            .child(center, None)
-            .child(tabs(inspector, cx), Some(px(330.)));
-        dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
+        let center = DockLayout::h_split()
+            .child(tabs(scene, cx), None)
+            .child(tabs(render, cx), None);
+        let sides = [
+            (DockPlacement::Left, tabs(hierarchy, cx)),
+            (DockPlacement::Right, tabs(inspector, cx)),
+            (DockPlacement::Bottom, tabs(bottom, cx)),
+        ];
+        dock.update(cx, |dock, cx| {
+            dock.set_center(center, window, cx);
+            for (side, tabs) in sides {
+                dock.set_dock(side, tabs, window, cx);
+                if let Some(size) = layout::dock_size(side) {
+                    dock.set_dock_size(side, px(size), window, cx);
+                }
+            }
+        });
+    }
+
+    /// An emptied side dock leaves the area, so it takes no space (a closed
+    /// bottom dock would keep a strip); reopening a panel recreates it. The
+    /// rest never collapse: panels close from their tab, and a saved layout
+    /// does not keep that flag.
+    fn settle_docks(dock: &Entity<DockArea>, window: &mut Window, cx: &mut App) {
+        for side in [
+            DockPlacement::Left,
+            DockPlacement::Right,
+            DockPlacement::Bottom,
+        ] {
+            let area = dock.read(cx);
+            if !area.has_dock(side) {
+                continue;
+            }
+            let empty = area.is_empty(side, cx);
+            if empty {
+                dock.update(cx, |dock, cx| dock.remove_dock(side, window, cx));
+            } else if area.is_dock_collapsible(side) {
+                dock.update(cx, |dock, cx| {
+                    dock.set_dock_collapsible(side, false, window, cx)
+                });
+            }
+        }
     }
 
     pub(super) fn set_status(&mut self, status: String, cx: &mut Context<Self>) {
@@ -1344,25 +1410,25 @@ impl Workspace {
         let picker = cx.prompt_for_new_path(&directory, Some(&name));
         let session = self.session.clone();
         cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await {
-                if let Some(destination) = path.to_str() {
-                    let _ = session.update(cx, |session, cx| {
-                        let project = session.project_value();
-                        if !project.is_null() {
-                            session.save_in_flight = true;
-                            session.send(
-                                Command::Project(
-                                    Method::ProjectSave,
-                                    serde_json::json!({
-                                        "project":project,
-                                        "destination":destination,
-                                    }),
-                                ),
-                                cx,
-                            );
-                        }
-                    });
-                }
+            if let Ok(Ok(Some(path))) = picker.await
+                && let Some(destination) = path.to_str()
+            {
+                session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    if !project.is_null() {
+                        session.save_in_flight = true;
+                        session.send(
+                            Command::Project(
+                                Method::ProjectSave,
+                                serde_json::json!({
+                                    "project":project,
+                                    "destination":destination,
+                                }),
+                            ),
+                            cx,
+                        );
+                    }
+                });
             }
         })
         .detach();
@@ -1383,21 +1449,21 @@ impl Workspace {
         let picker = cx.prompt_for_new_path(&directory, Some("pbrt-export"));
         let session = self.session.clone();
         cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await {
-                if let Some(destination) = path.to_str() {
-                    let _ = session.update(cx, |session, cx| {
-                        session.send(
-                            Command::Project(
-                                Method::ProjectExport,
-                                serde_json::json!({
-                                    "project":project,
-                                    "destination":destination,
-                                }),
-                            ),
-                            cx,
-                        );
-                    });
-                }
+            if let Ok(Ok(Some(path))) = picker.await
+                && let Some(destination) = path.to_str()
+            {
+                session.update(cx, |session, cx| {
+                    session.send(
+                        Command::Project(
+                            Method::ProjectExport,
+                            serde_json::json!({
+                                "project":project,
+                                "destination":destination,
+                            }),
+                        ),
+                        cx,
+                    );
+                });
             }
         })
         .detach();
@@ -1747,6 +1813,28 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AlignCameraToView, _, cx| this.align_camera_to_view(cx)),
             )
+            .on_action(cx.listener(|this, _: &AlignViewToSceneCamera, _, cx| {
+                if this.session.read(cx).project.active_scene.is_some() {
+                    this.session
+                        .update(cx, |session, cx| session.send(Command::ViewSceneCamera, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AlignViewToSelected, _, cx| {
+                let (node_id, project) = {
+                    let session = this.session.read(cx);
+                    (
+                        session.selected_project_node.clone(),
+                        session.project_value(),
+                    )
+                };
+                let Some(node_id) = node_id else {
+                    this.set_status("Select a camera to align the view to".into(), cx);
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.send(Command::ViewSelectedCamera { project, node_id }, cx)
+                });
+            }))
             .on_action(cx.listener(|this, _: &RenderSceneCamera, _, cx| {
                 if this.session.read(cx).project.active_scene.is_none() {
                     return;

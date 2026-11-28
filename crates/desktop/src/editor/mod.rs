@@ -7,7 +7,7 @@ mod components;
 mod contents_thumbnails;
 pub(crate) mod contents_tree;
 mod create_menu;
-pub(crate) use create_menu::align_camera_edits_for_type;
+pub(crate) use create_menu::{align_camera_edits_for_type, view_from_camera};
 pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
@@ -67,8 +67,18 @@ actions!(
         RotateTool,
         ScaleTool,
         NoTool,
-        ToggleGizmoSpace
+        ToggleGizmoSpace,
+        ToggleGizmoPivot,
     ]
+);
+
+/// An editor tab ready to open: project, request id, entry, and the item's
+/// path (or why it could not be opened).
+type EditorReady = (
+    serde_json::Value,
+    u64,
+    serde_json::Value,
+    Result<Option<String>, protocol::ErrorPayload>,
 );
 
 struct Session {
@@ -89,6 +99,9 @@ struct Session {
     /// None for the final image or an artifact without the field.
     render_received: Option<(String, f64)>,
     render_start: render_start::RenderStart,
+    /// Why the last Render request was refused before any job started;
+    /// shown in the Render panel until the next request.
+    render_request_error: Option<String>,
     backend: Backend,
     scene_key: String,
     messages: Vec<String>,
@@ -184,6 +197,7 @@ struct Session {
     reveal_where_used: Option<(String, String, Vec<String>)>,
     selected_project_node: Option<String>,
     project_inspector: serde_json::Value,
+    selection_bounds_center: Option<[f64; 3]>,
     /// The node editor's selected value node the Inspector follows
     /// — the inline
     /// colour page the Inspector shows until any other selection
@@ -219,12 +233,7 @@ struct Session {
     colour_dialogs: color_dialog::OpenDialogs,
     /// Editor tabs ready to open, and items whose tabs must close; the
     /// window consumes both.
-    editors_ready: Vec<(
-        serde_json::Value,
-        u64,
-        serde_json::Value,
-        Result<Option<String>, protocol::ErrorPayload>,
-    )>,
+    editors_ready: Vec<EditorReady>,
     items_missing: Vec<(serde_json::Value, Vec<String>)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +307,9 @@ struct EditorPanel {
     /// The Scene preview size last sent to the backend.
     viewport_requested: Cell<[u32; 2]>,
     last_mouse: Option<Point<Pixels>>,
+    navigation_drag: Option<panels::scene::CameraDrag>,
+    fly_keys: panels::scene::FlyKeys,
+    fly_clock: panels::scene::FlyClock,
     /// The Scene gizmo's hovered handle, keyed by the node it was
     /// hovered on so a new selection never inherits it, and the
     /// drag in progress.
@@ -311,6 +323,9 @@ struct EditorPanel {
     /// The active gizmo tool and its Local / World space.
     gizmo_tool: scene_view::preview::gizmo::Tool,
     gizmo_space: panels::scene::Space,
+    gizmo_center: bool,
+    overlays_visible: bool,
+    overlays_path: Option<std::path::PathBuf>,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
 }

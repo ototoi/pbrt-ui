@@ -68,7 +68,8 @@ pub fn export_project(
         "project_id": document.id, "project_revision": snapshot.revision(),
         "exporter_version": env!("CARGO_PKG_VERSION"), "dialect": "pbrt_r4", "renderer_semantic_target": crate::R4_SEMANTIC_TARGET,
         "scene_sha256": format!("{:x}", hash.finalize()),
-        "assets": document.assets.iter().map(|(id,a)| serde_json::json!({"id":id,"path":assets[id],"object":a.object()})).collect::<Vec<_>>(),
+        // An unused asset whose file is gone was not staged.
+        "assets": document.assets.iter().filter_map(|(id,a)| Some(serde_json::json!({"id":id,"path":assets.get(id)?,"object":a.object()}))).collect::<Vec<_>>(),
         "film_output": "render.exr",
         "node_sources": node_sources
     });
@@ -151,6 +152,7 @@ pub fn asset_store_paths(
     store: &ProjectStore,
 ) -> Result<BTreeMap<AssetId, String>> {
     let mut assets = BTreeMap::new();
+    let referenced = referenced_assets(snapshot.document());
     for (id, asset) in &snapshot.document().assets {
         // Folder projects expose assets by stable AssetId location.
         // Legacy format-1 projects resolve the same API to their
@@ -159,15 +161,22 @@ pub fn asset_store_paths(
             asset: *id,
             location: asset.location.clone(),
         };
-        let path = snapshot
-            .asset_path(store, *id)
-            .map_err(|error| match error {
-                ProjectError::AssetFileMissing(_) => missing(),
-                error => error.into(),
-            })?;
+        let path = match snapshot.asset_path(store, *id) {
+            Ok(path) => path,
+            Err(ProjectError::AssetFileMissing(_)) if !referenced(*id) => continue,
+            Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
+            Err(error) => return Err(error.into()),
+        };
         assets.insert(*id, path.to_string_lossy().into_owned());
     }
     Ok(assets)
+}
+
+/// Whether anything in the project refers to an asset. A file deleted outside
+/// the application only stops preview, render and Export when it is used.
+fn referenced_assets(document: &ProjectDocument) -> impl Fn(AssetId) -> bool {
+    let index = project::ReferenceIndex::build(document);
+    move |id| index.count(project::ItemId::Asset(id)) > 0
 }
 
 fn stage_assets_resolved(
@@ -179,6 +188,7 @@ fn stage_assets_resolved(
     check(cancelled)?;
     fs::create_dir(staged.join("assets"))?;
     let mut assets = BTreeMap::new();
+    let referenced = referenced_assets(document);
     for (id, asset) in &document.assets {
         check(cancelled)?;
         let basename = Path::new(&asset.location)
@@ -202,15 +212,23 @@ fn stage_assets_resolved(
             asset: *id,
             location: asset.location.clone(),
         };
-        let source = resolve(*id).map_err(|error| match error {
-            ProjectError::AssetFileMissing(_) => missing(),
-            error => error.into(),
-        })?;
+        let source = match resolve(*id) {
+            Ok(source) => source,
+            Err(ProjectError::AssetFileMissing(_)) if !referenced(*id) => continue,
+            Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
+            Err(error) => return Err(error.into()),
+        };
         let destination = staged.join(&name);
-        let mut input = File::open(&source).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => missing(),
-            _ => error.into(),
-        })?;
+        let mut input = match File::open(&source) {
+            Ok(input) => input,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !referenced(*id) {
+                    continue;
+                }
+                return Err(missing());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut output = File::create(&destination)?;
         let mut buffer = [0; 65536];
         let mut hash = Sha256::new();
