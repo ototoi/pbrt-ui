@@ -924,7 +924,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "protocol",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "base64 0.22.1",
@@ -1755,7 +1755,7 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "fit-ltc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "glam",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "cli",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "pbrt-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "project",
@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "project"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "protocol",
@@ -5054,7 +5054,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5802,7 +5802,7 @@ dependencies = [
 
 [[package]]
 name = "scene-parse"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "image 0.24.9",
@@ -5817,7 +5817,7 @@ dependencies = [
 
 [[package]]
 name = "scene-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -6251,7 +6251,7 @@ dependencies = [
 
 [[package]]
 name = "spectrum"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "spin"
@@ -8523,7 +8523,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "y4m"
