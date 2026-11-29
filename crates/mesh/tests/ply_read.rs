@@ -195,3 +195,21 @@ fn rejects_huge_counts_of_empty_elements() {
         );
     }
 }
+
+/// Only a line of its own ends the header; a comment may mention it.
+#[test]
+fn a_comment_mentioning_end_header_does_not_end_the_header() {
+    let ply = ASCII.replace(
+        "format ascii 1.0\n",
+        "format ascii 1.0\ncomment generated before end_header\n",
+    );
+    assert_eq!(
+        from_ply("c.ply", ply.as_bytes()).unwrap().mesh,
+        from_ply("a.ply", ASCII.as_bytes()).unwrap().mesh
+    );
+    let crlf = ply.replace('\n', "\r\n");
+    assert_eq!(
+        from_ply("crlf.ply", crlf.as_bytes()).unwrap().mesh,
+        from_ply("a.ply", ASCII.as_bytes()).unwrap().mesh
+    );
+}

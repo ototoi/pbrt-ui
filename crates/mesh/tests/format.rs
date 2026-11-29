@@ -145,3 +145,25 @@ fn rejects_inconsistent_meshes() {
         );
     }
 }
+
+/// Unknown optional chunks are skipped in linear time: 200,000 of them
+/// (3.2 MB) must not take seconds.
+#[test]
+fn many_unknown_chunks_decode_quickly() {
+    let mut out = bytes(&full());
+    let extra = 200_000u32;
+    let count = u32::from_le_bytes(out[12..16].try_into().unwrap()) + extra;
+    out[12..16].copy_from_slice(&count.to_le_bytes());
+    for i in 0..extra {
+        out.extend_from_slice(&i.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(decode(&out).unwrap(), full());
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}

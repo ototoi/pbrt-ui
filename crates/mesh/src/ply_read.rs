@@ -142,16 +142,19 @@ pub fn from_ply(path: &str, bytes: &[u8]) -> Result<PlyRead, MeshError> {
 }
 
 fn header(bytes: &[u8]) -> Result<(Format, Vec<Element>, usize), String> {
-    let end = [&b"end_header\n"[..], b"end_header\r\n"]
-        .iter()
-        .filter_map(|marker| {
-            bytes
-                .windows(marker.len())
-                .position(|w| w == *marker)
-                .map(|p| p + marker.len())
-        })
-        .min()
-        .ok_or("missing end_header")?;
+    // The header ends at a line that is exactly `end_header` (LF or CRLF);
+    // a comment may contain the word.
+    let mut end = None;
+    let mut start = 0;
+    while let Some(len) = bytes[start..].iter().position(|&b| b == b'\n') {
+        let line = &bytes[start..start + len];
+        start += len + 1;
+        if line.strip_suffix(b"\r").unwrap_or(line) == b"end_header" {
+            end = Some(start);
+            break;
+        }
+    }
+    let end = end.ok_or("missing end_header")?;
     let text = std::str::from_utf8(&bytes[..end]).map_err(|e| e.to_string())?;
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("ply") {

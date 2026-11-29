@@ -7,6 +7,9 @@ use std::io::Write;
 const MAGIC: &[u8; 8] = b"PUIMESH\0";
 const VERSION: u32 = 1;
 const REQUIRED: u32 = 1;
+const KNOWN: [[u8; 4]; 7] = [
+    *b"VERT", *b"TRIS", *b"QUAD", *b"NORM", *b"TANG", *b"UV00", *b"FIDX",
+];
 
 /// Validates `mesh`, then writes it.
 pub fn encode(mesh: &Mesh, out: impl Write) -> Result<(), MeshError> {
@@ -157,11 +160,16 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
         let data = reader.take(len)?;
         // VERT and VRTD are one slot: a file with both is as broken as one
         // with VERT twice.
+        // Only known kinds are tracked, so skipping unknown chunks stays
+        // linear.
         let slot = if kind == *b"VRTD" { *b"VERT" } else { kind };
-        if seen.contains(&slot) {
+        let known = KNOWN.contains(&slot);
+        if known && seen.contains(&slot) {
             return Err(MeshError::DuplicateChunk(kind));
         }
-        seen.push(slot);
+        if known {
+            seen.push(slot);
+        }
         match &kind {
             b"VERT" => {
                 mesh.positions = Positions::F32(positions(kind, data, f32::from_le_bytes)?);
