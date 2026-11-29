@@ -3889,6 +3889,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh"
+version = "0.2.0"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "metal"
 version = "0.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

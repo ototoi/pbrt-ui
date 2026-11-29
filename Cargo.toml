@@ -8,6 +8,7 @@ members = [
     "crates/scene-parse",
     "crates/scene-view",
     "crates/spectrum",
+    "crates/mesh",
     "crates/desktop",
     "crates/cli",
     "crates/mcp",
@@ -28,6 +29,7 @@ project = { path = "crates/project" }
 pbrt-io = { path = "crates/pbrt-io" }
 scene-parse = { path = "crates/scene-parse" }
 spectrum = { path = "crates/spectrum" }
+mesh = { path = "crates/mesh" }
 
 # Shared, wire-safe dependencies: no serde-only new features leak into the
 # wire spec.
