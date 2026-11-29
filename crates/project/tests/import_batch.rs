@@ -59,7 +59,7 @@ fn imported_bytes_survive_save_undo_save_and_redo() {
     let temporary = tempfile::tempdir().unwrap();
     let (batch, asset) = batch();
     let mut session = ProjectSession::new(ProjectDocument::new_empty("Project")).unwrap();
-    let mut store = FolderStore::create_v3(
+    let mut store = FolderStore::create_v4(
         &temporary.path().join("project"),
         session.document().id,
         "Project",

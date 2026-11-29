@@ -885,7 +885,7 @@ fn the_initial_document_carries_camera_floor_and_environment() {
         document.validate().unwrap();
         // It round-trips through a save.
         let mut session = ProjectSession::new(document.clone()).unwrap();
-        let receipt = FolderStore::create_v3(
+        let receipt = FolderStore::create_v4(
             &tempfile::tempdir().unwrap().path().join("fresh"),
             document.id,
             &document.title,

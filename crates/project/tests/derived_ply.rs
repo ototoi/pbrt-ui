@@ -55,7 +55,7 @@ fn fixture() -> Fixture {
     let temporary = tempfile::tempdir().unwrap();
     let mut session = ProjectSession::new(ProjectDocument::new_empty("Project")).unwrap();
     let store = ProjectStore::Folder(
-        FolderStore::create_v3(
+        FolderStore::create_v4(
             &temporary.path().join("project"),
             session.document().id,
             "Project",

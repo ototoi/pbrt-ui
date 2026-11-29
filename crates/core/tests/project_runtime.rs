@@ -822,52 +822,26 @@ fn viewer_save_rejects_invalid_destinations_and_accepts_only_a_folder() {
 }
 
 #[test]
-fn legacy_format_one_opens_as_viewer_and_saves_as_folder() {
+fn legacy_format_one_is_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
-    // Core reports canonical paths; macOS temp dirs sit behind the /var symlink.
-    let root = protocol::path::canonicalize(temp.path()).unwrap();
-    let legacy = root.join("legacy");
+    let legacy = temp.path().join("legacy");
     write_minimal_legacy_project(&legacy);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    let open = call(
+    let opened = call(
         &core,
         Method::ProjectOpen,
         json!({"path":legacy,"expected_current":state(&core)["context"]}),
     );
-    let open = wait(&core, open);
-    assert_eq!(open["state"], "succeeded", "{open}");
-    let before = state(&core);
-    let reference = before["context"]["project"].clone();
-    assert_eq!(before["mode"], "viewer");
-    assert_eq!(before["read_only"], true);
-    assert_eq!(before["path"], Value::Null);
-    assert_eq!(
-        before["source_path"],
-        legacy.join("project.pbrtui.json").to_str().unwrap()
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["error"]["code"], "unsupported");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
-    assert_eq!(before["dirty"], false);
-    let node = call(
-        &core,
-        Method::ProjectListNodes,
-        json!({"project":reference}),
-    )["nodes"][0]["node_id"]
-        .clone();
-    let denied = core.request(request(
-        Method::ProjectApply,
-        json!({"project":reference,"edits":[{"kind":"rename_node","node_id":node,"label":"No"}]}),
-    ));
-    assert_eq!(denied.error.unwrap().code, ErrorCode::ReadOnly);
-
-    let destination = root.join("migrated");
-    let save = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":reference,"destination":destination}),
-    );
-    assert_eq!(wait(&core, save)["state"], "succeeded");
-    assert_eq!(state(&core)["mode"], "project");
-    assert_eq!(state(&core)["path"], destination.to_str().unwrap());
 }
 
 fn write_minimal_legacy_project(path: &std::path::Path) {
@@ -6645,7 +6619,7 @@ fn mesh_assets_report_their_mesh_statistics() {
         project::ProjectSession::new(project::ProjectDocument::new_empty("P")).unwrap();
     // Saved, then closed so the host can open it.
     let id = {
-        let mut store = project::FolderStore::create_v3(
+        let mut store = project::FolderStore::create_v4(
             &project,
             session.document().id,
             "P",
@@ -7212,12 +7186,11 @@ fn list_references_reports_where_items_are_used() {
 }
 
 #[test]
-fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
+fn format_two_projects_are_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("old");
     let pbrt = temp.path().join("old.pbrt");
-    fs::write(temp.path().join("image.png"), b"image bytes").unwrap();
-    fs::write(&pbrt, "WorldBegin\nTexture \"first\" \"float\" \"imagemap\" \"string filename\" \"image.png\"\nTexture \"second\" \"spectrum\" \"imagemap\" \"string filename\" \"image.png\"\nShape \"sphere\"\n").unwrap();
+    fs::write(&pbrt, "WorldBegin\nShape \"sphere\"\n").unwrap();
     let mut old = project::FolderStore::create(
         &source,
         project::ProjectId::new(),
@@ -7225,15 +7198,7 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         project::Revision::initial(),
     )
     .unwrap();
-    let (session, _) =
-        pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
-    let public_ids = session
-        .document()
-        .resources
-        .keys()
-        .map(ToString::to_string)
-        .collect::<std::collections::BTreeSet<_>>();
-    let original_manifest = fs::read(source.join("project.pbrtui.json")).unwrap();
+    pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
     drop(old);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
@@ -7242,43 +7207,13 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         Method::ProjectOpen,
         json!({"path":source,"expected_current":state(&core)["context"]}),
     );
-    assert_eq!(wait(&core, opened)["state"], "succeeded");
-    let before = state(&core);
-    assert_eq!(before["read_only"], true);
-    let saved = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":before["context"]["project"],"destination":temp.path().join("converted")}),
-    );
-    let result = wait(&core, saved);
-    assert_eq!(result["state"], "succeeded", "{result}");
-    let after = state(&core);
-    assert_eq!(after["read_only"], false);
-    assert_eq!(after["dirty"], false);
-    let entries = all_contents(&core, &after["context"]["project"]);
-    let textures = entries
-        .iter()
-        .filter(|entry| entry["resource_kind"] == "texture")
-        .collect::<Vec<_>>();
-    assert_eq!(textures.len(), 2);
-    assert_eq!(
-        textures
-            .iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_owned())
-            .collect::<std::collections::BTreeSet<_>>(),
-        public_ids
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| entry["kind"] == "asset")
-            .count(),
-        1,
-        "both textures share the one image"
-    );
-    assert_eq!(
-        fs::read(source.join("project.pbrtui.json")).unwrap(),
-        original_manifest
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
 }
 

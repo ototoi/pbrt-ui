@@ -295,7 +295,7 @@ fn import_into_writes_assets_and_project_records_to_folder_store() {
     let project_path = temp.path().join("project");
     let project_id = ProjectId::new();
     let mut store =
-        FolderStore::create(&project_path, project_id, "Imported", Revision::initial()).unwrap();
+        FolderStore::create_v4(&project_path, project_id, "Imported", Revision::initial()).unwrap();
 
     let (session, report) =
         import_into(&source, &mut store, &ImportOptions::default(), || false).unwrap();

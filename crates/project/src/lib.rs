@@ -73,6 +73,10 @@ pub enum ProjectError {
     Locked,
     #[error("unsupported project format version {0}")]
     UnsupportedVersion(u64),
+    #[error(
+        "this project was saved in an older pbrt-ui format ({0}); open the original .pbrt file again"
+    )]
+    OutdatedFormat(u64),
     #[error("project operation cancelled before publication")]
     Cancelled,
     #[error("project file changed outside the application: {0}")]

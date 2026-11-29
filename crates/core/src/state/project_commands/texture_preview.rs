@@ -983,7 +983,7 @@ mod tests {
             }],
         );
         let path = temporary.path().join("project");
-        let mut store = project::FolderStore::create_v3(
+        let mut store = project::FolderStore::create_v4(
             &path,
             document.id,
             "Preview",

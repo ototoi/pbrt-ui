@@ -101,7 +101,7 @@ impl ProjectStore {
         title: &str,
         revision: Revision,
     ) -> Result<Self> {
-        FolderStore::create_v3(path, project_id, title, revision).map(Self::Folder)
+        FolderStore::create_v4(path, project_id, title, revision).map(Self::Folder)
     }
 
     pub fn open_folder(path: &Path) -> Result<Self> {
@@ -123,7 +123,7 @@ impl ProjectStore {
 
     pub fn is_read_only(&self) -> bool {
         match self {
-            Self::Folder(store) => !store.is_v3(),
+            Self::Folder(store) => !store.is_v4(),
             Self::Legacy(_) => true,
         }
     }

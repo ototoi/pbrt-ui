@@ -22,7 +22,7 @@ fn edited_folder_project_survives_save_move_and_reopen_with_stable_ids() {
         )
         .unwrap();
     let snapshot = session.snapshot();
-    let mut store = FolderStore::create_v3(
+    let mut store = FolderStore::create_v4(
         &path,
         snapshot.document().id,
         &snapshot.document().title,
@@ -78,7 +78,7 @@ fn older_snapshots_and_conflicting_same_revision_snapshots_cannot_replace_saved_
     let (document, _, shape) = native_scene();
     let mut session = ProjectSession::new(document).unwrap();
     let older = session.snapshot();
-    let mut store = FolderStore::create(
+    let mut store = FolderStore::create_v4(
         &path,
         older.document().id,
         &older.document().title,
@@ -123,7 +123,7 @@ fn folder_store_lock_excludes_second_writer_until_close() {
     let path = temporary.path().join("project");
     let document = ProjectDocument::new("Locked");
     let store =
-        FolderStore::create(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     assert!(matches!(
         ProjectStore::open(&path),
         Err(ProjectError::Locked)
@@ -137,7 +137,7 @@ fn closed_scene_roundtrips_without_implicitly_opening_another_scene() {
     let directory = tempfile::tempdir().unwrap();
     let document = ProjectDocument::new("Closed scene");
     let scene = document.default_scene.unwrap();
-    let mut store = FolderStore::create(
+    let mut store = FolderStore::create_v4(
         &directory.path().join("project"),
         document.id,
         "Closed scene",
