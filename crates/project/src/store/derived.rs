@@ -39,6 +39,20 @@ impl ProjectStore {
         derived_root(self.directory())
     }
 
+    /// The derived PLY when it and its sidecar are already there, without
+    /// resolving or reading the asset.
+    pub fn existing_derived_ply(&self, asset: &Asset) -> Option<DerivedPly> {
+        if !is_sha256(&asset.sha256) {
+            return None;
+        }
+        let name = format!("{}.ply", asset.sha256);
+        let path = self.derived_root().join(&name);
+        let sha256 = std::fs::read_to_string(self.derived_root().join(format!("{name}.sha256")))
+            .ok()
+            .filter(|sha256| is_sha256(sha256))?;
+        path.is_file().then_some(DerivedPly { path, sha256 })
+    }
+
     /// `source` holds the asset's current bytes (`ProjectSnapshot::asset_path`,
     /// so an Undo payload works too).
     pub fn derived_ply(&self, asset: &Asset, source: &Path) -> Result<DerivedPly> {
@@ -54,16 +68,12 @@ impl ProjectStore {
                 asset.location
             )));
         }
+        if let Some(derived) = self.existing_derived_ply(asset) {
+            return Ok(derived);
+        }
         let root = self.derived_root();
         let name = format!("{}.ply", asset.sha256);
         let path = root.join(&name);
-        let sidecar = root.join(format!("{name}.sha256"));
-        if path.is_file()
-            && let Ok(sha256) = std::fs::read_to_string(&sidecar)
-            && is_sha256(&sha256)
-        {
-            return Ok(DerivedPly { path, sha256 });
-        }
         let bytes = std::fs::read(source)?;
         if format!("{:x}", Sha256::digest(&bytes)) != asset.sha256 {
             return Err(ProjectError::Invalid(format!(

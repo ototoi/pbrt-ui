@@ -170,6 +170,11 @@ pub fn asset_store_paths(
             Err(error) => return Err(error.into()),
         };
         let path = if asset.media_type == mesh::MEDIA_TYPE {
+            // The program never names an unused mesh: an unreadable one
+            // must not stop preview or render.
+            if !referenced(*id) {
+                continue;
+            }
             store.derived_ply(asset, &path)?.path
         } else {
             path
@@ -195,9 +200,16 @@ pub fn program_asset_sha256(
             continue;
         };
         let sha256 = if asset.media_type == mesh::MEDIA_TYPE {
-            store
-                .derived_ply(asset, &snapshot.asset_path(store, *id)?)?
-                .sha256
+            // The table was just made, so the sidecar is there; resolving
+            // the source again would rescan the Assets folder per mesh.
+            match store.existing_derived_ply(asset) {
+                Some(derived) => derived.sha256,
+                None => {
+                    store
+                        .derived_ply(asset, &snapshot.asset_path(store, *id)?)?
+                        .sha256
+                }
+            }
         } else {
             asset.sha256.clone()
         };
@@ -260,6 +272,11 @@ fn stage_assets_resolved(
             Err(error) => return Err(error.into()),
         };
         let (source, expected) = if is_mesh {
+            // A cached derived PLY says nothing about the `.mesh` now on
+            // disk: Export refuses one rewritten outside, as for any asset.
+            if file_sha256(&source, cancelled)? != asset.sha256 {
+                return Err(invalid("asset changed during export"));
+            }
             let derived = store.derived_ply(asset, &source)?;
             (derived.path, (None, derived.sha256))
         } else {
@@ -299,6 +316,20 @@ fn stage_assets_resolved(
         assets.insert(*id, name);
     }
     Ok(assets)
+}
+
+fn file_sha256(path: &Path, cancelled: &impl Fn() -> bool) -> Result<String> {
+    let mut input = File::open(path)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(format!("{:x}", hash.finalize()));
+        }
+        hash.update(&buffer[..count]);
+    }
 }
 
 /// Write one `spds/<name>.spd` per SpectrumData resource into the bundle

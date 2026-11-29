@@ -3,6 +3,7 @@ use pbrt_io::{
 };
 use project::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -222,4 +223,91 @@ fn an_unreferenced_missing_mesh_is_skipped() {
         || false,
     )
     .unwrap();
+}
+
+/// Saved with the shape pointing back at the PLY, then reopened so no Undo
+/// payload still holds the mesh bytes.
+fn reopened_with_unused_mesh() -> Fixture {
+    let mut fixture = fixture();
+    let (shape, ply, mesh) = (fixture.shape, fixture.ply, fixture.mesh);
+    fixture.apply(&[Edit::SetAssetReference {
+        target: ParameterTarget::Node(shape),
+        parameter: "filename".into(),
+        asset: ply,
+    }]);
+    fixture.save();
+    let home = fixture.close();
+    let (store, session) = FolderStore::open_project(&home.path().join("project")).unwrap();
+    Fixture {
+        home,
+        store: ProjectStore::Folder(store),
+        session,
+        shape,
+        ply,
+        mesh,
+    }
+}
+
+fn other_mesh_bytes() -> Vec<u8> {
+    let mut other = the_mesh();
+    other.triangles = vec![[0, 2, 1]];
+    let mut bytes = Vec::new();
+    mesh::encode(&other, &mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn export_refuses_a_mesh_changed_outside_even_with_a_derived_ply() {
+    let mut fixture = reopened_with_unused_mesh();
+    let (shape, mesh) = (fixture.shape, fixture.mesh);
+    fixture.apply(&[Edit::SetAssetReference {
+        target: ParameterTarget::Node(shape),
+        parameter: "filename".into(),
+        asset: mesh,
+    }]);
+    // The derived PLY exists before the rewrite.
+    asset_store_paths(&fixture.session.snapshot(), &fixture.store).unwrap();
+    fs::write(
+        fixture.project().join("Assets/Meshes/tri.mesh"),
+        other_mesh_bytes(),
+    )
+    .unwrap();
+    assert!(
+        export_project(
+            &fixture.session.snapshot(),
+            &fixture.store,
+            &fixture.home.path().join("export"),
+            || false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn an_unreferenced_unreadable_mesh_does_not_stop_the_program_paths() {
+    let fixture = reopened_with_unused_mesh();
+    let _ = fs::remove_dir_all(fixture.store.derived_root());
+    fs::write(
+        fixture.project().join("Assets/Meshes/tri.mesh"),
+        b"not a mesh",
+    )
+    .unwrap();
+    let paths = asset_store_paths(&fixture.session.snapshot(), &fixture.store).unwrap();
+    assert!(!paths.contains_key(&fixture.mesh));
+}
+
+#[test]
+fn the_program_sha256_of_a_mesh_comes_from_its_sidecar() {
+    let fixture = reopened_with_unused_mesh();
+    let snapshot = fixture.session.snapshot();
+    let asset = &snapshot.document().assets[&fixture.mesh];
+    let derived = fixture
+        .store
+        .derived_ply(asset, &fixture.store.asset_path(fixture.mesh).unwrap())
+        .unwrap();
+    // Not resolved again: with the source gone the table still answers.
+    fs::remove_file(fixture.project().join("Assets/Meshes/tri.mesh")).unwrap();
+    let table = BTreeMap::from([(fixture.mesh, derived.path.to_string_lossy().into_owned())]);
+    let sha256 = program_asset_sha256(&snapshot, &fixture.store, &table).unwrap();
+    assert_eq!(sha256[&table[&fixture.mesh]], derived.sha256);
 }
