@@ -74,7 +74,7 @@ pub(crate) use folder::{AssetMetaOrigin, asset_file_by_id, asset_files_by_id, ha
 mod cache;
 pub use cache::{CacheHit, DEFAULT_CACHE_LIMIT, cache_get, cache_put, ensure_cache};
 mod derived;
-pub use derived::DerivedPly;
+pub use derived::{DERIVED_PLY_VERSION, DerivedPly};
 mod files;
 mod format;
 mod legacy_v1;
