@@ -116,15 +116,15 @@ fn export_text_is_pinned_by_golden_hashes() {
     );
     golden(
         "editor-preview.pbrt",
-        "e6ab849212892d7c93c3df2182d8d09449dabf4bae4d4cbae84dbfc109905f56",
+        "2e5b9fc84e78bc4599cc17744ee26990f4a82fa2f66500c4b692261659190e2c",
     );
     golden(
         "instances-preview.pbrt",
-        "3861dab0faf017391b085cb811c160751a450fb6cae23008b6c76b6cfcd7c4ca",
+        "cbad73d88d3242664a5a2a174968998b5dcca62aad5cb78adae6589af10ca39d",
     );
     golden(
         "render-preview.pbrt",
-        "eb044919912d3fa999235a045930bbf0efcde92af24cd2405f12ec1e8e3a402c",
+        "0b9eee51d17c1f8fd842da3f22a0ee973c12b9d4f9958f6be2110239e6c9d2a9",
     );
     golden(
         "matrix-preview.pbrt",

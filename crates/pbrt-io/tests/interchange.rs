@@ -1128,10 +1128,18 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&id].data else {
         unreachable!()
     };
-    assert!(matches!(
-        parameters[0].values,
-        ParameterValues::Array { count: 6000, .. }
-    ));
+    let mesh_asset = match &parameters[0].values {
+        ParameterValues::Assets(ids) => session.document().assets.get(&ids[0]).unwrap(),
+        other => panic!("trianglemesh filename should reference its mesh asset: {other:?}"),
+    };
+    assert_eq!(mesh_asset.media_type, mesh::MEDIA_TYPE);
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .all(|asset| asset.media_type != "application/x-pbrt-ui-array")
+    );
     let view = session.document().default_scene_view().unwrap();
     let states = evaluate(&view).unwrap();
     assert_eq!(states.nodes[&id].times, [2., 3.]);
@@ -1185,10 +1193,9 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     .unwrap();
     assert_eq!(
         copy.document()
-            .object_refs()
-            .unwrap()
-            .iter()
-            .filter(|o| o.size == 48000)
+            .assets
+            .values()
+            .filter(|asset| asset.media_type == mesh::MEDIA_TYPE)
             .count(),
         1
     );

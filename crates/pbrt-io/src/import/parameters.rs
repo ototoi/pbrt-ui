@@ -371,7 +371,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
         self.added_spectra.push(id);
         Ok(id)
     }
-    fn asset_for_object(
+    pub(super) fn asset_for_object(
         &mut self,
         object: ObjectRef,
         media_type: &str,

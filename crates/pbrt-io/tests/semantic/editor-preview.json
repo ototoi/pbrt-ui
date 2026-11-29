@@ -252,6 +252,81 @@
     },
     {
       "area_light": null,
+      "implementation": "plymesh",
+      "inside_medium": null,
+      "material": {
+        "declared_transform": null,
+        "implementation": "diffuse",
+        "kind": "Material",
+        "parameters": [
+          {
+            "color_space": "srgb",
+            "name": "reflectance",
+            "type": "rgb",
+            "values": [
+              0.6,
+              0.65,
+              0.7
+            ]
+          }
+        ],
+        "texture_value_type": null
+      },
+      "outside_medium": null,
+      "parameters": [
+        {
+          "color_space": null,
+          "name": "filename",
+          "type": "string",
+          "values": [
+            {
+              "asset": "5e4f86653d97826e2729b259fe5b93346c3d9c731b271ef95b1b1a733e44ff5f"
+            }
+          ]
+        }
+      ],
+      "reverse_orientation": false,
+      "transform": {
+        "end": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        "start": [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "area_light": null,
       "implementation": "sphere",
       "inside_medium": null,
       "material": {
@@ -308,103 +383,6 @@
           0.0,
           0.0,
           -1.6,
-          0.0,
-          1.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      }
-    },
-    {
-      "area_light": null,
-      "implementation": "trianglemesh",
-      "inside_medium": null,
-      "material": {
-        "declared_transform": null,
-        "implementation": "diffuse",
-        "kind": "Material",
-        "parameters": [
-          {
-            "color_space": "srgb",
-            "name": "reflectance",
-            "type": "rgb",
-            "values": [
-              0.6,
-              0.65,
-              0.7
-            ]
-          }
-        ],
-        "texture_value_type": null
-      },
-      "outside_medium": null,
-      "parameters": [
-        {
-          "color_space": null,
-          "name": "P",
-          "type": "point3",
-          "values": [
-            -5.0,
-            -1.0,
-            -5.0,
-            5.0,
-            -1.0,
-            -5.0,
-            5.0,
-            -1.0,
-            5.0,
-            -5.0,
-            -1.0,
-            5.0
-          ]
-        },
-        {
-          "color_space": null,
-          "name": "indices",
-          "type": "integer",
-          "values": [
-            0,
-            2,
-            1,
-            0,
-            3,
-            2
-          ]
-        }
-      ],
-      "reverse_orientation": false,
-      "transform": {
-        "end": [
-          1.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "start": [
-          1.0,
-          0.0,
-          0.0,
-          0.0,
           0.0,
           1.0,
           0.0,
