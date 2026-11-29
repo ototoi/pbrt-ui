@@ -1071,7 +1071,7 @@ fn connecting_an_image_reuses_or_creates_an_imagemap_of_the_row_lineage() {
             .unwrap()["id"]
             .clone()
     };
-    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.ply"));
+    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.mesh"));
     let rgbcheck = entries
         .iter()
         .find(|entry| entry["name"] == "rgbcheck")
@@ -3333,17 +3333,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    // 1700 points (5100 floats, a data asset) and 40 points (120, inline).
-    let points = |count: usize| {
-        (0..count * 3)
+    // 5100 float values (a data asset) and 120 values (inline).
+    let values = |count: usize| {
+        (0..count)
             .map(|i| format!("{}", i as f64 * 0.5))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let indices = |count: usize| {
-        (0..count - 2)
-            .flat_map(|i| [0, i + 1, i + 2])
-            .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -3351,12 +3344,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     fs::write(
         &source,
         format!(
-            "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n\
-             Shape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n",
-            points(1700),
-            indices(1700),
-            points(40),
-            indices(40)
+            "WorldBegin\nShape \"sphere\" \"float alpha\" [{}]\n\
+             Shape \"sphere\" \"float alpha\" [{}]\n",
+            values(5100),
+            values(120)
         ),
     )
     .unwrap();
@@ -3367,7 +3358,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         Method::ProjectSearchNodes,
         json!({"project":project,"query":"Shape"}),
     );
-    // Told apart by their P counts; search order is not part of the test.
+    // Told apart by their alpha counts; search order is not part of the test.
     let mut shapes = hits["nodes"]
         .as_array()
         .unwrap()
@@ -3384,7 +3375,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["name"] == "P")
+            .find(|p| p["name"] == "alpha")
             .unwrap()["value_count"]
             .as_str()
             .unwrap()
@@ -3404,8 +3395,8 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let finite = |value: f64| json!({"kind":"finite","value":value});
 
-    let page = values(&large, "P", 5000, 200);
-    assert_eq!(page["value_type"], "point3");
+    let page = values(&large, "alpha", 5000, 200);
+    assert_eq!(page["value_type"], "float");
     assert_eq!(page["total"], "5100");
     assert_eq!(page["values"]["kind"], "floats");
     let window = page["values"]["value"].as_array().unwrap();
@@ -3413,18 +3404,13 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     assert_eq!(window[0], finite(2500.0));
     assert_eq!(window[99], finite(2549.5));
     assert_eq!(page["next_offset"], Value::Null);
-    let first = values(&large, "P", 0, 3);
+    let first = values(&large, "alpha", 0, 3);
     assert_eq!(
         first["values"]["value"],
         json!([finite(0.0), finite(0.5), finite(1.0)])
     );
     assert_eq!(first["next_offset"], 3);
-    let tail = values(&large, "indices", 5091, 10);
-    assert_eq!(tail["total"], "5094");
-    assert_eq!(tail["values"]["kind"], "integers");
-    assert_eq!(tail["values"]["value"], json!(["0", "1698", "1699"]));
-
-    let inline = values(&small, "P", 30, 10);
+    let inline = values(&small, "alpha", 30, 10);
     assert_eq!(inline["total"], "120");
     assert_eq!(inline["values"]["value"][0], finite(15.0));
     assert_eq!(inline["next_offset"], 40);
@@ -3438,11 +3424,11 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let edited = apply(
         &project,
-        json!([{"kind":"set_parameter_values","target":small,"name":"P","offset":30,
+        json!([{"kind":"set_parameter_values","target":small,"name":"alpha","offset":30,
             "values":{"kind":"floats","value":[99.0,98.0,97.0]}}]),
     );
     assert_eq!(edited["project"]["revision"], "1");
-    let after = values_at(&edited["project"], &small, "P", 30, 3);
+    let after = values_at(&edited["project"], &small, "alpha", 30, 3);
     assert_eq!(
         after["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
@@ -3453,7 +3439,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":edited["project"]}),
     );
     assert_eq!(
-        values_at(&undone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&undone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(15.0), finite(15.5), finite(16.0)])
     );
     let redone = call(
@@ -3462,7 +3448,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":undone["project"]}),
     );
     assert_eq!(
-        values_at(&redone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&redone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
     );
 
@@ -3474,7 +3460,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     ] {
         let refused = core.request(request(
             Method::ProjectSetParameterValues,
-            json!({"project":redone["project"],"target":small,"name":"P","windows":windows}),
+            json!({"project":redone["project"],"target":small,"name":"alpha","windows":windows}),
         ));
         assert_eq!(
             refused.error.expect("refused at submission").code,
@@ -3490,7 +3476,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .code
     };
     assert_eq!(
-        refuse(json!({"project":redone["project"],"target":small,"name":"P","offset":121})),
+        refuse(json!({"project":redone["project"],"target":small,"name":"alpha","offset":121})),
         ErrorCode::InvalidRequest
     );
     assert_eq!(
@@ -6539,7 +6525,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["media_type"] == "application/x-ply")
+        .find(|entry| entry["media_type"] == mesh::MEDIA_TYPE)
         .unwrap_or_else(|| panic!("{contents}"))["id"]
         .clone();
     let asset = call(
@@ -6549,7 +6535,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
     );
     assert_eq!(
         asset["mesh"],
-        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"ascii"})
+        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"mesh"})
     );
     // The Inspector's Shape box: the topology from the PLY header.
     let roots = call(
@@ -6822,7 +6808,7 @@ fn asset_previews_fit_images_into_a_transparent_square() {
         asset_named("viewer-ldr.png"),
         asset_named("viewer-hdr.exr"),
         asset_named("viewer-huge.png"),
-        asset_named("tri.ply"),
+        asset_named("tri.mesh"),
     );
     let preview = |id: &Value, size: Value| {
         call(

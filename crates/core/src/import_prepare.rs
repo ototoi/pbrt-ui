@@ -1,7 +1,11 @@
 //! Worker-only preparation and bounded validation of standalone resources.
 use project::*;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
 
 pub(crate) fn staging_base(project_folder: Option<&Path>, cache_root: &Path) -> std::path::PathBuf {
     project_folder
@@ -91,9 +95,65 @@ pub(crate) fn resource_in(
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| ProjectError::Invalid("source filename is not UTF-8".into()))?;
+    let source_sha256 = format!("{:x}", hash.finalize());
+    let mut converted_file = None;
+    let (media, asset_size, asset_sha256, stem, asset_extension) = if media == "application/x-ply" {
+        use scene_parse::ply::{PlyValidationError as E, PlyValidationLimits, validate_ply_file};
+        validate_ply_file(source, PlyValidationLimits::default(), &cancelled).map_err(|error| {
+            match error {
+                E::Cancelled => ProjectError::Cancelled,
+                E::Limit(limit) => ProjectError::ResourceLimit(format!("PLY {limit}")),
+                E::Invalid(error) => ProjectError::Invalid(error.to_string()),
+            }
+        })?;
+        let bytes = std::fs::read(source)?;
+        if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != source_sha256 {
+            return Err(ProjectError::SourceChanged(source.display().to_string()));
+        }
+        let parsed = mesh::from_ply(&source.to_string_lossy(), &bytes)
+            .map_err(|error| ProjectError::Invalid(error.to_string()))?;
+        let mut encoded = Vec::new();
+        mesh::encode(&parsed.mesh, &mut encoded)
+            .map_err(|error| ProjectError::Invalid(error.to_string()))?;
+        let size = encoded.len() as u64;
+        let sha256 = format!("{:x}", Sha256::digest(&encoded));
+        std::fs::create_dir_all(staging_base)?;
+        let mut file = tempfile::Builder::new().tempfile_in(staging_base)?;
+        file.write_all(&encoded)?;
+        converted_file = Some(file);
+        let mut stem = source
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or(filename)
+            .to_owned();
+        if is_gzip_ply(source) {
+            if stem.to_ascii_lowercase().ends_with(".ply") {
+                stem.truncate(stem.len() - ".ply".len());
+            }
+        }
+        (
+            mesh::MEDIA_TYPE,
+            size,
+            sha256,
+            stem,
+            mesh::EXTENSION.to_owned(),
+        )
+    } else {
+        (
+            media,
+            size,
+            source_sha256,
+            source
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or(filename)
+                .to_owned(),
+            extension.clone(),
+        )
+    };
     let mut document = ProjectDocument::new_empty("Resource import");
     // A provisional folder only: placement binds the caller's folder.
-    let folder = if media == "application/x-ply" {
+    let folder = if media == mesh::MEDIA_TYPE {
         "Meshes"
     } else {
         "Images"
@@ -102,18 +162,12 @@ pub(crate) fn resource_in(
         id: AssetId::new(),
         location: format!(
             "{folder}/{}.{}",
-            project::layout::sanitize(
-                source
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(filename),
-                "resource"
-            ),
-            extension
+            project::layout::sanitize(&stem, "resource"),
+            asset_extension
         ),
         media_type: media.into(),
-        sha256: format!("{:x}", hash.finalize()),
-        size,
+        sha256: asset_sha256,
+        size: asset_size,
         // No AssetOrigin: sidecar meta/2 keeps provenance only for assets a
         // PBRT ImportRecord introduced (its origin requires an import id), so
         // a logical-path-only origin cannot survive save/read-back - and the
@@ -121,7 +175,11 @@ pub(crate) fn resource_in(
         origin: None,
     };
     let mut staging = ImportStaging::new_in(staging_base)?;
-    let lease = staging.stage_file_cancellable(&asset, source, &cancelled)?;
+    let staged_source = converted_file
+        .as_ref()
+        .map(|file| file.path())
+        .unwrap_or(source);
+    let lease = staging.stage_file_cancellable(&asset, staged_source, &cancelled)?;
     let after = std::fs::metadata(source)?;
     if before.len() != after.len() || before.modified()? != after.modified()? {
         return Err(ProjectError::SourceChanged(source.display().to_string()));
@@ -254,6 +312,9 @@ fn validate_asset(asset: &Asset, path: &Path, cancelled: &impl Fn() -> bool) -> 
             E::Limit(limit) => ProjectError::ResourceLimit(format!("PLY {limit}")),
             E::Invalid(error) => ProjectError::Invalid(error.to_string()),
         })?;
+    } else if asset.media_type == mesh::MEDIA_TYPE {
+        let bytes = std::fs::read(path)?;
+        mesh::decode(&bytes).map_err(|error| ProjectError::Invalid(error.to_string()))?;
     } else if asset.media_type.starts_with("image/") {
         let expected = image::ImageFormat::from_path(&asset.location).map_err(image_error)?;
         let open = || -> Result<image::io::Reader<std::io::BufReader<File>>> {
@@ -422,17 +483,20 @@ mod tests {
         assert_eq!(document.assets.len(), 1);
         assert!(document.imports.is_empty());
         let asset = document.assets.values().next().unwrap();
-        assert_eq!(asset.media_type, "application/x-ply");
-        assert_eq!(asset.location, "Meshes/toy.ply");
+        assert_eq!(asset.media_type, mesh::MEDIA_TYPE);
+        assert_eq!(asset.location, "Meshes/toy.mesh");
         assert_eq!(asset.origin, None);
         validate_batch(&batch, || false).unwrap();
         let broken = root.join("broken.ply");
         std::fs::write(&broken, b"ply\nformat ascii 1.0\nelement vertex 1\n").unwrap();
         assert!(resource(&broken, || false).is_err());
+        let decoded =
+            mesh::decode(&std::fs::read(batch.payload(asset.id).unwrap().path()).unwrap()).unwrap();
+        assert_eq!(decoded, mesh::from_ply("toy.ply", tiny_ply()).unwrap().mesh);
     }
 
     #[test]
-    fn standalone_gzip_ply_is_validated_and_kept_as_a_compressed_mesh_asset() {
+    fn standalone_gzip_ply_becomes_the_same_mesh() {
         use std::io::Write as _;
         let root = directory();
         let source = root.join("toy.ply.gz");
@@ -443,12 +507,17 @@ mod tests {
 
         let batch = resource(&source, || false).unwrap();
         let asset = batch.document().assets.values().next().unwrap();
-        assert_eq!(asset.media_type, "application/x-ply");
-        assert_eq!(asset.location, "Meshes/toy.ply.gz");
+        assert_eq!(asset.media_type, mesh::MEDIA_TYPE);
+        assert_eq!(asset.location, "Meshes/toy.mesh");
         validate_batch(&batch, || false).unwrap();
+        let gzip_mesh = std::fs::read(batch.payload(asset.id).unwrap().path()).unwrap();
+        let plain_source = root.join("toy.ply");
+        std::fs::write(&plain_source, tiny_ply()).unwrap();
+        let plain = resource(&plain_source, || false).unwrap();
+        let plain_asset = plain.document().assets.values().next().unwrap();
         assert_eq!(
-            std::fs::read(batch.payload(asset.id).unwrap().path()).unwrap(),
-            compressed
+            gzip_mesh,
+            std::fs::read(plain.payload(plain_asset.id).unwrap().path()).unwrap()
         );
 
         let unrelated = root.join("notes.gz");
@@ -497,7 +566,8 @@ mod tests {
         assert!(
             assets
                 .iter()
-                .all(|asset| asset.media_type == "application/x-ply")
+                .all(|asset| asset.media_type == mesh::MEDIA_TYPE
+                    && asset.location.ends_with(".mesh"))
         );
         validate_batch(&batch, || false).unwrap();
     }
