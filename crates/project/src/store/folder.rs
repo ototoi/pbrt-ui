@@ -1165,6 +1165,7 @@ impl FolderStore {
         let published = self.read_document()?;
         finish_journal(&self.directory)?;
         self.baseline = baseline;
+        super::derived::prune(&self.directory, snapshot.document());
         Ok(SaveReceipt {
             project_id: self.manifest.project_id,
             revision: self.manifest.saved_revision.clone(),

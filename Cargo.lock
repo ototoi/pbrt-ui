@@ -5051,6 +5051,7 @@ name = "project"
 version = "0.2.0"
 dependencies = [
  "libc",
+ "mesh",
  "protocol",
  "serde",
  "serde_json",
