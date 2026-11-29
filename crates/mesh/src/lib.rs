@@ -4,10 +4,12 @@
 //! devkit for the decisions behind the format.
 
 pub mod format;
+mod info;
 mod ply_read;
 mod ply_write;
 
 pub use format::{decode, encode};
+pub use info::{MeshInfo, info};
 pub use ply_read::{PlyRead, from_ply};
 pub use ply_write::to_ply;
 

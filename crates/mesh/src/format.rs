@@ -4,10 +4,10 @@
 use crate::{Mesh, MeshError, Positions};
 use std::io::Write;
 
-const MAGIC: &[u8; 8] = b"PUIMESH\0";
-const VERSION: u32 = 1;
-const REQUIRED: u32 = 1;
-const KNOWN: [[u8; 4]; 7] = [
+pub(crate) const MAGIC: &[u8; 8] = b"PUIMESH\0";
+pub(crate) const VERSION: u32 = 1;
+pub(crate) const REQUIRED: u32 = 1;
+pub(crate) const KNOWN: [[u8; 4]; 7] = [
     *b"VERT", *b"TRIS", *b"QUAD", *b"NORM", *b"TANG", *b"UV00", *b"FIDX",
 ];
 
