@@ -271,7 +271,7 @@ fn stage_assets_resolved(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
-        let (source, expected) = if is_mesh {
+        let (path, mut expected) = if is_mesh {
             // A cached derived PLY says nothing about the `.mesh` now on
             // disk: Export refuses one rewritten outside, as for any asset.
             if file_sha256(&source, cancelled)? != asset.sha256 {
@@ -280,10 +280,10 @@ fn stage_assets_resolved(
             let derived = store.derived_ply(asset, &source)?;
             (derived.path, (None, derived.sha256))
         } else {
-            (source, (Some(asset.size), asset.sha256.clone()))
+            (source.clone(), (Some(asset.size), asset.sha256.clone()))
         };
         let destination = staged.join(&name);
-        let mut input = match File::open(&source) {
+        let input = match File::open(&path) {
             Ok(input) => input,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !referenced(*id) {
@@ -293,29 +293,44 @@ fn stage_assets_resolved(
             }
             Err(error) => return Err(error.into()),
         };
-        let mut output = File::create(&destination)?;
-        let mut buffer = [0; 65536];
-        let mut hash = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            check(cancelled)?;
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            output.write_all(&buffer[..count])?;
-            hash.update(&buffer[..count]);
-            size += count as u64;
+        let (mut size, mut sha256) = copy_hashed(input, &destination, cancelled)?;
+        if is_mesh && sha256 != expected.1 {
+            // A derived PLY broken on disk keeps its sidecar: make it again
+            // once from the `.mesh` verified above.
+            let derived = store.rebuild_derived_ply(asset, &source)?;
+            expected.1 = derived.sha256;
+            (size, sha256) = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
         }
-        if expected.0.is_some_and(|expected| expected != size)
-            || format!("{:x}", hash.finalize()) != expected.1
-        {
+        if expected.0.is_some_and(|expected| expected != size) || sha256 != expected.1 {
             return Err(invalid("asset changed during export"));
         }
-        output.sync_all()?;
         assets.insert(*id, name);
     }
     Ok(assets)
+}
+
+/// Copies `input` to `destination` (synced) and returns its size and sha256.
+fn copy_hashed(
+    mut input: File,
+    destination: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(u64, String)> {
+    let mut output = File::create(destination)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+        size += count as u64;
+    }
+    output.sync_all()?;
+    Ok((size, format!("{:x}", hash.finalize())))
 }
 
 fn file_sha256(path: &Path, cancelled: &impl Fn() -> bool) -> Result<String> {

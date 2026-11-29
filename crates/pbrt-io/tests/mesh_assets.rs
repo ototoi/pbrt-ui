@@ -311,3 +311,20 @@ fn the_program_sha256_of_a_mesh_comes_from_its_sidecar() {
     let sha256 = program_asset_sha256(&snapshot, &fixture.store, &table).unwrap();
     assert_eq!(sha256[&table[&fixture.mesh]], derived.sha256);
 }
+
+#[test]
+fn export_rebuilds_a_corrupted_derived_ply() {
+    let fixture = fixture();
+    let snapshot = fixture.session.snapshot();
+    let paths = asset_store_paths(&snapshot, &fixture.store).unwrap();
+    let derived = Path::new(&paths[&fixture.mesh]);
+    let mut bytes = fs::read(derived).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    fs::write(derived, &bytes).unwrap();
+    let destination = fixture.home.path().join("export");
+    export_project(&snapshot, &fixture.store, &destination, || false).unwrap();
+    let name = format!("assets/{}-tri.ply", fixture.mesh);
+    assert_eq!(read_mesh(&destination.join(&name)), the_mesh());
+    assert_eq!(read_mesh(derived), the_mesh());
+}

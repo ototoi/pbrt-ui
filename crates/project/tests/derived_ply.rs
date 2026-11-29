@@ -217,3 +217,48 @@ fn save_as_does_not_copy_derived_plies() {
         "{derived:?}"
     );
 }
+
+#[test]
+fn a_derived_ply_held_open_is_kept_when_made_again() {
+    let fixture = fixture();
+    let first = fixture.derived("Meshes/tri.mesh").unwrap();
+    // Windows refuses to rename over a file another process has open.
+    let _open = std::fs::File::open(&first.path).unwrap();
+    std::fs::remove_file(sidecar(&first.path)).unwrap();
+    let again = fixture.derived("Meshes/tri.mesh").unwrap();
+    assert_eq!(again, first);
+    assert_eq!(
+        std::fs::read_to_string(sidecar(&first.path)).unwrap(),
+        first.sha256
+    );
+}
+
+#[test]
+fn save_prunes_stale_temporary_files() {
+    let mut fixture = fixture();
+    fixture.derived("Meshes/tri.mesh").unwrap();
+    let root = fixture.store.derived_root();
+    let stale = root.join(".derived-stale");
+    let fresh = root.join(".derived-fresh");
+    std::fs::write(&stale, b"x").unwrap();
+    std::fs::write(&fresh, b"x").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600))
+        .unwrap();
+    let id = fixture.asset("Meshes/other.mesh").id;
+    fixture
+        .session
+        .apply(
+            &fixture.session.revision(),
+            &[Edit::DeleteItem {
+                item: ItemId::Asset(id),
+            }],
+        )
+        .unwrap();
+    fixture.save();
+    assert!(!stale.exists());
+    assert!(fresh.exists());
+}

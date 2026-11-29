@@ -29,9 +29,14 @@ fn publish(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         .prefix(".derived-")
         .tempfile_in(directory)?;
     file.write_all(bytes)?;
-    file.persist(directory.join(name))
-        .map_err(|error| ProjectError::from(error.error))?;
-    Ok(())
+    let target = directory.join(name);
+    match file.persist(&target) {
+        Ok(_) => Ok(()),
+        // Windows refuses to replace a file another process (a render) has
+        // open; the same bytes already there are as good as ours.
+        Err(_) if std::fs::read(&target).is_ok_and(|existing| existing == bytes) => Ok(()),
+        Err(error) => Err(error.error.into()),
+    }
 }
 
 impl ProjectStore {
@@ -91,7 +96,28 @@ impl ProjectStore {
         publish(&root, &format!("{name}.sha256"), sha256.as_bytes())?;
         Ok(DerivedPly { path, sha256 })
     }
+
+    /// Throws away the derived PLY and its sidecar and makes them again, for
+    /// a PLY whose bytes no longer match its sidecar.
+    pub fn rebuild_derived_ply(&self, asset: &Asset, source: &Path) -> Result<DerivedPly> {
+        let name = format!("{}.ply", asset.sha256);
+        for path in [
+            self.derived_root().join(format!("{name}.sha256")),
+            self.derived_root().join(&name),
+        ] {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        self.derived_ply(asset, source)
+    }
 }
+
+/// A temp file this old belongs to a write that never finished.
+const STALE_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Removes derived PLYs (and sidecars) no mesh asset of `document` uses.
 /// Best effort: a file that cannot be removed waits for the next save.
@@ -111,6 +137,18 @@ pub(crate) fn prune(project: &Path, document: &ProjectDocument) {
         let stem = name
             .strip_suffix(".ply.sha256")
             .or_else(|| name.strip_suffix(".ply"));
+        if name.starts_with(".derived-") {
+            let stale = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > STALE_TEMPORARY);
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
+        }
         // Only our own names: a temp file being written is left alone.
         if let Some(stem) = stem
             && is_sha256(stem)
