@@ -1,0 +1,225 @@
+use pbrt_io::{
+    asset_store_paths, export_project, import_project, program_asset_sha256, stage_snapshot_assets,
+};
+use project::*;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+
+const PLY: &str = "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 2\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2\n4 0 1 2 3\n";
+
+fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn the_mesh() -> mesh::Mesh {
+    mesh::from_ply("tri.ply", PLY.as_bytes()).unwrap().mesh
+}
+
+struct Fixture {
+    home: tempfile::TempDir,
+    store: ProjectStore,
+    session: ProjectSession,
+    shape: NodeId,
+    ply: AssetId,
+    mesh: AssetId,
+}
+
+impl Fixture {
+    fn project(&self) -> std::path::PathBuf {
+        self.home.path().join("project")
+    }
+    fn apply(&mut self, edits: &[Edit]) {
+        self.session.apply(&self.session.revision(), edits).unwrap();
+    }
+    /// Releases the store (and its lock), keeping the folder.
+    fn close(self) -> tempfile::TempDir {
+        self.home
+    }
+    fn save(&mut self) {
+        let receipt = self.store.save(&self.session.snapshot()).unwrap();
+        self.session.mark_saved(&receipt).unwrap();
+    }
+}
+
+/// A `plymesh` scene imported, then its shape pointed at a `.mesh` asset of
+/// the same mesh (the way the Array Editor adds an asset), and saved.
+fn fixture() -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("tri.ply"), PLY).unwrap();
+    fs::write(
+        home.path().join("scene.pbrt"),
+        "WorldBegin\nShape \"plymesh\" \"string filename\" [\"tri.ply\"]\n",
+    )
+    .unwrap();
+    let (store, session) = import_project(
+        &home.path().join("scene.pbrt"),
+        &home.path().join("project"),
+        &Default::default(),
+        || false,
+    )
+    .unwrap();
+    let document = session.snapshot().document().clone();
+    let ply = *document.assets.keys().next().unwrap();
+    let shape = document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .find(|node| match &node.data {
+            NodeKind::Entity { parameters, .. } => parameters
+                .iter()
+                .any(|p| p.values == ParameterValues::Assets(vec![ply])),
+            _ => false,
+        })
+        .unwrap()
+        .id;
+    let mut bytes = Vec::new();
+    mesh::encode(&the_mesh(), &mut bytes).unwrap();
+    let source = home.path().join("tri.mesh");
+    fs::write(&source, &bytes).unwrap();
+    let asset = Asset {
+        id: AssetId::new(),
+        location: "Meshes/tri.mesh".into(),
+        media_type: mesh::MEDIA_TYPE.into(),
+        sha256: sha(&bytes),
+        size: bytes.len() as u64,
+        origin: None,
+    };
+    let mesh = asset.id;
+    let mut staging = ImportStaging::new().unwrap();
+    let lease = staging.stage_file(&asset, &source).unwrap();
+    let mut detached = ProjectDocument::new_empty("Detached");
+    detached.folders.insert("Meshes".into());
+    detached.assets.insert(asset.id, asset);
+    let batch = PreparedImport::new(detached, vec![lease]).unwrap();
+    let mut fixture = Fixture {
+        home,
+        store,
+        session,
+        shape,
+        ply,
+        mesh,
+    };
+    fixture.apply(&[
+        Edit::ImportBatch { batch },
+        Edit::SetAssetReference {
+            target: ParameterTarget::Node(shape),
+            parameter: "filename".into(),
+            asset: mesh,
+        },
+    ]);
+    fixture.save();
+    fixture
+}
+
+fn read_mesh(path: &Path) -> mesh::Mesh {
+    mesh::from_ply(&path.to_string_lossy(), &fs::read(path).unwrap())
+        .unwrap()
+        .mesh
+}
+
+#[test]
+fn export_writes_the_derived_ply() {
+    let fixture = fixture();
+    for round in ["first", "again"] {
+        let destination = fixture.home.path().join(format!("export-{round}"));
+        let scene = export_project(
+            &fixture.session.snapshot(),
+            &fixture.store,
+            &destination,
+            || false,
+        )
+        .unwrap();
+        let name = format!("assets/{}-tri.ply", fixture.mesh);
+        assert!(
+            fs::read_to_string(&scene)
+                .unwrap()
+                .contains(&format!("\"{name}\"")),
+            "{}",
+            fs::read_to_string(&scene).unwrap()
+        );
+        assert_eq!(read_mesh(&destination.join(&name)), the_mesh());
+        fs::remove_dir_all(fixture.store.derived_root()).unwrap();
+    }
+}
+
+#[test]
+fn program_paths_point_at_derived_plies() {
+    let fixture = fixture();
+    let snapshot = fixture.session.snapshot();
+    let paths = asset_store_paths(&snapshot, &fixture.store).unwrap();
+    let path = Path::new(&paths[&fixture.mesh]);
+    assert!(path.starts_with(fixture.store.derived_root()), "{path:?}");
+    assert_eq!(read_mesh(path), the_mesh());
+    let table = program_asset_sha256(&snapshot, &fixture.store, &paths).unwrap();
+    assert_eq!(table[&paths[&fixture.mesh]], sha(&fs::read(path).unwrap()));
+    let ply = &snapshot.document().assets[&fixture.ply];
+    assert_eq!(table[&paths[&fixture.ply]], ply.sha256);
+}
+
+#[test]
+fn staging_resolves_mesh_assets_from_undo_payloads() {
+    let mut fixture = fixture();
+    let (shape, mesh) = (fixture.shape, fixture.mesh);
+    fixture.apply(&[Edit::DeleteNode { node: shape }]);
+    fixture.apply(&[Edit::DeleteItem {
+        item: ItemId::Asset(mesh),
+    }]);
+    fixture.save();
+    assert!(!fixture.project().join("Assets/Meshes/tri.mesh").exists());
+    fixture.session.undo(&fixture.session.revision()).unwrap();
+    fixture.session.undo(&fixture.session.revision()).unwrap();
+    let _ = fs::remove_dir_all(fixture.store.derived_root());
+    let staged = fixture.home.path().join("staged");
+    fs::create_dir(&staged).unwrap();
+    let snapshot = fixture.session.snapshot();
+    let names = stage_snapshot_assets(&snapshot, &fixture.store, &staged, &|| false).unwrap();
+    assert_eq!(names[&mesh], format!("assets/{mesh}-tri.ply"));
+    assert_eq!(read_mesh(&staged.join(&names[&mesh])), the_mesh());
+    let table = program_asset_sha256(&snapshot, &fixture.store, &names).unwrap();
+    assert_eq!(
+        table[&names[&mesh]],
+        sha(&fs::read(staged.join(&names[&mesh])).unwrap())
+    );
+}
+
+#[test]
+fn an_unreferenced_missing_mesh_is_skipped() {
+    let mut fixture = fixture();
+    let (shape, ply, mesh) = (fixture.shape, fixture.ply, fixture.mesh);
+    fixture.apply(&[Edit::SetAssetReference {
+        target: ParameterTarget::Node(shape),
+        parameter: "filename".into(),
+        asset: ply,
+    }]);
+    fixture.save();
+    // Reopened, so no Undo payload still holds the bytes.
+    let home = fixture.close();
+    let project = home.path().join("project");
+    let (store, session) = FolderStore::open_project(&project).unwrap();
+    let mut fixture = Fixture {
+        home,
+        store: ProjectStore::Folder(store),
+        session,
+        shape,
+        ply,
+        mesh,
+    };
+    fixture.save();
+    fs::remove_file(fixture.project().join("Assets/Meshes/tri.mesh")).unwrap();
+    let _ = fs::remove_dir_all(fixture.store.derived_root());
+    let snapshot = fixture.session.snapshot();
+    let staged = fixture.home.path().join("staged");
+    fs::create_dir(&staged).unwrap();
+    let names = stage_snapshot_assets(&snapshot, &fixture.store, &staged, &|| false).unwrap();
+    assert!(!names.contains_key(&mesh));
+    let paths = asset_store_paths(&snapshot, &fixture.store).unwrap();
+    assert!(!paths.contains_key(&mesh));
+    export_project(
+        &snapshot,
+        &fixture.store,
+        &fixture.home.path().join("export"),
+        || false,
+    )
+    .unwrap();
+}
