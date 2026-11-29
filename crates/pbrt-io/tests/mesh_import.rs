@@ -138,6 +138,76 @@ fn an_unreadable_ply_is_kept_with_a_warning() {
 }
 
 #[test]
+fn a_ply_over_the_resource_limits_fails_the_import_before_decoding() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("huge.ply"),
+        b"ply\nformat binary_little_endian 1.0\nelement vertex 20000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+    )
+    .unwrap();
+    let source = home.path().join("scene.pbrt");
+    fs::write(
+        &source,
+        "WorldBegin\nShape \"plymesh\" \"string filename\" \"huge.ply\"\n",
+    )
+    .unwrap();
+    let result = import_project_with_report(
+        &source,
+        &home.path().join("project"),
+        &Default::default(),
+        || false,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(pbrt_io::Error::Project(ProjectError::ResourceLimit(_)))
+        ),
+        "{:?}",
+        result.map(|_| ())
+    );
+}
+
+#[test]
+fn a_trianglemesh_st_becomes_the_mesh_uvs() {
+    let scene = r#"WorldBegin
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0] "point2 st" [0 0 1 0 0 1]
+"#;
+    let (_home, store, session, report) = import(scene, &[]);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let shape = shape_nodes(session.document())[0];
+    let NodeKind::Entity { parameters, .. } = &shape.data else {
+        unreachable!();
+    };
+    assert_eq!(
+        parameters
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["filename"]
+    );
+    let asset_id = filename_asset(shape);
+    let decoded = mesh::decode(&fs::read(store.asset_path(asset_id).unwrap()).unwrap()).unwrap();
+    assert_eq!(decoded.uvs, Some(vec![[0., 0.], [1., 0.], [0., 1.]]));
+}
+
+#[test]
+fn a_trianglemesh_uv_wins_over_st_like_r4() {
+    let scene = r#"WorldBegin
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+    "point2 st" [9 9 9 9 9 9] "point2 uv" [0 0 1 0 0 1]
+"#;
+    let (_home, store, session, _report) = import(scene, &[]);
+    let shape = shape_nodes(session.document())[0];
+    let NodeKind::Entity { parameters, .. } = &shape.data else {
+        unreachable!();
+    };
+    assert_eq!(parameters.len(), 1, "st must not stay on the shape");
+    let decoded =
+        mesh::decode(&fs::read(store.asset_path(filename_asset(shape)).unwrap()).unwrap()).unwrap();
+    assert_eq!(decoded.uvs, Some(vec![[0., 0.], [1., 0.], [0., 1.]]));
+}
+
+#[test]
 fn skipped_faces_are_reported() {
     let pentagon = b"ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n2 0 0\n2 1 0\n0 1 0\n5 0 1 2 3 4\n";
     let (_home, _store, session, report) = import(

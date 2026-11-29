@@ -61,7 +61,10 @@ pub(super) fn triangle_mesh(
         let values = floats(parameter)?;
         mesh.normals = Some(triples(values, "N")?);
     }
-    if let Some(parameter) = take_parameter(directive, "uv", &mut consumed) {
+    // r4 reads "uv" and falls back to the legacy "st"; both are consumed.
+    let uv = take_parameter(directive, "uv", &mut consumed);
+    let st = take_parameter(directive, "st", &mut consumed);
+    if let Some(parameter) = uv.or(st) {
         if !matches!(parameter.value_type.as_str(), "point2" | "vector2") {
             return Err("uv must be a point2 array".into());
         }

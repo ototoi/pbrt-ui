@@ -239,6 +239,22 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
             origin: Some(origin.clone()),
         });
         let id = if media_type == "application/x-ply" {
+            // The bounded validator caps expanded gzip and geometry before
+            // from_ply allocates; a malformed PLY is left to the kept path.
+            {
+                use scene_parse::ply::{PlyValidationError as E, PlyValidationLimits};
+                match scene_parse::ply::validate_ply_file(
+                    &path,
+                    PlyValidationLimits::default(),
+                    self.sources.cancelled,
+                ) {
+                    Ok(_) | Err(E::Invalid(_)) => {}
+                    Err(E::Limit(limit)) => {
+                        return Err(ProjectError::ResourceLimit(format!("PLY {limit}")).into());
+                    }
+                    Err(E::Cancelled) => return Err(ProjectError::Cancelled.into()),
+                }
+            }
             let bytes = std::fs::read(&path)?;
             if format!("{:x}", sha2::Sha256::digest(&bytes)) != object.sha256 {
                 return Err(Error::SourceChanged(path.display().to_string()));
