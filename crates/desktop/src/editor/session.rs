@@ -1186,6 +1186,14 @@ impl Session {
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
                                 }
+                                Update::OpenFailed(message) => {
+                                    record_status(
+                                        &mut this.status,
+                                        &mut this.messages,
+                                        message.clone(),
+                                    );
+                                    this.open_failure = Some(message);
+                                }
                                 Update::RenderRequestFailed(error) => {
                                     this.render_start.request_failed();
                                     this.render_request_error = Some(error);
@@ -1202,6 +1210,7 @@ impl Session {
                                         _ => true,
                                     };
                                     if activation_changed {
+                                        this.open_failure = None;
                                         // The tree is not tagged with a project reference on
                                         // the update channel. Drop the previous activation's
                                         // placement targets until its replacement arrives.
@@ -2108,6 +2117,7 @@ impl Session {
             scene_key: "empty".into(),
             messages: Vec::new(),
             status: "Open a project or import a PBRT scene to begin".into(),
+            open_failure: None,
             image: None,
             frame_id: 0,
             image_size: [1280, 720],

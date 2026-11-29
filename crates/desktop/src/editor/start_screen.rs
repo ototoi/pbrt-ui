@@ -122,6 +122,14 @@ impl Workspace {
                             }),
                     ),
             )
+            .children(self.session.read(cx).open_failure.clone().map(|failure| {
+                div()
+                    .id("start-open-failure")
+                    .w(px(560.))
+                    .text_sm()
+                    .text_color(rgb(0xe5a35a))
+                    .child(failure)
+            }))
             .child(
                 div()
                     .w(px(560.))
