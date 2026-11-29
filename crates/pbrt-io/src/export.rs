@@ -125,7 +125,9 @@ pub fn stage_assets(
     staged: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<AssetId, String>> {
-    stage_assets_resolved(document, staged, cancelled, |id| store.asset_path(id))
+    stage_assets_resolved(document, store, staged, cancelled, |id| {
+        store.asset_path(id)
+    })
 }
 
 /// Snapshot-aware staging also resolves bytes restored from Undo history.
@@ -135,7 +137,7 @@ pub fn stage_snapshot_assets(
     staged: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<AssetId, String>> {
-    stage_assets_resolved(snapshot.document(), staged, cancelled, |id| {
+    stage_assets_resolved(snapshot.document(), store, staged, cancelled, |id| {
         snapshot.asset_path(store, id)
     })
 }
@@ -167,9 +169,53 @@ pub fn asset_store_paths(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        let path = if asset.media_type == mesh::MEDIA_TYPE {
+            // The program never names an unused mesh: an unreadable one
+            // must not stop preview or render.
+            if !referenced(*id) {
+                continue;
+            }
+            store.derived_ply(asset, &path)?.path
+        } else {
+            path
+        };
         assets.insert(*id, path.to_string_lossy().into_owned());
     }
     Ok(assets)
+}
+
+/// Program filename → the sha256 of that file's bytes, which keys the
+/// preview geometry cache and is checked when the file is read. A mesh
+/// asset's program file is its derived PLY, so it gets the PLY's sha256.
+/// `assets` is the table from [`asset_store_paths`] or
+/// [`stage_snapshot_assets`].
+pub fn program_asset_sha256(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut table = BTreeMap::new();
+    for (id, filename) in assets {
+        let Some(asset) = snapshot.document().assets.get(id) else {
+            continue;
+        };
+        let sha256 = if asset.media_type == mesh::MEDIA_TYPE {
+            // The table was just made, so the sidecar is there; resolving
+            // the source again would rescan the Assets folder per mesh.
+            match store.existing_derived_ply(asset) {
+                Some(derived) => derived.sha256,
+                None => {
+                    store
+                        .derived_ply(asset, &snapshot.asset_path(store, *id)?)?
+                        .sha256
+                }
+            }
+        } else {
+            asset.sha256.clone()
+        };
+        table.insert(filename.clone(), sha256);
+    }
+    Ok(table)
 }
 
 /// Whether anything in the project refers to an asset. A file deleted outside
@@ -181,6 +227,7 @@ fn referenced_assets(document: &ProjectDocument) -> impl Fn(AssetId) -> bool {
 
 fn stage_assets_resolved(
     document: &ProjectDocument,
+    store: &ProjectStore,
     staged: &Path,
     cancelled: &impl Fn() -> bool,
     resolve: impl Fn(AssetId) -> project::Result<PathBuf>,
@@ -205,7 +252,18 @@ fn stage_assets_resolved(
                 }
             })
             .collect();
-        let name = format!("assets/{id}-{safe}");
+        let is_mesh = asset.media_type == mesh::MEDIA_TYPE;
+        // As in `asset_store_paths`: the program never names an unused mesh,
+        // so an unreadable one must not stop preview, render or Export.
+        if is_mesh && !referenced(*id) {
+            continue;
+        }
+        // pbrt reads a mesh asset as its derived PLY.
+        let name = match safe.strip_suffix(".mesh") {
+            Some(stem) if is_mesh => format!("assets/{id}-{stem}.ply"),
+            _ if is_mesh => format!("assets/{id}-{safe}.ply"),
+            _ => format!("assets/{id}-{safe}"),
+        };
         // Folder projects expose assets by stable AssetId location. Legacy
         // format-1 projects resolve the same API to their read-only object.
         let missing = || Error::AssetMissing {
@@ -218,8 +276,19 @@ fn stage_assets_resolved(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        let (path, mut expected) = if is_mesh {
+            // A cached derived PLY says nothing about the `.mesh` now on
+            // disk: Export refuses one rewritten outside, as for any asset.
+            if file_sha256(&source, cancelled)? != asset.sha256 {
+                return Err(invalid("asset changed during export"));
+            }
+            let derived = store.derived_ply(asset, &source)?;
+            (derived.path, (None, derived.sha256))
+        } else {
+            (source.clone(), (Some(asset.size), asset.sha256.clone()))
+        };
         let destination = staged.join(&name);
-        let mut input = match File::open(&source) {
+        let input = match File::open(&path) {
             Ok(input) => input,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !referenced(*id) {
@@ -229,27 +298,58 @@ fn stage_assets_resolved(
             }
             Err(error) => return Err(error.into()),
         };
-        let mut output = File::create(&destination)?;
-        let mut buffer = [0; 65536];
-        let mut hash = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            check(cancelled)?;
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            output.write_all(&buffer[..count])?;
-            hash.update(&buffer[..count]);
-            size += count as u64;
+        let (mut size, mut sha256) = copy_hashed(input, &destination, cancelled)?;
+        if is_mesh && sha256 != expected.1 {
+            // A derived PLY broken on disk keeps its sidecar: make it again
+            // once from the `.mesh` verified above.
+            let derived = store.rebuild_derived_ply(asset, &source)?;
+            expected.1 = derived.sha256;
+            (size, sha256) = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
         }
-        if size != asset.size || format!("{:x}", hash.finalize()) != asset.sha256 {
+        if expected.0.is_some_and(|expected| expected != size) || sha256 != expected.1 {
             return Err(invalid("asset changed during export"));
         }
-        output.sync_all()?;
         assets.insert(*id, name);
     }
     Ok(assets)
+}
+
+/// Copies `input` to `destination` (synced) and returns its size and sha256.
+fn copy_hashed(
+    mut input: File,
+    destination: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(u64, String)> {
+    let mut output = File::create(destination)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+        size += count as u64;
+    }
+    output.sync_all()?;
+    Ok((size, format!("{:x}", hash.finalize())))
+}
+
+fn file_sha256(path: &Path, cancelled: &impl Fn() -> bool) -> Result<String> {
+    let mut input = File::open(path)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(format!("{:x}", hash.finalize()));
+        }
+        hash.update(&buffer[..count]);
+    }
 }
 
 /// Write one `spds/<name>.spd` per SpectrumData resource into the bundle

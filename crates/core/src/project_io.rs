@@ -517,18 +517,12 @@ fn execute(
             } else {
                 pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?
             };
-            // The model's recorded SHA-256 per program filename keys the tessellation cache without reading the file and
-            // answers the imagemap / image-light blob records. A staged
+            // The SHA-256 per program filename keys the tessellation cache
+            // without reading the file and answers the imagemap / image-light
+            // blob records (a mesh asset's file is its derived PLY). A staged
             // copy was hash-verified during the copy itself.
-            let asset_sha256 = document
-                .assets
-                .iter()
-                .filter_map(|(id, asset)| {
-                    assets
-                        .get(id)
-                        .map(|filename| (filename.clone(), asset.sha256.clone()))
-                })
-                .collect();
+            let asset_sha256 = pbrt_io::program_asset_sha256(&snapshot, store, &assets)
+                .map_err(interchange_error)?;
             preview_timing::record("stage_assets", started, job_id);
             let started = Instant::now();
             let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)

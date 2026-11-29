@@ -53,7 +53,7 @@ pub use session::{
 };
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
-    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, FolderScan, FolderStore, FormatThreePlan,
+    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, DerivedPly, FolderScan, FolderStore, FormatThreePlan,
     LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore, SaveReceipt, cache_get,
     cache_put, ensure_cache,
 };

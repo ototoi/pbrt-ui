@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+mesh = { workspace = true }
 project = { workspace = true }
 protocol = { workspace = true }
 scene-parse = { workspace = true }

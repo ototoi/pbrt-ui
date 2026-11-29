@@ -960,7 +960,7 @@ impl<'a> Components<'a> {
     }
 }
 
-/// A PLY asset's header counts and attributes as the wire shows them
+/// A PLY or mesh asset's header counts and attributes as the wire shows them
 /// (`project.get_asset`'s `mesh`, plymesh statistics), or None when it
 /// cannot be read. Only the start of the file is read, and once per
 /// content: an asset's bytes never change under the same SHA-256, and
@@ -983,9 +983,15 @@ pub(super) fn ply_info_at(asset: &project::Asset, path: &std::path::Path) -> Opt
     {
         return Some(info);
     }
-    let info = scene_parse::ply::ply_info_from_file(path).ok()?;
-    let info = json!({"vertices":info.vertices,"faces":info.faces,
-                      "normals":info.normals,"uvs":info.uvs,"format":info.format});
+    let info = if asset.media_type == mesh::MEDIA_TYPE {
+        let info = mesh::info(std::fs::File::open(path).ok()?).ok()?;
+        json!({"vertices":info.vertices,"faces":info.triangles + info.quads,
+               "normals":info.normals,"uvs":info.uvs,"format":"mesh"})
+    } else {
+        let info = scene_parse::ply::ply_info_from_file(path).ok()?;
+        json!({"vertices":info.vertices,"faces":info.faces,
+               "normals":info.normals,"uvs":info.uvs,"format":info.format})
+    };
     if let Ok(mut seen) = seen.lock() {
         seen.insert(asset.sha256.clone(), info.clone());
     }
