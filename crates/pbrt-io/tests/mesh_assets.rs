@@ -284,7 +284,7 @@ fn export_refuses_a_mesh_changed_outside_even_with_a_derived_ply() {
 }
 
 #[test]
-fn an_unreferenced_unreadable_mesh_does_not_stop_the_program_paths() {
+fn an_unreferenced_unreadable_mesh_does_not_stop_preview_render_or_export() {
     let fixture = reopened_with_unused_mesh();
     let _ = fs::remove_dir_all(fixture.store.derived_root());
     fs::write(
@@ -292,8 +292,20 @@ fn an_unreferenced_unreadable_mesh_does_not_stop_the_program_paths() {
         b"not a mesh",
     )
     .unwrap();
-    let paths = asset_store_paths(&fixture.session.snapshot(), &fixture.store).unwrap();
+    let snapshot = fixture.session.snapshot();
+    let paths = asset_store_paths(&snapshot, &fixture.store).unwrap();
     assert!(!paths.contains_key(&fixture.mesh));
+    let staged = fixture.home.path().join("staged");
+    fs::create_dir(&staged).unwrap();
+    let names = stage_snapshot_assets(&snapshot, &fixture.store, &staged, &|| false).unwrap();
+    assert!(!names.contains_key(&fixture.mesh));
+    export_project(
+        &snapshot,
+        &fixture.store,
+        &fixture.home.path().join("export"),
+        || false,
+    )
+    .unwrap();
 }
 
 #[test]

@@ -253,6 +253,11 @@ fn stage_assets_resolved(
             })
             .collect();
         let is_mesh = asset.media_type == mesh::MEDIA_TYPE;
+        // As in `asset_store_paths`: the program never names an unused mesh,
+        // so an unreadable one must not stop preview, render or Export.
+        if is_mesh && !referenced(*id) {
+            continue;
+        }
         // pbrt reads a mesh asset as its derived PLY.
         let name = match safe.strip_suffix(".mesh") {
             Some(stem) if is_mesh => format!("assets/{id}-{stem}.ply"),
