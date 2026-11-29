@@ -5,9 +5,11 @@
 
 pub mod format;
 mod ply_read;
+mod ply_write;
 
 pub use format::{decode, encode};
 pub use ply_read::{PlyRead, from_ply};
+pub use ply_write::to_ply;
 
 pub const MEDIA_TYPE: &str = "application/x-pbrt-ui-mesh";
 pub const EXTENSION: &str = "mesh";
