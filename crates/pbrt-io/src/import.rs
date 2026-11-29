@@ -40,7 +40,7 @@ impl Default for ImportOptions {
         }
     }
 }
-/// Create and publish a new format-3 folder project after import validation.
+/// Create and publish a new format-4 folder project after import validation.
 pub fn import_project(
     source: &Path,
     destination: &Path,
@@ -450,7 +450,7 @@ fn media_type(path: &Path) -> &'static str {
 }
 fn asset_folder(media_type: &str) -> &'static str {
     match media_type {
-        "application/x-ply" => "Meshes",
+        "application/x-ply" | mesh::MEDIA_TYPE => "Meshes",
         "text/plain" => "Spectra",
         "application/x-pbrt-ui-array" => "Data",
         "application/x-nanovdb" => "Media",

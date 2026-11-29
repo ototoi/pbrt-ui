@@ -299,7 +299,8 @@ fn import_into_writes_assets_and_project_records_to_folder_store() {
 
     let (session, report) =
         import_into(&source, &mut store, &ImportOptions::default(), || false).unwrap();
-    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mesh_kept");
     assert_eq!(session.document().id, project_id);
     let asset_id = *session.document().assets.keys().next().unwrap();
     fs::write(project_path.join("Assets/000-notes.txt"), b"unmanaged").unwrap();
@@ -311,7 +312,7 @@ fn import_into_writes_assets_and_project_records_to_folder_store() {
 }
 
 #[test]
-fn gzip_ply_scene_asset_is_classified_as_a_mesh_and_keeps_its_name() {
+fn gzip_ply_scene_asset_keeps_its_compressed_bytes_when_unreadable() {
     use std::io::Write as _;
     let temp = tempfile::tempdir().unwrap();
     let source_dir = temp.path().join("source");
@@ -338,7 +339,8 @@ fn gzip_ply_scene_asset_is_classified_as_a_mesh_and_keeps_its_name() {
 
     let (session, report) =
         import_into(&source, &mut store, &ImportOptions::default(), || false).unwrap();
-    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mesh_kept");
     let asset = session.document().assets.values().next().unwrap();
     assert_eq!(asset.media_type, "application/x-ply");
     assert_eq!(asset.location, "Meshes/mesh.ply.gz");
