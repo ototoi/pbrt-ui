@@ -181,3 +181,17 @@ fn rejects_truncated_binary() {
         ));
     }
 }
+
+/// A header can claim any count; an element whose instances take no bytes
+/// must not loop that many times.
+#[test]
+fn rejects_huge_counts_of_empty_elements() {
+    for element in ["junk", "face"] {
+        let mut ply = format!("ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nelement {element} 18446744073709551615\nend_header\n").into_bytes();
+        ply.extend_from_slice(&[0; 12]);
+        assert!(
+            matches!(from_ply("e.ply", &ply), Err(MeshError::Ply { .. })),
+            "{element}"
+        );
+    }
+}

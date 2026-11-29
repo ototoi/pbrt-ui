@@ -227,8 +227,6 @@ fn read(bytes: &[u8]) -> Result<PlyRead, String> {
     });
     let normals = ["nx", "ny", "nz"].iter().all(|n| declared(n));
     let uv = UV_NAMES.iter().find(|(u, v)| declared(u) && declared(v));
-    // Header counts are untrusted: cap each reservation by the body size.
-    let room = bytes.len() - end;
 
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut normal_values: Vec<[f32; 3]> = Vec::new();
@@ -238,10 +236,17 @@ fn read(bytes: &[u8]) -> Result<PlyRead, String> {
     let mut quad_ids: Vec<i32> = Vec::new();
     let mut has_ids = false;
     let mut skipped_faces = 0;
+    // Header counts are untrusted: nothing is reserved from them, and an
+    // element whose instances read no data would loop `count` times.
+    if let Some(empty) = elements
+        .iter()
+        .find(|e| e.count > 0 && e.properties.is_empty())
+    {
+        return Err(format!("element {} has no properties", empty.name));
+    }
     for element in &elements {
         match element.name.as_str() {
             "vertex" => {
-                points.reserve(element.count.min(room));
                 for _ in 0..element.count {
                     let (mut p, mut n, mut t) = ([0.; 3], [0f32; 3], [0f32; 2]);
                     for property in &element.properties {
