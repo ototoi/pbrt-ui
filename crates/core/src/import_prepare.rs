@@ -126,10 +126,8 @@ pub(crate) fn resource_in(
             .and_then(|value| value.to_str())
             .unwrap_or(filename)
             .to_owned();
-        if is_gzip_ply(source) {
-            if stem.to_ascii_lowercase().ends_with(".ply") {
-                stem.truncate(stem.len() - ".ply".len());
-            }
+        if is_gzip_ply(source) && stem.to_ascii_lowercase().ends_with(".ply") {
+            stem.truncate(stem.len() - ".ply".len());
         }
         (
             mesh::MEDIA_TYPE,

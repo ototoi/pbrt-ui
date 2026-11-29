@@ -116,7 +116,7 @@ fn floats(parameter: &scene_parse::Parameter) -> std::result::Result<Vec<f64>, S
 }
 
 fn triples(values: Vec<f64>, name: &str) -> std::result::Result<Vec<[f32; 3]>, String> {
-    if values.len() % 3 != 0 {
+    if !values.len().is_multiple_of(3) {
         return Err(format!("{name} must contain complete triples"));
     }
     Ok(values
@@ -126,7 +126,7 @@ fn triples(values: Vec<f64>, name: &str) -> std::result::Result<Vec<[f32; 3]>, S
 }
 
 fn pairs(values: Vec<f64>, name: &str) -> std::result::Result<Vec<[f32; 2]>, String> {
-    if values.len() % 2 != 0 {
+    if !values.len().is_multiple_of(2) {
         return Err(format!("{name} must contain complete pairs"));
     }
     Ok(values
