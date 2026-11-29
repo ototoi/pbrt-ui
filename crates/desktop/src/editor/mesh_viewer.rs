@@ -53,10 +53,15 @@ impl MeshViewer {
         let message = match &path {
             Some(path) => {
                 let path = path.clone();
+                let is_mesh = entry["media_type"] == mesh::MEDIA_TYPE;
                 cx.spawn(async move |this, cx| {
                     let loaded = cx
                         .background_executor()
                         .spawn(async move {
+                            if is_mesh {
+                                return mesh_view::load_mesh(&path)
+                                    .map(|(geometry, info)| (geometry, Some(info)));
+                            }
                             // Only the header for the statistics: assets may
                             // be gigabytes.
                             let info =

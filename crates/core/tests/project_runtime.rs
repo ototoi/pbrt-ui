@@ -6620,6 +6620,80 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
 }
 
 #[test]
+fn mesh_assets_report_their_mesh_statistics() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let mesh = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+        ]),
+        triangles: vec![[0, 1, 2]],
+        quads: vec![[0, 1, 2, 3]],
+        normals: Some(vec![[0., 0., 1.]; 4]),
+        uvs: Some(vec![[0., 0.]; 4]),
+        ..mesh::Mesh::default()
+    };
+    let mut bytes = Vec::new();
+    mesh::encode(&mesh, &mut bytes).unwrap();
+    let source = temp.path().join("quad.mesh");
+    fs::write(&source, &bytes).unwrap();
+    let project = temp.path().join("project");
+    let mut session =
+        project::ProjectSession::new(project::ProjectDocument::new_empty("P")).unwrap();
+    // Saved, then closed so the host can open it.
+    let id = {
+        let mut store = project::FolderStore::create_v3(
+            &project,
+            session.document().id,
+            "P",
+            project::Revision::initial(),
+        )
+        .unwrap();
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "Meshes/quad.mesh".into(),
+            media_type: mesh::MEDIA_TYPE.into(),
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let id = asset.id;
+        let mut staging = project::ImportStaging::new().unwrap();
+        let lease = staging.stage_file(&asset, &source).unwrap();
+        let mut detached = project::ProjectDocument::new_empty("Detached");
+        detached.folders.insert("Meshes".into());
+        detached.assets.insert(asset.id, asset);
+        let batch = project::PreparedImport::new(detached, vec![lease]).unwrap();
+        session
+            .apply(&session.revision(), &[project::Edit::ImportBatch { batch }])
+            .unwrap();
+        store.save(&session.snapshot()).unwrap();
+        id
+    };
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let open = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":project,"expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, open)["state"], "succeeded");
+    let asset = call(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":state(&core)["context"]["project"],"asset_id":id}),
+    );
+    assert_eq!(
+        asset["mesh"],
+        json!({"vertices":4,"faces":2,"normals":true,"uvs":true,"format":"mesh"}),
+        "{asset}"
+    );
+}
+
+#[test]
 fn texture_previews_are_cached_by_their_upstream() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("scene.pbrt");

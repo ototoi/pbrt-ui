@@ -162,7 +162,41 @@ pub fn load(ply_path: &str) -> Result<PreviewGeometry, String> {
     load_in_cache(ply_path, &cache)
 }
 
-fn load_in_cache(ply_path: &str, cache: &std::path::Path) -> Result<PreviewGeometry, String> {
+/// Parse a `.mesh` asset: converted to a PLY in a private directory under
+/// the user's cache (the viewer never writes the project's `Library`), then
+/// loaded like [`load`]. The statistics come from the decoded mesh.
+pub fn load_mesh(path: &str) -> Result<(PreviewGeometry, scene_parse::ply::PlyInfo), String> {
+    let cache = project::cache_directory().map_err(|error| error.to_string())?;
+    load_mesh_in_cache(path, &cache)
+}
+
+fn load_mesh_in_cache(
+    path: &str,
+    cache: &std::path::Path,
+) -> Result<(PreviewGeometry, scene_parse::ply::PlyInfo), String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mesh = mesh::decode(&bytes).map_err(|error| error.to_string())?;
+    let info = scene_parse::ply::PlyInfo {
+        vertices: mesh.vertex_count(),
+        faces: mesh.face_count(),
+        normals: mesh.normals.is_some(),
+        uvs: mesh.uvs.is_some(),
+        format: "mesh".into(),
+    };
+    let directory = private_directory(cache)?;
+    let ply = directory.join("mesh.ply");
+    let result = std::fs::File::create(&ply)
+        .map_err(|error| error.to_string())
+        .and_then(|file| {
+            mesh::to_ply(&mesh, std::io::BufWriter::new(file)).map_err(|error| error.to_string())
+        })
+        .and_then(|()| load_in_cache(&ply.to_string_lossy(), cache));
+    let _ = std::fs::remove_dir_all(&directory);
+    Ok((result?, info))
+}
+
+/// A fresh directory under `cache` only this user can read.
+fn private_directory(cache: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let directory = cache.join(format!("pbrt-ui-mesh-{}", uuid::Uuid::new_v4()));
     #[cfg(unix)]
     {
@@ -175,6 +209,11 @@ fn load_in_cache(ply_path: &str, cache: &std::path::Path) -> Result<PreviewGeome
     }
     #[cfg(not(unix))]
     std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    Ok(directory)
+}
+
+fn load_in_cache(ply_path: &str, cache: &std::path::Path) -> Result<PreviewGeometry, String> {
+    let directory = private_directory(cache)?;
     let scene = directory.join("mesh.pbrt");
     let result = std::fs::write(&scene, scene_text(ply_path))
         .map_err(|error| error.to_string())
@@ -257,6 +296,42 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_mesh_asset_loads_in_the_mesh_viewer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("quad.mesh");
+        let mesh = mesh::Mesh {
+            positions: mesh::Positions::F32(vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+            ]),
+            triangles: vec![[0, 1, 2]],
+            quads: vec![[0, 1, 2, 3]],
+            ..mesh::Mesh::default()
+        };
+        let mut bytes = Vec::new();
+        mesh::encode(&mesh, &mut bytes).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let (geometry, info) =
+            load_mesh_in_cache(path.to_str().unwrap(), directory.path()).unwrap();
+        // The preview draws the quad as two triangles.
+        assert_eq!(stats(&geometry).triangles, 3);
+        assert_eq!(
+            info,
+            scene_parse::ply::PlyInfo {
+                vertices: 4,
+                faces: 2,
+                normals: false,
+                uvs: false,
+                format: "mesh".into(),
+            }
+        );
+        // Only the asset is left: the converted PLY is removed again.
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

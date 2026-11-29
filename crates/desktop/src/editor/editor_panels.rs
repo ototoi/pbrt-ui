@@ -88,7 +88,9 @@ pub fn editor_for(entry: &Value) -> Option<EditorKind> {
     if entry["kind"] == "parameter" && entry["editor_kind"] == "array" {
         return Some(EditorKind::ArrayEditor);
     }
-    if entry["kind"] == "asset" && entry["media_type"] == "application/x-ply" {
+    if entry["kind"] == "asset"
+        && (entry["media_type"] == "application/x-ply" || entry["media_type"] == mesh::MEDIA_TYPE)
+    {
         return Some(EditorKind::MeshViewer);
     }
     if entry["kind"] == "resource" && entry["builtin"] != true {
@@ -144,6 +146,14 @@ pub fn strip_editors(state: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mesh_assets_open_in_the_mesh_viewer() {
+        assert_eq!(
+            editor_for(&json!({"kind":"asset","media_type":"application/x-pbrt-ui-mesh"})),
+            Some(EditorKind::MeshViewer)
+        );
+    }
 
     #[test]
     fn viewable_image_assets_have_an_editor() {

@@ -498,11 +498,11 @@ impl CoreState {
                                    "location":asset.location,"media_type":asset.media_type,
                                    "size":asset.size.to_string(),"sha256":asset.sha256,"origin":asset.origin,
                                    "reference_count":references.count(ItemId::Asset(asset.id)),
-                // a PLY mesh's header statistics (null otherwise).
+                // a PLY or mesh asset's header statistics (null otherwise).
                 // An unsaved import's bytes live in the session's staged
                 // payload, so the statistics fall back to that path until
                 // a save writes the assets folder.
-                                   "mesh":(asset.media_type == "application/x-ply")
+                                   "mesh":(asset.media_type == "application/x-ply" || asset.media_type == mesh::MEDIA_TYPE)
                                        .then(|| {
                                            active.asset_root.as_deref()
                                                .and_then(|root| super::scene_graph::ply_info_of(asset, root))
