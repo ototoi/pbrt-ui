@@ -672,6 +672,15 @@ impl CoreState {
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
                         .map_err(crate::project_io::project_error)?;
+                if p.edits
+                    .iter()
+                    .any(|edit| matches!(edit, dto::ProjectEdit::CopyBuiltinAsset { .. }))
+                    && let Some(root) = active.asset_root.as_deref()
+                {
+                    validation_session
+                        .enable_temporary_payload_staging(std::path::Path::new(root))
+                        .map_err(crate::project_io::project_error)?;
+                }
                 let mut edits = Vec::with_capacity(p.edits.len());
                 // Touched nodes and resources across the transaction, for the
                 // apply-time exportability check.
@@ -841,7 +850,7 @@ impl CoreState {
                         edit,
                         project::Edit::DeleteItem {
                             item: project::ItemId::Asset(_)
-                        }
+                        } | project::Edit::CopyBuiltinAsset { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -867,7 +876,7 @@ impl CoreState {
                         project::ItemId::Scene(id) => Some(json!({"kind":"scene","id":id})),
                         // creating a resource reports it like scenes do.
                         project::ItemId::Resource(id) => Some(json!({"kind":"resource","id":id})),
-                        _ => None,
+                        project::ItemId::Asset(id) => Some(json!({"kind":"asset","id":id})),
                     }))
                     .collect::<Vec<_>>();
                 let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown});

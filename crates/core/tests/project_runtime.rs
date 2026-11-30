@@ -2181,6 +2181,118 @@ fn project_list_contents_without_a_folder_lists_the_assets_root() {
 }
 
 #[test]
+fn builtin_contents_list_cube_get_asset_and_copy_over_the_wire() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let destination = temp.path().join("project");
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":destination,"title":"Project","expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    let project = state(&core)["context"]["project"].clone();
+    let cube_id = project::builtin_assets::CUBE_MESH.id.0;
+    let listed = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":"@builtin"}),
+    );
+    let cube = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+        .unwrap();
+    assert_eq!(cube["name"], "Cube.mesh");
+    assert_eq!(cube["location"], "@builtin/Cube.mesh");
+    assert_eq!(cube["media_type"], "application/x-pbrt-ui-mesh");
+    assert_eq!(cube["reference_count"], 0);
+    let details = call(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":project,"asset_id":cube_id}),
+    );
+    assert_eq!(details["mesh"]["vertices"], 8);
+    assert_eq!(details["mesh"]["faces"], 12);
+    assert_eq!(
+        fs::read(details["path"].as_str().unwrap()).unwrap(),
+        project::builtin_assets::CUBE_MESH.bytes
+    );
+    let nodes = call(&core, Method::ProjectListNodes, json!({"project":project}));
+    let world = nodes["nodes"].as_array().unwrap().last().unwrap()["node_id"].clone();
+    call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"create_preset","preset":"7ad28556-48d6-42d7-8bd9-2823cace6ad1","parent":world}]}),
+    );
+    let project = state(&core)["context"]["project"].clone();
+    let listed = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":"@builtin"}),
+    );
+    let referenced = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "asset")
+        .unwrap();
+    assert_eq!(referenced["reference_count"], 1);
+    let root = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":""}),
+    );
+    assert!(
+        !root["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+    );
+    let search = call(
+        &core,
+        Method::ProjectSearchContents,
+        json!({"project":project,"query":"Cube.mesh"}),
+    );
+    assert_eq!(
+        search["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+            .count(),
+        1
+    );
+    let copied = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"copy_builtin_asset","asset":cube_id}]}),
+    );
+    assert!(
+        copied["created"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "asset")
+    );
+    let meshes = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":state(&core)["context"]["project"],"folder":"Meshes"}),
+    );
+    assert!(
+        meshes["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["location"] == "Meshes/Cube.mesh")
+    );
+}
+
+#[test]
 fn project_list_contents_rejects_offset_past_the_end() {
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start(Limits::default());

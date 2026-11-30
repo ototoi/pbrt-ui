@@ -691,6 +691,9 @@ pub enum ProjectEdit {
     DeleteItem {
         item: ProjectItemId,
     },
+    CopyBuiltinAsset {
+        asset: Uuid,
+    },
     CreateFolder {
         path: String,
     },
