@@ -371,11 +371,18 @@ fn lights_stay_and_cameras_are_kept_in_the_definition() {
         matches!(&camera[0].data, NodeKind::Entity { implementation, parameters, .. } if implementation == "perspective" && matches!(&parameters[0].values, ParameterValues::Floats(values) if (finite(&values[0]) - 1f64.to_degrees()).abs() < 1e-4))
     );
     let camera_id = camera[0].id;
-    let camera_parent = doc.definition_nodes.values().find_map(|node| match &node.data {
-        NodeKind::Scope { children, .. } if children.contains(&camera_id) => Some(children),
-        _ => None,
-    }).unwrap();
-    let camera_index = camera_parent.iter().position(|id| *id == camera_id).unwrap();
+    let camera_parent = doc
+        .definition_nodes
+        .values()
+        .find_map(|node| match &node.data {
+            NodeKind::Scope { children, .. } if children.contains(&camera_id) => Some(children),
+            _ => None,
+        })
+        .unwrap();
+    let camera_index = camera_parent
+        .iter()
+        .position(|id| *id == camera_id)
+        .unwrap();
     assert!(camera_index > 0);
     assert!(matches!(
         &doc.definition_nodes[&camera_parent[camera_index - 1]].data,
@@ -390,7 +397,8 @@ fn gltf_orthographic_camera_uses_screenwindow() {
     let dir = std::env::temp_dir().join(format!("gltf-ortho-camera-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let (mut root, bytes) = base_model(json!([]));
-    root["cameras"] = json!([{"type":"orthographic","orthographic":{"xmag":2,"ymag":1,"znear":0.1,"zfar":10}}]);
+    root["cameras"] =
+        json!([{"type":"orthographic","orthographic":{"xmag":2,"ymag":1,"znear":0.1,"zfar":10}}]);
     root["nodes"][0]["camera"] = json!(0);
     let path = write_gltf(&dir, "Ortho.gltf", root, Some(bytes));
     let result = prepare_doc(&path, &dir, ImportOptions::default());
