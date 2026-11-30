@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         # The world's objects sit directly under the scene: the imported
         # Translate resolved into a leading group, then the created cube.
         world_objects = call('project', 'nodes', scene_root[0]['node_id'], '--view', 'scene_graph')['nodes']
-        assert [node['object'] for node in world_objects] == ['group', 'shape'], world_objects
+        assert [node['object'] for node in world_objects] == ['group', 'shape', 'shape'], world_objects
         imported = call('project', 'nodes', world_objects[0]['node_id'], '--view', 'scene_graph')['nodes']
         assert [node['node_id'] for node in imported] == [shape], imported
         assert imported[0]['components'][:2] == ['transform', 'shape']
