@@ -1489,7 +1489,10 @@ impl ProjectSession {
                         false,
                         || false,
                     )?;
-                    document.folders.insert("Meshes".into());
+                    // A new folder joins the history delta, so Undo removes it.
+                    if document.folders.insert("Meshes".into()) {
+                        folder_records = true;
+                    }
                     asset_records.insert(copied.id);
                     created_items.push(ItemId::Asset(copied.id));
                     document.assets.insert(copied.id, copied);

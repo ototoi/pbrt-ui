@@ -146,19 +146,27 @@ impl ContentId {
                     origin: &resource.origin,
                 })
             }),
-            assets: map(document.assets.iter(), |asset| {
-                let origin = asset.origin.as_ref().map(|origin| CanonicalAssetOrigin {
-                    logical_path: &origin.logical_path,
-                });
-                to_value(&CanonicalAsset {
-                    id: &asset.id,
-                    location: &asset.location,
-                    media_type: &asset.media_type,
-                    sha256: &asset.sha256,
-                    size: asset.size,
-                    origin,
-                })
-            }),
+            // Built-in records are never saved: the nodes referring to them
+            // carry the content, and an unreferenced leftover is not a change.
+            assets: map(
+                document
+                    .assets
+                    .iter()
+                    .filter(|(id, _)| crate::builtin_assets::builtin_asset(**id).is_none()),
+                |asset| {
+                    let origin = asset.origin.as_ref().map(|origin| CanonicalAssetOrigin {
+                        logical_path: &origin.logical_path,
+                    });
+                    to_value(&CanonicalAsset {
+                        id: &asset.id,
+                        location: &asset.location,
+                        media_type: &asset.media_type,
+                        sha256: &asset.sha256,
+                        size: asset.size,
+                        origin,
+                    })
+                },
+            ),
             folders: canonical_folders(&document.folders),
             imports: map(document.imports.iter(), |record| {
                 serde_json::to_value(record).unwrap_or_default()

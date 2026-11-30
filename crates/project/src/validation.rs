@@ -21,6 +21,16 @@ fn location(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// A user item's placement: a valid location outside the reserved
+/// `@builtin` folder, which only built-in asset records use.
+fn user_location(value: &str) -> Result<()> {
+    location(value)?;
+    if crate::builtin_assets::is_builtin_location(value) {
+        return Err(invalid("built-in locations are reserved"));
+    }
+    Ok(())
+}
+
 fn normalize_location(value: &str) -> String {
     value.to_lowercase()
 }
@@ -46,6 +56,8 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
     let mut ids = BTreeSet::new();
     let mut uuid_ids = BTreeSet::from([doc.id.0]);
     let mut locations = BTreeMap::<String, String>::new();
+    // Built-in asset records sit in the virtual `@builtin` folder.
+    let mut builtin_locations = BTreeSet::new();
     for (id, scene) in &doc.scenes {
         if id != &scene.id {
             return Err(invalid("scene id does not match map key"));
@@ -56,7 +68,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
         if scene.label.trim().is_empty() {
             return Err(invalid("scene label is empty"));
         }
-        location(&scene.location)?;
+        user_location(&scene.location)?;
         if let Some(other) = locations.insert(normalize_location(&scene.location), "scene".into()) {
             return Err(invalid(format!(
                 "duplicate item location (scene and {other})"
@@ -87,10 +99,12 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
         if !uuid_ids.insert(id.0) {
             return Err(invalid("project UUID is repeated across records"));
         }
-        let builtin = crate::builtin_assets::builtin_asset(*id).is_some()
-            && asset.location == crate::builtin_assets::builtin_asset(*id).unwrap().location;
-        if !builtin {
-            location(&asset.location)?;
+        if crate::builtin_assets::builtin_asset(*id)
+            .is_some_and(|builtin| builtin.location == asset.location)
+        {
+            builtin_locations.insert(normalize_location(&asset.location));
+        } else {
+            user_location(&asset.location)?;
         }
         if let Some(other) = locations.insert(normalize_location(&asset.location), "asset".into()) {
             return Err(invalid(format!(
@@ -129,7 +143,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
         if resource.label.trim().is_empty() {
             return Err(invalid("resource label is empty"));
         }
-        location(&resource.location)?;
+        user_location(&resource.location)?;
         if let Some(other) =
             locations.insert(normalize_location(&resource.location), "resource".into())
         {
@@ -244,7 +258,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
     }
     for path in locations.keys() {
         if let Some((parent, _)) = path.rsplit_once('/')
-            && !parent.starts_with("@builtin")
+            && !builtin_locations.contains(path)
             && !explicit_folders.contains(parent)
             && item_parent_counts.get(parent).copied().unwrap_or_default() < 2
         {
@@ -253,7 +267,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
     }
     let mut folder_locations = BTreeMap::new();
     for folder in &doc.folders {
-        location(folder)?;
+        user_location(folder)?;
         let normalized = normalize_location(folder);
         if folder_locations.insert(normalized.clone(), ()).is_some() {
             return Err(invalid("duplicate folder location"));

@@ -299,3 +299,81 @@ fn a_builtin_asset_does_not_force_an_assets_rescan() {
     assert!(session.snapshot_for_io().is_ok());
     assert!(session.snapshot_for_io().is_ok());
 }
+
+#[test]
+fn an_unreferenced_builtin_record_does_not_leave_the_project_dirty() {
+    // A Cube created and then deleted leaves the record behind; save writes
+    // nothing for it and reopening does not bring it back.
+    let mut document = referenced_cube_document();
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let world = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    let cube = children.pop().unwrap();
+    scene.nodes.remove(&cube);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("project");
+    let mut session = ProjectSession::new(document).unwrap();
+    let mut store = ProjectStore::create_folder(
+        &path,
+        session.document().id,
+        "Built-in",
+        Revision::initial(),
+    )
+    .unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn undoing_copy_to_assets_removes_the_folder_it_created() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_path = temp.path().join("project");
+    // New projects start with Meshes/; this one had it deleted.
+    let mut document = ProjectDocument::new("Copy");
+    document.folders.remove("Meshes");
+    let mut session = ProjectSession::new(document).unwrap();
+    let _store = ProjectStore::create_folder(
+        &project_path,
+        session.document().id,
+        "Copy",
+        Revision::initial(),
+    )
+    .unwrap();
+    session
+        .enable_temporary_payload_staging(&project_path.join("Assets"))
+        .unwrap();
+    let before = session.document().folders.clone();
+    assert!(!before.contains("Meshes"));
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CopyBuiltinAsset {
+                asset: builtin_assets::CUBE_MESH.id,
+            }],
+        )
+        .unwrap();
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().folders, before);
+}
+
+#[test]
+fn user_items_cannot_take_builtin_locations() {
+    let document = referenced_cube_document();
+    let scene_id = document.default_scene.unwrap();
+    let mut session = ProjectSession::new(document).unwrap();
+    let error = session
+        .apply(
+            &session.revision(),
+            &[Edit::MoveItem {
+                item: ItemId::Scene(scene_id),
+                location: "@builtin/Hidden.scene".into(),
+            }],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("reserved"), "{error}");
+}
