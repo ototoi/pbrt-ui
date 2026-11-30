@@ -126,3 +126,26 @@ fn rejects_out_of_range_indices_with_warning() {
     );
     assert_eq!(w[0].code, "gltf_primitive_invalid");
 }
+
+#[test]
+fn gltf_uvs_are_flipped_to_pbrt_orientation() {
+    let mut bytes = f32_positions(3);
+    let uv_offset = bytes.len();
+    for value in [0.25f32, 0., 0.5, 0.75, 0., 1.] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{},"uri":"data:application/octet-stream;base64,{}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":{uv_offset},"byteLength":24}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}},{{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}}}}]}}]}}"#,
+        bytes.len(),
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    );
+    let doc = gltf::Gltf::from_slice(json.as_bytes()).unwrap().document;
+    let mut warnings = vec![];
+    let got = primitive_mesh(
+        &doc.meshes().next().unwrap().primitives().next().unwrap(),
+        &Buffers(BTreeMap::from([(0, bytes)])),
+        &mut warnings,
+    )
+    .unwrap();
+    assert_eq!(got.uvs.unwrap(), vec![[0.25, 1.], [0.5, 0.25], [0., 0.]]);
+}
