@@ -13,6 +13,7 @@ pub mod layout;
 /// Import-time folding of a light's `from` parameter into its transform.
 pub mod light_from_transforms;
 pub mod math;
+pub mod mesh_arrays;
 mod model;
 mod payload;
 pub mod presets;

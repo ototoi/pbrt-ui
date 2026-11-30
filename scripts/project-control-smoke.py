@@ -95,19 +95,21 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert len(presets) == 15 and all(preset['builtin'] for preset in presets)
         created = call('project', 'create', 'shape.cube')['created']
         assert len(created) == 2 and all(item['kind'] == 'node' for item in created)
-        # A parameter's values page past the parameter preview's 32.
+        floor_created = call('project', 'create', 'shape.floor')['created']
+        floor = next(item['id'] for item in floor_created
+                     if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'bilinearmesh')
+        # Bilinear Floor points remain editable; trianglemesh arrays are read-only.
         cube = next(item['id'] for item in created
                     if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'trianglemesh')
-        points = call('project', 'values', 'node', cube, 'P', '3', '--limit', '6')
-        assert points['value_type'] == 'point3' and points['offset'] == 3, points
+        points = call('project', 'values', 'node', floor, 'P', '0', '--limit', '6')
+        assert points['value_type'] == 'point3' and points['offset'] == 0, points
         assert points['values']['kind'] == 'floats' and len(points['values']['value']) == 6, points
-        assert int(points['total']) >= 9 and points['next_offset'] == 9, points
-        # Windows of values change as one job (undoable), length unchanged.
-        changed = call('project', 'set-values', 'node', cube, 'P',
+        assert int(points['total']) == 12, points
+        changed = call('project', 'set-values', 'node', floor, 'P',
                        json.dumps([{'offset': 0, 'values': {'kind': 'floats', 'value': [0.25]}},
                                    {'offset': 4, 'values': {'kind': 'floats', 'value': [0.5, 0.75]}}]), '--wait')
         assert changed['state'] == 'succeeded', changed
-        after = call('project', 'values', 'node', cube, 'P', '0', '--limit', '6')['values']['value']
+        after = call('project', 'values', 'node', floor, 'P', '0', '--limit', '6')['values']['value']
         assert [v['value'] for v in after[:1] + after[4:6]] == [0.25, 0.5, 0.75], after
         call('project', 'undo')
         scene_root = call('project', 'nodes', '--view', 'scene_graph')['nodes']

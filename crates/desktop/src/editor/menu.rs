@@ -166,6 +166,7 @@ pub struct OpenInEditor {
 pub struct OpenArrayEditor {
     pub target: serde_json::Value,
     pub name: String,
+    pub implementation: String,
     pub table: super::parameter_values::Table,
 }
 
