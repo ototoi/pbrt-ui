@@ -125,12 +125,8 @@ pub(crate) fn declarations(
             lost.insert(key.to_owned());
         }
     }
-    if let Some(scale) = floats_for(resource, "base_color_map.transform")
-        && scale[2] != 0.
-    {
-        lost.insert("rotation".into());
-    }
     for map in [
+        gltf::BASE_COLOR_MAP,
         gltf::METALLIC_ROUGHNESS_MAP,
         gltf::NORMAL_MAP,
         gltf::OCCLUSION_MAP,
