@@ -135,7 +135,8 @@ fn gltf_partial_metal_exports_as_ordered_mix() {
 fn gltf_materials_report_approximation_warnings() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF warning");
-    let value = material("Approx", 0.4);
+    let mut value = material("Approx", 0.4);
+    set(&mut value, Parameter::floats("normal_scale", [0.5]));
     let id = value.id;
     document.resources.insert(id, value);
     let (_, snapshot) = output(document, &temp);
@@ -348,8 +349,7 @@ fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
         );
         let scene_id = document.default_scene.unwrap();
         let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
-        let NodeKind::Scope { children, .. } =
-            &mut scene.nodes.get_mut(&scene.world).unwrap().data
+        let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
         else {
             unreachable!()
         };
@@ -362,4 +362,14 @@ fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
             None => assert!(!text.contains("\"float alpha\""), "{mode} {alpha}: {text}"),
         }
     }
+}
+
+#[test]
+fn gltf_material_pbrt_expresses_fully_raises_no_warning() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF plain");
+    let value = material("Plain", 0.4);
+    document.resources.insert(value.id, value);
+    let (_, snapshot) = output(document, &temp);
+    assert!(export_warnings(&snapshot).unwrap().is_empty());
 }

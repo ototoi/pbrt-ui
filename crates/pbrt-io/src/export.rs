@@ -502,18 +502,18 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
             && resource.implementation == project::gltf_material::IMPLEMENTATION
     }) {
         let (_, lost) = crate::gltf_export::declarations(resource, &resource.label, &occupied);
-        warnings.push(ExportWarning {
-            code: "gltf_material_approximated",
-            resource: resource.id,
-            message: if lost.is_empty() {
-                "glTF material was approximated for pbrt-v4".into()
-            } else {
-                format!(
-                    "glTF material features approximated or omitted: {}",
+        // The approximation itself is expected; only what it drops is news.
+        if !lost.is_empty() {
+            warnings.push(ExportWarning {
+                code: "gltf_material_approximated",
+                resource: resource.id,
+                message: format!(
+                    "glTF material \"{}\": features approximated or omitted: {}",
+                    resource.label,
                     lost.join(", ")
-                )
-            },
-        });
+                ),
+            });
+        }
     }
     for resource in snapshot
         .document()
