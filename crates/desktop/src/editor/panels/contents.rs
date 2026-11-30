@@ -4,7 +4,7 @@ use crate::editor::EditorPanel;
 use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
     ContentsDelete, ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen,
-    ContentsRename, CreatePreset, CreateResource, NewScene, OpenInEditor,
+    ContentsRename, CopyBuiltinMeshAsset, CreatePreset, CreateResource, NewScene, OpenInEditor,
 };
 use crate::editor::resource_menu;
 use gpui_kit::component::input::Input;
@@ -953,6 +953,13 @@ impl EditorPanel {
                                 });
                             } else if entry["kind"] == "scene" {
                                 window.dispatch_action(Box::new(ContentsOpen), cx);
+                            } else if contents_tree::is_builtin_mesh_asset(&entry) {
+                                if let Some(id) = entry["id"].as_str() {
+                                    window.dispatch_action(
+                                        Box::new(OpenInEditor { id: id.to_owned() }),
+                                        cx,
+                                    );
+                                }
                             } else if let Some(id) = entry["id"].as_str().filter(|_| {
                                 crate::editor::editor_panels::editor_for(&entry).is_some()
                             }) {
@@ -993,7 +1000,12 @@ impl EditorPanel {
                         });
                     }));
                 row = self.draggable(row, &entry, draggable);
-                if (!read_only && contents_tree::editable(&entry)) || scene || builtin {
+                let builtin_mesh = contents_tree::is_builtin_mesh_asset(&entry);
+                if (!read_only && contents_tree::editable(&entry))
+                    || scene
+                    || (builtin && !builtin_mesh)
+                    || (builtin_mesh && !read_only)
+                {
                     let menu_entry = entry.clone();
                     let project = self.session.read(cx).project_value();
                     row = row.on_mouse_down(
@@ -1028,17 +1040,28 @@ impl EditorPanel {
                     let preset = entry["id"]
                         .as_str()
                         .and_then(|id| uuid::Uuid::parse_str(id).ok())
-                        .filter(|_| builtin && !read_only);
+                        .filter(|_| builtin && !builtin_mesh && !read_only);
                     let editor_id = crate::editor::editor_panels::editor_for(&entry)
                         .and(entry["id"].as_str())
                         .map(str::to_owned);
+                    let copy_asset = entry["id"]
+                        .as_str()
+                        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                        .filter(|_| builtin_mesh && !read_only);
                     return row
                         .context_menu(move |menu, _, _| {
                             let mut menu = menu;
-                            if scene {
+                            if builtin_mesh {
+                                if let Some(asset) = copy_asset {
+                                    menu = menu.menu(
+                                        "Copy to Assets",
+                                        Box::new(CopyBuiltinMeshAsset { asset }),
+                                    );
+                                }
+                            } else if scene {
                                 menu = menu.menu("Open Scene", Box::new(ContentsOpen));
                             }
-                            if let Some(id) = &editor_id {
+                            if !builtin_mesh && let Some(id) = &editor_id {
                                 menu = menu.menu(
                                     "Open in Editor",
                                     Box::new(OpenInEditor { id: id.clone() }),

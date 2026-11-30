@@ -99,6 +99,12 @@ pub struct CreatePreset {
     pub preset: uuid::Uuid,
 }
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = pbrt_editor, no_json)]
+pub struct CopyBuiltinMeshAsset {
+    pub asset: uuid::Uuid,
+}
+
 /// Hierarchy ▸ Object Definitions: create directly in one definition scope.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = pbrt_editor, no_json)]

@@ -10,14 +10,14 @@ use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
     ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen, ContentsRename,
-    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
-    DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
-    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
-    OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
-    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu,
-    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
-    WireframeMode,
+    CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode,
+    Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState,
+    NewProject, NewScene, NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject,
+    OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource,
+    RenderCurrentView, RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem,
+    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
+    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
+    UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -1949,6 +1949,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, action: &CreatePreset, _, cx| {
                 this.create_preset(action.preset, cx)
+            }))
+            .on_action(cx.listener(|this, action: &CopyBuiltinMeshAsset, _, cx| {
+                this.copy_builtin_mesh_asset(action.asset, cx)
             }))
             .on_action(cx.listener(|this, action: &CreateDefinitionPreset, _, cx| {
                 this.create_definition_preset(action.preset, action.parent, action.after, cx)

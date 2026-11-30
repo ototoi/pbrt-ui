@@ -239,10 +239,29 @@ fn copy_to_assets_stages_an_editable_mesh_copy() {
     assert_eq!(copy.location, "Meshes/Cube.mesh");
     assert_eq!(copy.sha256, builtin_assets::CUBE_MESH.sha256);
     assert!(session.document().folders.contains("Meshes"));
+    let second = session
+        .apply(
+            &session.revision(),
+            &[Edit::CopyBuiltinAsset {
+                asset: builtin_assets::CUBE_MESH.id,
+            }],
+        )
+        .unwrap();
+    let ItemId::Asset(second_id) = second.created_items[0] else {
+        panic!("copy is an asset")
+    };
+    assert_eq!(
+        session.document().assets[&second_id].location,
+        "Meshes/Cube_1.mesh"
+    );
     let receipt = store.save(&session.snapshot()).unwrap();
     session.mark_saved(&receipt).unwrap();
     assert_eq!(
         fs::read(project_path.join("Assets/Meshes/Cube.mesh")).unwrap(),
+        builtin_assets::CUBE_MESH.bytes
+    );
+    assert_eq!(
+        fs::read(project_path.join("Assets/Meshes/Cube_1.mesh")).unwrap(),
         builtin_assets::CUBE_MESH.bytes
     );
     assert!(
@@ -268,4 +287,15 @@ fn copy_to_assets_stages_an_editable_mesh_copy() {
             .to_string()
             .contains("copying a built-in asset needs a project folder")
     );
+}
+
+#[test]
+fn a_builtin_asset_does_not_force_an_assets_rescan() {
+    let temp = tempfile::tempdir().unwrap();
+    let invalid_assets_root = temp.path().join("Assets");
+    fs::write(&invalid_assets_root, b"not a directory").unwrap();
+    let mut session = ProjectSession::new(referenced_cube_document()).unwrap();
+    session.enable_payload_staging(temp.path().join("staging"), invalid_assets_root);
+    assert!(session.snapshot_for_io().is_ok());
+    assert!(session.snapshot_for_io().is_ok());
 }

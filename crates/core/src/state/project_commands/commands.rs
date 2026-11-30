@@ -872,11 +872,11 @@ impl CoreState {
                     .created
                     .iter()
                     .map(|id| json!({"kind":"node","id":id}))
-                    .chain(change.created_items.iter().filter_map(|item| match item {
-                        project::ItemId::Scene(id) => Some(json!({"kind":"scene","id":id})),
+                    .chain(change.created_items.iter().map(|item| match item {
+                        project::ItemId::Scene(id) => json!({"kind":"scene","id":id}),
                         // creating a resource reports it like scenes do.
-                        project::ItemId::Resource(id) => Some(json!({"kind":"resource","id":id})),
-                        project::ItemId::Asset(id) => Some(json!({"kind":"asset","id":id})),
+                        project::ItemId::Resource(id) => json!({"kind":"resource","id":id}),
+                        project::ItemId::Asset(id) => json!({"kind":"asset","id":id}),
                     }))
                     .collect::<Vec<_>>();
                 let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown});
