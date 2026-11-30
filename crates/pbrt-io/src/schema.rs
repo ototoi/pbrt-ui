@@ -68,6 +68,7 @@ pub(crate) fn implementations(directive: &str) -> &'static [&'static str] {
             "nurbs",
         ],
         "Material" | "MakeNamedMaterial" => &[
+            "gltf",
             "diffuse",
             "diffusetransmission",
             "dielectric",

@@ -525,6 +525,13 @@ mod tests {
     }
 
     #[test]
+    fn material_preview_of_a_gltf_material_returns_an_error_without_panicking() {
+        let mut document = ProjectDocument::new("Materials");
+        let material = resource(&mut document, ResourceKind::Material, "gltf", vec![]);
+        assert!(tree(&document, material, None).is_err());
+    }
+
+    #[test]
     fn parameters_resolve_with_r4_defaults_and_spectra() {
         let mut document = ProjectDocument::new("Materials");
         // A bare conductor is r4's copper — now as its F0 colour, the
