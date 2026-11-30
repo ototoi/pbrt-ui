@@ -65,6 +65,53 @@ fn unpack_instance_without_owned_wrapper_creates_a_group_and_is_undoable() {
 }
 
 #[test]
+fn unpack_leaves_definition_cameras_behind() {
+    let (mut document, _, _) = native_scene();
+    let (definition, root_id) = common::object_definition(&mut document);
+    let camera = Node::new(
+        "Definition camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let root = document.definition_nodes.get_mut(&root_id).unwrap();
+    let NodeKind::Scope { children, .. } = &mut root.data else {
+        unreachable!()
+    };
+    children.push(camera.id);
+    document.definition_nodes.insert(camera.id, camera);
+    let instance = Node::new("Instance", NodeKind::Instance { definition });
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+    let scene = scene(session.document());
+    assert!(!scene.nodes.values().any(|node| matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            ..
+        }
+    )));
+    assert!(scene.nodes.values().any(|node| matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            ..
+        }
+    )));
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn unpack_keeps_the_wrappers_other_children_in_place() {
     let (mut document, _, _) = native_scene();
     let (definition, _) = common::object_definition(&mut document);
