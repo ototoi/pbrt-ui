@@ -14,6 +14,7 @@ const METHODS: &[&str] = &[
     "project.import",
     "project.import_scene",
     "project.import_resource",
+    "project.import_gltf",
     "project.open",
     "project.create",
     "project.close",
@@ -96,6 +97,9 @@ fn describe(method: &str) -> String {
         }
         "project.import_resource" => {
             "Adds an image or PLY mesh as one asset in the given folder (required) as one undoable job. Creates no Texture; does not place it in a scene or save the project."
+        }
+        "project.import_gltf" => {
+            "Imports a .gltf or .glb into the given folder (default the Assets root) as one undoable job: an Object Definition with its meshes, materials and textures under <folder>/<name>/. match_axes (default true) converts glTF's +Y-up right-handed axes to the project's. Does not place an instance or save the project."
         }
         "project.open" => {
             "Opens a native project at path. Needs expected_current; refuses to drop unsaved edits unless discard_unsaved is true."

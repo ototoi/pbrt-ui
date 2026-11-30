@@ -1076,6 +1076,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "gltf-io",
  "image 0.24.9",
  "libc",
  "mesh",

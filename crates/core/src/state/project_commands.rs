@@ -22,6 +22,7 @@ pub(crate) fn queues_project_io(method: &Method) -> bool {
         Method::ProjectImport
             | Method::ProjectImportScene
             | Method::ProjectImportResource
+            | Method::ProjectImportGltf
             | Method::ProjectSetParameterValues
             | Method::ProjectOpen
             | Method::ProjectCreate
@@ -55,7 +56,7 @@ pub(crate) enum Work {
     },
     AddImport {
         source: String,
-        scene: bool,
+        kind: AddImportKind,
         staging_base: std::path::PathBuf,
     },
     Import {
@@ -96,6 +97,13 @@ pub(crate) enum Work {
         /// callers' self-contained bundle) or resolve asset files in
         /// place from the store (the app's own slots).
         stage_assets: bool,
+    },
+}
+pub(crate) enum AddImportKind {
+    Scene,
+    Resource,
+    Gltf {
+        target: Option<project::CoordinateSystem>,
     },
 }
 pub(crate) struct IoTask {
@@ -182,6 +190,7 @@ enum Pending {
         reference: dto::ProjectRef,
         store_id: Uuid,
         folder: Option<String>,
+        nested: bool,
     },
     Switch {
         expected: dto::ProjectContext,

@@ -151,21 +151,40 @@ fn execute(
         }
         Work::AddImport {
             source,
-            scene,
+            kind,
             staging_base,
         } => {
-            let (batch, diagnostics) = if scene {
-                let (batch, report) = pbrt_io::prepare_scene_in(
-                    Path::new(&source),
-                    &Default::default(),
-                    cancelled,
-                    &staging_base,
-                )
-                .map_err(interchange_error)?;
-                crate::import_prepare::validate_batch(&batch, cancelled).map_err(project_error)?;
-                (batch, report.diagnostics)
-            } else {
-                (
+            let (batch, diagnostics) = match kind {
+                crate::state::project_commands::AddImportKind::Gltf { target } => {
+                    let imported = gltf_io::prepare(
+                        Path::new(&source),
+                        &gltf_io::ImportOptions { target },
+                        &staging_base,
+                        cancelled,
+                    )
+                    .map_err(|error| match error {
+                        gltf_io::GltfError::Cancelled => {
+                            project_error(project::ProjectError::Cancelled)
+                        }
+                        error => crate::state::invalid(error.to_string()),
+                    })?;
+                    crate::import_prepare::validate_batch(&imported.prepared, cancelled)
+                        .map_err(project_error)?;
+                    (imported.prepared, imported.diagnostics)
+                }
+                crate::state::project_commands::AddImportKind::Scene => {
+                    let (batch, report) = pbrt_io::prepare_scene_in(
+                        Path::new(&source),
+                        &Default::default(),
+                        cancelled,
+                        &staging_base,
+                    )
+                    .map_err(interchange_error)?;
+                    crate::import_prepare::validate_batch(&batch, cancelled)
+                        .map_err(project_error)?;
+                    (batch, report.diagnostics)
+                }
+                crate::state::project_commands::AddImportKind::Resource => (
                     crate::import_prepare::resource_in(
                         Path::new(&source),
                         &staging_base,
@@ -173,7 +192,7 @@ fn execute(
                     )
                     .map_err(project_error)?,
                     Vec::new(),
-                )
+                ),
             };
             Ok(IoOutput::ImportPrepared { batch, diagnostics })
         }

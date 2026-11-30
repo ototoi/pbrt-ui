@@ -18,17 +18,23 @@ impl PreparedImport {
         }
         let first = self
             .document
-            .folders
-            .iter()
-            .next()
-            .and_then(|path| path.split('/').next())
-            .or_else(|| {
+            .resources
+            .values()
+            .map(|value| value.location.as_str())
+            .chain(
                 self.document
                     .assets
                     .values()
-                    .next()
-                    .and_then(|asset| asset.location.split('/').next())
-            })
+                    .map(|value| value.location.as_str()),
+            )
+            .chain(
+                self.document
+                    .scenes
+                    .values()
+                    .map(|value| value.location.as_str()),
+            )
+            .next()
+            .and_then(|path| path.split('/').next())
             .ok_or_else(|| ProjectError::Invalid("import batch has no folder layout".into()))?
             .to_owned();
         let occupied = target
