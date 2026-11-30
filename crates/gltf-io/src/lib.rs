@@ -55,7 +55,6 @@ pub fn prepare(
     let bytes = std::fs::read(source)?;
     let mut diagnostics = Vec::new();
     let gltf = parse(&bytes, &mut diagnostics)?;
-    validate(&gltf.document)?;
     let supported = [
         "KHR_lights_punctual",
         "KHR_texture_transform",
@@ -74,6 +73,9 @@ pub fn prepare(
     if !unsupported.is_empty() {
         return Err(GltfError::UnsupportedRequired(unsupported));
     }
+    // After the required check: a Draco or meshopt file fails validation
+    // for its missing buffer views, which would hide the real reason.
+    validate(&gltf.document)?;
     skipped_features(&gltf.document, &supported, &mut diagnostics);
     let base = source.parent().unwrap_or_else(|| Path::new("."));
     let (buffers, images) = source::load(&gltf.document, gltf.blob, base, &mut diagnostics)?;

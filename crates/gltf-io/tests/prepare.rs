@@ -580,6 +580,27 @@ fn supported_required_extensions_pass_validation() {
 }
 
 #[test]
+fn draco_files_are_refused_for_the_required_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    // Draco accessors have no buffer view; the refusal must still name the extension.
+    root["extensionsUsed"] = json!(["KHR_draco_mesh_compression"]);
+    root["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
+    root["accessors"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("bufferView");
+    let path = write_gltf(dir.path(), "Draco.gltf", root, Some(bytes));
+    let Err(error) = prepare(&path, &ImportOptions::default(), dir.path(), || false) else {
+        panic!("a Draco file must be refused");
+    };
+    assert!(
+        error.to_string().contains("KHR_draco_mesh_compression"),
+        "{error}"
+    );
+}
+
+#[test]
 fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
     let dir = tempfile::tempdir().unwrap();
     let (mut root, bytes) = base_model(json!([]));
