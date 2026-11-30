@@ -888,6 +888,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if !source.active {
             return Ok(());
         }
+        if self.view.document.definition_nodes.contains_key(&id)
+            && matches!(
+                source.data,
+                NodeKind::Entity {
+                    entity: EntityKind::Light | EntityKind::AreaLight | EntityKind::Camera,
+                    ..
+                }
+            )
+        {
+            return Ok(());
+        }
         if let NodeKind::Scope {
             owned_object: Some(owner),
             ..
