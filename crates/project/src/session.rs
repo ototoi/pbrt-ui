@@ -68,6 +68,9 @@ impl ProjectSnapshot {
         if let Some(lease) = self.payload_by(asset) {
             return Ok(lease.path().to_path_buf());
         }
+        if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+            return builtin.materialize();
+        }
         store.asset_path(asset)
     }
 
@@ -83,6 +86,9 @@ impl ProjectSnapshot {
         }
         if let Some(lease) = self.payload_by(asset) {
             return Ok(lease.path().to_path_buf());
+        }
+        if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+            return builtin.materialize();
         }
         crate::store::asset_file_by_id(assets_root, asset)?
             .map(|(path, _)| path)
