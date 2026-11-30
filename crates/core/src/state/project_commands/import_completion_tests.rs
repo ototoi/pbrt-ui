@@ -321,6 +321,95 @@ fn gltf_import_places_the_model_as_one_undoable_nested_batch() {
     );
 }
 
+fn import_gltf(core: &mut CoreState, source: &std::path::Path, folder: &str) -> serde_json::Value {
+    let reference = core.projects.reference().unwrap();
+    let response = core.handle(request(
+        Method::ProjectImportGltf,
+        json!({"project":reference,"source_path":source.display().to_string(),"folder":folder}),
+    ));
+    assert!(response.error.is_none(), "{:?}", response.error);
+    let job: JobId = serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let imported = gltf_io::prepare(
+        source,
+        &gltf_io::ImportOptions::default(),
+        staging.path(),
+        || false,
+    )
+    .unwrap();
+    core.project_io_finished(
+        job,
+        Ok(IoOutput::ImportPrepared {
+            batch: imported.prepared,
+            diagnostics: imported.diagnostics,
+        }),
+    );
+    let job = core.job(job).unwrap();
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    job.result.clone().unwrap()
+}
+
+#[test]
+fn gltf_import_twice_uses_a_new_folder_and_undo_removes_only_it() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let source = gltf_source("Tri.gltf");
+    import_gltf(&mut core, &source, "");
+    let second = import_gltf(&mut core, &source, "");
+    assert!(
+        second["created"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["location"] == "Tri_1/Tri.object"),
+        "{second}"
+    );
+    let session = &mut core.projects.active.as_mut().unwrap().session;
+    session.undo(&session.revision()).unwrap();
+    let document = session.document();
+    let locations = document
+        .resources
+        .values()
+        .map(|resource| resource.location.clone())
+        .chain(document.assets.values().map(|asset| asset.location.clone()))
+        .collect::<Vec<_>>();
+    assert!(
+        locations
+            .iter()
+            .any(|location| location == "Tri/Tri.object")
+    );
+    assert!(
+        !locations
+            .iter()
+            .any(|location| location.starts_with("Tri_1/")),
+        "{locations:?}"
+    );
+    assert!(
+        !document
+            .folders
+            .iter()
+            .any(|folder| folder.starts_with("Tri_1"))
+    );
+}
+
+#[test]
+fn gltf_import_refuses_a_missing_folder_before_a_job() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let source = gltf_source("Tri.gltf");
+    let reference = core.projects.reference().unwrap();
+    let response = core.handle(request(
+        Method::ProjectImportGltf,
+        json!({"project":reference,"source_path":source.display().to_string(),"folder":"Missing"}),
+    ));
+    let error = response.error.expect("a missing folder is refused");
+    assert!(
+        error.message.contains("folder does not exist"),
+        "{}",
+        error.message
+    );
+}
+
 /// Folders have no fixed role, so a single resource import names its
 /// destination; omitting it dies at request time without a job.
 #[test]
