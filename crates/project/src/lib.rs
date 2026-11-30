@@ -107,3 +107,4 @@ pub type Result<T> = std::result::Result<T, ProjectError>;
 pub(crate) fn invalid(message: impl Into<String>) -> ProjectError {
     ProjectError::Invalid(message.into())
 }
+pub mod gltf_material;
