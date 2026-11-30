@@ -67,6 +67,7 @@ pub fn material_parameters(
             info.texture(),
             info.tex_coord(),
             image_assets,
+            warn,
         );
     }
     if let Some(info) = pbr.metallic_roughness_texture() {
@@ -76,6 +77,7 @@ pub fn material_parameters(
             info.texture(),
             info.tex_coord(),
             image_assets,
+            warn,
         );
     }
     if let Some(info) = material.normal_texture() {
@@ -86,6 +88,7 @@ pub fn material_parameters(
             info.texture(),
             info.tex_coord(),
             image_assets,
+            warn,
         );
     }
     if let Some(info) = material.occlusion_texture() {
@@ -99,6 +102,7 @@ pub fn material_parameters(
             info.texture(),
             info.tex_coord(),
             image_assets,
+            warn,
         );
     }
     if let Some(info) = material.emissive_texture() {
@@ -108,6 +112,7 @@ pub fn material_parameters(
             info.texture(),
             info.tex_coord(),
             image_assets,
+            warn,
         );
     }
     for name in [
@@ -121,7 +126,6 @@ pub fn material_parameters(
         let info = match name {
             gm::BASE_COLOR_MAP => pbr.base_color_texture().map(|info| {
                 (
-                    info.texture().source().index(),
                     info.tex_coord(),
                     info.texture_transform()
                         .map(|x| (x.offset(), x.rotation(), x.scale())),
@@ -131,7 +135,6 @@ pub fn material_parameters(
             }),
             gm::METALLIC_ROUGHNESS_MAP => pbr.metallic_roughness_texture().map(|info| {
                 (
-                    info.texture().source().index(),
                     info.tex_coord(),
                     info.texture_transform()
                         .map(|x| (x.offset(), x.rotation(), x.scale())),
@@ -141,7 +144,6 @@ pub fn material_parameters(
             }),
             gm::NORMAL_MAP => material.normal_texture().map(|info| {
                 (
-                    info.texture().source().index(),
                     info.tex_coord(),
                     None,
                     info.extensions()
@@ -150,7 +152,6 @@ pub fn material_parameters(
             }),
             gm::OCCLUSION_MAP => material.occlusion_texture().map(|info| {
                 (
-                    info.texture().source().index(),
                     info.tex_coord(),
                     None,
                     info.extensions()
@@ -159,7 +160,6 @@ pub fn material_parameters(
             }),
             _ => material.emissive_texture().map(|info| {
                 (
-                    info.texture().source().index(),
                     info.tex_coord(),
                     info.texture_transform()
                         .map(|x| (x.offset(), x.rotation(), x.scale())),
@@ -168,10 +168,7 @@ pub fn material_parameters(
                 )
             }),
         };
-        if let Some((image_index, tex_coord, transform, has_extension_texture)) = info {
-            if tex_coord > 0 {
-                // Mesh import emits the corresponding unsupported UV warning.
-            }
+        if let Some((_tex_coord, transform, has_extension_texture)) = info {
             if let Some(transform) = transform {
                 out.push(Parameter::floats(
                     format!("{name}.transform"),
@@ -191,7 +188,6 @@ pub fn material_parameters(
                     None,
                 ));
             }
-            let _ = image_assets.get(&image_index);
         }
     }
     Ok(out)
@@ -214,8 +210,18 @@ fn add_texture(
     texture: gltf::Texture<'_>,
     _tex_coord: u32,
     image_assets: &BTreeMap<usize, AssetId>,
+    warn: &mut Vec<ImportDiagnostic>,
 ) {
-    if let Some(id) = image_assets.get(&texture.source().index()) {
+    // A texture whose only source is an extension (WebP, KTX2) has no image.
+    let Some(image) = texture.source() else {
+        warn.push(ImportDiagnostic::warning(
+            "gltf_image_skipped",
+            "A texture has no PNG or JPEG source.",
+            None,
+        ));
+        return;
+    };
+    if let Some(id) = image_assets.get(&image.index()) {
         out.push(Parameter {
             value_type: "string".into(),
             name: name.into(),

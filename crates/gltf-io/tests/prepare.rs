@@ -47,6 +47,18 @@ fn entities(doc: &project::ProjectDocument, kind: EntityKind) -> Vec<&project::N
 }
 
 fn base_model(materials: Value) -> (Value, Vec<u8>) {
+    let (mut root, positions) = base_model_with_material(materials.clone());
+    // A primitive may only name a material that exists.
+    if materials.as_array().is_some_and(Vec::is_empty) {
+        root["meshes"][0]["primitives"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("material");
+    }
+    (root, positions)
+}
+
+fn base_model_with_material(materials: Value) -> (Value, Vec<u8>) {
     let positions = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.]
         .into_iter()
         .flat_map(f32::to_le_bytes)
@@ -460,4 +472,137 @@ fn cancellation_stops_prepare() {
         Err(gltf_io::GltfError::Cancelled)
     ));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn out_of_range_indices_are_an_error_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    for (field, value) in [("material", json!(5)), ("indices", json!(9))] {
+        let (mut root, bytes) = base_model(json!([]));
+        root["meshes"][0]["primitives"][0][field] = value;
+        let path = write_gltf(dir.path(), "Bad.gltf", root, Some(bytes));
+        assert!(matches!(
+            prepare(&path, &ImportOptions::default(), dir.path(), || false),
+            Err(gltf_io::GltfError::Parse(_))
+        ));
+    }
+    let (mut root, bytes) = base_model(json!([]));
+    root["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    root["nodes"][0]["children"] = json!([7]);
+    let path = write_gltf(dir.path(), "Bad.gltf", root, Some(bytes));
+    assert!(matches!(
+        prepare(&path, &ImportOptions::default(), dir.path(), || false),
+        Err(gltf_io::GltfError::Parse(_))
+    ));
+}
+
+#[test]
+fn node_cycles_are_cut_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    root["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    root["nodes"] = json!([{"name":"A","mesh":0,"children":[1]},{"name":"B","children":[0]}]);
+    let path = write_gltf(dir.path(), "Cycle.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf_node_cycle")
+    );
+}
+
+fn codes(result: &gltf_io::GltfImport) -> Vec<&str> {
+    result.diagnostics.iter().map(|d| d.code.as_str()).collect()
+}
+
+#[test]
+fn supported_required_extensions_pass_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    root["extensionsUsed"] = json!(["KHR_materials_clearcoat", "KHR_mesh_quantization"]);
+    root["extensionsRequired"] = json!(["KHR_materials_clearcoat", "KHR_mesh_quantization"]);
+    let path = write_gltf(dir.path(), "Req.gltf", root, Some(bytes));
+    prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+}
+
+#[test]
+fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    // An animation-pointer channel has no target node, which the gltf crate cannot parse.
+    root["extensionsUsed"] = json!(["KHR_animation_pointer"]);
+    root["animations"] = json!([{"channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/0/scale"}}}}],"samplers":[{"input":0,"output":0}]}]);
+    root["skins"] = json!([{"joints":[0]}]);
+    root["nodes"][0]["skin"] = json!(0);
+    root["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":0}]);
+    let path = write_gltf(dir.path(), "Anim.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let codes = codes(&result);
+    for code in [
+        "gltf_animation_skipped",
+        "gltf_skin_skipped",
+        "gltf_morph_skipped",
+    ] {
+        assert_eq!(
+            codes.iter().filter(|c| **c == code).count(),
+            1,
+            "{code}: {codes:?}"
+        );
+    }
+    assert!(!codes.contains(&"gltf_extension_ignored"), "{codes:?}");
+}
+
+#[test]
+fn a_texture_without_a_usable_source_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model_with_material(
+        json!([{"name":"M","pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]),
+    );
+    root["extensionsUsed"] = json!(["EXT_texture_webp"]);
+    root["images"] = json!([{"uri":"tex.webp"}]);
+    root["textures"] = json!([{"extensions":{"EXT_texture_webp":{"source":0}}}]);
+    let path = write_gltf(dir.path(), "Webp.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let material = result
+        .prepared
+        .document()
+        .resources
+        .values()
+        .find(|r| r.implementation == "gltf")
+        .unwrap();
+    assert!(
+        !material
+            .parameters
+            .iter()
+            .any(|p| p.name == "base_color_map")
+    );
+    assert!(codes(&result).contains(&"gltf_image_skipped"));
+}
+
+#[test]
+fn unknown_used_extensions_warn_once_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    root["extensionsUsed"] = json!([
+        "EXT_unknown_a",
+        "EXT_unknown_b",
+        "KHR_materials_sheen",
+        "KHR_lights_punctual"
+    ]);
+    let path = write_gltf(dir.path(), "Ext.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    assert_eq!(
+        codes(&result)
+            .iter()
+            .filter(|c| **c == "gltf_extension_ignored")
+            .count(),
+        2
+    );
 }

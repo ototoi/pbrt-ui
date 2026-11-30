@@ -53,8 +53,9 @@ pub fn prepare(
         return Err(GltfError::Cancelled);
     }
     let bytes = std::fs::read(source)?;
-    let gltf = gltf::Gltf::from_slice_without_validation(&bytes)
-        .map_err(|e| GltfError::Parse(e.to_string()))?;
+    let mut diagnostics = Vec::new();
+    let gltf = parse(&bytes, &mut diagnostics)?;
+    validate(&gltf.document)?;
     let supported = [
         "KHR_lights_punctual",
         "KHR_texture_transform",
@@ -73,7 +74,7 @@ pub fn prepare(
     if !unsupported.is_empty() {
         return Err(GltfError::UnsupportedRequired(unsupported));
     }
-    let mut diagnostics = Vec::new();
+    skipped_features(&gltf.document, &supported, &mut diagnostics);
     let base = source.parent().unwrap_or_else(|| Path::new("."));
     let (buffers, images) = source::load(&gltf.document, gltf.blob, base, &mut diagnostics)?;
     let title = project::layout::sanitize(
@@ -222,6 +223,126 @@ pub fn prepare(
         prepared,
         diagnostics,
     })
+}
+
+/// The document without its animations, which are out of scope and which the
+/// gltf crate cannot even read when a channel targets a pointer, not a node.
+fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf::Gltf, GltfError> {
+    let parse_error = |e: &dyn std::fmt::Display| GltfError::Parse(e.to_string());
+    let (json, blob) = if bytes.starts_with(b"glTF") {
+        let glb = gltf::Glb::from_slice(bytes).map_err(|e| parse_error(&e))?;
+        (glb.json.into_owned(), glb.bin.map(|bin| bin.into_owned()))
+    } else {
+        (bytes.to_vec(), None)
+    };
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&json).map_err(|e| parse_error(&e))?;
+    let animations = value
+        .as_object_mut()
+        .and_then(|root| root.remove("animations"))
+        .and_then(|animations| animations.as_array().map(Vec::len))
+        .unwrap_or(0);
+    if animations > 0 {
+        warn.push(project::ImportDiagnostic::warning(
+            "gltf_animation_skipped",
+            format!("{animations} animation(s) were skipped."),
+            None,
+        ));
+    }
+    let root: gltf::json::Root = serde_json::from_value(value).map_err(|e| parse_error(&e))?;
+    Ok(gltf::Gltf {
+        document: gltf::Document::from_json_without_validation(root),
+        blob,
+    })
+}
+
+/// Warnings for skins, morph targets and extensions that import ignores.
+fn skipped_features(
+    document: &gltf::Document,
+    supported: &[&str],
+    warn: &mut Vec<project::ImportDiagnostic>,
+) {
+    let warning =
+        |code: &str, message: String| project::ImportDiagnostic::warning(code, message, None);
+    if document.skins().len() > 0 || document.nodes().any(|node| node.skin().is_some()) {
+        warn.push(warning(
+            "gltf_skin_skipped",
+            "Skins were skipped; meshes keep their bind pose.".into(),
+        ));
+    }
+    if document
+        .meshes()
+        .flat_map(|mesh| mesh.primitives())
+        .any(|primitive| primitive.morph_targets().len() > 0)
+    {
+        warn.push(warning(
+            "gltf_morph_skipped",
+            "Morph targets were skipped.".into(),
+        ));
+    }
+    // Extensions whose skipped content already has its own warning.
+    let covered = [
+        "KHR_animation_pointer",
+        "EXT_texture_webp",
+        "KHR_texture_basisu",
+    ];
+    for name in document.extensions_used() {
+        if !supported.contains(&name)
+            && !covered.contains(&name)
+            && !name.starts_with("KHR_materials_")
+        {
+            warn.push(warning(
+                "gltf_extension_ignored",
+                format!("Extension {name} was ignored."),
+            ));
+        }
+    }
+}
+
+/// The glTF rules, except POSITION `min`/`max`, which many hand-written files
+/// omit and import never reads. Without this an out-of-range index panics in
+/// the `gltf` crate's accessors.
+fn validate(document: &gltf::Document) -> Result<(), GltfError> {
+    let json = document.as_json();
+    // The crate's own POSITION check indexes accessors without a bounds check.
+    for mesh in &json.meshes {
+        for primitive in &mesh.primitives {
+            if let Some(index) = primitive
+                .attributes
+                .get(&gltf::json::validation::Checked::Valid(
+                    gltf::Semantic::Positions,
+                ))
+                && index.value() >= json.accessors.len()
+            {
+                return Err(GltfError::Parse(
+                    "POSITION accessor index out of range".into(),
+                ));
+            }
+        }
+    }
+    match gltf::Document::from_json(json.clone()) {
+        Ok(_) => Ok(()),
+        Err(gltf::Error::Validation(errors)) => {
+            let errors = errors
+                .into_iter()
+                .filter(|(path, _)| {
+                    let path = path.as_str();
+                    // Extension lists are checked against what import supports.
+                    !(path.ends_with(".min")
+                        || path.ends_with(".max")
+                        || path.starts_with("extensionsRequired")
+                        || path.starts_with("extensionsUsed"))
+                })
+                .map(|(path, error)| format!("{}: {error}", path.as_str()))
+                .collect::<Vec<_>>();
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(GltfError::Parse(errors.join("; ")))
+            }
+        }
+        Err(error) => Err(GltfError::Parse(error.to_string())),
+    }
 }
 
 fn make_asset(

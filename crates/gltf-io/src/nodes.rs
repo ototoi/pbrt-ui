@@ -42,6 +42,35 @@ pub fn build_node(
     warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
 ) -> Option<NodeId> {
+    build_node_below(
+        document,
+        index,
+        meshes,
+        materials,
+        warn,
+        nodes,
+        &mut Vec::new(),
+    )
+}
+
+/// `ancestors` holds the glTF node indices above `index`; a node that is its
+/// own ancestor (a cycle, which validation does not catch) is cut.
+fn build_node_below(
+    document: &gltf::Document,
+    index: usize,
+    meshes: &BTreeMap<(usize, usize), AssetId>,
+    materials: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+    ancestors: &mut Vec<usize>,
+) -> Option<NodeId> {
+    if ancestors.contains(&index) {
+        warn.push(warning(
+            "gltf_node_cycle",
+            "A node that contains itself was cut from the hierarchy.",
+        ));
+        return None;
+    }
     let source = document.nodes().nth(index)?;
     let mut children = Vec::new();
     let transform = source.transform().matrix();
@@ -172,11 +201,21 @@ pub fn build_node(
             }
         }
     }
+    ancestors.push(index);
     for child in source.children() {
-        if let Some(id) = build_node(document, child.index(), meshes, materials, warn, nodes) {
+        if let Some(id) = build_node_below(
+            document,
+            child.index(),
+            meshes,
+            materials,
+            warn,
+            nodes,
+            ancestors,
+        ) {
             children.push(nodes.remove(&id).unwrap());
         }
     }
+    ancestors.pop();
     let mut label = source.name().unwrap_or("Node").to_owned();
     if label.is_empty() {
         label = "Node".to_owned();

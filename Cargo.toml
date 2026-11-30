@@ -41,7 +41,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 sha2 = "0.10"
 base64 = "0.22"
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_lights_punctual", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
+gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_texture", "utils", "names", "extensions", "KHR_lights_punctual", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
 
 # Dependencies used by verification tools and preview compatibility checks.
 # wgpu matches the version used by pbrt-r4.
