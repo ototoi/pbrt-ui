@@ -6,8 +6,18 @@ pub fn primitive_mesh(
     buffers: &Buffers,
     warn: &mut Vec<ImportDiagnostic>,
 ) -> Option<mesh::Mesh> {
-    let positions = read_vec3(primitive, buffers, "POSITION")?;
+    let Some(positions) = read_vec3(primitive, buffers, "POSITION") else {
+        return invalid(warn);
+    };
     let count = positions.len();
+    // An index accessor that is present but unreadable must not become 0..n.
+    let indices = match primitive.indices() {
+        Some(_) => match read_indices(primitive, buffers) {
+            Some(indices) => indices,
+            None => return invalid(warn),
+        },
+        None => (0..count as u32).collect(),
+    };
     if primitive.get(&gltf::Semantic::Colors(0)).is_some() {
         warn.push(warning(
             "gltf_vertex_color_skipped",
@@ -22,8 +32,6 @@ pub fn primitive_mesh(
     }
     let triangles = match primitive.mode() {
         gltf::mesh::Mode::Triangles => {
-            let indices =
-                read_indices(primitive, buffers).unwrap_or_else(|| (0..count as u32).collect());
             if !indices.len().is_multiple_of(3) {
                 return invalid(warn);
             }
@@ -37,8 +45,6 @@ pub fn primitive_mesh(
             tris
         }
         gltf::mesh::Mode::TriangleStrip | gltf::mesh::Mode::TriangleFan => {
-            let indices =
-                read_indices(primitive, buffers).unwrap_or_else(|| (0..count as u32).collect());
             if indices.iter().any(|&i| i as usize >= count) {
                 return invalid(warn);
             }
@@ -65,6 +71,11 @@ pub fn primitive_mesh(
     };
     let normals = read_vec3(primitive, buffers, "NORMAL");
     let uvs = read_vec2(primitive, buffers, "TEXCOORD_0");
+    if normals.is_none() && primitive.get(&gltf::Semantic::Normals).is_some()
+        || uvs.is_none() && primitive.get(&gltf::Semantic::TexCoords(0)).is_some()
+    {
+        return invalid(warn);
+    }
     if normals.as_ref().is_some_and(|n| n.len() != count)
         || uvs.as_ref().is_some_and(|n| n.len() != count)
     {
@@ -105,12 +116,15 @@ fn read_vec3(
 
 fn read_indices(primitive: &gltf::Primitive<'_>, buffers: &Buffers) -> Option<Vec<u32>> {
     let accessor = primitive.indices()?;
-    Some(
-        read_accessor(buffers, &accessor)?
-            .into_iter()
-            .map(|v| v as u32)
-            .collect(),
-    )
+    if accessor.dimensions() != gltf::accessor::Dimensions::Scalar {
+        return None;
+    }
+    read_components(buffers, &accessor, |bytes| match accessor.data_type() {
+        gltf::accessor::DataType::U8 => Some(bytes[0] as u32),
+        gltf::accessor::DataType::U16 => Some(u16::from_le_bytes(bytes.try_into().ok()?) as u32),
+        gltf::accessor::DataType::U32 => Some(u32::from_le_bytes(bytes.try_into().ok()?)),
+        _ => None,
+    })
 }
 
 fn read_vec2(
@@ -126,6 +140,34 @@ fn read_vec2(
 }
 
 fn read_accessor(buffers: &Buffers, accessor: &gltf::Accessor<'_>) -> Option<Vec<f32>> {
+    read_components(buffers, accessor, |bytes| {
+        let value = match accessor.data_type() {
+            gltf::accessor::DataType::I8 => (bytes[0] as i8) as f32,
+            gltf::accessor::DataType::U8 => bytes[0] as f32,
+            gltf::accessor::DataType::I16 => i16::from_le_bytes(bytes.try_into().ok()?) as f32,
+            gltf::accessor::DataType::U16 => u16::from_le_bytes(bytes.try_into().ok()?) as f32,
+            gltf::accessor::DataType::U32 => u32::from_le_bytes(bytes.try_into().ok()?) as f32,
+            gltf::accessor::DataType::F32 => f32::from_le_bytes(bytes.try_into().ok()?),
+        };
+        Some(if accessor.normalized() {
+            normalize(value, accessor.data_type())
+        } else {
+            value
+        })
+    })
+}
+
+/// Every component of `accessor`, decoded by `decode` from its little-endian
+/// bytes. `None` when any byte is out of range or the accessor is sparse.
+fn read_components<T>(
+    buffers: &Buffers,
+    accessor: &gltf::Accessor<'_>,
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Option<Vec<T>> {
+    // shortcut: sparse accessors (mostly morph targets) are refused, not applied.
+    if accessor.sparse().is_some() {
+        return None;
+    }
     let view = accessor.view();
     let data = if let Some(view) = view.as_ref() {
         buffers.0.get(&view.buffer().index())?
@@ -162,19 +204,7 @@ fn read_accessor(buffers: &Buffers, accessor: &gltf::Accessor<'_>) -> Option<Vec
                 .checked_add(i.checked_mul(stride)?)?
                 .checked_add(c.checked_mul(component_size)?)?;
             let bytes = data.get(offset..offset.checked_add(component_size)?)?;
-            let value = match accessor.data_type() {
-                gltf::accessor::DataType::I8 => (bytes[0] as i8) as f32,
-                gltf::accessor::DataType::U8 => bytes[0] as f32,
-                gltf::accessor::DataType::I16 => i16::from_le_bytes(bytes.try_into().ok()?) as f32,
-                gltf::accessor::DataType::U16 => u16::from_le_bytes(bytes.try_into().ok()?) as f32,
-                gltf::accessor::DataType::U32 => u32::from_le_bytes(bytes.try_into().ok()?) as f32,
-                gltf::accessor::DataType::F32 => f32::from_le_bytes(bytes.try_into().ok()?),
-            };
-            output.push(if accessor.normalized() {
-                normalize(value, accessor.data_type())
-            } else {
-                value
-            });
+            output.push(decode(bytes)?);
         }
     }
     Some(output)
@@ -201,4 +231,136 @@ fn invalid(warn: &mut Vec<ImportDiagnostic>) -> Option<mesh::Mesh> {
 }
 fn warning(code: &str, message: &str) -> ImportDiagnostic {
     ImportDiagnostic::warning(code, message, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRIANGLE: [f32; 9] = [0., 0., 0., 1., 0., 0., 0., 1., 0.];
+
+    /// One primitive whose POSITION is accessor 0 over view 0 (the triangle);
+    /// `accessors` and `views` are appended after it as JSON objects.
+    fn document(
+        attributes: &str,
+        indices: Option<usize>,
+        accessors: &[&str],
+        views: &[&str],
+        bytes: Vec<u8>,
+    ) -> (gltf::Document, Buffers) {
+        let mut all_views = vec![r#"{"buffer":0,"byteLength":36}"#.to_owned()];
+        all_views.extend(views.iter().map(|v| (*v).to_owned()));
+        let mut all_accessors = vec![
+            r#"{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}"#
+                .to_owned(),
+        ];
+        all_accessors.extend(accessors.iter().map(|a| (*a).to_owned()));
+        let indices = indices
+            .map(|i| format!(r#","indices":{i}"#))
+            .unwrap_or_default();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0{attributes}}}{indices}}}]}}]}}"#,
+            bytes.len(),
+            all_views.join(","),
+            all_accessors.join(",")
+        );
+        let gltf = gltf::Gltf::from_slice_without_validation(json.as_bytes()).unwrap();
+        (gltf.document, Buffers([(0, bytes)].into_iter().collect()))
+    }
+
+    fn triangle_bytes() -> Vec<u8> {
+        TRIANGLE.into_iter().flat_map(f32::to_le_bytes).collect()
+    }
+
+    fn mesh_of(document: &gltf::Document, buffers: &Buffers) -> (Option<mesh::Mesh>, Vec<String>) {
+        let mut warn = Vec::new();
+        let primitive = document
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let mesh = primitive_mesh(&primitive, buffers, &mut warn);
+        (mesh, warn.into_iter().map(|w| w.code).collect())
+    }
+
+    #[test]
+    fn u32_indices_above_f32_precision_stay_exact() {
+        let mut bytes = triangle_bytes();
+        bytes.extend(16_777_217u32.to_le_bytes());
+        let (document, buffers) = document(
+            "",
+            Some(1),
+            &[r#"{"bufferView":1,"componentType":5125,"count":1,"type":"SCALAR"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":4}"#],
+            bytes,
+        );
+        let primitive = document
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        assert_eq!(read_indices(&primitive, &buffers), Some(vec![16_777_217]));
+    }
+
+    #[test]
+    fn unreadable_normals_drop_the_primitive_with_a_warning() {
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[r#"{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":36}"#],
+            triangle_bytes(),
+        );
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    #[test]
+    fn unreadable_indices_drop_the_primitive_instead_of_inventing_them() {
+        let (document, buffers) = document(
+            "",
+            Some(1),
+            &[r#"{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":12}"#],
+            triangle_bytes(),
+        );
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    #[test]
+    fn unreadable_positions_warn() {
+        let (document, buffers) = document("", None, &[], &[], vec![0; 12]);
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    #[test]
+    fn sparse_accessors_drop_the_primitive() {
+        let mut bytes = triangle_bytes();
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend([0u8; 12]);
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[
+                r#"{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":1,"indices":{"bufferView":1,"componentType":5125},"values":{"bufferView":2}}}"#,
+            ],
+            &[
+                r#"{"buffer":0,"byteOffset":36,"byteLength":4}"#,
+                r#"{"buffer":0,"byteOffset":40,"byteLength":12}"#,
+            ],
+            bytes,
+        );
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
 }
