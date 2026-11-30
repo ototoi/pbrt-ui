@@ -335,6 +335,138 @@ fn a_trianglemesh_with_s_keeps_tangents() {
 }
 
 #[test]
+fn a_trianglemesh_with_normal_spelling_s_keeps_tangents() {
+    let (_home, store, session, report) = import(
+        "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"normal S\" [1 0 0 1 0 0 1 0 0]\n",
+        &[],
+    );
+    let shape = shape_nodes(session.document())[0];
+    let asset = &session.document().assets[&filename_asset(shape)];
+    let decoded = mesh::decode(&fs::read(store.asset_path(asset.id).unwrap()).unwrap()).unwrap();
+    assert_eq!(decoded.tangents.as_deref(), Some(&[[1., 0., 0.]; 3][..]));
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+}
+
+#[test]
+fn a_tangent_mesh_exports_as_the_same_trianglemesh() {
+    let scene = r#"WorldBegin
+Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2] "normal N" [0 0 1 0 0 1 0 0 1] "vector3 S" [1 0 0 1 0 0 1 0 0] "point2 uv" [0 0 1 0 0 1]
+"#;
+    let (home, store, session, _) = import(scene, &[]);
+    let output = export_project(
+        &session.snapshot(),
+        &store,
+        &home.path().join("export"),
+        || false,
+    )
+    .unwrap();
+    let exported_text = fs::read_to_string(&output).unwrap();
+    for expected in [
+        "Shape \"trianglemesh\"",
+        "\"point3 P\"",
+        "\"integer indices\"",
+        "\"normal3 N\"",
+        "\"vector3 S\"",
+        "\"point2 uv\"",
+    ] {
+        assert!(
+            exported_text.contains(expected),
+            "missing {expected}: {exported_text}"
+        );
+    }
+    let exported_scene = scene_parse::document::read_document(&output).unwrap();
+    let directive = exported_scene
+        .directives
+        .iter()
+        .find(|directive| directive.name == "Shape")
+        .unwrap();
+    let source_scene =
+        scene_parse::document::read_document(&home.path().join("scene.pbrt")).unwrap();
+    let source = source_scene
+        .directives
+        .iter()
+        .find(|directive| directive.name == "Shape")
+        .unwrap();
+    assert_eq!(directive.positional_text(0), Some("trianglemesh"));
+    for name in ["P", "indices", "N", "S", "uv"] {
+        let value = |directive: &scene_parse::Directive| {
+            directive
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name == name)
+                .map(|parameter| parameter.values.clone())
+        };
+        assert_eq!(value(directive), value(source), "{name}");
+    }
+    assert!(
+        !home
+            .path()
+            .join("export/assets")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "ply"))
+    );
+}
+
+#[test]
+fn a_tangent_mesh_drops_plymesh_only_parameters() {
+    // Exercise an imported tangent shape with a plymesh-only parameter added in the project.
+    let (home, store, session, _) = import(
+        "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"integer indices\" [0 1 2] \"vector3 S\" [1 0 0 1 0 0 1 0 0]\n",
+        &[],
+    );
+    let mut session = session;
+    let id = shape_nodes(session.document())[0].id;
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetParameter {
+                target: ParameterTarget::Node(id),
+                name: "edgelength".into(),
+                value_type: "float".into(),
+                value: Some(Parameter::floats("edgelength", [1.])),
+            }],
+        )
+        .unwrap();
+    let output = export_project(
+        &session.snapshot(),
+        &store,
+        &home.path().join("export"),
+        || false,
+    )
+    .unwrap();
+    assert!(!fs::read_to_string(output).unwrap().contains("edgelength"));
+}
+
+#[test]
+fn the_preview_program_inlines_a_tangent_mesh() {
+    let (home, store, session, _) = import(
+        "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"integer indices\" [0 1 2] \"vector3 S\" [1 0 0 1 0 0 1 0 0]\n",
+        &[],
+    );
+    let program =
+        pbrt_io::program_from_project(&session.snapshot(), &store, &Default::default(), || false)
+            .unwrap();
+    let shape = program
+        .directives
+        .iter()
+        .find(|directive| directive.name == "Shape")
+        .unwrap();
+    assert_eq!(shape.positional_text(0), Some("trianglemesh"));
+    assert!(
+        shape
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == "S")
+    );
+    let _ = home;
+}
+
+#[test]
 fn a_broken_trianglemesh_is_kept_with_a_warning() {
     let (_home, _store, session, report) = import(
         "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"integer indices\" [0 1 7]\n",
