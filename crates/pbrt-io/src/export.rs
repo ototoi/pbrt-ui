@@ -491,6 +491,30 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
             ),
         })
         .collect::<Vec<_>>();
+    let occupied = snapshot
+        .document()
+        .resources
+        .values()
+        .map(|resource| resource.label.to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    for resource in snapshot.document().resources.values().filter(|resource| {
+        resource.kind == ResourceKind::Material
+            && resource.implementation == project::gltf_material::IMPLEMENTATION
+    }) {
+        let (_, lost) = crate::gltf_export::declarations(resource, &resource.label, &occupied);
+        warnings.push(ExportWarning {
+            code: "gltf_material_approximated",
+            resource: resource.id,
+            message: if lost.is_empty() {
+                "glTF material was approximated for pbrt-v4".into()
+            } else {
+                format!(
+                    "glTF material features approximated or omitted: {}",
+                    lost.join(", ")
+                )
+            },
+        });
+    }
     for resource in snapshot
         .document()
         .resources

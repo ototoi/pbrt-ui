@@ -1,6 +1,7 @@
 //! PBRT interchange for self-contained native projects. The renderer is external.
 mod emit;
 mod export;
+mod gltf_export;
 pub mod implementation_change;
 mod import;
 pub mod parameter_schema;
