@@ -77,7 +77,7 @@ fn run() -> Result<Value, ClientError> {
             | Some("--folder") | Some("--scene") | Some("--view") | Some("--after")
             | Some("--definition") | Some("--camera") | Some("--title") | Some("--up")
             | Some("--handedness") | Some("--role") | Some("--mode") | Some("--size")
-            | Some("--time") => {
+            | Some("--axes") | Some("--time") => {
                 let key = arg.to_str().unwrap().trim_start_matches("--");
                 let value = args
                     .next()
@@ -98,7 +98,7 @@ fn run() -> Result<Value, ClientError> {
             }
             Some("--help") => {
                 return Ok(
-                    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]}),
+                    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]}),
                 );
             }
             Some(value) if value.starts_with("--") => {
@@ -124,8 +124,8 @@ fn run() -> Result<Value, ClientError> {
             "pick" => 4,
             "import" if (3..=4).contains(&positional.len()) => positional.len(),
             "save" if (2..=3).contains(&positional.len()) => positional.len(),
-            "import-scene" | "import-resource" | "open" | "export" | "apply" | "node"
-            | "resource" | "asset" | "open-scene" | "create" | "new" => 3,
+            "import-scene" | "import-resource" | "import-gltf" | "open" | "export" | "apply"
+            | "node" | "resource" | "asset" | "open-scene" | "create" | "new" => 3,
             "cache-get" => 4,
             "plan-implementation" => 5,
             "spectrum-color" => 5,
@@ -174,6 +174,7 @@ fn run() -> Result<Value, ClientError> {
                 "render" | "capture" => &["scene", "camera"],
                 "pick" | "export" => &["scene"],
                 "import-scene" | "import-resource" => &["folder"],
+                "import-gltf" => &["folder", "axes"],
                 "spectrum-color" => &["role"],
                 "view" => &["mode", "size", "time"],
                 _ => &[],
@@ -248,6 +249,21 @@ fn run() -> Result<Value, ClientError> {
                     },
                     json!({"project":reference,"source_path":path(2)?,"folder":query_options.get("folder")}),
                 ),
+                "import-gltf" => {
+                    let axes = query_options
+                        .get("axes")
+                        .and_then(Value::as_str)
+                        .unwrap_or("project");
+                    let match_axes = match axes {
+                        "project" => true,
+                        "gltf" => false,
+                        _ => return Err(invalid("--axes must be project or gltf")),
+                    };
+                    (
+                        Method::ProjectImportGltf,
+                        json!({"project":reference,"source_path":path(2)?,"folder":query_options.get("folder").and_then(Value::as_str).unwrap_or(""),"match_axes":match_axes}),
+                    )
+                }
                 "import" => (
                     Method::ProjectImport,
                     json!({"source_path":path(2)?,"destination":optional_path(3)?,"expected_current":state["context"],"discard_unsaved":discard_unsaved}),
@@ -287,7 +303,7 @@ fn run() -> Result<Value, ClientError> {
                     (
                         Method::ProjectCreate,
                         json!({"path":path(2)?,"title":title,
-                               "coordinate_system":(!coordinate_system.is_empty()).then(|| serde_json::Value::Object(coordinate_system)),
+                                "coordinate_system":(!coordinate_system.is_empty()).then_some(serde_json::Value::Object(coordinate_system)),
                                "expected_current":state["context"],"discard_unsaved":discard_unsaved}),
                     )
                 }
