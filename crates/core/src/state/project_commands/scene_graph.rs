@@ -966,7 +966,11 @@ impl<'a> Components<'a> {
 /// content: an asset's bytes never change under the same SHA-256, and
 /// `get_asset` runs on every revision for open editor tabs.
 pub(super) fn ply_info_of(asset: &project::Asset, asset_root: &str) -> Option<Value> {
-    let path = std::path::Path::new(asset_root).join(&asset.location);
+    // A built-in asset has no file under Assets/: read its cached copy.
+    let path = match project::builtin_assets::builtin_asset(asset.id) {
+        Some(builtin) => builtin.materialize().ok()?,
+        None => std::path::Path::new(asset_root).join(&asset.location),
+    };
     ply_info_at(asset, &path)
 }
 

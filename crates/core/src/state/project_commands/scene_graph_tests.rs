@@ -2060,3 +2060,19 @@ fn get_node_names_the_object_definition_that_holds_a_definition_node() {
     );
     assert!(detail["definition"].is_null());
 }
+
+#[test]
+fn builtin_mesh_statistics_do_not_need_an_assets_file() {
+    // The built-in Cube is never written under Assets/; its statistics come
+    // from the cached copy whatever was asked before.
+    let temp = tempfile::tempdir().unwrap();
+    let info = super::scene_graph::ply_info_of(
+        &project::builtin_assets::CUBE_MESH.record(),
+        temp.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (info["vertices"].as_u64(), info["faces"].as_u64()),
+        (Some(8), Some(12))
+    );
+}
