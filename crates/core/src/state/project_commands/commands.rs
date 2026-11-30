@@ -740,6 +740,14 @@ impl CoreState {
                             validation_session.document(),
                             validation_session.active_scene(),
                         )?,
+                        dto::ProjectEdit::SetParameter { target, name, .. } => {
+                            edits::reject_mesh_array_edit(
+                                validation_session.document(),
+                                target,
+                                name,
+                            )?;
+                            vec![edits::convert(wire_edit.clone())?]
+                        }
                         _ => vec![edits::convert(wire_edit.clone())?],
                     };
                     for edit in planned {

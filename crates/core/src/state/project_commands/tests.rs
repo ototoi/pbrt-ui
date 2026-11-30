@@ -88,6 +88,24 @@ fn mesh_arrays_are_read_only_but_bilinear_points_are_not() {
         .error
         .unwrap();
     assert_eq!(error.details.unwrap()["reason"], "mesh_array_read_only");
+    // Replacing or removing the whole parameter is refused the same way.
+    for value in [
+        json!({"name":"P","value_type":"point3","values":{"kind":"floats","value":[1.,1.,1.]}}),
+        Value::Null,
+    ] {
+        let project_ref = core.projects.reference().unwrap();
+        let error = core
+            .handle(request(
+                Method::ProjectApply,
+                json!({"project":project_ref,"edits":[
+                    {"kind":"set_parameter","target":{"kind":"node","id":node_id.0},
+                     "name":"P","value_type":"point3","value":value}
+                ]}),
+            ))
+            .error
+            .unwrap();
+        assert_eq!(error.details.unwrap()["reason"], "mesh_array_read_only");
+    }
     let mut document = core
         .projects
         .active

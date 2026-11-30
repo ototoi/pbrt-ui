@@ -297,7 +297,7 @@ pub(super) fn plan_array_edit(
     })
 }
 
-fn reject_mesh_array_edit(
+pub(super) fn reject_mesh_array_edit(
     document: &project::ProjectDocument,
     target: &dto::ParameterTarget,
     name: &str,
