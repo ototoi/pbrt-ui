@@ -169,15 +169,14 @@ pub fn asset_store_paths(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
-        if asset.media_type == mesh::MEDIA_TYPE
-            && mesh::info(File::open(&path)?).is_ok_and(|info| info.tangents)
-        {
-            continue;
-        }
         let path = if asset.media_type == mesh::MEDIA_TYPE {
             // The program never names an unused mesh: an unreadable one
             // must not stop preview or render.
             if !referenced(*id) {
+                continue;
+            }
+            // A mesh with tangents is written inline as trianglemesh.
+            if mesh::info(File::open(&path)?).is_ok_and(|info| info.tangents) {
                 continue;
             }
             store.derived_ply(asset, &path)?.path

@@ -55,7 +55,10 @@ pub(super) fn triangle_mesh(
         mesh.normals = Some(triples(values, "N")?);
     }
     if let Some(parameter) = take_parameter(directive, "S", &mut consumed) {
-        if !matches!(parameter.value_type.as_str(), "vector3" | "normal") {
+        if !matches!(
+            parameter.value_type.as_str(),
+            "vector3" | "vector" | "normal3" | "normal"
+        ) {
             return Err("S must be a vector3 array".into());
         }
         mesh.tangents = Some(triples(floats(parameter)?, "S")?);

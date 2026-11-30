@@ -69,6 +69,12 @@ fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
             mesh.triangles
                 .iter()
                 .flat_map(|v| v.iter().map(|n| i64::from(*n)))
+                // trianglemesh has no quads: split each into two triangles.
+                .chain(
+                    mesh.quads
+                        .iter()
+                        .flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d].map(i64::from)),
+                )
                 .collect(),
         ),
     });
@@ -98,7 +104,15 @@ fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
             name: "faceIndices".into(),
             value_type: "integer".into(),
             color_space: Default::default(),
-            values: ParameterValues::Integers(values.iter().map(|n| i64::from(*n)).collect()),
+            // A split quad's two triangles share its face index.
+            values: ParameterValues::Integers({
+                let (triangles, quads) = values.split_at(mesh.triangles.len().min(values.len()));
+                triangles
+                    .iter()
+                    .map(|n| i64::from(*n))
+                    .chain(quads.iter().flat_map(|n| [i64::from(*n); 2]))
+                    .collect()
+            }),
         });
     }
     out
@@ -410,11 +424,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             Some(snapshot) => snapshot.asset_path(self.store, asset)?,
             None => self.store.asset_path(asset)?,
         };
-        let decoded =
-            mesh::decode(&std::fs::read(path)?).map_err(|error| invalid(error.to_string()))?;
-        if decoded.tangents.is_none() {
+        // Only the chunk headers: most meshes have no tangents and stay
+        // plymesh over their derived PLY.
+        let tangents = mesh::info(std::fs::File::open(&path)?)
+            .map_err(|error| invalid(error.to_string()))?
+            .tangents;
+        if !tangents {
             return Ok(None);
         }
+        let decoded =
+            mesh::decode(&std::fs::read(path)?).map_err(|error| invalid(error.to_string()))?;
         let extras = parameters
             .iter()
             .filter(|p| !matches!(p.name.as_str(), "filename" | "displacement" | "edgelength"))
@@ -1581,5 +1600,39 @@ mod tests {
                 .expect("Option directive");
             assert_eq!(option.positional_tokens, vec!["\"seed\"", expected]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tangent_mesh_tests {
+    use super::mesh_parameters;
+    use project::ParameterValues;
+
+    #[test]
+    fn quads_split_into_two_triangles_sharing_the_face_index() {
+        let mesh = mesh::Mesh {
+            positions: mesh::Positions::F32(vec![[0., 0., 0.]; 5]),
+            triangles: vec![[0, 1, 4]],
+            quads: vec![[0, 1, 2, 3]],
+            tangents: Some(vec![[1., 0., 0.]; 5]),
+            face_indices: Some(vec![7, 9]),
+            ..mesh::Mesh::default()
+        };
+        let parameters = mesh_parameters(&mesh);
+        let values = |name: &str| {
+            parameters
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.values.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            values("indices"),
+            ParameterValues::Integers(vec![0, 1, 4, 0, 1, 2, 0, 2, 3])
+        );
+        assert_eq!(
+            values("faceIndices"),
+            ParameterValues::Integers(vec![7, 9, 9])
+        );
     }
 }

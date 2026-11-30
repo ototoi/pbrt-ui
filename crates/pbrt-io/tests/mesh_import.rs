@@ -336,15 +336,29 @@ fn a_trianglemesh_with_s_keeps_tangents() {
 
 #[test]
 fn a_trianglemesh_with_normal_spelling_s_keeps_tangents() {
-    let (_home, store, session, report) = import(
-        "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"normal S\" [1 0 0 1 0 0 1 0 0]\n",
-        &[],
-    );
-    let shape = shape_nodes(session.document())[0];
-    let asset = &session.document().assets[&filename_asset(shape)];
-    let decoded = mesh::decode(&fs::read(store.asset_path(asset.id).unwrap()).unwrap()).unwrap();
-    assert_eq!(decoded.tangents.as_deref(), Some(&[[1., 0., 0.]; 3][..]));
-    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    // pbrt accepts S written as vector, vector3, normal or normal3.
+    for spelling in ["normal", "normal3", "vector"] {
+        let (_home, store, session, report) = import(
+            &format!(
+                "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"{spelling} S\" [1 0 0 1 0 0 1 0 0]\n"
+            ),
+            &[],
+        );
+        let shape = shape_nodes(session.document())[0];
+        let asset = &session.document().assets[&filename_asset(shape)];
+        let decoded =
+            mesh::decode(&fs::read(store.asset_path(asset.id).unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            decoded.tangents.as_deref(),
+            Some(&[[1., 0., 0.]; 3][..]),
+            "{spelling}"
+        );
+        assert!(
+            report.diagnostics.is_empty(),
+            "{spelling}: {:?}",
+            report.diagnostics
+        );
+    }
 }
 
 #[test]
