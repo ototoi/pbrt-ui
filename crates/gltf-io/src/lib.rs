@@ -1,4 +1,5 @@
 mod axis;
+mod meshes;
 mod source;
 
 use std::path::Path;
@@ -33,6 +34,11 @@ pub enum GltfError {
 
 pub fn axis_conversion(target: project::CoordinateSystem) -> [f64; 16] {
     axis::axis_conversion(target)
+}
+
+#[doc(hidden)]
+pub mod test_meshes {
+    pub use crate::meshes::primitive_mesh;
 }
 
 pub fn prepare(
