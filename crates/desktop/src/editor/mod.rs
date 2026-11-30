@@ -106,6 +106,9 @@ struct Session {
     scene_key: String,
     messages: Vec<String>,
     status: String,
+    /// Why the last open or import failed; the Start screen shows it until
+    /// a document opens.
+    open_failure: Option<String>,
     image: Option<Arc<RenderImage>>,
     frame_id: u64,
     image_size: [u32; 2],

@@ -55,7 +55,7 @@ fn spectrum_data_resources_round_trip_through_the_folder_store() {
     document.resources.insert(resource.id, resource);
     let session = ProjectSession::new(document).unwrap();
     let snapshot = session.snapshot();
-    let mut store = FolderStore::create_v3(
+    let mut store = FolderStore::create_v4(
         &path,
         snapshot.document().id,
         &snapshot.document().title,

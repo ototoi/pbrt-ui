@@ -7,10 +7,12 @@ use project::*;
 use scene_parse::Directive;
 use serde::Serialize;
 mod parameters;
+mod triangle_mesh;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+use triangle_mesh::triangle_mesh;
 
 #[derive(Clone, Debug)]
 pub struct ImportOptions {
@@ -40,7 +42,7 @@ impl Default for ImportOptions {
         }
     }
 }
-/// Create and publish a new format-3 folder project after import validation.
+/// Create and publish a new format-4 folder project after import validation.
 pub fn import_project(
     source: &Path,
     destination: &Path,
@@ -450,7 +452,7 @@ fn media_type(path: &Path) -> &'static str {
 }
 fn asset_folder(media_type: &str) -> &'static str {
     match media_type {
-        "application/x-ply" => "Meshes",
+        "application/x-ply" | mesh::MEDIA_TYPE => "Meshes",
         "text/plain" => "Spectra",
         "application/x-pbrt-ui-array" => "Data",
         "application/x-nanovdb" => "Media",
@@ -1314,8 +1316,65 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 definition: self.lookup(ResourceKind::ObjectDefinition, &text)?,
             },
             "Camera" | "Shape" | "LightSource" | "AreaLightSource" => {
-                let parameters = self.parameters(&d, &search_dirs, &origin, &text)?;
-                crate::schema::declaration(&d.name, &text, &parameters)?;
+                let (implementation, parameters) = if d.name == "Shape" && text == "trianglemesh" {
+                    match triangle_mesh(&d) {
+                        Ok(Some((mesh, consumed))) => {
+                            let mut bytes = Vec::new();
+                            mesh::encode(&mesh, &mut bytes)
+                                .map_err(|error| Error::Invalid(error.to_string()))?;
+                            let object = self.sources.store.put_object(bytes.as_slice())?;
+                            let asset = self.asset_for_object(
+                                object,
+                                mesh::MEDIA_TYPE,
+                                "Meshes",
+                                "trianglemesh",
+                                mesh::EXTENSION,
+                                None,
+                            );
+                            let mut converted = d.clone();
+                            converted.parameters = d
+                                .parameters
+                                .iter()
+                                .enumerate()
+                                .filter(|(index, _)| !consumed.contains(index))
+                                .map(|(_, parameter)| parameter.clone())
+                                .collect();
+                            let mut parameters =
+                                self.parameters(&converted, &search_dirs, &origin, "plymesh")?;
+                            parameters.insert(
+                                0,
+                                Parameter {
+                                    name: "filename".into(),
+                                    value_type: "string".into(),
+                                    color_space: ColorSpaceBinding::Inherit,
+                                    values: ParameterValues::Assets(vec![asset]),
+                                },
+                            );
+                            ("plymesh".to_owned(), parameters)
+                        }
+                        Ok(None) => (
+                            text.clone(),
+                            self.parameters(&d, &search_dirs, &origin, &text)?,
+                        ),
+                        Err(reason) => {
+                            self.warn(
+                                "mesh_kept",
+                                format!("trianglemesh kept as arrays: {reason}"),
+                                Some(origin.clone()),
+                            );
+                            (
+                                text.clone(),
+                                self.parameters(&d, &search_dirs, &origin, &text)?,
+                            )
+                        }
+                    }
+                } else {
+                    (
+                        text.clone(),
+                        self.parameters(&d, &search_dirs, &origin, &text)?,
+                    )
+                };
+                crate::schema::declaration(&d.name, &implementation, &parameters)?;
                 NodeKind::Entity {
                     entity: match d.name.as_str() {
                         "Camera" => EntityKind::Camera,
@@ -1323,7 +1382,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                         "LightSource" => EntityKind::Light,
                         _ => EntityKind::AreaLight,
                     },
-                    implementation: text,
+                    implementation,
                     parameters,
                     pose: None,
                 }

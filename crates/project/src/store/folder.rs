@@ -1,7 +1,7 @@
 use super::*;
 mod meta_codec;
 
-const FOLDER_FORMAT_V3: &str = "pbrt-ui.project/3";
+const FOLDER_FORMAT_V4: &str = "pbrt-ui.project/4";
 const FOLDER_FORMAT: &str = "pbrt-ui.project/2";
 const FOLDER_MANIFEST: &str = "project.pbrtui.json";
 const FOLDER_META_FORMAT: &str = "pbrt-ui.meta/1";
@@ -227,23 +227,23 @@ impl FolderStore {
         })
     }
 
-    /// Create a format-3 folder. The lower-level create API remains format 2
+    /// Create a format-4 folder. The lower-level create API remains format 2
     /// for the legacy import adapter and compatibility fixtures.
-    pub fn create_v3(
+    pub fn create_v4(
         path: &Path,
         project_id: ProjectId,
         title: &str,
         revision: Revision,
     ) -> Result<Self> {
         let mut store = Self::create(path, project_id, title, revision)?;
-        store.manifest.format = FOLDER_FORMAT_V3.into();
+        store.manifest.format = FOLDER_FORMAT_V4.into();
         write_json_atomic(&store.directory.join(FOLDER_MANIFEST), &store.manifest)?;
         store.baseline = collect_file_stamps(&store.directory)?;
         Ok(store)
     }
 
-    pub fn is_v3(&self) -> bool {
-        self.manifest.format == FOLDER_FORMAT_V3
+    pub fn is_v4(&self) -> bool {
+        self.manifest.format == FOLDER_FORMAT_V4
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -259,7 +259,7 @@ impl FolderStore {
         recover_journal(&directory)?;
         let bytes = read_bounded(&directory.join(FOLDER_MANIFEST), MAX_RECORD_BYTES)?;
         let manifest: FolderManifest = serde_json::from_slice(&bytes)?;
-        if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V3 {
+        if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V4 {
             let version = manifest
                 .format
                 .strip_prefix("pbrt-ui.project/")
@@ -307,7 +307,7 @@ impl FolderStore {
 
     pub fn read_document(&self) -> Result<ProjectDocument> {
         let scan = self.scan_assets()?;
-        if self.is_v3() && !scan.duplicate_ids.is_empty() {
+        if self.is_v4() && !scan.duplicate_ids.is_empty() {
             return Err(invalid("duplicate format-3 sidecar identity"));
         }
         let mut declared_ids = std::collections::BTreeSet::new();
@@ -320,7 +320,7 @@ impl FolderStore {
             let path = self.directory.join("Assets").join(relative);
             if path.is_file() {
                 let meta: AssetMeta = serde_json::from_slice(&read_bounded(&path, 1024 * 1024)?)?;
-                let expected = if self.is_v3() {
+                let expected = if self.is_v4() {
                     "pbrt-ui.meta/2"
                 } else {
                     FOLDER_META_FORMAT
@@ -328,7 +328,7 @@ impl FolderStore {
                 if meta.format != expected {
                     return Err(invalid("project and sidecar versions do not match"));
                 }
-                if self.is_v3() && !declared_ids.insert(meta.id) {
+                if self.is_v4() && !declared_ids.insert(meta.id) {
                     return Err(invalid("duplicate format-3 sidecar identity"));
                 }
             }
@@ -854,7 +854,7 @@ impl FolderStore {
         if !target_meta.exists() {
             batch.written.push(metadata.clone());
         }
-        if self.is_v3() {
+        if self.is_v4() {
             write_json_atomic(&target_meta, &meta.into_v2()?)?;
         } else {
             write_json_atomic(&target_meta, &meta)?;
@@ -1333,7 +1333,7 @@ impl FolderStore {
     fn snapshot_plan(&self, snapshot: &ProjectSnapshot) -> Result<SavePlan> {
         let document = snapshot.document();
         document.validate()?;
-        if document.scenes.is_empty() && !self.is_v3() {
+        if document.scenes.is_empty() && !self.is_v4() {
             return Err(invalid(
                 "saving a project without scenes requires project format 3",
             ));
@@ -1345,7 +1345,7 @@ impl FolderStore {
         let mut expected = std::collections::BTreeSet::new();
         let mut directories = std::collections::BTreeSet::new();
         let scan = self.scan_assets()?;
-        if self.is_v3() && !scan.duplicate_ids.is_empty() {
+        if self.is_v4() && !scan.duplicate_ids.is_empty() {
             return Err(invalid("duplicate format-3 sidecar identity"));
         }
         let mut current_by_id = BTreeMap::new();
@@ -1669,7 +1669,7 @@ impl FolderStore {
                 deletes.insert(record);
             }
         }
-        if self.is_v3() {
+        if self.is_v4() {
             for (path, bytes) in &mut writes {
                 if path.extension().and_then(|v| v.to_str()) == Some("meta") {
                     let meta: AssetMeta = serde_json::from_slice(bytes)?;
@@ -3035,7 +3035,7 @@ mod tests {
         assert_eq!(file_stamp(&scene_file).unwrap(), stamp_before);
         drop(store);
 
-        let (_, reopened) = ProjectStore::open(&path).unwrap();
+        let (_, reopened) = FolderStore::open_project(&path).unwrap();
         assert_eq!(reopened.document().title, "Stable");
         assert_eq!(reopened.document().scenes.len(), 1);
     }
@@ -3362,7 +3362,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let model = batch_model(200, "fresh");
         import_metrics::reset();
         store
@@ -3388,7 +3388,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let seeded = batch_model(10, "seed");
         for asset in &seeded {
             store.import_asset(asset, BATCH_PAYLOAD, || false).unwrap();
@@ -3418,7 +3418,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let existing = batch_model(1, "kept");
         store
             .import_asset(&existing[0], BATCH_PAYLOAD, || false)
@@ -3446,7 +3446,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let first = batch_model(1, "first");
         let mut second = batch_model(1, "second");
         second[0].id = first[0].id;
@@ -3471,7 +3471,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let mut model = batch_model(3, "flaky");
         model[1].sha256 = "0".repeat(64);
         let error = store
@@ -3514,7 +3514,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let model = batch_model(3, "stopped");
         let first_body = path.join("Assets/Images/stopped000.png");
         let load = |_: &Asset| Ok(std::io::Cursor::new(BATCH_PAYLOAD));

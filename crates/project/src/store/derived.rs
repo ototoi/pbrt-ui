@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub const DERIVED_PLY_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DerivedPly {
     pub path: PathBuf,
@@ -15,7 +17,9 @@ pub struct DerivedPly {
 }
 
 pub(crate) fn derived_root(project: &Path) -> PathBuf {
-    project.join("Library/Derived")
+    project
+        .join("Library/Derived")
+        .join(DERIVED_PLY_VERSION.to_string())
 }
 
 fn is_sha256(text: &str) -> bool {
@@ -122,39 +126,51 @@ const STALE_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(3600
 /// Removes derived PLYs (and sidecars) no mesh asset of `document` uses.
 /// Best effort: a file that cannot be removed waits for the next save.
 pub(crate) fn prune(project: &Path, document: &ProjectDocument) {
-    let Ok(entries) = std::fs::read_dir(derived_root(project)) else {
-        return;
-    };
     let used: std::collections::BTreeSet<&str> = document
         .assets
         .values()
         .filter(|asset| asset.media_type == mesh::MEDIA_TYPE)
         .map(|asset| asset.sha256.as_str())
         .collect();
+    if let Ok(entries) = std::fs::read_dir(derived_root(project)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let stem = name
+                .strip_suffix(".ply.sha256")
+                .or_else(|| name.strip_suffix(".ply"));
+            if name.starts_with(".derived-") {
+                let stale = entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > STALE_TEMPORARY);
+                if stale {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+                continue;
+            }
+            // Only our own names: a temp file being written is left alone.
+            if let Some(stem) = stem
+                && is_sha256(stem)
+                && !used.contains(stem)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let versions = project.join("Library/Derived");
+    let Ok(entries) = std::fs::read_dir(versions) else {
+        return;
+    };
+    let current = DERIVED_PLY_VERSION.to_string();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let stem = name
-            .strip_suffix(".ply.sha256")
-            .or_else(|| name.strip_suffix(".ply"));
-        if name.starts_with(".derived-") {
-            let stale = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age > STALE_TEMPORARY);
-            if stale {
-                let _ = std::fs::remove_file(entry.path());
-            }
-            continue;
-        }
-        // Only our own names: a temp file being written is left alone.
-        if let Some(stem) = stem
-            && is_sha256(stem)
-            && !used.contains(stem)
-        {
-            let _ = std::fs::remove_file(entry.path());
+        if name != current && !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }

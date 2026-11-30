@@ -295,11 +295,12 @@ fn import_into_writes_assets_and_project_records_to_folder_store() {
     let project_path = temp.path().join("project");
     let project_id = ProjectId::new();
     let mut store =
-        FolderStore::create(&project_path, project_id, "Imported", Revision::initial()).unwrap();
+        FolderStore::create_v4(&project_path, project_id, "Imported", Revision::initial()).unwrap();
 
     let (session, report) =
         import_into(&source, &mut store, &ImportOptions::default(), || false).unwrap();
-    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mesh_kept");
     assert_eq!(session.document().id, project_id);
     let asset_id = *session.document().assets.keys().next().unwrap();
     fs::write(project_path.join("Assets/000-notes.txt"), b"unmanaged").unwrap();
@@ -311,7 +312,7 @@ fn import_into_writes_assets_and_project_records_to_folder_store() {
 }
 
 #[test]
-fn gzip_ply_scene_asset_is_classified_as_a_mesh_and_keeps_its_name() {
+fn gzip_ply_scene_asset_keeps_its_compressed_bytes_when_unreadable() {
     use std::io::Write as _;
     let temp = tempfile::tempdir().unwrap();
     let source_dir = temp.path().join("source");
@@ -338,7 +339,8 @@ fn gzip_ply_scene_asset_is_classified_as_a_mesh_and_keeps_its_name() {
 
     let (session, report) =
         import_into(&source, &mut store, &ImportOptions::default(), || false).unwrap();
-    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mesh_kept");
     let asset = session.document().assets.values().next().unwrap();
     assert_eq!(asset.media_type, "application/x-ply");
     assert_eq!(asset.location, "Meshes/mesh.ply.gz");
@@ -1126,10 +1128,18 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&id].data else {
         unreachable!()
     };
-    assert!(matches!(
-        parameters[0].values,
-        ParameterValues::Array { count: 6000, .. }
-    ));
+    let mesh_asset = match &parameters[0].values {
+        ParameterValues::Assets(ids) => session.document().assets.get(&ids[0]).unwrap(),
+        other => panic!("trianglemesh filename should reference its mesh asset: {other:?}"),
+    };
+    assert_eq!(mesh_asset.media_type, mesh::MEDIA_TYPE);
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .all(|asset| asset.media_type != "application/x-pbrt-ui-array")
+    );
     let view = session.document().default_scene_view().unwrap();
     let states = evaluate(&view).unwrap();
     assert_eq!(states.nodes[&id].times, [2., 3.]);
@@ -1183,10 +1193,9 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     .unwrap();
     assert_eq!(
         copy.document()
-            .object_refs()
-            .unwrap()
-            .iter()
-            .filter(|o| o.size == 48000)
+            .assets
+            .values()
+            .filter(|asset| asset.media_type == mesh::MEDIA_TYPE)
             .count(),
         1
     );

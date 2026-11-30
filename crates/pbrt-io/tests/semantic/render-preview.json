@@ -156,7 +156,7 @@
   "shapes": [
     {
       "area_light": null,
-      "implementation": "sphere",
+      "implementation": "plymesh",
       "inside_medium": null,
       "material": {
         "declared_transform": null,
@@ -168,9 +168,9 @@
             "name": "reflectance",
             "type": "rgb",
             "values": [
-              0.65,
-              0.16,
-              0.08
+              0.5,
+              0.5,
+              0.5
             ]
           }
         ],
@@ -180,10 +180,12 @@
       "parameters": [
         {
           "color_space": null,
-          "name": "radius",
-          "type": "float",
+          "name": "filename",
+          "type": "string",
           "values": [
-            1.0
+            {
+              "asset": "5e4f86653d97826e2729b259fe5b93346c3d9c731b271ef95b1b1a733e44ff5f"
+            }
           ]
         }
       ],
@@ -229,7 +231,7 @@
     },
     {
       "area_light": null,
-      "implementation": "trianglemesh",
+      "implementation": "sphere",
       "inside_medium": null,
       "material": {
         "declared_transform": null,
@@ -241,9 +243,9 @@
             "name": "reflectance",
             "type": "rgb",
             "values": [
-              0.5,
-              0.5,
-              0.5
+              0.65,
+              0.16,
+              0.08
             ]
           }
         ],
@@ -253,34 +255,10 @@
       "parameters": [
         {
           "color_space": null,
-          "name": "P",
-          "type": "point3",
+          "name": "radius",
+          "type": "float",
           "values": [
-            -5.0,
-            -1.0,
-            -5.0,
-            5.0,
-            -1.0,
-            -5.0,
-            5.0,
-            -1.0,
-            5.0,
-            -5.0,
-            -1.0,
-            5.0
-          ]
-        },
-        {
-          "color_space": null,
-          "name": "indices",
-          "type": "integer",
-          "values": [
-            0,
-            2,
-            1,
-            0,
-            3,
-            2
+            1.0
           ]
         }
       ],

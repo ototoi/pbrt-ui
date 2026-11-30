@@ -243,7 +243,7 @@ impl PreparedImport {
         for asset in document.assets.values_mut() {
             let default_folder = match asset.media_type.as_str() {
                 media if media.starts_with("image/") => "Images",
-                "application/x-ply" => "Meshes",
+                "application/x-ply" | mesh::MEDIA_TYPE => "Meshes",
                 "application/x-pbrt-ui-array" => "Data",
                 "application/x-nanovdb" => "Media",
                 "text/plain" => "Spectra",

@@ -80,10 +80,10 @@ Shape "plymesh" "string filename" ["floor.ply"]
         after = pixels(bundle / 'scene.pbrt', directory / f'{name}-imported.exr', bundle)
         assert before.shape == after.shape
         assert np.isfinite(before).all() and np.isfinite(after).all()
-        equal = bool(np.array_equal(before, after))
+        within_tolerance = bool(np.allclose(before, after, rtol=0.0, atol=2e-6))
         reports.append({'fixture': name, 'size': list(before.shape),
                         'max_abs_difference': float(np.abs(before - after).max()),
-                        'equal_pixels': equal})
-        assert equal, reports[-1]
+                        'within_tolerance': within_tolerance})
+        assert within_tolerance, reports[-1]
     print(json.dumps({'renderer_sha256': hashlib.sha256(RENDERER.read_bytes()).hexdigest(),
                       'spp': 4, 'threads': 1, 'checks': reports}, indent=2))

@@ -353,6 +353,9 @@ pub enum Update {
     Time(f64),
     Log(String),
     Status(String),
+    /// Why an open or import did not publish. Unlike a status, the editor
+    /// keeps it on the Start screen until a document opens.
+    OpenFailed(String),
     /// A render request the core refused (no renderer, no camera, ...).
     RenderRequestFailed(String),
     Project(protocol::project::ProjectState),

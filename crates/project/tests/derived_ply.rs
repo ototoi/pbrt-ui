@@ -55,7 +55,7 @@ fn fixture() -> Fixture {
     let temporary = tempfile::tempdir().unwrap();
     let mut session = ProjectSession::new(ProjectDocument::new_empty("Project")).unwrap();
     let store = ProjectStore::Folder(
-        FolderStore::create_v3(
+        FolderStore::create_v4(
             &temporary.path().join("project"),
             session.document().id,
             "Project",
@@ -114,7 +114,7 @@ fn derived_ply_is_made_once_and_reused() {
     );
     assert_eq!(
         fixture.store.derived_root(),
-        fixture.store.directory().join("Library/Derived")
+        fixture.store.directory().join("Library/Derived/1")
     );
     let bytes = std::fs::read(&first.path).unwrap();
     assert_eq!(first.sha256, sha(&bytes));
@@ -200,6 +200,26 @@ fn save_prunes_derived_plies_of_removed_assets() {
     assert!(!sidecar(&removed.path).exists());
     assert!(kept.path.exists());
     assert!(sidecar(&kept.path).exists());
+}
+
+#[test]
+fn save_prunes_derived_plies_of_other_versions() {
+    let mut fixture = fixture();
+    let old = fixture.store.directory().join("Library/Derived/0");
+    let current = fixture.store.directory().join("Library/Derived/1");
+    let notes = fixture.store.directory().join("Library/Derived/notes");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&current).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(old.join("old.ply"), b"old").unwrap();
+    std::fs::write(current.join("keep.ply"), b"current").unwrap();
+    std::fs::write(notes.join("keep.txt"), b"notes").unwrap();
+
+    fixture.save();
+
+    assert!(!old.exists());
+    assert_eq!(std::fs::read(current.join("keep.ply")).unwrap(), b"current");
+    assert_eq!(std::fs::read(notes.join("keep.txt")).unwrap(), b"notes");
 }
 
 #[test]

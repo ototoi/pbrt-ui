@@ -74,7 +74,7 @@ pub(crate) use folder::{AssetMetaOrigin, asset_file_by_id, asset_files_by_id, ha
 mod cache;
 pub use cache::{CacheHit, DEFAULT_CACHE_LIMIT, cache_get, cache_put, ensure_cache};
 mod derived;
-pub use derived::DerivedPly;
+pub use derived::{DERIVED_PLY_VERSION, DerivedPly};
 mod files;
 mod format;
 mod legacy_v1;
@@ -101,7 +101,7 @@ impl ProjectStore {
         title: &str,
         revision: Revision,
     ) -> Result<Self> {
-        FolderStore::create_v3(path, project_id, title, revision).map(Self::Folder)
+        FolderStore::create_v4(path, project_id, title, revision).map(Self::Folder)
     }
 
     pub fn open_folder(path: &Path) -> Result<Self> {
@@ -123,7 +123,7 @@ impl ProjectStore {
 
     pub fn is_read_only(&self) -> bool {
         match self {
-            Self::Folder(store) => !store.is_v3(),
+            Self::Folder(store) => !store.is_v4(),
             Self::Legacy(_) => true,
         }
     }

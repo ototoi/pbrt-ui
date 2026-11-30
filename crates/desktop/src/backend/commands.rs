@@ -994,11 +994,9 @@ impl Display {
                     // A failed reload never produced a preview; frame normally
                     // next time. Another import's failure leaves its intent.
                     self.fail_camera_reload(&job_id);
-                    let message = import_failure_message(&job);
-                    // Status is overwritten by the next poll, so the result
-                    // also goes to the Console, where it stays.
-                    let _ = self.tx.send(Update::Status(message.clone()));
-                    let _ = self.tx.send(Update::Log(message));
+                    let _ = self
+                        .tx
+                        .send(Update::OpenFailed(import_failure_message(&job)));
                     self.import_jobs.swap_remove(index);
                 }
                 _ => {}
@@ -1251,10 +1249,15 @@ pub(super) fn import_failure_message(job: &Value) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    if file.is_empty() {
-        format!("Import failed: {reason}. The open project is unchanged.")
+    let action = if job["kind"] == "project.open" {
+        "Open"
     } else {
-        format!("Import failed: {file}: {reason}. The open project is unchanged.")
+        "Import"
+    };
+    if file.is_empty() {
+        format!("{action} failed: {reason}. The open project is unchanged.")
+    } else {
+        format!("{action} failed: {file}: {reason}. The open project is unchanged.")
     }
 }
 

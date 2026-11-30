@@ -342,7 +342,7 @@ fn execute(
             let document = project::presets::initial_document(&title, coordinate_system)
                 .map_err(project_error)?;
             let mut session = ProjectSession::new(document).map_err(project_error)?;
-            let mut store = project::FolderStore::create_v3(
+            let mut store = project::FolderStore::create_v4(
                 destination,
                 session.document().id,
                 &title,
@@ -660,7 +660,9 @@ pub(crate) fn project_error(error: project::ProjectError) -> ErrorPayload {
     let code = match &error {
         E::RevisionConflict { .. } => ErrorCode::RevisionConflict,
         E::Locked => ErrorCode::ProjectLocked,
-        E::UnsupportedVersion(_) | E::SaveUnavailable => ErrorCode::Unsupported,
+        E::UnsupportedVersion(_) | E::OutdatedFormat(_) | E::SaveUnavailable => {
+            ErrorCode::Unsupported
+        }
         E::Cancelled => ErrorCode::Cancelled,
         E::SourceChanged(_) => ErrorCode::SourceChanged,
         E::ResourceLimit(_) => ErrorCode::ResourceExhausted,

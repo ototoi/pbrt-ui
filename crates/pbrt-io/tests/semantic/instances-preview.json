@@ -564,41 +564,19 @@
   "shapes": [
     {
       "area_light": null,
-      "implementation": "trianglemesh",
+      "implementation": "plymesh",
       "inside_medium": null,
       "material": "default",
       "outside_medium": null,
       "parameters": [
         {
           "color_space": null,
-          "name": "P",
-          "type": "point3",
+          "name": "filename",
+          "type": "string",
           "values": [
-            -7.0,
-            0.0,
-            -4.0,
-            7.0,
-            0.0,
-            -4.0,
-            7.0,
-            0.0,
-            4.0,
-            -7.0,
-            0.0,
-            4.0
-          ]
-        },
-        {
-          "color_space": null,
-          "name": "indices",
-          "type": "integer",
-          "values": [
-            0,
-            2,
-            1,
-            0,
-            3,
-            2
+            {
+              "asset": "409b5984e3deb773ea5e51977d9183c09e0984278ed50fdf285c87d078a38a10"
+            }
           ]
         }
       ],

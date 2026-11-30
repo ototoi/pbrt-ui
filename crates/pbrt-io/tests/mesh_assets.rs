@@ -47,7 +47,9 @@ impl Fixture {
 /// the same mesh (the way the Array Editor adds an asset), and saved.
 fn fixture() -> Fixture {
     let home = tempfile::tempdir().unwrap();
-    fs::write(home.path().join("tri.ply"), PLY).unwrap();
+    // Keep one malformed legacy PLY beside the mesh asset so these tests can
+    // exercise an unreferenced mesh independently of the imported PLY path.
+    fs::write(home.path().join("tri.ply"), b"not a readable PLY").unwrap();
     fs::write(
         home.path().join("scene.pbrt"),
         "WorldBegin\nShape \"plymesh\" \"string filename\" [\"tri.ply\"]\n",

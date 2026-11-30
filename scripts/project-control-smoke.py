@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert state['context']['project']['revision'] != saved
 
         manifest = json.loads((project / 'project.pbrtui.json').read_text())
-        assert manifest['format'] == 'pbrt-ui.project/3'
+        assert manifest['format'] == 'pbrt-ui.project/4'
         source.rename(directory / 'moved-source.pbrt')
         exported = call('project', 'export', str(bundle), '--wait')
         assert exported['state'] == 'succeeded'
@@ -431,8 +431,8 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         bridge.wait(timeout=5)
         assert bridge.returncode == 0, bridge.stderr.read()
 
-        # A PLY asset reports its header statistics, and the
-        # plymesh Shape its topology, through the CLI.
+        # An imported PLY is stored as a mesh asset and reports its
+        # topology through the CLI.
         (directory / 'tri.ply').write_text(
             'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\n'
             'property float z\nproperty float u\nproperty float v\nelement face 1\n'
@@ -442,10 +442,10 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         meshed.write_text('WorldBegin\nShape "plymesh" "string filename" "tri.ply"\n')
         job = call('project', 'import', str(meshed), str(directory / 'meshed'), '--wait', '--discard-unsaved')
         assert job['state'] == 'succeeded', job
-        ply = next(entry for entry in call('project', 'contents', 'Meshes')['entries']
-                   if entry['media_type'] == 'application/x-ply')
-        assert call('project', 'asset', ply['id'])['mesh'] == {
-            'vertices': 3, 'faces': 1, 'normals': False, 'uvs': True, 'format': 'ascii'}
+        mesh_asset = next(entry for entry in call('project', 'contents', 'Meshes')['entries']
+                          if entry['media_type'] == 'application/x-pbrt-ui-mesh')
+        assert call('project', 'asset', mesh_asset['id'])['mesh'] == {
+            'vertices': 3, 'faces': 1, 'normals': False, 'uvs': True, 'format': 'mesh'}
         world = next(node['node_id'] for node in call('project', 'nodes')['nodes'] if node['label'] == 'World')
         mesh_shape = next(node['node_id'] for node in call('project', 'nodes', world)['nodes']
                           if node['kind'] == 'entity')
@@ -458,7 +458,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert closed['active_scene'] is None and closed['scene_count'] == 1, closed
         assert closed['context']['project']['revision'] == before['context']['project']['revision']
         assert call('project', 'contents', 'Meshes')['entries']
-        assert call('project', 'asset', ply['id'])['mesh']['vertices'] == 3
+        assert call('project', 'asset', mesh_asset['id'])['mesh']['vertices'] == 3
         rejected = call('project', 'nodes', success=False)
         assert rejected['error']['details']['reason'] == 'no_active_scene', rejected
         reopened = call('project', 'open-scene', current_scene)
@@ -581,10 +581,10 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         mesh = call('project', 'import-resource', str(toy), '--folder', 'Meshes', '--wait')
         assert mesh['state'] == 'succeeded', mesh
         asset = next(item for item in mesh['result']['created'] if item['kind'] == 'asset')
-        assert asset['location'] == 'Meshes/toy.ply', mesh
+        assert asset['location'] == 'Meshes/toy.mesh', mesh
         state = call('project', 'state')
         assert state['scene_count'] == 2 and state['dirty'] is True, state
-        # One import is one history entry: undo removes the PLY batch whole,
+        # One import is one history entry: undo removes the mesh batch whole,
         # redo brings it back; the two scene imports stay untouched.
         call('project', 'undo')
         meshes = call('project', 'contents', 'Meshes')['entries']

@@ -822,52 +822,26 @@ fn viewer_save_rejects_invalid_destinations_and_accepts_only_a_folder() {
 }
 
 #[test]
-fn legacy_format_one_opens_as_viewer_and_saves_as_folder() {
+fn legacy_format_one_is_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
-    // Core reports canonical paths; macOS temp dirs sit behind the /var symlink.
-    let root = protocol::path::canonicalize(temp.path()).unwrap();
-    let legacy = root.join("legacy");
+    let legacy = temp.path().join("legacy");
     write_minimal_legacy_project(&legacy);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    let open = call(
+    let opened = call(
         &core,
         Method::ProjectOpen,
         json!({"path":legacy,"expected_current":state(&core)["context"]}),
     );
-    let open = wait(&core, open);
-    assert_eq!(open["state"], "succeeded", "{open}");
-    let before = state(&core);
-    let reference = before["context"]["project"].clone();
-    assert_eq!(before["mode"], "viewer");
-    assert_eq!(before["read_only"], true);
-    assert_eq!(before["path"], Value::Null);
-    assert_eq!(
-        before["source_path"],
-        legacy.join("project.pbrtui.json").to_str().unwrap()
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["error"]["code"], "unsupported");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
-    assert_eq!(before["dirty"], false);
-    let node = call(
-        &core,
-        Method::ProjectListNodes,
-        json!({"project":reference}),
-    )["nodes"][0]["node_id"]
-        .clone();
-    let denied = core.request(request(
-        Method::ProjectApply,
-        json!({"project":reference,"edits":[{"kind":"rename_node","node_id":node,"label":"No"}]}),
-    ));
-    assert_eq!(denied.error.unwrap().code, ErrorCode::ReadOnly);
-
-    let destination = root.join("migrated");
-    let save = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":reference,"destination":destination}),
-    );
-    assert_eq!(wait(&core, save)["state"], "succeeded");
-    assert_eq!(state(&core)["mode"], "project");
-    assert_eq!(state(&core)["path"], destination.to_str().unwrap());
 }
 
 fn write_minimal_legacy_project(path: &std::path::Path) {
@@ -1097,7 +1071,7 @@ fn connecting_an_image_reuses_or_creates_an_imagemap_of_the_row_lineage() {
             .unwrap()["id"]
             .clone()
     };
-    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.ply"));
+    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.mesh"));
     let rgbcheck = entries
         .iter()
         .find(|entry| entry["name"] == "rgbcheck")
@@ -3359,17 +3333,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    // 1700 points (5100 floats, a data asset) and 40 points (120, inline).
-    let points = |count: usize| {
-        (0..count * 3)
+    // 5100 float values (a data asset) and 120 values (inline).
+    let values = |count: usize| {
+        (0..count)
             .map(|i| format!("{}", i as f64 * 0.5))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let indices = |count: usize| {
-        (0..count - 2)
-            .flat_map(|i| [0, i + 1, i + 2])
-            .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -3377,12 +3344,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     fs::write(
         &source,
         format!(
-            "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n\
-             Shape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n",
-            points(1700),
-            indices(1700),
-            points(40),
-            indices(40)
+            "WorldBegin\nShape \"sphere\" \"float alpha\" [{}]\n\
+             Shape \"sphere\" \"float alpha\" [{}]\n",
+            values(5100),
+            values(120)
         ),
     )
     .unwrap();
@@ -3393,7 +3358,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         Method::ProjectSearchNodes,
         json!({"project":project,"query":"Shape"}),
     );
-    // Told apart by their P counts; search order is not part of the test.
+    // Told apart by their alpha counts; search order is not part of the test.
     let mut shapes = hits["nodes"]
         .as_array()
         .unwrap()
@@ -3410,7 +3375,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["name"] == "P")
+            .find(|p| p["name"] == "alpha")
             .unwrap()["value_count"]
             .as_str()
             .unwrap()
@@ -3430,8 +3395,8 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let finite = |value: f64| json!({"kind":"finite","value":value});
 
-    let page = values(&large, "P", 5000, 200);
-    assert_eq!(page["value_type"], "point3");
+    let page = values(&large, "alpha", 5000, 200);
+    assert_eq!(page["value_type"], "float");
     assert_eq!(page["total"], "5100");
     assert_eq!(page["values"]["kind"], "floats");
     let window = page["values"]["value"].as_array().unwrap();
@@ -3439,18 +3404,13 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     assert_eq!(window[0], finite(2500.0));
     assert_eq!(window[99], finite(2549.5));
     assert_eq!(page["next_offset"], Value::Null);
-    let first = values(&large, "P", 0, 3);
+    let first = values(&large, "alpha", 0, 3);
     assert_eq!(
         first["values"]["value"],
         json!([finite(0.0), finite(0.5), finite(1.0)])
     );
     assert_eq!(first["next_offset"], 3);
-    let tail = values(&large, "indices", 5091, 10);
-    assert_eq!(tail["total"], "5094");
-    assert_eq!(tail["values"]["kind"], "integers");
-    assert_eq!(tail["values"]["value"], json!(["0", "1698", "1699"]));
-
-    let inline = values(&small, "P", 30, 10);
+    let inline = values(&small, "alpha", 30, 10);
     assert_eq!(inline["total"], "120");
     assert_eq!(inline["values"]["value"][0], finite(15.0));
     assert_eq!(inline["next_offset"], 40);
@@ -3464,11 +3424,11 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let edited = apply(
         &project,
-        json!([{"kind":"set_parameter_values","target":small,"name":"P","offset":30,
+        json!([{"kind":"set_parameter_values","target":small,"name":"alpha","offset":30,
             "values":{"kind":"floats","value":[99.0,98.0,97.0]}}]),
     );
     assert_eq!(edited["project"]["revision"], "1");
-    let after = values_at(&edited["project"], &small, "P", 30, 3);
+    let after = values_at(&edited["project"], &small, "alpha", 30, 3);
     assert_eq!(
         after["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
@@ -3479,7 +3439,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":edited["project"]}),
     );
     assert_eq!(
-        values_at(&undone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&undone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(15.0), finite(15.5), finite(16.0)])
     );
     let redone = call(
@@ -3488,7 +3448,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":undone["project"]}),
     );
     assert_eq!(
-        values_at(&redone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&redone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
     );
 
@@ -3500,7 +3460,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     ] {
         let refused = core.request(request(
             Method::ProjectSetParameterValues,
-            json!({"project":redone["project"],"target":small,"name":"P","windows":windows}),
+            json!({"project":redone["project"],"target":small,"name":"alpha","windows":windows}),
         ));
         assert_eq!(
             refused.error.expect("refused at submission").code,
@@ -3516,7 +3476,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .code
     };
     assert_eq!(
-        refuse(json!({"project":redone["project"],"target":small,"name":"P","offset":121})),
+        refuse(json!({"project":redone["project"],"target":small,"name":"alpha","offset":121})),
         ErrorCode::InvalidRequest
     );
     assert_eq!(
@@ -6565,7 +6525,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["media_type"] == "application/x-ply")
+        .find(|entry| entry["media_type"] == mesh::MEDIA_TYPE)
         .unwrap_or_else(|| panic!("{contents}"))["id"]
         .clone();
     let asset = call(
@@ -6575,7 +6535,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
     );
     assert_eq!(
         asset["mesh"],
-        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"ascii"})
+        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"mesh"})
     );
     // The Inspector's Shape box: the topology from the PLY header.
     let roots = call(
@@ -6645,7 +6605,7 @@ fn mesh_assets_report_their_mesh_statistics() {
         project::ProjectSession::new(project::ProjectDocument::new_empty("P")).unwrap();
     // Saved, then closed so the host can open it.
     let id = {
-        let mut store = project::FolderStore::create_v3(
+        let mut store = project::FolderStore::create_v4(
             &project,
             session.document().id,
             "P",
@@ -6848,7 +6808,7 @@ fn asset_previews_fit_images_into_a_transparent_square() {
         asset_named("viewer-ldr.png"),
         asset_named("viewer-hdr.exr"),
         asset_named("viewer-huge.png"),
-        asset_named("tri.ply"),
+        asset_named("tri.mesh"),
     );
     let preview = |id: &Value, size: Value| {
         call(
@@ -7212,12 +7172,11 @@ fn list_references_reports_where_items_are_used() {
 }
 
 #[test]
-fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
+fn format_two_projects_are_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("old");
     let pbrt = temp.path().join("old.pbrt");
-    fs::write(temp.path().join("image.png"), b"image bytes").unwrap();
-    fs::write(&pbrt, "WorldBegin\nTexture \"first\" \"float\" \"imagemap\" \"string filename\" \"image.png\"\nTexture \"second\" \"spectrum\" \"imagemap\" \"string filename\" \"image.png\"\nShape \"sphere\"\n").unwrap();
+    fs::write(&pbrt, "WorldBegin\nShape \"sphere\"\n").unwrap();
     let mut old = project::FolderStore::create(
         &source,
         project::ProjectId::new(),
@@ -7225,15 +7184,7 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         project::Revision::initial(),
     )
     .unwrap();
-    let (session, _) =
-        pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
-    let public_ids = session
-        .document()
-        .resources
-        .keys()
-        .map(ToString::to_string)
-        .collect::<std::collections::BTreeSet<_>>();
-    let original_manifest = fs::read(source.join("project.pbrtui.json")).unwrap();
+    pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
     drop(old);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
@@ -7242,43 +7193,13 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         Method::ProjectOpen,
         json!({"path":source,"expected_current":state(&core)["context"]}),
     );
-    assert_eq!(wait(&core, opened)["state"], "succeeded");
-    let before = state(&core);
-    assert_eq!(before["read_only"], true);
-    let saved = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":before["context"]["project"],"destination":temp.path().join("converted")}),
-    );
-    let result = wait(&core, saved);
-    assert_eq!(result["state"], "succeeded", "{result}");
-    let after = state(&core);
-    assert_eq!(after["read_only"], false);
-    assert_eq!(after["dirty"], false);
-    let entries = all_contents(&core, &after["context"]["project"]);
-    let textures = entries
-        .iter()
-        .filter(|entry| entry["resource_kind"] == "texture")
-        .collect::<Vec<_>>();
-    assert_eq!(textures.len(), 2);
-    assert_eq!(
-        textures
-            .iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_owned())
-            .collect::<std::collections::BTreeSet<_>>(),
-        public_ids
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| entry["kind"] == "asset")
-            .count(),
-        1,
-        "both textures share the one image"
-    );
-    assert_eq!(
-        fs::read(source.join("project.pbrtui.json")).unwrap(),
-        original_manifest
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
 }
 

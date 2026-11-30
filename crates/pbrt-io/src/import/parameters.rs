@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest;
 impl<F: Fn() -> bool> Builder<'_, '_, F> {
     pub(super) fn parameters(
         &mut self,
@@ -233,20 +234,90 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
         }
         let object = self.sources.copy(&path)?;
         let media_type = media_type(&path);
-        let folder = asset_folder(media_type);
-        let stem = basename(&path);
-        let extension = extension(&path);
-        let id = self.asset_for_object(
-            object,
-            media_type,
-            folder,
-            &stem,
-            extension,
-            Some(AssetOrigin {
-                logical_path: name.to_owned(),
-                origin: Some(origin.clone()),
-            }),
-        );
+        let asset_origin = Some(AssetOrigin {
+            logical_path: name.to_owned(),
+            origin: Some(origin.clone()),
+        });
+        let id = if media_type == "application/x-ply" {
+            // The bounded validator caps expanded gzip and geometry before
+            // from_ply allocates; a malformed PLY is left to the kept path.
+            {
+                use scene_parse::ply::{PlyValidationError as E, PlyValidationLimits};
+                match scene_parse::ply::validate_ply_file(
+                    &path,
+                    PlyValidationLimits::default(),
+                    self.sources.cancelled,
+                ) {
+                    Ok(_) | Err(E::Invalid(_)) => {}
+                    Err(E::Limit(limit)) => {
+                        return Err(ProjectError::ResourceLimit(format!("PLY {limit}")).into());
+                    }
+                    Err(E::Cancelled) => return Err(ProjectError::Cancelled.into()),
+                }
+            }
+            let bytes = std::fs::read(&path)?;
+            if format!("{:x}", sha2::Sha256::digest(&bytes)) != object.sha256 {
+                return Err(Error::SourceChanged(path.display().to_string()));
+            }
+            let converted = mesh::from_ply(&path.to_string_lossy(), &bytes).and_then(|read| {
+                let skipped_faces = read.skipped_faces;
+                let mut encoded = Vec::new();
+                mesh::encode(&read.mesh, &mut encoded)?;
+                Ok((encoded, skipped_faces))
+            });
+            match converted {
+                Ok((encoded, skipped_faces)) => {
+                    let object = self.sources.store.put_object(encoded.as_slice())?;
+                    if skipped_faces > 0 {
+                        self.warn(
+                            "mesh_faces_skipped",
+                            format!("{name}: skipped {skipped_faces} unsupported PLY face(s)"),
+                            Some(origin.clone()),
+                        );
+                    }
+                    let mut stem = basename(&path);
+                    if path
+                        .file_name()
+                        .and_then(|file| file.to_str())
+                        .is_some_and(|file| file.to_ascii_lowercase().ends_with(".ply.gz"))
+                    {
+                        stem = stem.strip_suffix(".ply").unwrap_or(&stem).to_owned();
+                    }
+                    self.asset_for_object(
+                        object,
+                        mesh::MEDIA_TYPE,
+                        "Meshes",
+                        &stem,
+                        mesh::EXTENSION,
+                        asset_origin,
+                    )
+                }
+                Err(error) => {
+                    self.warn(
+                        "mesh_kept",
+                        format!("{name}: kept as PLY: {error}"),
+                        Some(origin.clone()),
+                    );
+                    self.asset_for_object(
+                        object,
+                        media_type,
+                        asset_folder(media_type),
+                        &basename(&path),
+                        extension(&path),
+                        asset_origin,
+                    )
+                }
+            }
+        } else {
+            self.asset_for_object(
+                object,
+                media_type,
+                asset_folder(media_type),
+                &basename(&path),
+                extension(&path),
+                asset_origin,
+            )
+        };
         self.assets.insert(path, id);
         Ok(id)
     }
@@ -316,7 +387,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
         self.added_spectra.push(id);
         Ok(id)
     }
-    fn asset_for_object(
+    pub(super) fn asset_for_object(
         &mut self,
         object: ObjectRef,
         media_type: &str,

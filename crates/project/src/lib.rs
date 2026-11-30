@@ -53,9 +53,9 @@ pub use session::{
 };
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
-    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, DerivedPly, FolderScan, FolderStore, FormatThreePlan,
-    LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore, SaveReceipt, cache_get,
-    cache_put, ensure_cache,
+    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, DERIVED_PLY_VERSION, DerivedPly, FolderScan,
+    FolderStore, FormatThreePlan, LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore,
+    SaveReceipt, cache_get, cache_put, ensure_cache,
 };
 pub use transform_parents::resolve_transform_parents;
 
@@ -73,6 +73,10 @@ pub enum ProjectError {
     Locked,
     #[error("unsupported project format version {0}")]
     UnsupportedVersion(u64),
+    #[error(
+        "this project was saved in an older pbrt-ui format ({0}); open the original .pbrt file again"
+    )]
+    OutdatedFormat(u64),
     #[error("project operation cancelled before publication")]
     Cancelled,
     #[error("project file changed outside the application: {0}")]

@@ -409,7 +409,7 @@ fn imports_are_stale_after_save_as_relocates_the_store() {
         serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap()
     };
     let snapshot = core.projects.active.as_ref().unwrap().session.snapshot();
-    let mut folder = project::FolderStore::create_v3(
+    let mut folder = project::FolderStore::create_v4(
         &destination,
         snapshot.document().id,
         &snapshot.document().title,
@@ -483,7 +483,7 @@ fn a_save_snapshot_taken_before_publication_stays_dirty_about_the_import() {
     let _ = directory;
     let snapdir = tempfile::tempdir().unwrap();
     let root = snapdir.path().join("saved");
-    let mut folder = project::FolderStore::create_v3(
+    let mut folder = project::FolderStore::create_v4(
         &root,
         pre_import.document().id,
         &pre_import.document().title,
@@ -542,7 +542,7 @@ fn an_import_published_between_save_as_acceptance_and_completion_moves_with_the_
     let batch = crate::import_prepare::resource_in(&source, staging.path(), || false).unwrap();
     complete_import(&mut core, import, batch);
     assert_eq!(core.job(import).unwrap().state, JobState::Succeeded);
-    let mut store = project::FolderStore::create_v3(
+    let mut store = project::FolderStore::create_v4(
         &destination,
         pre_import.document().id,
         &pre_import.document().title,
