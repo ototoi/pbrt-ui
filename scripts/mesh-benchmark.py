@@ -39,7 +39,7 @@ def tree_size(path):
     return total
 
 
-def self_test(host_path, ctl_path, temp_dir=None):
+def self_test(host_path, ctl_path, temp_dir=None, renderer=None):
     with tempfile.TemporaryDirectory(prefix='pui-mesh-selftest-', dir=temp_dir) as temp:
         root = Path(temp)
         source = root / 'scene.pbrt'
@@ -54,12 +54,16 @@ def self_test(host_path, ctl_path, temp_dir=None):
         argv = [sys.executable, str(Path(__file__).resolve()), '--host', str(host_path), '--ctl', str(ctl_path),
                 '--scene', f'fixture={source}', '--scene', f'missing={bad}', '--runs', '2', '--warmup', '0',
                 '--out', str(out)]
-        subprocess.run(argv, check=True)
+        if renderer:
+            argv += ['--renderer', str(renderer)]
+        result = subprocess.run(argv, check=True, capture_output=True, text=True)
+        assert '(2 failed)' in result.stdout and '| fixture | render | null' not in result.stdout, result.stdout
         data = json.loads(out.read_text())
         assert set(data['scenes']) == {'fixture', 'missing'}
         assert len(data['scenes']['fixture']) == 2
         for run in data['scenes']['fixture']:
             assert all(isinstance(run['steps'][step], (int, float)) for step in STEPS), run
+            assert not run['errors'], run['errors']
         assert isinstance(data['build'], dict)
         assert 'errors' in data['scenes']['missing'][0]
         assert any(data['scenes']['missing'][0]['errors'].values())
@@ -202,8 +206,13 @@ def print_table(data, runs, warmup):
     for name, rows in data['scenes'].items():
         measured = [row for row in rows if not row['warmup']]
         for step in STEPS:
-            values = [row['steps'][step] for row in measured if row['steps'][step] is not None]
+            # A failed step's latency is not a timing; count it as a failure instead.
+            values = [row['steps'][step] for row in measured
+                      if row['steps'][step] is not None and step not in row['errors'] and 'run' not in row['errors']]
+            failed = sum(1 for row in measured if step in row['errors'] or 'run' in row['errors'])
             median = f'{statistics.median(values):.3f}' if values else 'null'
+            if failed:
+                median += f' ({failed} failed)'
             print(f'| {name} | {step} | {median} |')
         for key in ('assets_bytes', 'derived_bytes', 'export_bytes'):
             values = [row['disk'].get(key) for row in measured if key in row['disk']]
@@ -215,7 +224,7 @@ def print_table(data, runs, warmup):
 def main():
     args = parse_args()
     if args.self_test:
-        self_test(args.host, args.ctl, args.temp_dir)
+        self_test(args.host, args.ctl, args.temp_dir, args.renderer)
         return
     data = run_benchmark(args)
     if args.out:
