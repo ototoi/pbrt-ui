@@ -169,6 +169,11 @@ pub fn asset_store_paths(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        if asset.media_type == mesh::MEDIA_TYPE
+            && mesh::info(File::open(&path)?).is_ok_and(|info| info.tangents)
+        {
+            continue;
+        }
         let path = if asset.media_type == mesh::MEDIA_TYPE {
             // The program never names an unused mesh: an unreadable one
             // must not stop preview or render.
@@ -276,6 +281,9 @@ fn stage_assets_resolved(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        if is_mesh && mesh::info(File::open(&source)?).is_ok_and(|info| info.tangents) {
+            continue;
+        }
         let (path, mut expected) = if is_mesh {
             // A cached derived PLY says nothing about the `.mesh` now on
             // disk: Export refuses one rewritten outside, as for any asset.

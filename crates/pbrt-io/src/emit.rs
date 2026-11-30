@@ -53,6 +53,57 @@ pub(crate) fn quoted(s: &str) -> String {
     out
 }
 
+fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
+    let mut out = Vec::new();
+    let positions = match &mesh.positions {
+        mesh::Positions::F32(v) => v.iter().flatten().map(|n| *n as f64).collect::<Vec<_>>(),
+        mesh::Positions::F64(v) => v.iter().flatten().copied().collect(),
+    };
+    out.push(project::Parameter::floats("P", positions));
+    out.last_mut().unwrap().value_type = "point3".into();
+    out.push(project::Parameter {
+        name: "indices".into(),
+        value_type: "integer".into(),
+        color_space: Default::default(),
+        values: ParameterValues::Integers(
+            mesh.triangles
+                .iter()
+                .flat_map(|v| v.iter().map(|n| i64::from(*n)))
+                .collect(),
+        ),
+    });
+    if let Some(values) = &mesh.normals {
+        out.push(project::Parameter::floats(
+            "N",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "normal3".into();
+    }
+    if let Some(values) = &mesh.tangents {
+        out.push(project::Parameter::floats(
+            "S",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "vector3".into();
+    }
+    if let Some(values) = &mesh.uvs {
+        out.push(project::Parameter::floats(
+            "uv",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "point2".into();
+    }
+    if let Some(values) = &mesh.face_indices {
+        out.push(project::Parameter {
+            name: "faceIndices".into(),
+            value_type: "integer".into(),
+            color_space: Default::default(),
+            values: ParameterValues::Integers(values.iter().map(|n| i64::from(*n)).collect()),
+        });
+    }
+    out
+}
+
 pub(crate) fn scalar(value: &FloatValue) -> String {
     match value {
         FloatValue::Finite(v) => v.to_string(),
@@ -332,6 +383,45 @@ pub(crate) fn unset_imagemaps<'a>(
 }
 
 impl<'a, F: Fn() -> bool> Emitter<'a, F> {
+    fn tangent_mesh(
+        &self,
+        parameters: &[project::Parameter],
+    ) -> Result<Option<(mesh::Mesh, Vec<project::Parameter>)>, Error> {
+        let Some(asset) = parameters
+            .iter()
+            .find(|p| p.name == "filename")
+            .and_then(|p| match &p.values {
+                ParameterValues::Assets(ids) => ids.first().copied(),
+                _ => None,
+            })
+        else {
+            return Ok(None);
+        };
+        let record = self
+            .view
+            .document
+            .assets
+            .get(&asset)
+            .ok_or_else(|| invalid("missing mesh asset"))?;
+        if record.media_type != mesh::MEDIA_TYPE {
+            return Ok(None);
+        }
+        let path = match self.snapshot {
+            Some(snapshot) => snapshot.asset_path(self.store, asset)?,
+            None => self.store.asset_path(asset)?,
+        };
+        let decoded =
+            mesh::decode(&std::fs::read(path)?).map_err(|error| invalid(error.to_string()))?;
+        if decoded.tangents.is_none() {
+            return Ok(None);
+        }
+        let extras = parameters
+            .iter()
+            .filter(|p| !matches!(p.name.as_str(), "filename" | "displacement" | "edgelength"))
+            .cloned()
+            .collect();
+        Ok(Some((decoded, extras)))
+    }
     fn resource_name(&self, id: ResourceId) -> String {
         self.names.get(&id).cloned().unwrap_or_else(|| name(id))
     }
@@ -970,6 +1060,12 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 pose,
                 ..
             } => {
+                let tangent_mesh =
+                    if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
+                        self.tangent_mesh(parameters)?
+                    } else {
+                        None
+                    };
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -986,8 +1082,21 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     },
                     false,
                 )?;
-                sink.positional(&Token::Quoted(implementation.clone()))?;
-                self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                sink.positional(&Token::Quoted(
+                    if tangent_mesh.is_some() {
+                        "trianglemesh"
+                    } else {
+                        implementation
+                    }
+                    .to_owned(),
+                ))?;
+                if let Some((mesh, mut extras)) = tangent_mesh {
+                    let mut values = mesh_parameters(&mesh);
+                    values.append(&mut extras);
+                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                } else {
+                    self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                }
                 sink.end_directive()?;
             }
             NodeKind::Configuration {

@@ -321,15 +321,16 @@ fn a_three_point_trianglemesh_needs_no_indices() {
 }
 
 #[test]
-fn a_trianglemesh_with_s_is_kept() {
-    let (_home, _store, session, report) = import(
+fn a_trianglemesh_with_s_keeps_tangents() {
+    let (_home, store, session, report) = import(
         "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"vector3 S\" [1 0 0 1 0 0 1 0 0]\n",
         &[],
     );
-    assert_eq!(
-        implementation(shape_nodes(session.document())[0]),
-        "trianglemesh"
-    );
+    let shape = shape_nodes(session.document())[0];
+    assert_eq!(implementation(shape), "plymesh");
+    let asset = &session.document().assets[&filename_asset(shape)];
+    let decoded = mesh::decode(&fs::read(store.asset_path(asset.id).unwrap()).unwrap()).unwrap();
+    assert_eq!(decoded.tangents.as_deref(), Some(&[[1., 0., 0.]; 3][..]));
     assert!(report.diagnostics.is_empty());
 }
 
