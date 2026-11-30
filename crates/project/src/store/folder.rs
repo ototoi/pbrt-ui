@@ -635,6 +635,10 @@ impl FolderStore {
         // missing record (§5), so its references still resolve and the
         // project opens; a save writes nothing for it.
         for (id, size) in crate::ReferenceIndex::build(&document).unknown_assets(&document) {
+            if let Some(builtin) = crate::builtin_assets::builtin_asset(id) {
+                document.assets.insert(id, builtin.record());
+                continue;
+            }
             document.assets.insert(
                 id,
                 Asset {
@@ -1033,6 +1037,9 @@ impl FolderStore {
             snapshot.revision().clone(),
         )?;
         for asset in document.assets.values() {
+            if crate::builtin_assets::builtin_asset(asset.id).is_some() {
+                continue;
+            }
             if cancelled() {
                 return Err(ProjectError::Cancelled);
             }
@@ -1460,6 +1467,9 @@ impl FolderStore {
             );
         }
         for asset in document.assets.values() {
+            if crate::builtin_assets::builtin_asset(asset.id).is_some() {
+                continue;
+            }
             let relative = safe_asset_location(&asset.location)?;
             let target = PathBuf::from("Assets").join(&relative);
             let current = current_by_id

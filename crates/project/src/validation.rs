@@ -87,7 +87,11 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
         if !uuid_ids.insert(id.0) {
             return Err(invalid("project UUID is repeated across records"));
         }
-        location(&asset.location)?;
+        let builtin = crate::builtin_assets::builtin_asset(*id).is_some()
+            && asset.location == crate::builtin_assets::builtin_asset(*id).unwrap().location;
+        if !builtin {
+            location(&asset.location)?;
+        }
         if let Some(other) = locations.insert(normalize_location(&asset.location), "asset".into()) {
             return Err(invalid(format!(
                 "duplicate item location (asset and {other})"
@@ -240,6 +244,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
     }
     for path in locations.keys() {
         if let Some((parent, _)) = path.rsplit_once('/')
+            && !parent.starts_with("@builtin")
             && !explicit_folders.contains(parent)
             && item_parent_counts.get(parent).copied().unwrap_or_default() < 2
         {

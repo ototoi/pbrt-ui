@@ -773,11 +773,11 @@ impl ProjectSession {
                     .as_ref()
                     .is_none_or(|stamp| stamp.unchanged() || !stamp.path.exists())
             });
-            let unpinned = self
-                .document
-                .assets
-                .keys()
-                .any(|id| !held.contains(id) && !cache.contains_key(id));
+            let unpinned = self.document.assets.keys().any(|id| {
+                crate::builtin_assets::builtin_asset(*id).is_none()
+                    && !held.contains(id)
+                    && !cache.contains_key(id)
+            });
             // Scanning `Assets/` costs as much as the copies; skip it when warm.
             let mut files = match &self.payloads {
                 Some(grounds) if unpinned || !held.is_empty() => {
@@ -791,7 +791,11 @@ impl ProjectSession {
                 .document
                 .assets
                 .keys()
-                .filter(|id| !held.contains(id) && !cache.contains_key(id))
+                .filter(|id| {
+                    crate::builtin_assets::builtin_asset(**id).is_none()
+                        && !held.contains(id)
+                        && !cache.contains_key(id)
+                })
                 .copied()
                 .collect::<Vec<_>>();
             for id in missing {
