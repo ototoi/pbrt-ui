@@ -91,6 +91,23 @@ fn rejects_unknown_names_and_bad_shapes() {
 }
 
 #[test]
+fn float_shapes_require_float_type_and_parameter_names_are_unique() {
+    let mut wrong_float = Parameter::floats("alpha", [1.0]);
+    wrong_float.value_type = "string".into();
+    assert!(gltf_material::validate(&[wrong_float]).is_err());
+    let mut wrong_transform = Parameter::floats("base_color_map.transform", [0.0; 5]);
+    wrong_transform.value_type = "string".into();
+    assert!(gltf_material::validate(&[wrong_transform]).is_err());
+    assert!(
+        gltf_material::validate(&[
+            Parameter::floats("alpha", [1.0]),
+            Parameter::floats("alpha", [0.5]),
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn a_gltf_material_resource_passes_document_validation() {
     let mut document = ProjectDocument::new("Test");
     let asset = Asset {

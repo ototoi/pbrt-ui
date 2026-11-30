@@ -52,7 +52,14 @@ const FIELDS: &[(&str, &str, Shape)] = &[
 ];
 
 pub fn validate(parameters: &[Parameter]) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
     for parameter in parameters {
+        if !names.insert(parameter.name.as_str()) {
+            return Err(crate::ProjectError::Invalid(format!(
+                "duplicate glTF material parameter `{}`",
+                parameter.name
+            )));
+        }
         let shape = FIELDS
             .iter()
             .find(|(name, _, _)| *name == parameter.name)
@@ -79,23 +86,24 @@ pub fn validate(parameters: &[Parameter]) -> Result<()> {
                     .then_some(Shape::Asset)
             });
         let Some(shape) = shape else {
-            return Err(crate::ProjectError::Invalid(
-                "unknown glTF material parameter".into(),
-            ));
+            return Err(crate::ProjectError::Invalid(format!(
+                "unknown glTF material parameter `{}`",
+                parameter.name
+            )));
         };
         let valid_type = match shape {
             Shape::Rgb => parameter.value_type == "rgb",
             Shape::Bool => parameter.value_type == "bool",
-            _ => {
+            Shape::Float(_) | Shape::Transform => parameter.value_type == "float",
+            Shape::Asset | Shape::AlphaMode | Shape::Extension | Shape::Wrap => {
                 parameter.value_type == "string"
-                    || matches!(shape, Shape::Float(_) | Shape::Transform)
-                        && parameter.value_type == "float"
             }
         };
         if !valid_type {
-            return Err(crate::ProjectError::Invalid(
-                "invalid glTF material parameter type".into(),
-            ));
+            return Err(crate::ProjectError::Invalid(format!(
+                "invalid type for glTF material parameter `{}`",
+                parameter.name
+            )));
         }
         let valid = match (&shape, &parameter.values) {
             (Shape::Float(n), ParameterValues::Floats(v)) => v.len() == *n,
@@ -115,9 +123,10 @@ pub fn validate(parameters: &[Parameter]) -> Result<()> {
             _ => false,
         };
         if !valid {
-            return Err(crate::ProjectError::Invalid(
-                "invalid glTF material parameter values".into(),
-            ));
+            return Err(crate::ProjectError::Invalid(format!(
+                "invalid values for glTF material parameter `{}`",
+                parameter.name
+            )));
         }
     }
     Ok(())

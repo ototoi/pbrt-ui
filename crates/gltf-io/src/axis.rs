@@ -19,11 +19,11 @@ pub fn axis_conversion(target: CoordinateSystem) -> [f64; 16] {
         ]
     } else if target.up == Axis::PosX {
         [
-            0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0., 0., 0., 0., 1.,
         ]
     } else {
         [
-            0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            0., -1., 0., 0., 0., 0., 1., 0., -1., 0., 0., 0., 0., 0., 0., 1.,
         ]
     };
     if target.handedness == Handedness::Left {
@@ -59,5 +59,31 @@ mod tests {
         let down = axis_conversion(CoordinateSystem::new(Axis::NegY, Handedness::Right));
         assert_eq!([down[1], down[5]], [0., -1.]);
         assert_eq!([down[0], down[4]], [1., 0.]);
+    }
+
+    fn determinant(m: [f64; 16]) -> f64 {
+        m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+            + m[2] * (m[4] * m[9] - m[5] * m[8])
+    }
+
+    #[test]
+    fn signed_x_up_and_handedness_are_correct() {
+        let pos = axis_conversion(CoordinateSystem::new(Axis::PosX, Handedness::Right));
+        let neg = axis_conversion(CoordinateSystem::new(Axis::NegX, Handedness::Right));
+        assert_eq!([pos[1], pos[4], pos[7]], [1., 0., 0.]);
+        assert_eq!([neg[1], neg[4], neg[7]], [-1., 0., 0.]);
+        for up in Axis::ALL {
+            assert_eq!(
+                determinant(axis_conversion(CoordinateSystem::new(
+                    up,
+                    Handedness::Right
+                ))),
+                1.
+            );
+            assert_eq!(
+                determinant(axis_conversion(CoordinateSystem::new(up, Handedness::Left))),
+                -1.
+            );
+        }
     }
 }

@@ -1,10 +1,8 @@
-use crate::source::Buffers;
 use project::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn build_nodes(
     document: &gltf::Document,
-    buffers: &Buffers,
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
@@ -18,15 +16,7 @@ pub fn build_nodes(
     let root_ids = roots
         .into_iter()
         .filter_map(|index| {
-            build_node(
-                document,
-                index,
-                buffers,
-                mesh_assets,
-                material_ids,
-                warn,
-                &mut nodes,
-            )
+            build_node(document, index, mesh_assets, material_ids, warn, &mut nodes)
         })
         .collect();
     (root_ids, nodes)
@@ -47,7 +37,6 @@ fn root_nodes(document: &gltf::Document) -> Vec<usize> {
 pub fn build_node(
     document: &gltf::Document,
     index: usize,
-    buffers: &Buffers,
     meshes: &BTreeMap<(usize, usize), AssetId>,
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
@@ -184,15 +173,7 @@ pub fn build_node(
         }
     }
     for child in source.children() {
-        if let Some(id) = build_node(
-            document,
-            child.index(),
-            buffers,
-            meshes,
-            materials,
-            warn,
-            nodes,
-        ) {
+        if let Some(id) = build_node(document, child.index(), meshes, materials, warn, nodes) {
             children.push(nodes.remove(&id).unwrap());
         }
     }

@@ -121,10 +121,10 @@ fn duck_like_glb() {
     let mut j: Value = serde_json::from_slice(&fs::read(gltf).unwrap()).unwrap();
     j["buffers"][0].as_object_mut().unwrap().remove("uri");
     let mut jb = serde_json::to_vec(&j).unwrap();
-    while jb.len() % 4 != 0 {
+    while !jb.len().is_multiple_of(4) {
         jb.push(b' ')
     }
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(0)
     }
     let total = 12 + 8 + jb.len() + 8 + bytes.len();

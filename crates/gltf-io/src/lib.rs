@@ -188,7 +188,6 @@ pub fn prepare(
                 if let Some(id) = nodes::build_node(
                     &gltf.document,
                     root.index(),
-                    &buffers,
                     &mesh_assets,
                     &material_ids,
                     &mut diagnostics,
@@ -201,7 +200,6 @@ pub fn prepare(
         } else {
             nodes::build_nodes(
                 &gltf.document,
-                &buffers,
                 &mesh_assets,
                 &material_ids,
                 &mut diagnostics,

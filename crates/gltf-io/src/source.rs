@@ -36,7 +36,9 @@ pub fn load(
         let result = match image.source() {
             gltf::image::Source::View { view, mime_type } => {
                 buffers.0.get(&view.buffer().index()).and_then(|b| {
-                    b.get(view.offset()..view.offset() + view.length())
+                    view.offset()
+                        .checked_add(view.length())
+                        .and_then(|end| b.get(view.offset()..end))
                         .map(|s| (s.to_vec(), mime_type.to_owned()))
                 })
             }
@@ -75,7 +77,7 @@ fn read_uri(uri: &str, base: &Path) -> Result<Vec<u8>, String> {
             .decode(payload)
             .map_err(|e| e.to_string());
     }
-    if uri.contains("://") || uri.starts_with('/') || uri.starts_with('\\') {
+    if uri.contains(':') || uri.starts_with('/') || uri.starts_with('\\') {
         return Err("URI is not a safe relative path".into());
     }
     let decoded = percent_decode(uri)?;
