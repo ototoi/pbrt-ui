@@ -109,8 +109,11 @@ def run_benchmark(args):
                 renderer = args.renderer
                 if renderer:
                     host_cmd += ['--renderer-path', str(Path(renderer).resolve())]
-                host = subprocess.Popen(host_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                # stderr goes to a file: an unread pipe would block a chatty host.
+                host_log = open(directory / 'host.log', 'w')
+                host = subprocess.Popen(host_cmd, stdout=subprocess.PIPE, stderr=host_log,
                                         text=True, env=host_env, cwd=directory)
+                host_log.close()
                 row = {'run': index, 'warmup': index < args.warmup, 'steps': {step: None for step in STEPS},
                        'errors': {}, 'disk': {}, 'vm_hwm_kib': None}
                 try:
