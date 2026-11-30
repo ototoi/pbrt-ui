@@ -150,9 +150,7 @@ mod tests {
     #[test]
     fn mesh_assets_open_in_the_mesh_viewer() {
         assert_eq!(
-            editor_for(
-                &json!({"kind":"asset","builtin":true,"media_type":"application/x-pbrt-ui-mesh"})
-            ),
+            editor_for(&json!({"kind":"asset","media_type":"application/x-pbrt-ui-mesh"})),
             Some(EditorKind::MeshViewer)
         );
     }

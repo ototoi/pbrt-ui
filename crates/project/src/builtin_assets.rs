@@ -42,29 +42,21 @@ impl BuiltinAsset {
     pub(crate) fn materialize_in(&self, root: &Path) -> crate::Result<PathBuf> {
         std::fs::create_dir_all(root)?;
         let path = root.join(format!("{}.mesh", self.sha256));
-        if std::fs::metadata(&path)
-            .map(|m| m.len() == self.bytes.len() as u64)
-            .unwrap_or(false)
-        {
+        // Built-in assets are small: compare the bytes, not only the size.
+        let intact = || std::fs::read(&path).is_ok_and(|bytes| bytes == self.bytes);
+        if intact() {
             return Ok(path);
         }
-        let temp = root.join(format!(".builtin-{}-{}.tmp", self.id, std::process::id()));
-        std::fs::write(&temp, self.bytes)?;
-        match std::fs::rename(&temp, &path) {
-            Ok(()) => Ok(path),
-            Err(_error)
-                if path.exists()
-                    && std::fs::metadata(&path)
-                        .map(|m| m.len() == self.bytes.len() as u64)
-                        .unwrap_or(false) =>
-            {
-                let _ = std::fs::remove_file(temp);
-                Ok(path)
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(temp);
-                Err(error.into())
-            }
+        // A unique temporary file per call: concurrent callers never write into
+        // a file another one is renaming.
+        let mut temp = tempfile::NamedTempFile::new_in(root)?;
+        std::io::Write::write_all(&mut temp, self.bytes)?;
+        match temp.persist(&path) {
+            Ok(_) => Ok(path),
+            // Windows refuses to replace a file a reader holds open; the
+            // bytes another caller left there are as good.
+            Err(_) if intact() => Ok(path),
+            Err(error) => Err(error.error.into()),
         }
     }
 }
@@ -102,6 +94,10 @@ mod tests {
         CUBE_MESH.materialize_in(temp.path()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), CUBE_MESH.bytes);
         std::fs::write(&path, [0]).unwrap();
+        CUBE_MESH.materialize_in(temp.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), CUBE_MESH.bytes);
+        // Same size, different bytes.
+        std::fs::write(&path, vec![0; CUBE_MESH.bytes.len()]).unwrap();
         CUBE_MESH.materialize_in(temp.path()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), CUBE_MESH.bytes);
     }

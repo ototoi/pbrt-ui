@@ -248,7 +248,17 @@ pub(crate) fn make_body(
         // the scene's up axis.
         "shape.floor" => (EntityKind::Shape, "bilinearmesh", plane_points(5.)),
         "shape.plane" | "area.quad" => (EntityKind::Shape, "bilinearmesh", plane_points(0.5)),
-        "shape.cube" => (EntityKind::Shape, "plymesh", Vec::new()),
+        // The session adds the built-in record the filename refers to.
+        "shape.cube" => (
+            EntityKind::Shape,
+            "plymesh",
+            vec![Parameter {
+                value_type: "string".into(),
+                name: "filename".into(),
+                color_space: Default::default(),
+                values: ParameterValues::Assets(vec![crate::builtin_assets::CUBE_MESH.id]),
+            }],
+        ),
         "light.point" => (EntityKind::Light, "point", vec![rgb("I", [1., 1., 1.])]),
         "light.spot" => (
             EntityKind::Light,

@@ -1731,25 +1731,6 @@ impl ProjectSession {
                             .entry(crate::builtin_assets::CUBE_MESH.id)
                             .or_insert_with(|| crate::builtin_assets::CUBE_MESH.record());
                         asset_records.insert(crate::builtin_assets::CUBE_MESH.id);
-                        for member in &mut members {
-                            if let NodeKind::Entity {
-                                entity: EntityKind::Shape,
-                                implementation,
-                                parameters,
-                                ..
-                            } = &mut member.data
-                            {
-                                *implementation = "plymesh".into();
-                                *parameters = vec![Parameter {
-                                    value_type: "string".into(),
-                                    name: "filename".into(),
-                                    color_space: Default::default(),
-                                    values: ParameterValues::Assets(vec![
-                                        crate::builtin_assets::CUBE_MESH.id,
-                                    ]),
-                                }];
-                            }
-                        }
                     }
                     let (parent_node, location) = node_mut(&mut document, active, parent)?;
                     let NodeKind::Scope { children, .. } = &mut parent_node.data else {

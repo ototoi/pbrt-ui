@@ -1038,6 +1038,18 @@ pub(super) fn definition_parents(
     parents
 }
 
+/// A built-in asset's Contents row: read-only, listed under Built-in.
+fn builtin_asset_row(
+    builtin: &project::builtin_assets::BuiltinAsset,
+    references: &ProjectReferenceIndex,
+) -> Value {
+    json!({
+        "kind":"asset","id":builtin.id,"name":location_name(builtin.location),
+        "location":builtin.location,"resource_kind":Value::Null,"media_type":builtin.media_type,
+        "reference_count":references.count(ItemId::Asset(builtin.id)),"builtin":true,
+    })
+}
+
 fn list_folder_contents(
     document: &ProjectDocument,
     references: &ProjectReferenceIndex,
@@ -1062,13 +1074,11 @@ fn list_folder_contents(
                 })
             })
             .collect::<Vec<_>>();
-        entries.push(json!({
-            "kind":"asset", "id":project::builtin_assets::CUBE_MESH.id,
-            "name":"Cube.mesh", "location":project::builtin_assets::CUBE_MESH.location,
-            "resource_kind":Value::Null, "media_type":project::builtin_assets::CUBE_MESH.media_type,
-            "reference_count":references.count(ItemId::Asset(project::builtin_assets::CUBE_MESH.id)),
-            "builtin":true,
-        }));
+        entries.extend(
+            project::builtin_assets::BUILTIN_ASSETS
+                .iter()
+                .map(|builtin| builtin_asset_row(builtin, references)),
+        );
         entries.sort_by(|a, b| {
             a["name"]
                 .as_str()
@@ -1235,11 +1245,7 @@ fn search_project_contents(
         }));
     }
     for builtin in project::builtin_assets::BUILTIN_ASSETS {
-        push(json!({
-            "kind":"asset","id":builtin.id,"name":"Cube.mesh","location":builtin.location,
-            "resource_kind":Value::Null,"media_type":builtin.media_type,
-            "reference_count":references.count(ItemId::Asset(builtin.id)),"builtin":true,
-        }));
+        push(builtin_asset_row(builtin, references));
     }
     rows.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
     let total = rows.len();
