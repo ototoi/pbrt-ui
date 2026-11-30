@@ -97,9 +97,6 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 #[test]
 fn builtin_preset_ids_are_fixed() {
@@ -978,26 +975,37 @@ fn plane_presets_face_positive_y_everywhere() {
 }
 
 #[test]
-fn cube_preset_triangles_face_outward() {
-    let parameters = body(&presets::SHAPE_CUBE);
-    let p = points(&parameters);
-    let ParameterValues::Integers(indices) = &parameters
+fn cube_preset_references_the_builtin_mesh() {
+    let document = ProjectDocument::new("Preset");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let change = create(&mut session, presets::SHAPE_CUBE.id, world);
+    assert!(
+        change
+            .created_items
+            .iter()
+            .all(|item| !matches!(item, ItemId::Asset(_)))
+    );
+    assert_eq!(
+        session.document().assets[&builtin_assets::CUBE_MESH.id],
+        builtin_assets::CUBE_MESH.record()
+    );
+    let shape = change
+        .created
         .iter()
-        .find(|parameter| parameter.name == "indices")
-        .unwrap()
-        .values
-    else {
-        panic!("indices are not integers");
-    };
-    assert_eq!((p.len(), indices.len()), (8, 36));
-    for triangle in indices.chunks(3) {
-        let [a, b, c] = [0, 1, 2].map(|i| p[triangle[i] as usize]);
-        let center = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.);
-        assert!(
-            dot(cross(sub(b, a), sub(c, a)), center) > 0.,
-            "triangle {triangle:?} faces inward"
-        );
-    }
+        .find_map(|id| match &scene(session.document()).nodes[id].data {
+            NodeKind::Entity {
+                implementation,
+                parameters,
+                ..
+            } => Some((implementation, parameters)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(shape.0, "plymesh");
+    assert!(
+        matches!(&shape.1.iter().find(|parameter| parameter.name == "filename").unwrap().values, ParameterValues::Assets(ids) if ids == &[builtin_assets::CUBE_MESH.id])
+    );
 }
 
 #[test]

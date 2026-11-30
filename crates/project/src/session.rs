@@ -186,6 +186,9 @@ pub enum Edit {
     DeleteItem {
         item: ItemId,
     },
+    CopyBuiltinAsset {
+        asset: AssetId,
+    },
     SetAssetReference {
         target: ParameterTarget,
         parameter: String,
@@ -1363,6 +1366,12 @@ impl ProjectSession {
                         resource_ids.insert(*id);
                     }
                     ItemId::Asset(id) => {
+                        if crate::builtin_assets::builtin_asset(*id).is_some() {
+                            return Err(invalid("built-in assets are read-only"));
+                        }
+                        if crate::builtin_assets::is_builtin_location(location) {
+                            return Err(invalid("built-in asset locations are reserved"));
+                        }
                         let asset = document
                             .assets
                             .get_mut(id)
@@ -1372,12 +1381,20 @@ impl ProjectSession {
                     }
                 },
                 Edit::CreateFolder { path } => {
+                    if crate::builtin_assets::is_builtin_location(path) {
+                        return Err(invalid("built-in asset locations are reserved"));
+                    }
                     if !document.folders.insert(path.clone()) {
                         return Err(invalid("folder already exists"));
                     }
                     folder_records = true;
                 }
                 Edit::MoveFolder { from, to } => {
+                    if crate::builtin_assets::is_builtin_location(from)
+                        || crate::builtin_assets::is_builtin_location(to)
+                    {
+                        return Err(invalid("built-in assets are read-only"));
+                    }
                     move_folder(&mut document, from, to)?;
                     folder_records = true;
                     scene_records.extend(document.scenes.keys().copied());
@@ -1389,6 +1406,10 @@ impl ProjectSession {
                     folder_records = true;
                 }
                 Edit::DeleteItem { item } => {
+                    if matches!(item, ItemId::Asset(id) if crate::builtin_assets::builtin_asset(*id).is_some())
+                    {
+                        return Err(invalid("built-in assets are read-only"));
+                    }
                     if document.reference_index().count(*item) > 0 {
                         return Err(invalid("cannot delete a referenced project item"));
                     }
@@ -1430,6 +1451,49 @@ impl ProjectSession {
                             asset_records.insert(*id);
                         }
                     }
+                }
+                Edit::CopyBuiltinAsset { asset } => {
+                    let builtin = crate::builtin_assets::builtin_asset(*asset)
+                        .ok_or_else(|| invalid("asset is not built-in"))?;
+                    let grounds = self.payloads.as_ref().ok_or_else(|| {
+                        invalid("copying a built-in asset needs a project folder")
+                    })?;
+                    let mut namer = crate::layout::LocationNamer::new();
+                    for scene in document.scenes.values() {
+                        namer.reserve(&scene.location);
+                    }
+                    for resource in document.resources.values() {
+                        namer.reserve(&resource.location);
+                    }
+                    for existing in document.assets.values() {
+                        namer.reserve(&existing.location);
+                    }
+                    let location = namer.take("Meshes", builtin.label, "mesh");
+                    let copied = Asset {
+                        id: AssetId::new(),
+                        location,
+                        media_type: builtin.media_type.into(),
+                        sha256: builtin.sha256.into(),
+                        size: builtin.bytes.len() as u64,
+                        origin: None,
+                    };
+                    let source = builtin.materialize()?;
+                    let lease = PayloadLease::stage_cancellable(
+                        &grounds.staging,
+                        copied.id,
+                        &copied.sha256,
+                        copied.size,
+                        &source,
+                        None,
+                        grounds.owner.clone(),
+                        false,
+                        || false,
+                    )?;
+                    document.folders.insert("Meshes".into());
+                    asset_records.insert(copied.id);
+                    created_items.push(ItemId::Asset(copied.id));
+                    document.assets.insert(copied.id, copied);
+                    staged_payloads.push(lease);
                 }
                 Edit::SetAssetReference {
                     target,
@@ -1640,11 +1704,6 @@ impl ProjectSession {
                         }
                         view => view,
                     };
-                    let (parent_node, location) = node_mut(&mut document, active, parent)?;
-                    let NodeKind::Scope { children, .. } = &mut parent_node.data else {
-                        return Err(invalid("preset parent is not a group"));
-                    };
-                    let insert_at = insertion_index(children, after)?;
                     let group = Node::new(
                         label.clone(),
                         NodeKind::Scope {
@@ -1666,6 +1725,37 @@ impl ProjectSession {
                             view,
                         ));
                     }
+                    if preset.name == "shape.cube" {
+                        document
+                            .assets
+                            .entry(crate::builtin_assets::CUBE_MESH.id)
+                            .or_insert_with(|| crate::builtin_assets::CUBE_MESH.record());
+                        asset_records.insert(crate::builtin_assets::CUBE_MESH.id);
+                        for member in &mut members {
+                            if let NodeKind::Entity {
+                                entity: EntityKind::Shape,
+                                implementation,
+                                parameters,
+                                ..
+                            } = &mut member.data
+                            {
+                                *implementation = "plymesh".into();
+                                *parameters = vec![Parameter {
+                                    value_type: "string".into(),
+                                    name: "filename".into(),
+                                    color_space: Default::default(),
+                                    values: ParameterValues::Assets(vec![
+                                        crate::builtin_assets::CUBE_MESH.id,
+                                    ]),
+                                }];
+                            }
+                        }
+                    }
+                    let (parent_node, location) = node_mut(&mut document, active, parent)?;
+                    let NodeKind::Scope { children, .. } = &mut parent_node.data else {
+                        return Err(invalid("preset parent is not a group"));
+                    };
+                    let insert_at = insertion_index(children, after)?;
                     let member_ids = members.iter().map(|node| node.id).collect::<Vec<_>>();
                     let object_children = members
                         .iter()
