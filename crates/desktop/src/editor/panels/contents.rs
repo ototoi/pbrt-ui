@@ -3,8 +3,9 @@ use crate::backend::{Command, Follow, PreviewKind};
 use crate::editor::EditorPanel;
 use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
-    ContentsDelete, ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen,
-    ContentsRename, CopyBuiltinMeshAsset, CreatePreset, CreateResource, NewScene, OpenInEditor,
+    ContentsDelete, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
+    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreatePreset, CreateResource, NewScene,
+    OpenInEditor,
 };
 use crate::editor::resource_menu;
 use gpui_kit::component::input::Input;
@@ -751,6 +752,7 @@ impl EditorPanel {
                     let schema = resource_schema.clone();
                     new_resource_menu(menu, window, cx, &schema)
                         .menu("Import Resource…", Box::new(ContentsImportResource))
+                        .menu("Import glTF…", Box::new(ContentsImportGltf))
                         .separator()
                         .menu("Rename…", Box::new(ContentsRename))
                         .menu("Move…", Box::new(ContentsMove))
@@ -1076,6 +1078,7 @@ impl EditorPanel {
                                     .separator()
                                     .menu("New Folder", Box::new(ContentsNewFolder))
                                     .menu("Import Resource…", Box::new(ContentsImportResource))
+                                    .menu("Import glTF…", Box::new(ContentsImportGltf))
                                     .menu("Rename…", Box::new(ContentsRename))
                                     .menu("Move…", Box::new(ContentsMove))
                                     .menu("Delete…", Box::new(ContentsDelete));
