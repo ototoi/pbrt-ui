@@ -78,6 +78,10 @@ python3 scripts/project-render-smoke.py /absolute/path/to/pbrt-r4
 python3 scripts/distribution-smoke.py target/dist
 ```
 
+Measure project import, preview, export and render timings with
+`python3 scripts/mesh-benchmark.py --host target/release/pbrt-ui-host --ctl target/release/pbrt-ui-ctl --scene bathroom=/path/to/scene.pbrt --out results.json`.
+Pass `--renderer /path/to/pbrt-r4` to select the renderer, `--temp-dir /path/to/scratch` to choose where run folders are created, and use `--self-test` to check the harness.
+
 ## Packaging
 
 The same command builds the release folder on Linux, macOS and Windows:
