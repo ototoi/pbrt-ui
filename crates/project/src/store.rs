@@ -109,6 +109,9 @@ impl ProjectStore {
     }
 
     pub fn asset_path(&self, id: AssetId) -> Result<PathBuf> {
+        if let Some(asset) = crate::builtin_assets::builtin_asset(id) {
+            return asset.materialize();
+        }
         match self {
             Self::Folder(store) => store.asset_path(id),
             Self::Legacy(store) => {

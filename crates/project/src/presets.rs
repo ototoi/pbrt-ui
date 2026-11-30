@@ -100,7 +100,7 @@ pub const SHAPE_CUBE: BuiltinPreset = BuiltinPreset {
     name: "shape.cube",
     category: "shape",
     label: "Cube",
-    implementation: "trianglemesh",
+    implementation: "plymesh",
 };
 pub const LIGHT_POINT: BuiltinPreset = BuiltinPreset {
     id: ResourceId(uuid::uuid!("80bf7ed4-21df-48f8-8715-bb1285ecd7b7")),
@@ -248,7 +248,17 @@ pub(crate) fn make_body(
         // the scene's up axis.
         "shape.floor" => (EntityKind::Shape, "bilinearmesh", plane_points(5.)),
         "shape.plane" | "area.quad" => (EntityKind::Shape, "bilinearmesh", plane_points(0.5)),
-        "shape.cube" => (EntityKind::Shape, "trianglemesh", cube_parameters()),
+        // The session adds the built-in record the filename refers to.
+        "shape.cube" => (
+            EntityKind::Shape,
+            "plymesh",
+            vec![Parameter {
+                value_type: "string".into(),
+                name: "filename".into(),
+                color_space: Default::default(),
+                values: ParameterValues::Assets(vec![crate::builtin_assets::CUBE_MESH.id]),
+            }],
+        ),
         "light.point" => (EntityKind::Light, "point", vec![rgb("I", [1., 1., 1.])]),
         "light.spot" => (
             EntityKind::Light,
@@ -716,31 +726,6 @@ fn text(name: &str, values: &[&str]) -> Parameter {
         color_space: Default::default(),
         values: ParameterValues::Strings(values.iter().map(|value| (*value).into()).collect()),
     }
-}
-
-fn cube_parameters() -> Vec<Parameter> {
-    let p = [
-        -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5, -0.5, -0.5, 0.5, 0.5,
-        -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
-    ];
-    let indices = [
-        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6,
-        3, 0, 4, 3, 4, 7,
-    ];
-    vec![
-        Parameter {
-            value_type: "point3".into(),
-            name: "P".into(),
-            color_space: Default::default(),
-            values: ParameterValues::Floats(p.into_iter().map(FloatValue::Finite).collect()),
-        },
-        Parameter {
-            value_type: "integer".into(),
-            name: "indices".into(),
-            color_space: Default::default(),
-            values: ParameterValues::Integers(indices.into_iter().map(i64::from).collect()),
-        },
-    ]
 }
 
 #[cfg(test)]

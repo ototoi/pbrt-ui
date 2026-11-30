@@ -161,6 +161,54 @@ fn program_paths_point_at_derived_plies() {
 }
 
 #[test]
+fn a_builtin_cube_exports_as_a_derived_ply() {
+    let home = tempfile::tempdir().unwrap();
+    let mut session = ProjectSession::new(ProjectDocument::new("Built-in Cube")).unwrap();
+    let world = session
+        .document()
+        .scene(session.document().default_scene.unwrap())
+        .unwrap()
+        .world;
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CreatePreset {
+                preset: presets::SHAPE_CUBE.id,
+                parent: world,
+                after: None,
+                definition: None,
+                view: None,
+            }],
+        )
+        .unwrap();
+    let store = ProjectStore::create_folder(
+        &home.path().join("project"),
+        session.document().id,
+        "Built-in Cube",
+        Revision::initial(),
+    )
+    .unwrap();
+    let destination = home.path().join("export");
+    let scene = export_project(&session.snapshot(), &store, &destination, || false).unwrap();
+    let text = fs::read_to_string(&scene).unwrap();
+    let derived = store
+        .derived_root()
+        .join(format!("{}.ply", builtin_assets::CUBE_MESH.sha256));
+    assert!(
+        text.contains(&derived.to_string_lossy().to_string())
+            || text.contains(&format!("assets/{}-Cube.ply", builtin_assets::CUBE_MESH.id))
+    );
+    let exported = fs::read_dir(destination.join("assets"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mesh = read_mesh(&exported);
+    assert_eq!((mesh.vertex_count(), mesh.triangles.len()), (8, 12));
+}
+
+#[test]
 fn staging_resolves_mesh_assets_from_undo_payloads() {
     let mut fixture = fixture();
     let (shape, mesh) = (fixture.shape, fixture.mesh);

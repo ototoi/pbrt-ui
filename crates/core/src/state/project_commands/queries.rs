@@ -480,21 +480,29 @@ impl CoreState {
                 let asset = doc
                     .assets
                     .get(&project::AssetId(p.asset_id))
+                    .cloned()
+                    .or_else(|| {
+                        project::builtin_assets::builtin_asset(project::AssetId(p.asset_id))
+                            .map(|builtin| builtin.record())
+                    })
                     .ok_or_else(|| ErrorPayload::new(ErrorCode::NotFound, "asset not found"))?;
                 // the session's per-revision cached index.
                 let references = active.session.reference_index();
                 // The file on disk, for viewers that read it directly (the
                 // desktop Image Viewer); null for format 1 projects.
-                let path = active.asset_root.as_deref().and_then(|root| {
-                    active
-                        .session
-                        .snapshot()
-                        .folder_asset_path(std::path::Path::new(root), asset.id)
-                        .ok()
-                        .and_then(|path| path.to_str().map(str::to_owned))
-                });
+                let path = if let Some(builtin) = project::builtin_assets::builtin_asset(asset.id) {
+                    builtin.materialize().ok()
+                } else {
+                    active.asset_root.as_deref().and_then(|root| {
+                        active
+                            .session
+                            .snapshot()
+                            .folder_asset_path(std::path::Path::new(root), asset.id)
+                            .ok()
+                    })
+                };
                 Ok(json!({
-                                   "project":p.project,"asset_id":asset.id,"path":path,"name":location_name(&asset.location),
+                                   "project":p.project,"asset_id":asset.id,"path":path.as_ref().and_then(|path| path.to_str()).map(str::to_owned),"name":location_name(&asset.location),
                                    "location":asset.location,"media_type":asset.media_type,
                                    "size":asset.size.to_string(),"sha256":asset.sha256,"origin":asset.origin,
                                    "reference_count":references.count(ItemId::Asset(asset.id)),
@@ -505,12 +513,13 @@ impl CoreState {
                                    "mesh":(asset.media_type == "application/x-ply" || asset.media_type == mesh::MEDIA_TYPE)
                                        .then(|| {
                                            active.asset_root.as_deref()
-                                               .and_then(|root| super::scene_graph::ply_info_of(asset, root))
+                                               .and_then(|root| super::scene_graph::ply_info_of(&asset, root))
+                                               .or_else(|| path.as_deref().and_then(|path| super::scene_graph::ply_info_at(&asset, path)))
                                                .or_else(|| {
                                                    active.session.snapshot().payload_by(asset.id).and_then(
                                                        |lease| {
                                                            super::scene_graph::ply_info_at(
-                                                               asset,
+                                                               &asset,
                                                                std::path::Path::new(lease.path()),
                                                            )
                                                        },
@@ -1029,6 +1038,18 @@ pub(super) fn definition_parents(
     parents
 }
 
+/// A built-in asset's Contents row: read-only, listed under Built-in.
+fn builtin_asset_row(
+    builtin: &project::builtin_assets::BuiltinAsset,
+    references: &ProjectReferenceIndex,
+) -> Value {
+    json!({
+        "kind":"asset","id":builtin.id,"name":location_name(builtin.location),
+        "location":builtin.location,"resource_kind":Value::Null,"media_type":builtin.media_type,
+        "reference_count":references.count(ItemId::Asset(builtin.id)),"builtin":true,
+    })
+}
+
 fn list_folder_contents(
     document: &ProjectDocument,
     references: &ProjectReferenceIndex,
@@ -1053,6 +1074,11 @@ fn list_folder_contents(
                 })
             })
             .collect::<Vec<_>>();
+        entries.extend(
+            project::builtin_assets::BUILTIN_ASSETS
+                .iter()
+                .map(|builtin| builtin_asset_row(builtin, references)),
+        );
         entries.sort_by(|a, b| {
             a["name"]
                 .as_str()
@@ -1118,7 +1144,9 @@ fn list_folder_contents(
         }
     }
     for asset in document.assets.values() {
-        if parent_location(&asset.location) == folder {
+        if project::builtin_assets::builtin_asset(asset.id).is_none()
+            && parent_location(&asset.location) == folder
+        {
             let name = location_name(&asset.location).to_owned();
             entries.push((
                 1,
@@ -1195,6 +1223,9 @@ fn search_project_contents(
         }));
     }
     for asset in document.assets.values() {
+        if project::builtin_assets::builtin_asset(asset.id).is_some() {
+            continue;
+        }
         push(json!({
             "kind":"asset","id":asset.id,"name":location_name(&asset.location),"location":asset.location,
             "resource_kind":Value::Null,"media_type":asset.media_type,
@@ -1212,6 +1243,9 @@ fn search_project_contents(
             "kind":"resource","id":preset.id.0,"name":preset.label,"location":"@builtin",
             "resource_kind":"preset","media_type":Value::Null,"reference_count":0,"builtin":true,
         }));
+    }
+    for builtin in project::builtin_assets::BUILTIN_ASSETS {
+        push(builtin_asset_row(builtin, references));
     }
     rows.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
     let total = rows.len();

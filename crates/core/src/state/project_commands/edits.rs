@@ -530,6 +530,9 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 dto::ProjectItemId::Asset(id) => project::ItemId::Asset(project::AssetId(id)),
             },
         },
+        dto::ProjectEdit::CopyBuiltinAsset { asset } => Edit::CopyBuiltinAsset {
+            asset: project::AssetId(asset),
+        },
         dto::ProjectEdit::CreateFolder { path } => Edit::CreateFolder { path },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },

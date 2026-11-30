@@ -1,6 +1,7 @@
 //! Native editable project data, independent of PBRT syntax and GPU/UI types.
 //! Model validation, editing and storage use the same public interface in
 //! headless tests and the future core-owned ProjectSession.
+pub mod builtin_assets;
 mod cache_dir;
 mod content_id;
 pub mod coordinate;

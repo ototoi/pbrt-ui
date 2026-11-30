@@ -3,6 +3,7 @@
 import json
 import os
 import base64
+import hashlib
 from pathlib import Path
 import re
 import select
@@ -93,14 +94,35 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
 
         presets = call('project', 'presets')['presets']
         assert len(presets) == 15 and all(preset['builtin'] for preset in presets)
+        builtin_cube = next(entry for entry in call('project', 'contents', '@builtin')['entries']
+                            if entry['kind'] == 'asset' and entry['name'] == 'Cube.mesh')
+        assert builtin_cube['location'] == '@builtin/Cube.mesh'
         created = call('project', 'create', 'shape.cube')['created']
         assert len(created) == 2 and all(item['kind'] == 'node' for item in created)
         floor_created = call('project', 'create', 'shape.floor')['created']
         floor = next(item['id'] for item in floor_created
                      if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'bilinearmesh')
-        # Bilinear Floor points remain editable; trianglemesh arrays are read-only.
+        # Bilinear Floor points remain editable; Cube references the built-in mesh.
         cube = next(item['id'] for item in created
-                    if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'trianglemesh')
+                    if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'plymesh')
+        filename = next(p for p in call('project', 'parameters', 'node', cube)['parameters']
+                        if p['name'] == 'filename')
+        assert filename['values']['kind'] == 'assets'
+        assert filename['values']['value'] == [builtin_cube['id']]
+        builtin_entries = call('project', 'contents', '@builtin')['entries']
+        assert next(row for row in builtin_entries if row['id'] == builtin_cube['id'])['reference_count'] == 1
+        saved_cube = call('project', 'save', '--wait')
+        assert saved_cube['state'] == 'succeeded', saved_cube
+        assets = project / 'Assets'
+        assert not (assets / 'Cube.mesh').exists()
+        assert not (assets / '@builtin').exists()
+        copied = call('project', 'apply', json.dumps([
+            {'kind': 'copy_builtin_asset', 'asset': builtin_cube['id']}]))
+        assert any(item['kind'] == 'asset' for item in copied['created']), copied
+        copied_save = call('project', 'save', '--wait')
+        assert copied_save['state'] == 'succeeded', copied_save
+        copy_bytes = (assets / 'Meshes' / 'Cube.mesh').read_bytes()
+        assert hashlib.sha256(copy_bytes).hexdigest() == call('project', 'asset', copied['created'][0]['id'])['sha256']
         points = call('project', 'values', 'node', floor, 'P', '0', '--limit', '6')
         assert points['value_type'] == 'point3' and points['offset'] == 0, points
         assert points['values']['kind'] == 'floats' and len(points['values']['value']) == 6, points
@@ -124,7 +146,8 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert world_objects[1]['node_id'] == cube, world_objects
         cube = call('project', 'node', created[1]['id'])
         assert cube['components'][0]['shared_with'] == 0
-        assert cube['components'][1]['statistics'] == {'vertices': 8, 'faces': 12}
+        assert cube['components'][1]['statistics']['vertices'] == 8
+        assert cube['components'][1]['statistics']['faces'] == 12
         hit = call('project', 'search', 'Cube', '--view', 'scene_graph')['nodes'][0]
         assert hit['path'][-1] == scene_root[0]['node_id']
         call('project', 'undo')

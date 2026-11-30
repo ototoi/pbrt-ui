@@ -661,6 +661,10 @@ pub fn editable(entry: &Value) -> bool {
         )
 }
 
+pub fn is_builtin_mesh_asset(entry: &Value) -> bool {
+    entry["builtin"] == true && entry["kind"] == "asset" && entry["media_type"] == mesh::MEDIA_TYPE
+}
+
 /// The folder new folders and scenes go into: the selected folder, the
 /// selected entry's folder, or the root.
 pub fn target_folder(selected: Option<&Value>) -> String {
@@ -712,6 +716,15 @@ mod tests {
     fn page(entries: Value, next: Value) -> Value {
         let total = entries.as_array().unwrap().len();
         json!({"folder":"","entries":entries,"total":total,"next_offset":next})
+    }
+
+    #[test]
+    fn builtin_mesh_row_is_a_read_only_asset_action() {
+        let entry = json!({"kind":"asset","builtin":true,"media_type":"application/x-pbrt-ui-mesh","location":"@builtin/Cube.mesh"});
+        assert!(!editable(&entry));
+        assert!(is_builtin_mesh_asset(&entry));
+        let preset = json!({"kind":"resource","builtin":true,"resource_kind":"preset","location":"@builtin"});
+        assert!(!is_builtin_mesh_asset(&preset));
     }
 
     #[test]

@@ -149,6 +149,7 @@ impl Edit {
             Self::MoveFolder { .. } => "move_folder",
             Self::DeleteFolder { .. } => "delete_folder",
             Self::DeleteItem { .. } => "delete_item",
+            Self::CopyBuiltinAsset { .. } => "copy_builtin_asset",
             Self::SetAssetReference { .. } => "set_asset_reference",
             Self::CreatePreset { .. } => "create_preset",
             Self::CreateResource { .. } => "create_resource",
