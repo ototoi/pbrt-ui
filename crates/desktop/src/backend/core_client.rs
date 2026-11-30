@@ -384,6 +384,15 @@ pub(super) fn project_items(core: &CoreHandle, project: &Value) -> Result<Value,
             }
         }
     }
+    // Built-in assets (the Cube's mesh) are referenced like any asset.
+    let builtin = project_contents_page(core, project, "@builtin", 0, 1000)?;
+    for entry in builtin["entries"].as_array().into_iter().flatten() {
+        if entry["kind"] == "asset"
+            && let Some(id) = entry["id"].as_str()
+        {
+            items.insert(id.to_owned(), entry.clone());
+        }
+    }
     Ok(Value::Object(items))
 }
 

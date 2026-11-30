@@ -1587,7 +1587,11 @@ impl EditorPanel {
             lines.push(format!("uuid {id}"));
         }
         if let Some(location) = item["location"].as_str().filter(|l| *l != "@builtin") {
-            lines.push(format!("Assets/{location}"));
+            // Built-in assets live in the application, not under Assets/.
+            lines.push(match location.strip_prefix("@builtin/") {
+                Some(name) => format!("Built-in/{name}"),
+                None => format!("Assets/{location}"),
+            });
         }
         let label_kind = resource_kind.unwrap_or(kind).replace('_', " ");
         let icon = match (kind, resource_kind) {
