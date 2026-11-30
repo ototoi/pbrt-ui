@@ -53,6 +53,71 @@ pub(crate) fn quoted(s: &str) -> String {
     out
 }
 
+fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
+    let mut out = Vec::new();
+    let positions = match &mesh.positions {
+        mesh::Positions::F32(v) => v.iter().flatten().map(|n| *n as f64).collect::<Vec<_>>(),
+        mesh::Positions::F64(v) => v.iter().flatten().copied().collect(),
+    };
+    out.push(project::Parameter::floats("P", positions));
+    out.last_mut().unwrap().value_type = "point3".into();
+    out.push(project::Parameter {
+        name: "indices".into(),
+        value_type: "integer".into(),
+        color_space: Default::default(),
+        values: ParameterValues::Integers(
+            mesh.triangles
+                .iter()
+                .flat_map(|v| v.iter().map(|n| i64::from(*n)))
+                // trianglemesh has no quads: split each into two triangles.
+                .chain(
+                    mesh.quads
+                        .iter()
+                        .flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d].map(i64::from)),
+                )
+                .collect(),
+        ),
+    });
+    if let Some(values) = &mesh.normals {
+        out.push(project::Parameter::floats(
+            "N",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "normal3".into();
+    }
+    if let Some(values) = &mesh.tangents {
+        out.push(project::Parameter::floats(
+            "S",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "vector3".into();
+    }
+    if let Some(values) = &mesh.uvs {
+        out.push(project::Parameter::floats(
+            "uv",
+            values.iter().flatten().map(|n| f64::from(*n)),
+        ));
+        out.last_mut().unwrap().value_type = "point2".into();
+    }
+    if let Some(values) = &mesh.face_indices {
+        out.push(project::Parameter {
+            name: "faceIndices".into(),
+            value_type: "integer".into(),
+            color_space: Default::default(),
+            // A split quad's two triangles share its face index.
+            values: ParameterValues::Integers({
+                let (triangles, quads) = values.split_at(mesh.triangles.len().min(values.len()));
+                triangles
+                    .iter()
+                    .map(|n| i64::from(*n))
+                    .chain(quads.iter().flat_map(|n| [i64::from(*n); 2]))
+                    .collect()
+            }),
+        });
+    }
+    out
+}
+
 pub(crate) fn scalar(value: &FloatValue) -> String {
     match value {
         FloatValue::Finite(v) => v.to_string(),
@@ -332,6 +397,50 @@ pub(crate) fn unset_imagemaps<'a>(
 }
 
 impl<'a, F: Fn() -> bool> Emitter<'a, F> {
+    fn tangent_mesh(
+        &self,
+        parameters: &[project::Parameter],
+    ) -> Result<Option<(mesh::Mesh, Vec<project::Parameter>)>, Error> {
+        let Some(asset) = parameters
+            .iter()
+            .find(|p| p.name == "filename")
+            .and_then(|p| match &p.values {
+                ParameterValues::Assets(ids) => ids.first().copied(),
+                _ => None,
+            })
+        else {
+            return Ok(None);
+        };
+        let record = self
+            .view
+            .document
+            .assets
+            .get(&asset)
+            .ok_or_else(|| invalid("missing mesh asset"))?;
+        if record.media_type != mesh::MEDIA_TYPE {
+            return Ok(None);
+        }
+        let path = match self.snapshot {
+            Some(snapshot) => snapshot.asset_path(self.store, asset)?,
+            None => self.store.asset_path(asset)?,
+        };
+        // Only the chunk headers: most meshes have no tangents and stay
+        // plymesh over their derived PLY.
+        let tangents = mesh::info(std::fs::File::open(&path)?)
+            .map_err(|error| invalid(error.to_string()))?
+            .tangents;
+        if !tangents {
+            return Ok(None);
+        }
+        let decoded =
+            mesh::decode(&std::fs::read(path)?).map_err(|error| invalid(error.to_string()))?;
+        let extras = parameters
+            .iter()
+            .filter(|p| !matches!(p.name.as_str(), "filename" | "displacement" | "edgelength"))
+            .cloned()
+            .collect();
+        Ok(Some((decoded, extras)))
+    }
     fn resource_name(&self, id: ResourceId) -> String {
         self.names.get(&id).cloned().unwrap_or_else(|| name(id))
     }
@@ -970,6 +1079,12 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 pose,
                 ..
             } => {
+                let tangent_mesh =
+                    if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
+                        self.tangent_mesh(parameters)?
+                    } else {
+                        None
+                    };
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -986,8 +1101,21 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     },
                     false,
                 )?;
-                sink.positional(&Token::Quoted(implementation.clone()))?;
-                self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                sink.positional(&Token::Quoted(
+                    if tangent_mesh.is_some() {
+                        "trianglemesh"
+                    } else {
+                        implementation
+                    }
+                    .to_owned(),
+                ))?;
+                if let Some((mesh, mut extras)) = tangent_mesh {
+                    let mut values = mesh_parameters(&mesh);
+                    values.append(&mut extras);
+                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                } else {
+                    self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                }
                 sink.end_directive()?;
             }
             NodeKind::Configuration {
@@ -1472,5 +1600,39 @@ mod tests {
                 .expect("Option directive");
             assert_eq!(option.positional_tokens, vec!["\"seed\"", expected]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tangent_mesh_tests {
+    use super::mesh_parameters;
+    use project::ParameterValues;
+
+    #[test]
+    fn quads_split_into_two_triangles_sharing_the_face_index() {
+        let mesh = mesh::Mesh {
+            positions: mesh::Positions::F32(vec![[0., 0., 0.]; 5]),
+            triangles: vec![[0, 1, 4]],
+            quads: vec![[0, 1, 2, 3]],
+            tangents: Some(vec![[1., 0., 0.]; 5]),
+            face_indices: Some(vec![7, 9]),
+            ..mesh::Mesh::default()
+        };
+        let parameters = mesh_parameters(&mesh);
+        let values = |name: &str| {
+            parameters
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.values.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            values("indices"),
+            ParameterValues::Integers(vec![0, 1, 4, 0, 1, 2, 0, 2, 3])
+        );
+        assert_eq!(
+            values("faceIndices"),
+            ParameterValues::Integers(vec![7, 9, 9])
+        );
     }
 }

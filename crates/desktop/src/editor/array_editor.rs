@@ -15,6 +15,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+fn array_is_read_only(document_read_only: bool, implementation: Option<&str>, name: &str) -> bool {
+    document_read_only
+        || implementation
+            .is_some_and(|implementation| project::mesh_arrays::is_mesh_array(implementation, name))
+}
+
 fn parse_value_window(kind: &str, parsed: Vec<String>) -> Result<Value, String> {
     match kind {
         "floats" => parsed
@@ -68,6 +74,7 @@ pub struct ArrayEditor {
     session: Entity<Session>,
     target: Value,
     name: String,
+    implementation: String,
     table: Table,
     form: String,
     inputs: Vec<Entity<InputState>>,
@@ -139,6 +146,10 @@ impl ArrayEditor {
     ) -> Self {
         let target = entry["target"].clone();
         let name = entry["name"].as_str().unwrap_or_default().to_owned();
+        let implementation = entry["implementation"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let table = Table::from_value(&entry["table"]).expect("array editor table");
         let form = format!(
             "parameter:{}:{}",
@@ -150,6 +161,7 @@ impl ArrayEditor {
             session,
             target,
             name,
+            implementation,
             table,
             form,
             inputs: Vec::new(),
@@ -224,6 +236,12 @@ impl ArrayEditor {
 
     fn apply_window(&mut self, cx: &mut Context<Self>) {
         let current = self.session.read(cx);
+        let mesh_read_only = project::mesh_arrays::is_mesh_array(&self.implementation, &self.name);
+        if mesh_read_only {
+            self.message = "Mesh arrays are read-only".into();
+            cx.notify();
+            return;
+        }
         let expected = (
             current.project_value(),
             current.array_page_number(&self.form),
@@ -309,7 +327,12 @@ impl ArrayEditor {
 impl Render for ArrayEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.session.read(cx).project_value();
-        let read_only = self.session.read(cx).document().is_read_only();
+        let mesh_read_only = project::mesh_arrays::is_mesh_array(&self.implementation, &self.name);
+        let read_only = array_is_read_only(
+            self.session.read(cx).document().is_read_only(),
+            Some(&self.implementation),
+            &self.name,
+        );
         let page = self.session.update(cx, |session, cx| {
             session.array_page(&self.form, &self.target, &self.name, &self.table, cx)
         });
@@ -350,7 +373,9 @@ impl Render for ArrayEditor {
                 self.name,
                 self.table.value_type,
                 self.table.count,
-                if read_only {
+                if mesh_read_only {
+                    "read-only mesh array"
+                } else if read_only {
                     "read-only Viewer"
                 } else {
                     "edits keep the array length"
@@ -562,6 +587,18 @@ impl Render for ArrayEditor {
 mod tests {
     use super::{array_job, changed_runs, parse_value_window};
     use serde_json::json;
+
+    #[test]
+    fn trianglemesh_arrays_are_read_only_but_bilinear_arrays_are_editable() {
+        assert!(super::array_is_read_only(false, Some("trianglemesh"), "P"));
+        assert!(super::array_is_read_only(true, Some("bilinearmesh"), "P"));
+        assert!(!super::array_is_read_only(false, Some("bilinearmesh"), "P"));
+        assert!(!super::array_is_read_only(
+            false,
+            Some("trianglemesh"),
+            "alpha"
+        ));
+    }
 
     /// Only the cells that differ from what was loaded are sent, as runs of
     /// neighbours; an untouched NaN cell is never part of one.

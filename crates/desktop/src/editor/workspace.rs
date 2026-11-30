@@ -429,7 +429,7 @@ impl Workspace {
         );
         let entry = serde_json::json!({
             "kind":"parameter", "editor_kind":"array", "id":id, "name":action.name,
-            "target":action.target, "table":{
+            "target":action.target, "implementation":action.implementation, "table":{
                 "name":action.table.name,"value_type":action.table.value_type,"kind":action.table.kind,
                 "count":action.table.count,"width":action.table.width,"columns":action.table.columns,
             },

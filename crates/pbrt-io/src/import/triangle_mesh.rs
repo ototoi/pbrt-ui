@@ -4,13 +4,6 @@ use scene_parse::Directive;
 pub(super) fn triangle_mesh(
     directive: &Directive,
 ) -> std::result::Result<Option<(Mesh, Vec<usize>)>, String> {
-    if directive
-        .parameters
-        .iter()
-        .any(|parameter| parameter.matches("S"))
-    {
-        return Ok(None);
-    }
     let mut consumed = Vec::new();
     let position_parameter = take_parameter(directive, "P", &mut consumed)
         .ok_or_else(|| "missing P positions".to_owned())?;
@@ -60,6 +53,15 @@ pub(super) fn triangle_mesh(
         }
         let values = floats(parameter)?;
         mesh.normals = Some(triples(values, "N")?);
+    }
+    if let Some(parameter) = take_parameter(directive, "S", &mut consumed) {
+        if !matches!(
+            parameter.value_type.as_str(),
+            "vector3" | "vector" | "normal3" | "normal"
+        ) {
+            return Err("S must be a vector3 array".into());
+        }
+        mesh.tangents = Some(triples(floats(parameter)?, "S")?);
     }
     // r4 reads "uv" and falls back to the legacy "st"; both are consumed.
     let uv = take_parameter(directive, "uv", &mut consumed);

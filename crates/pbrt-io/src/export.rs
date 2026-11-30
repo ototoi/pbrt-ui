@@ -175,6 +175,10 @@ pub fn asset_store_paths(
             if !referenced(*id) {
                 continue;
             }
+            // A mesh with tangents is written inline as trianglemesh.
+            if mesh::info(File::open(&path)?).is_ok_and(|info| info.tangents) {
+                continue;
+            }
             store.derived_ply(asset, &path)?.path
         } else {
             path
@@ -276,6 +280,9 @@ fn stage_assets_resolved(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        if is_mesh && mesh::info(File::open(&source)?).is_ok_and(|info| info.tangents) {
+            continue;
+        }
         let (path, mut expected) = if is_mesh {
             // A cached derived PLY says nothing about the `.mesh` now on
             // disk: Export refuses one rewritten outside, as for any asset.

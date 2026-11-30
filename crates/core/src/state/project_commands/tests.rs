@@ -30,6 +30,107 @@ fn document() -> (ProjectSnapshot, project::NodeId) {
     scene.nodes.insert(id, shape);
     (ProjectSession::new(document).unwrap().snapshot(), id)
 }
+
+#[test]
+fn mesh_arrays_are_read_only_but_bilinear_points_are_not() {
+    let (snapshot, node_id) = document();
+    let mut document = snapshot.document().clone();
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let node = scene.nodes.get_mut(&node_id).unwrap();
+    let project::NodeKind::Entity {
+        implementation,
+        parameters,
+        ..
+    } = &mut node.data
+    else {
+        unreachable!()
+    };
+    *implementation = "trianglemesh".into();
+    parameters.push(project::Parameter {
+        name: "P".into(),
+        value_type: "point3".into(),
+        color_space: project::ColorSpaceBinding::Inherit,
+        values: project::ParameterValues::Floats(
+            vec![0., 0., 0.]
+                .into_iter()
+                .map(project::FloatValue::Finite)
+                .collect(),
+        ),
+    });
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let mut core = CoreState::new(Limits::default());
+    let open = pending_open(&mut core);
+    core.project_io_finished(
+        open,
+        Ok(IoOutput::Loaded {
+            snapshot,
+            store_id: Uuid::new_v4(),
+            path: Some(crate::TEST_PROJECT.into()),
+            source_path: None,
+            unregistered: vec![],
+            published: false,
+            report: None,
+            mode: dto::ProjectMode::Project,
+            asset_root: None,
+            staging_owner: None,
+        }),
+    );
+    let project_ref = core.projects.reference().unwrap();
+    let error = core
+        .handle(request(
+            Method::ProjectSetParameterValues,
+            json!({
+                "project":project_ref,"target":{"kind":"node","id":node_id.0},"name":"P",
+                "windows":[{"offset":0,"values":{"kind":"floats","value":[2.0]}}]
+            }),
+        ))
+        .error
+        .unwrap();
+    assert_eq!(error.details.unwrap()["reason"], "mesh_array_read_only");
+    // Replacing or removing the whole parameter is refused the same way.
+    for value in [
+        json!({"name":"P","value_type":"point3","values":{"kind":"floats","value":[1.,1.,1.]}}),
+        Value::Null,
+    ] {
+        let project_ref = core.projects.reference().unwrap();
+        let error = core
+            .handle(request(
+                Method::ProjectApply,
+                json!({"project":project_ref,"edits":[
+                    {"kind":"set_parameter","target":{"kind":"node","id":node_id.0},
+                     "name":"P","value_type":"point3","value":value}
+                ]}),
+            ))
+            .error
+            .unwrap();
+        assert_eq!(error.details.unwrap()["reason"], "mesh_array_read_only");
+    }
+    let mut document = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .clone();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let node = scene.nodes.get_mut(&node_id).unwrap();
+    let project::NodeKind::Entity { implementation, .. } = &mut node.data else {
+        unreachable!()
+    };
+    *implementation = "bilinearmesh".into();
+    core.projects.active.as_mut().unwrap().session = ProjectSession::new(document).unwrap();
+    let project_ref = core.projects.reference().unwrap();
+    let accepted = core.handle(request(
+        Method::ProjectSetParameterValues,
+        json!({
+            "project":project_ref,"target":{"kind":"node","id":node_id.0},"name":"P",
+            "windows":[{"offset":0,"values":{"kind":"floats","value":[2.0]}}]
+        }),
+    ));
+    assert!(accepted.error.is_none(), "{:?}", accepted.error);
+}
 fn document_with_camera(selected: bool) -> ProjectSnapshot {
     let (snapshot, _) = document();
     let mut document = snapshot.document().clone();

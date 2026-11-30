@@ -857,6 +857,7 @@ impl ParameterField {
     fn array_summary(&self, table: Table, cx: &mut Context<Self>) -> AnyElement {
         let target = self.target.clone();
         let name = self.row.name.clone();
+        let implementation = self.row.implementation.clone();
         let read_only = self.session.read(cx).document().is_read_only();
         div()
             .flex()
@@ -880,6 +881,7 @@ impl ParameterField {
                             Box::new(super::menu::OpenArrayEditor {
                                 target: target.clone(),
                                 name: name.clone(),
+                                implementation: implementation.clone(),
                                 table: table.clone(),
                             }),
                             cx,
