@@ -1,0 +1,287 @@
+use crate::GltfError;
+use project::*;
+use std::collections::BTreeMap;
+
+pub fn material_parameters(
+    material: &gltf::Material<'_>,
+    image_assets: &BTreeMap<usize, AssetId>,
+    warn: &mut Vec<ImportDiagnostic>,
+) -> std::result::Result<Vec<Parameter>, GltfError> {
+    use gltf_material as gm;
+    let mut out = Vec::new();
+    let pbr = material.pbr_metallic_roughness();
+    out.push(rgb(
+        gm::BASE_COLOR,
+        pbr.base_color_factor()[..3].try_into().unwrap(),
+    ));
+    out.push(Parameter::floats(
+        gm::ALPHA,
+        [pbr.base_color_factor()[3] as f64],
+    ));
+    out.push(Parameter::floats(
+        gm::METALLIC,
+        [pbr.metallic_factor() as f64],
+    ));
+    out.push(Parameter::floats(
+        gm::ROUGHNESS,
+        [pbr.roughness_factor() as f64],
+    ));
+    out.push(rgb(gm::EMISSIVE, material.emissive_factor()));
+    out.push(Parameter::floats(
+        gm::EMISSIVE_STRENGTH,
+        [material.emissive_strength().unwrap_or(1.) as f64],
+    ));
+    out.push(string(
+        gm::ALPHA_MODE,
+        &[match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => "opaque",
+            gltf::material::AlphaMode::Mask => "mask",
+            gltf::material::AlphaMode::Blend => "blend",
+        }],
+    ));
+    if let Some(cutoff) = material.alpha_cutoff() {
+        out.push(Parameter::floats(gm::ALPHA_CUTOFF, [cutoff as f64]));
+    }
+    out.push(bool_param(gm::DOUBLE_SIDED, material.double_sided()));
+    if let Some(extensions) = material.extensions() {
+        for (name, value) in extensions {
+            if name.starts_with("KHR_materials_") && name != "KHR_materials_emissive_strength" {
+                if contains_texture_reference(value) {
+                    warn.push(ImportDiagnostic::warning(
+                        "gltf_extension_texture_dropped",
+                        "Texture references in material extensions are preserved without remapping.",
+                        None,
+                    ));
+                }
+                out.push(string(
+                    &format!("extension.{name}"),
+                    &[value.to_string().as_str()],
+                ));
+            }
+        }
+    }
+    if let Some(info) = pbr.base_color_texture() {
+        add_texture(
+            &mut out,
+            gm::BASE_COLOR_MAP,
+            info.texture(),
+            info.tex_coord(),
+            image_assets,
+            warn,
+        );
+    }
+    if let Some(info) = pbr.metallic_roughness_texture() {
+        add_texture(
+            &mut out,
+            gm::METALLIC_ROUGHNESS_MAP,
+            info.texture(),
+            info.tex_coord(),
+            image_assets,
+            warn,
+        );
+    }
+    if let Some(info) = material.normal_texture() {
+        out.push(Parameter::floats(gm::NORMAL_SCALE, [info.scale() as f64]));
+        add_texture(
+            &mut out,
+            gm::NORMAL_MAP,
+            info.texture(),
+            info.tex_coord(),
+            image_assets,
+            warn,
+        );
+    }
+    if let Some(info) = material.occlusion_texture() {
+        out.push(Parameter::floats(
+            gm::OCCLUSION_STRENGTH,
+            [info.strength() as f64],
+        ));
+        add_texture(
+            &mut out,
+            gm::OCCLUSION_MAP,
+            info.texture(),
+            info.tex_coord(),
+            image_assets,
+            warn,
+        );
+    }
+    if let Some(info) = material.emissive_texture() {
+        add_texture(
+            &mut out,
+            gm::EMISSIVE_MAP,
+            info.texture(),
+            info.tex_coord(),
+            image_assets,
+            warn,
+        );
+    }
+    for name in [
+        gm::BASE_COLOR_MAP,
+        gm::METALLIC_ROUGHNESS_MAP,
+        gm::NORMAL_MAP,
+        gm::OCCLUSION_MAP,
+        gm::EMISSIVE_MAP,
+    ] {
+        // Texture transform is attached to each individual texture-info.
+        let info = match name {
+            gm::BASE_COLOR_MAP => pbr.base_color_texture().map(|info| {
+                (
+                    info.tex_coord(),
+                    info.texture_transform()
+                        .map(|x| (x.offset(), x.rotation(), x.scale())),
+                    info.extensions()
+                        .map(|x| x.values().any(contains_texture_reference)),
+                )
+            }),
+            gm::METALLIC_ROUGHNESS_MAP => pbr.metallic_roughness_texture().map(|info| {
+                (
+                    info.tex_coord(),
+                    info.texture_transform()
+                        .map(|x| (x.offset(), x.rotation(), x.scale())),
+                    info.extensions()
+                        .map(|x| x.values().any(contains_texture_reference)),
+                )
+            }),
+            gm::NORMAL_MAP => material.normal_texture().map(|info| {
+                (
+                    info.tex_coord(),
+                    // The gltf crate types this extension only on base texture infos.
+                    json_transform(info.extensions()),
+                    info.extensions()
+                        .map(|x| x.values().any(contains_texture_reference)),
+                )
+            }),
+            gm::OCCLUSION_MAP => material.occlusion_texture().map(|info| {
+                (
+                    info.tex_coord(),
+                    // The gltf crate types this extension only on base texture infos.
+                    json_transform(info.extensions()),
+                    info.extensions()
+                        .map(|x| x.values().any(contains_texture_reference)),
+                )
+            }),
+            _ => material.emissive_texture().map(|info| {
+                (
+                    info.tex_coord(),
+                    info.texture_transform()
+                        .map(|x| (x.offset(), x.rotation(), x.scale())),
+                    info.extensions()
+                        .map(|x| x.values().any(contains_texture_reference)),
+                )
+            }),
+        };
+        if let Some((_tex_coord, transform, has_extension_texture)) = info {
+            if let Some(transform) = transform {
+                out.push(Parameter::floats(
+                    format!("{name}.transform"),
+                    [
+                        transform.0[0] as f64,
+                        transform.0[1] as f64,
+                        transform.1 as f64,
+                        transform.2[0] as f64,
+                        transform.2[1] as f64,
+                    ],
+                ));
+            }
+            if has_extension_texture.unwrap_or(false) {
+                warn.push(ImportDiagnostic::warning(
+                    "gltf_extension_texture_dropped",
+                    "Texture references in material extensions are preserved without remapping.",
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn contains_texture_reference(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => object.iter().any(|(key, value)| {
+            (key.to_ascii_lowercase().contains("texture") && value.get("index").is_some())
+                || contains_texture_reference(value)
+        }),
+        serde_json::Value::Array(values) => values.iter().any(contains_texture_reference),
+        _ => false,
+    }
+}
+
+fn add_texture(
+    out: &mut Vec<Parameter>,
+    name: &str,
+    texture: gltf::Texture<'_>,
+    _tex_coord: u32,
+    image_assets: &BTreeMap<usize, AssetId>,
+    warn: &mut Vec<ImportDiagnostic>,
+) {
+    // A texture whose only source is an extension (WebP, KTX2) has no image.
+    let Some(image) = texture.source() else {
+        warn.push(ImportDiagnostic::warning(
+            "gltf_image_skipped",
+            "A texture has no PNG or JPEG source.",
+            None,
+        ));
+        return;
+    };
+    if let Some(id) = image_assets.get(&image.index()) {
+        out.push(Parameter {
+            value_type: "string".into(),
+            name: name.into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Assets(vec![*id]),
+        });
+        let sampler = texture.sampler();
+        let wrap = [sampler.wrap_s(), sampler.wrap_t()].map(|mode| match mode {
+            gltf::texture::WrappingMode::ClampToEdge => "clamp",
+            gltf::texture::WrappingMode::MirroredRepeat => "mirror",
+            gltf::texture::WrappingMode::Repeat => "repeat",
+        });
+        if wrap != ["repeat", "repeat"] {
+            out.push(string(&format!("{name}.wrap"), &wrap));
+        }
+    }
+}
+
+/// `KHR_texture_transform` read from raw extension JSON.
+fn json_transform(
+    extensions: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<([f32; 2], f32, [f32; 2])> {
+    let value = extensions?.get("KHR_texture_transform")?;
+    let pair = |key: &str, default: [f32; 2]| {
+        value
+            .get(key)
+            .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
+            .unwrap_or(default)
+    };
+    let rotation = value.get("rotation").and_then(|v| v.as_f64()).unwrap_or(0.) as f32;
+    Some((pair("offset", [0., 0.]), rotation, pair("scale", [1., 1.])))
+}
+fn rgb(name: &str, value: [f32; 3]) -> Parameter {
+    Parameter {
+        value_type: "rgb".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Explicit("srgb".into()),
+        values: ParameterValues::Floats(
+            value
+                .into_iter()
+                .map(|x| FloatValue::Finite(x as f64))
+                .collect(),
+        ),
+    }
+}
+fn string(name: &str, values: &[&str]) -> Parameter {
+    Parameter {
+        value_type: "string".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Strings(values.iter().map(|s| (*s).into()).collect()),
+    }
+}
+fn bool_param(name: &str, value: bool) -> Parameter {
+    Parameter {
+        value_type: "bool".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Booleans(vec![value]),
+    }
+}

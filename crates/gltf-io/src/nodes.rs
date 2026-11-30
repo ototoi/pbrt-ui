@@ -1,0 +1,352 @@
+use project::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn build_nodes(
+    document: &gltf::Document,
+    mesh_assets: &BTreeMap<(usize, usize), AssetId>,
+    material_ids: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+) -> (Vec<NodeId>, BTreeMap<NodeId, Node>) {
+    let roots = document
+        .scenes()
+        .next()
+        .map(|scene| scene.nodes().map(|n| n.index()).collect::<Vec<_>>())
+        .unwrap_or_else(|| root_nodes(document));
+    let mut nodes = BTreeMap::new();
+    let root_ids = roots
+        .into_iter()
+        .filter_map(|index| {
+            build_node(document, index, mesh_assets, material_ids, warn, &mut nodes)
+        })
+        .collect();
+    (root_ids, nodes)
+}
+
+fn root_nodes(document: &gltf::Document) -> Vec<usize> {
+    let children = document
+        .nodes()
+        .flat_map(|n| n.children().map(|c| c.index()))
+        .collect::<BTreeSet<_>>();
+    document
+        .nodes()
+        .map(|n| n.index())
+        .filter(|i| !children.contains(i))
+        .collect()
+}
+
+pub fn build_node(
+    document: &gltf::Document,
+    index: usize,
+    meshes: &BTreeMap<(usize, usize), AssetId>,
+    materials: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+) -> Option<NodeId> {
+    build_node_below(
+        document,
+        index,
+        meshes,
+        materials,
+        warn,
+        nodes,
+        &mut Vec::new(),
+    )
+}
+
+/// glTF node depth that still fits the project's scope depth (256) together
+/// with the definition root and each primitive's scope; it also bounds the
+/// recursion.
+const MAX_NODE_DEPTH: usize = 240;
+
+/// `ancestors` holds the glTF node indices above `index`; a node that is its
+/// own ancestor (a cycle, which validation does not catch) is cut.
+fn build_node_below(
+    document: &gltf::Document,
+    index: usize,
+    meshes: &BTreeMap<(usize, usize), AssetId>,
+    materials: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+    ancestors: &mut Vec<usize>,
+) -> Option<NodeId> {
+    if ancestors.len() >= MAX_NODE_DEPTH {
+        warn.push(warning(
+            "gltf_node_too_deep",
+            "Nodes nested deeper than the project allows were cut.",
+        ));
+        return None;
+    }
+    if ancestors.contains(&index) {
+        warn.push(warning(
+            "gltf_node_cycle",
+            "A node that contains itself was cut from the hierarchy.",
+        ));
+        return None;
+    }
+    let source = document.nodes().nth(index)?;
+    let mut children = own_children(&source, document, meshes, materials, warn, nodes);
+    ancestors.push(index);
+    for child in source.children() {
+        if let Some(id) = build_node_below(
+            document,
+            child.index(),
+            meshes,
+            materials,
+            warn,
+            nodes,
+            ancestors,
+        ) {
+            children.push(nodes.remove(&id).unwrap());
+        }
+    }
+    ancestors.pop();
+    Some(finish_node(&source, children, nodes))
+}
+
+/// The node's transform, light and primitives: everything but its child
+/// nodes. Kept out of the recursive function so each level's stack frame
+/// stays small (deep hierarchies overflowed it in debug builds).
+#[inline(never)]
+fn own_children(
+    source: &gltf::Node<'_>,
+    document: &gltf::Document,
+    meshes: &BTreeMap<(usize, usize), AssetId>,
+    materials: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+) -> Vec<Node> {
+    let mut children = Vec::new();
+    let transform = source.transform().matrix();
+    let matrix = [
+        transform[0][0] as f64,
+        transform[1][0] as f64,
+        transform[2][0] as f64,
+        transform[3][0] as f64,
+        transform[0][1] as f64,
+        transform[1][1] as f64,
+        transform[2][1] as f64,
+        transform[3][1] as f64,
+        transform[0][2] as f64,
+        transform[1][2] as f64,
+        transform[2][2] as f64,
+        transform[3][2] as f64,
+        transform[0][3] as f64,
+        transform[1][3] as f64,
+        transform[2][3] as f64,
+        transform[3][3] as f64,
+    ];
+    if matrix != identity() {
+        children.push(Node::new(
+            "Transform",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
+            },
+        ));
+    }
+    if source.camera().is_some() {
+        warn.push(warning(
+            "gltf_camera_skipped",
+            "Cameras inside object definitions are not supported.",
+        ));
+    }
+    if let Some(light) = source.light() {
+        let (implementation, mut params) = match light.kind() {
+            gltf::khr_lights_punctual::Kind::Point => (
+                "point",
+                vec![
+                    rgb("I", light.color()),
+                    Parameter::floats("scale", [light.intensity() as f64]),
+                ],
+            ),
+            gltf::khr_lights_punctual::Kind::Directional => (
+                "distant",
+                vec![
+                    rgb("L", light.color()),
+                    Parameter::floats("scale", [light.intensity() as f64]),
+                ],
+            ),
+            gltf::khr_lights_punctual::Kind::Spot {
+                inner_cone_angle,
+                outer_cone_angle,
+            } => (
+                "spot",
+                vec![
+                    rgb("I", light.color()),
+                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("coneangle", [outer_cone_angle.to_degrees() as f64]),
+                    Parameter::floats(
+                        "conedelta",
+                        [(outer_cone_angle - inner_cone_angle).to_degrees() as f64],
+                    ),
+                    point3("from", [0., 0., 0.]),
+                    point3("to", [0., 0., -1.]),
+                ],
+            ),
+        };
+        if implementation == "distant" {
+            params.extend([point3("from", [0., 0., 0.]), point3("to", [0., 0., -1.])]);
+        }
+        children.push(Node::new(
+            "Light",
+            NodeKind::Entity {
+                entity: EntityKind::Light,
+                implementation: implementation.into(),
+                parameters: params,
+                pose: None,
+            },
+        ));
+    }
+    if let Some(gltf_mesh) = source.mesh() {
+        for primitive in gltf_mesh.primitives() {
+            let Some(asset) = meshes.get(&(gltf_mesh.index(), primitive.index())).copied() else {
+                continue;
+            };
+            let mut primitive_children = Vec::new();
+            let explicit_material = document.as_json().meshes[gltf_mesh.index()].primitives
+                [primitive.index()]
+            .material
+            .as_ref()
+            .map(|index| index.value());
+            // No index means glTF's default material (keyed usize::MAX).
+            if let Some(material) = materials
+                .get(&explicit_material.unwrap_or(usize::MAX))
+                .copied()
+            {
+                primitive_children.push(Node::new(
+                    "Material",
+                    NodeKind::State {
+                        operation: StateOperation::Material(MaterialBinding::Resource(material)),
+                    },
+                ));
+            }
+            let parameters = vec![Parameter {
+                value_type: "string".into(),
+                name: "filename".into(),
+                color_space: ColorSpaceBinding::Inherit,
+                values: ParameterValues::Assets(vec![asset]),
+            }];
+            primitive_children.push(Node::new(
+                "Shape",
+                NodeKind::Entity {
+                    entity: EntityKind::Shape,
+                    implementation: "plymesh".into(),
+                    parameters,
+                    pose: None,
+                },
+            ));
+            children.push(Node::new(
+                "Primitive",
+                NodeKind::Scope {
+                    scope: ScopeKind::Attribute,
+                    children: primitive_children.iter().map(|n| n.id).collect(),
+                    owned_object: None,
+                    parent_camera: None,
+                },
+            ));
+            for child in primitive_children {
+                nodes.insert(child.id, child);
+            }
+        }
+    }
+    children
+}
+
+#[inline(never)]
+fn finish_node(
+    source: &gltf::Node<'_>,
+    children: Vec<Node>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+) -> NodeId {
+    let mut label = source.name().unwrap_or("Node").to_owned();
+    if label.is_empty() {
+        label = "Node".to_owned();
+    }
+    let node = Node::new(
+        label,
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: children.iter().map(|n| n.id).collect(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    for child in children {
+        nodes.insert(child.id, child);
+    }
+    let id = node.id;
+    nodes.insert(id, node);
+    id
+}
+
+fn identity() -> [f64; 16] {
+    [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ]
+}
+fn rgb(name: &str, color: [f32; 3]) -> Parameter {
+    Parameter {
+        value_type: "rgb".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Floats(
+            color
+                .into_iter()
+                .map(|v| FloatValue::Finite(v as f64))
+                .collect(),
+        ),
+    }
+}
+fn point3(name: &str, value: [f64; 3]) -> Parameter {
+    Parameter {
+        value_type: "point3".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Floats(value.into_iter().map(FloatValue::Finite).collect()),
+    }
+}
+fn warning(code: &str, message: &str) -> ImportDiagnostic {
+    ImportDiagnostic::warning(code, message, None)
+}
+
+pub fn object_definition(
+    label: String,
+    roots: Vec<NodeId>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+    axis: Option<[f64; 16]>,
+) -> (Resource, Node) {
+    let mut children = Vec::new();
+    if let Some(matrix) = axis.filter(|m| *m != identity()) {
+        let state = Node::new(
+            "Axis",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
+            },
+        );
+        children.push(state.id);
+        nodes.insert(state.id, state);
+    }
+    children.extend(roots);
+    let root = Node::new(
+        label.clone(),
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children,
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let resource = Resource {
+        id: ResourceId::new(),
+        label,
+        location: String::new(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    (resource, root)
+}
