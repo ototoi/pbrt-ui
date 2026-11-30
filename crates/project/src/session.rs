@@ -2282,52 +2282,7 @@ impl ProjectSession {
                     let mut copies = Vec::new();
                     let mut copied_roots = Vec::new();
                     for child in body {
-                        let source_ids =
-                            subtree_ids_at(&document, NodeLocation::Definition, child)?
-                                .into_iter()
-                                .filter(|id| {
-                                    !matches!(
-                                        node(&document, NodeLocation::Definition, *id)
-                                            .map(|node| &node.data),
-                                        Some(NodeKind::Entity {
-                                            entity: EntityKind::Camera,
-                                            ..
-                                        })
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                        if source_ids.is_empty() {
-                            continue;
-                        }
-                        let fresh = source_ids
-                            .iter()
-                            .map(|id| (*id, NodeId::new()))
-                            .collect::<BTreeMap<_, _>>();
-                        let mut subtree = source_ids
-                            .iter()
-                            .map(|id| {
-                                let mut copy = node(&document, NodeLocation::Definition, *id)
-                                    .ok_or_else(|| invalid("missing edited node"))?
-                                    .clone();
-                                copy.id = fresh[id];
-                                copy.edition = Revision::initial();
-                                if let NodeKind::Scope { children, .. } = &mut copy.data {
-                                    *children = children
-                                        .iter()
-                                        .filter_map(|child| fresh.get(child).copied())
-                                        .collect();
-                                }
-                                if let NodeKind::Scope {
-                                    owned_object: Some(owner),
-                                    ..
-                                } = &mut copy.data
-                                    && let Some(copy_owner) = fresh.get(owner)
-                                {
-                                    *owner = *copy_owner;
-                                }
-                                Ok(copy)
-                            })
-                            .collect::<Result<Vec<_>>>()?;
+                        // World cameras belong to Options: a definition camera stays behind.
                         if matches!(
                             node(&document, NodeLocation::Definition, child).map(|node| &node.data),
                             Some(NodeKind::Entity {
@@ -2337,6 +2292,10 @@ impl ProjectSession {
                         ) {
                             continue;
                         }
+                        let source_ids =
+                            subtree_ids_at(&document, NodeLocation::Definition, child)?;
+                        let mut subtree =
+                            copy_subtree_at(&document, NodeLocation::Definition, child)?;
                         for (source_id, copy) in source_ids.iter().zip(&mut subtree) {
                             let operation = matches!(
                                 node(&document, NodeLocation::Definition, *source_id)
@@ -2404,38 +2363,27 @@ impl ProjectSession {
                             *operation =
                                 StateOperation::Transform(TransformOperation::Concat(rebased.0));
                         }
-                        let skipped_cameras = source_ids
+                        let cameras = source_ids
                             .iter()
-                            .filter_map(|source_id| {
+                            .zip(&subtree)
+                            .filter(|(source_id, _)| {
                                 matches!(
-                                    node(&document, NodeLocation::Definition, *source_id)
+                                    node(&document, NodeLocation::Definition, **source_id)
                                         .map(|node| &node.data),
                                     Some(NodeKind::Entity {
                                         entity: EntityKind::Camera,
                                         ..
                                     })
                                 )
-                                .then_some(*source_id)
                             })
+                            .map(|(_, copy)| copy.id)
                             .collect::<BTreeSet<_>>();
-                        let skipped_copy_ids = source_ids
-                            .iter()
-                            .zip(&subtree)
-                            .filter_map(|(source_id, copy)| {
-                                skipped_cameras.contains(source_id).then_some(copy.id)
-                            })
-                            .collect::<BTreeSet<_>>();
+                        subtree.retain(|copy| !cameras.contains(&copy.id));
                         for copy in &mut subtree {
                             if let NodeKind::Scope { children, .. } = &mut copy.data {
-                                children.retain(|id| !skipped_copy_ids.contains(id));
+                                children.retain(|id| !cameras.contains(id));
                             }
                         }
-                        let mut index = 0;
-                        subtree.retain(|_| {
-                            let keep = !skipped_cameras.contains(&source_ids[index]);
-                            index += 1;
-                            keep
-                        });
                         copied_roots.push(subtree[0].id);
                         copies.extend(subtree);
                     }
