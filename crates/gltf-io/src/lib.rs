@@ -110,9 +110,21 @@ pub fn prepare(
         }
     }
     let mut material_ids = std::collections::BTreeMap::new();
-    for material in gltf.document.materials() {
+    // A primitive without a material uses glTF's default one, which is a
+    // metallic-roughness material like any other (index None, keyed usize::MAX).
+    let default_material = gltf
+        .document
+        .meshes()
+        .flat_map(|mesh| mesh.primitives().collect::<Vec<_>>())
+        .find(|primitive| primitive.material().index().is_none())
+        .map(|primitive| primitive.material());
+    for material in gltf.document.materials().chain(default_material) {
         let id = project::ResourceId::new();
-        let label = material.name().unwrap_or("Material");
+        let label = material.name().unwrap_or(if material.index().is_some() {
+            "Material"
+        } else {
+            "Default"
+        });
         let location = namer.take(&format!("{title}/Materials"), label, "material");
         let parameters =
             materials::material_parameters(&material, &image_assets, &mut diagnostics)?;
@@ -166,11 +178,11 @@ pub fn prepare(
         if cancelled() {
             return Err(GltfError::Cancelled);
         }
-        let path = staging_base.join(format!("gltf-stage-{id}"));
-        std::fs::write(&path, data)?;
+        // Removed on every exit path, including a failed or cancelled stage.
+        let mut file = tempfile::NamedTempFile::new_in(staging_base)?;
+        std::io::Write::write_all(&mut file, data)?;
         let asset = document.assets.get(id).unwrap();
-        leases.push(staging.stage_file_cancellable(asset, &path, &cancelled)?);
-        std::fs::remove_file(path)?;
+        leases.push(staging.stage_file_cancellable(asset, file.path(), &cancelled)?);
     }
     let scenes = gltf.document.scenes().collect::<Vec<_>>();
     let scene_roots = if scenes.is_empty() {

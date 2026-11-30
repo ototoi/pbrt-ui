@@ -53,6 +53,11 @@ pub fn build_node(
     )
 }
 
+/// glTF node depth that still fits the project's scope depth (256) together
+/// with the definition root and each primitive's scope; it also bounds the
+/// recursion.
+const MAX_NODE_DEPTH: usize = 240;
+
 /// `ancestors` holds the glTF node indices above `index`; a node that is its
 /// own ancestor (a cycle, which validation does not catch) is cut.
 fn build_node_below(
@@ -64,6 +69,13 @@ fn build_node_below(
     nodes: &mut BTreeMap<NodeId, Node>,
     ancestors: &mut Vec<usize>,
 ) -> Option<NodeId> {
+    if ancestors.len() >= MAX_NODE_DEPTH {
+        warn.push(warning(
+            "gltf_node_too_deep",
+            "Nodes nested deeper than the project allows were cut.",
+        ));
+        return None;
+    }
     if ancestors.contains(&index) {
         warn.push(warning(
             "gltf_node_cycle",
@@ -72,6 +84,37 @@ fn build_node_below(
         return None;
     }
     let source = document.nodes().nth(index)?;
+    let mut children = own_children(&source, document, meshes, materials, warn, nodes);
+    ancestors.push(index);
+    for child in source.children() {
+        if let Some(id) = build_node_below(
+            document,
+            child.index(),
+            meshes,
+            materials,
+            warn,
+            nodes,
+            ancestors,
+        ) {
+            children.push(nodes.remove(&id).unwrap());
+        }
+    }
+    ancestors.pop();
+    Some(finish_node(&source, children, nodes))
+}
+
+/// The node's transform, light and primitives: everything but its child
+/// nodes. Kept out of the recursive function so each level's stack frame
+/// stays small (deep hierarchies overflowed it in debug builds).
+#[inline(never)]
+fn own_children(
+    source: &gltf::Node<'_>,
+    document: &gltf::Document,
+    meshes: &BTreeMap<(usize, usize), AssetId>,
+    materials: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+) -> Vec<Node> {
     let mut children = Vec::new();
     let transform = source.transform().matrix();
     let matrix = [
@@ -164,7 +207,11 @@ fn build_node_below(
             .material
             .as_ref()
             .map(|index| index.value());
-            if let Some(material) = explicit_material.and_then(|i| materials.get(&i).copied()) {
+            // No index means glTF's default material (keyed usize::MAX).
+            if let Some(material) = materials
+                .get(&explicit_material.unwrap_or(usize::MAX))
+                .copied()
+            {
                 primitive_children.push(Node::new(
                     "Material",
                     NodeKind::State {
@@ -201,21 +248,15 @@ fn build_node_below(
             }
         }
     }
-    ancestors.push(index);
-    for child in source.children() {
-        if let Some(id) = build_node_below(
-            document,
-            child.index(),
-            meshes,
-            materials,
-            warn,
-            nodes,
-            ancestors,
-        ) {
-            children.push(nodes.remove(&id).unwrap());
-        }
-    }
-    ancestors.pop();
+    children
+}
+
+#[inline(never)]
+fn finish_node(
+    source: &gltf::Node<'_>,
+    children: Vec<Node>,
+    nodes: &mut BTreeMap<NodeId, Node>,
+) -> NodeId {
     let mut label = source.name().unwrap_or("Node").to_owned();
     if label.is_empty() {
         label = "Node".to_owned();
@@ -234,7 +275,7 @@ fn build_node_below(
     }
     let id = node.id;
     nodes.insert(id, node);
-    Some(id)
+    id
 }
 
 fn identity() -> [f64; 16] {

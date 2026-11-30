@@ -307,7 +307,8 @@ fn names_never_collide() {
         .filter(|r| r.kind == project::ResourceKind::Material)
         .map(|r| r.location.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(locations.len(), 4);
+    // Four named materials plus glTF's default for the unbound primitive.
+    assert_eq!(locations.len(), 5);
     assert!(doc.document().validate().is_ok());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -605,4 +606,174 @@ fn unknown_used_extensions_warn_once_each() {
             .count(),
         2
     );
+}
+
+fn gltf_material(result: &gltf_io::GltfImport) -> &project::Resource {
+    result
+        .prepared
+        .document()
+        .resources
+        .values()
+        .find(|r| r.implementation == "gltf")
+        .unwrap()
+}
+
+fn floats_of(parameter: &project::Parameter) -> Vec<f64> {
+    match &parameter.values {
+        ParameterValues::Floats(values) => values.iter().map(finite).collect(),
+        other => panic!("expected floats, got {other:?}"),
+    }
+}
+
+const PNG_BYTES: &str = "iVBORw0KGgo=";
+
+#[test]
+fn data_uri_images_take_their_media_type_from_the_uri() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model_with_material(
+        json!([{"name":"M","pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]),
+    );
+    root["images"] = json!([{"uri": format!("data:image/png;base64,{PNG_BYTES}")}]);
+    root["textures"] = json!([{"source":0}]);
+    let path = write_gltf(dir.path(), "Data.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let image = result
+        .prepared
+        .document()
+        .assets
+        .values()
+        .find(|a| a.media_type == "image/png");
+    assert!(image.is_some(), "{:?}", result.diagnostics);
+    assert!(
+        gltf_material(&result)
+            .parameters
+            .iter()
+            .any(|p| p.name == "base_color_map")
+    );
+}
+
+#[test]
+fn sampler_wrap_modes_are_kept_unless_both_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model_with_material(json!([{"name":"M",
+        "pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":1}}}]));
+    root["images"] = json!([{"uri": format!("data:image/png;base64,{PNG_BYTES}")}]);
+    root["samplers"] = json!([{"wrapS":33071,"wrapT":33648},{}]);
+    root["textures"] = json!([{"source":0,"sampler":0},{"source":0,"sampler":1}]);
+    let path = write_gltf(dir.path(), "Wrap.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let material = gltf_material(&result);
+    assert_eq!(
+        param(material, "base_color_map.wrap").values,
+        ParameterValues::Strings(vec!["clamp".into(), "mirror".into()])
+    );
+    assert!(
+        !material
+            .parameters
+            .iter()
+            .any(|p| p.name == "metallic_roughness_map.wrap")
+    );
+}
+
+#[test]
+fn normal_and_occlusion_transforms_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let transform =
+        json!({"KHR_texture_transform":{"offset":[0.1,0.2],"rotation":0.5,"scale":[2.0,3.0]}});
+    let (mut root, bytes) = base_model_with_material(json!([{"name":"M",
+        "normalTexture":{"index":0,"extensions":transform},
+        "occlusionTexture":{"index":0,"extensions":transform}}]));
+    root["extensionsUsed"] = json!(["KHR_texture_transform"]);
+    root["images"] = json!([{"uri": format!("data:image/png;base64,{PNG_BYTES}")}]);
+    root["textures"] = json!([{"source":0}]);
+    let path = write_gltf(dir.path(), "Transform.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let material = gltf_material(&result);
+    for name in ["normal_map.transform", "occlusion_map.transform"] {
+        let values = floats_of(param(material, name));
+        let expected = [0.1, 0.2, 0.5, 2.0, 3.0];
+        assert!(
+            values
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "{name}: {values:?}"
+        );
+    }
+}
+
+#[test]
+fn primitives_without_a_material_get_the_gltf_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, bytes) = base_model(json!([]));
+    let path = write_gltf(dir.path(), "NoMaterial.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    let material = gltf_material(&result);
+    assert_eq!(floats_of(param(material, "metallic")), [1.0]);
+    assert_eq!(floats_of(param(material, "roughness")), [1.0]);
+    let bound = result.prepared.document().definition_nodes.values().any(|node| {
+        matches!(&node.data, NodeKind::State { operation: StateOperation::Material(project::MaterialBinding::Resource(id)) } if *id == material.id)
+    });
+    assert!(bound);
+}
+
+#[test]
+fn failed_staging_leaves_no_files_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    fs::create_dir(&staging).unwrap();
+    let (root, bytes) = base_model(json!([]));
+    let path = write_gltf(dir.path(), "Stage.gltf", root, Some(bytes));
+    for cancel_at in 2..6 {
+        let calls = std::cell::Cell::new(0);
+        let _ = prepare(&path, &ImportOptions::default(), &staging, || {
+            calls.set(calls.get() + 1);
+            calls.get() >= cancel_at
+        });
+        // The staging owner's per-process lock file stays by design.
+        let left = fs::read_dir(&staging)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.ends_with(".owner"))
+            .collect::<Vec<_>>();
+        assert!(left.is_empty(), "cancel at call {cancel_at} left {left:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_cannot_reach_outside_the_source_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("model");
+    fs::create_dir(&source).unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    fs::write(dir.path().join("outside.bin"), &bytes).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("outside.bin"), source.join("linked.bin")).unwrap();
+    root["buffers"] = json!([{"byteLength":bytes.len(),"uri":"linked.bin"}]);
+    let path = source.join("Link.gltf");
+    fs::write(&path, serde_json::to_vec(&root).unwrap()).unwrap();
+    assert!(matches!(
+        prepare(&path, &ImportOptions::default(), dir.path(), || false),
+        Err(gltf_io::GltfError::Source(_))
+    ));
+}
+
+#[test]
+fn very_deep_hierarchies_are_cut_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    let depth = 5000;
+    let nodes = (0..depth)
+        .map(|i| {
+            if i + 1 < depth {
+                json!({"children":[i + 1]})
+            } else {
+                json!({"mesh":0})
+            }
+        })
+        .collect::<Vec<_>>();
+    root["nodes"] = Value::Array(nodes);
+    let path = write_gltf(dir.path(), "Deep.gltf", root, Some(bytes));
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    assert!(codes(&result).contains(&"gltf_node_too_deep"));
 }

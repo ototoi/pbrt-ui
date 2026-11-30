@@ -145,7 +145,8 @@ pub fn material_parameters(
             gm::NORMAL_MAP => material.normal_texture().map(|info| {
                 (
                     info.tex_coord(),
-                    None,
+                    // The gltf crate types this extension only on base texture infos.
+                    json_transform(info.extensions()),
                     info.extensions()
                         .map(|x| x.values().any(contains_texture_reference)),
                 )
@@ -153,7 +154,8 @@ pub fn material_parameters(
             gm::OCCLUSION_MAP => material.occlusion_texture().map(|info| {
                 (
                     info.tex_coord(),
-                    None,
+                    // The gltf crate types this extension only on base texture infos.
+                    json_transform(info.extensions()),
                     info.extensions()
                         .map(|x| x.values().any(contains_texture_reference)),
                 )
@@ -228,7 +230,31 @@ fn add_texture(
             color_space: ColorSpaceBinding::Inherit,
             values: ParameterValues::Assets(vec![*id]),
         });
+        let sampler = texture.sampler();
+        let wrap = [sampler.wrap_s(), sampler.wrap_t()].map(|mode| match mode {
+            gltf::texture::WrappingMode::ClampToEdge => "clamp",
+            gltf::texture::WrappingMode::MirroredRepeat => "mirror",
+            gltf::texture::WrappingMode::Repeat => "repeat",
+        });
+        if wrap != ["repeat", "repeat"] {
+            out.push(string(&format!("{name}.wrap"), &wrap));
+        }
     }
+}
+
+/// `KHR_texture_transform` read from raw extension JSON.
+fn json_transform(
+    extensions: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<([f32; 2], f32, [f32; 2])> {
+    let value = extensions?.get("KHR_texture_transform")?;
+    let pair = |key: &str, default: [f32; 2]| {
+        value
+            .get(key)
+            .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
+            .unwrap_or(default)
+    };
+    let rotation = value.get("rotation").and_then(|v| v.as_f64()).unwrap_or(0.) as f32;
+    Some((pair("offset", [0., 0.]), rotation, pair("scale", [1., 1.])))
 }
 fn rgb(name: &str, value: [f32; 3]) -> Parameter {
     Parameter {

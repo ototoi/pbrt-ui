@@ -47,6 +47,7 @@ pub fn load(
                     b,
                     mime_type
                         .map(str::to_owned)
+                        .or_else(|| data_uri_media_type(uri))
                         .unwrap_or_else(|| sniff_media_type(uri)),
                 )
             }),
@@ -90,7 +91,13 @@ fn read_uri(uri: &str, base: &Path) -> Result<Vec<u8>, String> {
     }) {
         return Err("URI escapes the source directory".into());
     }
-    fs::read(base.join(path)).map_err(|e| e.to_string())
+    // A symlink inside the folder must not lead outside it either.
+    let root = base.canonicalize().map_err(|e| e.to_string())?;
+    let target = base.join(path).canonicalize().map_err(|e| e.to_string())?;
+    if !target.starts_with(&root) {
+        return Err("URI escapes the source directory".into());
+    }
+    fs::read(target).map_err(|e| e.to_string())
 }
 
 fn percent_decode(value: &str) -> Result<String, String> {
@@ -111,6 +118,12 @@ fn percent_decode(value: &str) -> Result<String, String> {
         }
     }
     String::from_utf8(out).map_err(|e| e.to_string())
+}
+
+/// `image/png` from `data:image/png;base64,...`.
+fn data_uri_media_type(uri: &str) -> Option<String> {
+    let media = uri.strip_prefix("data:")?.split([';', ',']).next()?;
+    (!media.is_empty()).then(|| media.to_ascii_lowercase())
 }
 
 fn sniff_media_type(uri: &str) -> String {
