@@ -112,7 +112,7 @@ fn own_children(
     document: &gltf::Document,
     meshes: &BTreeMap<(usize, usize), AssetId>,
     materials: &BTreeMap<usize, ResourceId>,
-    warn: &mut Vec<ImportDiagnostic>,
+    _warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
 ) -> Vec<Node> {
     let mut children = Vec::new();
@@ -143,10 +143,44 @@ fn own_children(
             },
         ));
     }
-    if source.camera().is_some() {
-        warn.push(warning(
-            "gltf_camera_skipped",
-            "Cameras inside object definitions are not supported.",
+    if let Some(camera) = source.camera() {
+        let (implementation, parameters) = match camera.projection() {
+            gltf::camera::Projection::Perspective(projection) => (
+                "perspective",
+                vec![Parameter::floats(
+                    "fov",
+                    [projection.yfov().to_degrees() as f64],
+                )],
+            ),
+            gltf::camera::Projection::Orthographic(projection) => (
+                "orthographic",
+                vec![Parameter::floats(
+                    "screenwindow",
+                    [
+                        -(projection.xmag() as f64),
+                        projection.xmag() as f64,
+                        -(projection.ymag() as f64),
+                        projection.ymag() as f64,
+                    ],
+                )],
+            ),
+        };
+        children.push(Node::new(
+            "Camera Z flip",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Concat([
+                    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
+                ])),
+            },
+        ));
+        children.push(Node::new(
+            camera.name().unwrap_or("Camera"),
+            NodeKind::Entity {
+                entity: EntityKind::Camera,
+                implementation: implementation.into(),
+                parameters,
+                pose: None,
+            },
         ));
     }
     if let Some(light) = source.light() {

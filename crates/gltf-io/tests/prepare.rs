@@ -336,7 +336,7 @@ fn scenes_become_numbered_objects() {
 }
 
 #[test]
-fn lights_stay_and_cameras_are_skipped() {
+fn lights_stay_and_cameras_are_kept_in_the_definition() {
     let dir = std::env::temp_dir().join(format!("gltf-lights-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let root = json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"},{"type":"spot","spot":{"innerConeAngle":0.2,"outerConeAngle":0.6}},{"type":"directional"}]}},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],"nodes":[{"extensions":{"KHR_lights_punctual":{"light":0}}},{"extensions":{"KHR_lights_punctual":{"light":1}}},{"extensions":{"KHR_lights_punctual":{"light":2}}},{"camera":0}],"scenes":[{"nodes":[0,1,2,3]}]});
@@ -360,11 +360,49 @@ fn lights_stay_and_cameras_are_skipped() {
         ["point", "spot", "distant"].into_iter().collect()
     );
     assert!(
-        result
+        !result
             .diagnostics
             .iter()
             .any(|d| d.code == "gltf_camera_skipped")
     );
+    let camera = entities(doc, EntityKind::Camera);
+    assert_eq!(camera.len(), 1);
+    assert!(
+        matches!(&camera[0].data, NodeKind::Entity { implementation, parameters, .. } if implementation == "perspective" && matches!(&parameters[0].values, ParameterValues::Floats(values) if (finite(&values[0]) - 1f64.to_degrees()).abs() < 1e-4))
+    );
+    let camera_id = camera[0].id;
+    let camera_parent = doc.definition_nodes.values().find_map(|node| match &node.data {
+        NodeKind::Scope { children, .. } if children.contains(&camera_id) => Some(children),
+        _ => None,
+    }).unwrap();
+    let camera_index = camera_parent.iter().position(|id| *id == camera_id).unwrap();
+    assert!(camera_index > 0);
+    assert!(matches!(
+        &doc.definition_nodes[&camera_parent[camera_index - 1]].data,
+        NodeKind::State { operation: StateOperation::Transform(project::TransformOperation::Concat(matrix)) }
+            if *matrix == [1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.]
+    ));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn gltf_orthographic_camera_uses_screenwindow() {
+    let dir = std::env::temp_dir().join(format!("gltf-ortho-camera-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (mut root, bytes) = base_model(json!([]));
+    root["cameras"] = json!([{"type":"orthographic","orthographic":{"xmag":2,"ymag":1,"znear":0.1,"zfar":10}}]);
+    root["nodes"][0]["camera"] = json!(0);
+    let path = write_gltf(&dir, "Ortho.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, &dir, ImportOptions::default());
+    let camera = entities(result.prepared.document(), EntityKind::Camera);
+    assert_eq!(camera.len(), 1);
+    assert!(matches!(
+        &camera[0].data,
+        NodeKind::Entity { implementation, parameters, .. }
+            if implementation == "orthographic"
+                && matches!(&parameters[0].values, ParameterValues::Floats(values)
+                    if values.iter().map(finite).collect::<Vec<_>>() == [-2., 2., -1., 1.])
+    ));
     fs::remove_dir_all(dir).unwrap();
 }
 
