@@ -3858,8 +3858,10 @@ fn is_glass(scene: &Scene, draw: usize) -> bool {
         .appearance_of
         .get(draw)
         .is_some_and(|index| (*index as usize) < lit::MAX_APPEARANCES)
-        && lobe_of(scene, draw)
-            .is_some_and(|lobe| lobe.transmission > 0.0 && lobe.kind != lit::KIND_INVISIBLE)
+        && lobe_of(scene, draw).is_some_and(|lobe| {
+            (lobe.transmission > 0.0 || lobe.flags[0] & lit::LOBE_GLTF_BLEND != 0)
+                && lobe.kind != lit::KIND_INVISIBLE
+        })
 }
 
 fn is_mix(scene: &Scene, draw: usize) -> bool {

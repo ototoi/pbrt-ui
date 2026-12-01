@@ -369,3 +369,139 @@ fn gltf_inside_a_mix_shades() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_transmission_lets_the_background_through() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let background = format!(
+        "AttributeBegin\nAreaLightSource \"diffuse\" \"rgb L\" [4 4 4]\nScale 4 4 1\nTranslate 0 0 -1\n{}AttributeEnd\n",
+        QUAD
+    );
+    let material = |t| {
+        gltf(&format!(
+            "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 1 \"float transmission\" {t}"
+        ))
+    };
+    let source = |t, bg: bool| {
+        format!(
+            "{HEADER}{HEAD_ON}\n{}\nAttributeBegin\nNamedMaterial \"m\"\n{QUAD}AttributeEnd\n",
+            if bg {
+                format!("{background}{}", material(t))
+            } else {
+                material(t)
+            }
+        )
+    };
+    let through = linear(&render(&source(0.8, true), LitDebug::Off), CENTER);
+    let dark = linear(&render(&source(0.8, false), LitDebug::Off), CENTER);
+    let clear = linear(&render(&source(0., false), LitDebug::Off), CENTER);
+    assert!(
+        luminance(through) > luminance(dark) && luminance(through) > luminance(clear),
+        "background did not show through: {through:?}, dark {dark:?}, clear {clear:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_metal_ignores_transmission() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = |t| {
+        render(
+            &scene(
+                HEAD_ON,
+                &gltf(&format!(
+                    "\"rgb base_color\" [0.8 0.4 0.2] \"float metallic\" 1 \"float roughness\" 0.4 \"float transmission\" {t}"
+                )),
+                "",
+            ),
+            LitDebug::Off,
+        )
+    };
+    let (a, b) = (linear(&frame(0.), CENTER), linear(&frame(1.), CENTER));
+    for c in 0..3 {
+        assert!(
+            (a[c] - b[c]).abs() <= a[c].max(0.01) * 0.02,
+            "metal channel {c}: {a:?} vs {b:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_clearcoat_adds_a_highlight_on_a_rough_base() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let shade = |coat| {
+        render(
+            &scene(
+                HEAD_ON,
+                &gltf(&format!(
+                    "\"rgb base_color\" [0 0 0] \"float metallic\" 0 \"float roughness\" 1 \"float clearcoat\" {coat} \"float clearcoat_roughness\" 0.05"
+                )),
+                "",
+            ),
+            LitDebug::Off,
+        )
+    };
+    let (base, coated) = (
+        luminance(linear(&shade(0.), CENTER)),
+        luminance(linear(&shade(1.), CENTER)),
+    );
+    assert!(
+        coated >= base.max(0.001) * 2.,
+        "coat {coated} vs base {base}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_dielectric_f0_sets_the_highlight_color() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let source = scene(
+        "LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0] \"rgb L\" [1 1 1]",
+        &gltf(
+            "\"rgb base_color\" [0 0 0] \"float metallic\" 0 \"float roughness\" 0.3 \"rgb dielectric_f0\" [0.2 0.02 0.02]",
+        ),
+        "",
+    );
+    let rgb = linear(&render(&source, LitDebug::Off), CENTER);
+    assert!(rgb[0] > 4. * rgb[1], "highlight is not red: {rgb:?}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_blend_and_transmission_multiply() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let background = format!(
+        "AttributeBegin\nAreaLightSource \"diffuse\" \"rgb L\" [0.25 0.25 0.25]\nScale 1 1 1\nTranslate 0 0 -1\n{}AttributeEnd\n",
+        QUAD
+    );
+    let front = |coverage: f64, transmission: f64| {
+        format!(
+            "Texture \"cov\" \"float\" \"constant\" \"float value\" {coverage}\n{}AttributeBegin\nNamedMaterial \"m\"\n{QUAD}AttributeEnd\n",
+            gltf(&format!(
+                "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 1 \"string alpha_mode\" \"blend\" \"float transmission\" {transmission} \"texture coverage_map\" \"cov\""
+            ))
+        )
+    };
+    let run = |coverage, transmission| {
+        let src = format!("{HEADER}{background}{}", front(coverage, transmission));
+        luminance(linear(&render(&src, LitDebug::Off), CENTER))
+    };
+    let background_only = luminance(linear(
+        &render(&format!("{HEADER}{background}"), LitDebug::Off),
+        CENTER,
+    ));
+    let both = run(0.5, 0.5);
+    let only_coverage = run(0.5, 0.);
+    let only_transmission = run(1., 0.5);
+    let toward_background = |v: f64| (background_only - v).abs();
+    assert!(
+        toward_background(both) < toward_background(only_coverage),
+        "background {background_only}, combined {both}, coverage only {only_coverage}"
+    );
+    assert!(
+        toward_background(both) < toward_background(only_transmission),
+        "background {background_only}, combined {both}, coverage only {only_coverage}, transmission only {only_transmission}"
+    );
+}

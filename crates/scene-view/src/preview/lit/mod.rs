@@ -74,6 +74,7 @@ pub(crate) const KIND_EMISSIVE: u32 = 1;
 pub(crate) const KIND_INVISIBLE: u32 = 3;
 pub(crate) const KIND_MIX: u32 = 4;
 pub(crate) const KIND_GLTF: u32 = 5;
+pub(crate) const LOBE_GLTF_BLEND: u32 = lobe::LOBE_GLTF_BLEND;
 /// Lobes one `mix` tree may blend; the shader shades each one.
 pub(crate) const MAX_MIX_LEAVES: usize = 8;
 
@@ -391,6 +392,9 @@ pub(crate) fn evaluate_with_lit_environment(
         if appearances[material_id].kind == KIND_MIX {
             appearances[material_id].transmission =
                 mix_transmission(material_id, &appearances, &linker.instructions);
+            if appearances[material_id].transmission > 0. {
+                appearances[material_id].flags[0] |= LOBE_GLTF_BLEND;
+            }
         }
     }
     // Glass stays out of PreZ, so it neither casts nor receives the
@@ -398,7 +402,9 @@ pub(crate) fn evaluate_with_lit_environment(
     if environment.is_some() || analytic.iter().any(|l| l.kind[0] == LIGHT_INFINITE) {
         let draws: usize = (0..material_count)
             .filter(|id| {
-                appearances[*id].transmission > 0. && appearances[*id].kind != KIND_INVISIBLE
+                (appearances[*id].transmission > 0.
+                    || appearances[*id].flags[0] & LOBE_GLTF_BLEND != 0)
+                    && appearances[*id].kind != KIND_INVISIBLE
             })
             .map(|id| draws_of[id])
             .sum();
@@ -3454,6 +3460,7 @@ mod tests {
             ("MAP_POINT", texture_vm::MAP_POINT),
             ("LOBE_REFLECTANCE_IS_F0", lobe::LOBE_REFLECTANCE_IS_F0),
             ("LOBE_REMAP_ROUGHNESS", lobe::LOBE_REMAP_ROUGHNESS),
+            ("LOBE_GLTF_BLEND", LOBE_GLTF_BLEND),
             ("TEX_FLOAT", texture_vm::OP_FLOAT),
             ("TEX_SPECTRUM", texture_vm::OP_SPECTRUM),
             ("TEX_IMAGE", texture_vm::OP_IMAGE),
