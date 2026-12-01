@@ -1015,8 +1015,12 @@ fn blob_file<'a>(
     manifest: &'a GeometryManifest,
 ) -> Option<&'a protocol::package::PackageFile> {
     manifest.blobs.get(key).or_else(|| {
-        key.strip_prefix("texture/spectrum/")
-            .and_then(|name| manifest.blobs.get(&format!("texture/{name}")))
+        key.strip_prefix("texture/spectrum/").and_then(|name| {
+            manifest.blobs.get(&format!("texture/{name}")).or_else(|| {
+                channelled_float_texture(name, &manifest.textures)
+                    .and_then(|_| manifest.blobs.get(&format!("texture/float/{name}")))
+            })
+        })
     })
 }
 
@@ -1033,7 +1037,16 @@ pub(crate) fn resolved_blob(
         key.to_owned()
     } else {
         key.strip_prefix("texture/spectrum/")
-            .map(|stripped| format!("texture/{stripped}"))
+            .map(|stripped| {
+                let typed = format!("texture/float/{stripped}");
+                if manifest.blobs.contains_key(&typed)
+                    && channelled_float_texture(stripped, &manifest.textures).is_some()
+                {
+                    typed
+                } else {
+                    format!("texture/{stripped}")
+                }
+            })
             .unwrap_or_else(|| key.to_owned())
     };
     Some((name, file.clone()))
@@ -1279,8 +1292,11 @@ pub(super) fn texture_bytes<'a>(
     blobs: &'a BTreeMap<String, Vec<u8>>,
 ) -> Option<&'a Vec<u8>> {
     blobs.get(key).or_else(|| {
-        key.strip_prefix("texture/spectrum/")
-            .and_then(|name| blobs.get(&format!("texture/{name}")))
+        key.strip_prefix("texture/spectrum/").and_then(|name| {
+            blobs
+                .get(&format!("texture/{name}"))
+                .or_else(|| blobs.get(&format!("texture/float/{name}")))
+        })
     })
 }
 
@@ -1312,12 +1328,40 @@ pub(super) fn texture_from_key<'a>(
     records
         .iter()
         .find(|record| record.name == *name && record.value_type.eq_ignore_ascii_case(value_type))
+        .or_else(|| {
+            (value_type == "spectrum")
+                .then(|| channelled_float_texture(name, records))
+                .flatten()
+        })
+}
+
+fn channelled_float_texture<'a>(
+    name: &str,
+    records: &'a [TextureRecord],
+) -> Option<&'a TextureRecord> {
+    records.iter().find(|record| {
+        record.name == name
+            && record.value_type.eq_ignore_ascii_case("float")
+            && record.implementation.eq_ignore_ascii_case("imagemap")
+            && record.parameters.iter().any(|parameter| {
+                parameter.matches("channel")
+                    && parameter.texts.first().is_some_and(|channel| {
+                        matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+                    })
+            })
+    })
 }
 
 /// The texture_vm's scalar reading rule: float uses collapse each texel to
 /// one scalar, everything else keeps RGB (decode_texture's own check).
 pub(crate) fn scalar_use(record: &TextureRecord) -> bool {
     record.value_type.eq_ignore_ascii_case("float")
+        && !record.parameters.iter().any(|parameter| {
+            parameter.matches("channel")
+                && parameter.texts.first().is_some_and(|channel| {
+                    matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+                })
+        })
 }
 
 /// The decode step every path shares: Radiance HDR through scene-parse,
