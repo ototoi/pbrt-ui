@@ -1,7 +1,6 @@
 use scene_view::{ViewerCamera, preview::gizmo::Projector};
 use serde_json::Value;
 
-#[allow(dead_code)]
 pub fn drop_point(
     camera: &ViewerCamera,
     size: [u32; 2],
@@ -33,14 +32,12 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-#[allow(dead_code)]
 pub fn definition_of(entry: &Value) -> Option<String> {
     (entry.get("kind")?.as_str()? == "resource"
         && entry.get("resource_kind")?.as_str()? == "object_definition")
         .then(|| entry.get("id")?.as_str().map(str::to_owned))?
 }
 
-#[allow(dead_code)]
 pub fn instance_edit(definition: &str, parent: &str, view: Option<Value>) -> Value {
     serde_json::json!({
         "kind": "create_preset",
@@ -52,7 +49,6 @@ pub fn instance_edit(definition: &str, parent: &str, view: Option<Value>) -> Val
     })
 }
 
-#[allow(dead_code)]
 pub fn drop_view(camera: &ViewerCamera, point: [f64; 3]) -> Option<Value> {
     if dot(
         [

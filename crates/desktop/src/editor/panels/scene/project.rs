@@ -352,14 +352,12 @@ impl EditorPanel {
                         return;
                     };
                     let mouse = window.mouse_position();
-                    let Some(xy) = image_coordinates_for_size(drop_bounds.get(), mouse, drop_size)
+                    // Already normalized to the image, letterbox excluded.
+                    let Some(normalized) =
+                        image_coordinates_for_size(drop_bounds.get(), mouse, drop_size)
                     else {
                         return;
                     };
-                    let normalized = [
-                        xy[0] / f64::from(drop_size[0]),
-                        xy[1] / f64::from(drop_size[1]),
-                    ];
                     let Some(point) = crate::editor::instance_drop::drop_point(
                         camera, drop_size, normalized, drop_up,
                     ) else {
