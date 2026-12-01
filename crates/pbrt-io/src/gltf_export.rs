@@ -30,12 +30,15 @@ pub(crate) fn preview_declarations(
     let mut declarations = Vec::new();
     let mut maps = Vec::new();
     let base_alpha = scalar(resource, gltf::ALPHA, 1.);
+    let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
+    // Only alpha below the cutoff is cut: a cutoff of 0 keeps everything, so
+    // the mask is opaque.
     let mode = words(resource, gltf::ALPHA_MODE)
         .and_then(|values| values.first().cloned())
+        .filter(|mode| !(mode == "mask" && cutoff <= 0.))
         .unwrap_or_else(|| "opaque".into());
-    let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
     // The shape's cutout is at 0.5: scale so that it falls at the cutoff.
-    let mask_scale = base_alpha * 0.5 / cutoff.max(1e-6);
+    let mask_scale = base_alpha * 0.5 / cutoff;
     // (glTF map, texture suffix, material slot, type, encoding, channel, scale)
     let mut reads = vec![
         (

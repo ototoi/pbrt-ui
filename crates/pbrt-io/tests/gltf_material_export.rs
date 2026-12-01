@@ -230,8 +230,6 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
 
 #[test]
 fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut document = ProjectDocument::new("glTF preview shape");
     let mut value = material("MaskedGlow", 0.);
     value.parameters.extend([
         word("alpha_mode", "mask"),
@@ -243,6 +241,42 @@ fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() 
             values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
         },
     ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(!debug.contains("AreaLightSource"), "{debug}");
+    // The cutout at 0.5 falls at the cutoff: alpha 1 × 0.5 / 0.25.
+    let alpha = shape
+        .iter()
+        .find(|parameter| parameter.starts_with("alpha "))
+        .expect("shape alpha");
+    assert!(
+        alpha.contains("2.0") || alpha.contains("Finite(2"),
+        "{alpha}"
+    );
+}
+
+#[test]
+fn preview_mask_with_a_zero_cutoff_cuts_nothing() {
+    // Only alpha below the cutoff is cut: at 0, even alpha 0 stays.
+    let mut value = material("ZeroCutoff", 0.);
+    value.parameters.extend([
+        word("alpha_mode", "mask"),
+        Parameter::floats("alpha_cutoff", [0.]),
+        Parameter::floats("alpha", [0.]),
+    ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(
+        !shape
+            .iter()
+            .any(|parameter| parameter.starts_with("alpha ")),
+        "{debug}"
+    );
+}
+
+/// The preview program's Shape directive for a sphere bound to `value`, and
+/// the whole program's directives for context.
+fn preview_shape(value: Resource) -> (Vec<String>, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview shape");
     let material_id = value.id;
     document.resources.insert(material_id, value);
     let binding = Node::new(
@@ -272,21 +306,11 @@ fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() 
     let (_, _, program) = output_with(document, &temp, &[]);
     let directives = program_directives(&program);
     let debug = format!("{directives:?}");
-    assert!(!debug.contains("AreaLightSource"), "{debug}");
     let shape = directives
         .iter()
         .find(|(name, _)| name == "Shape")
         .expect("shape directive");
-    // The cutout at 0.5 falls at the cutoff: alpha 1 × 0.5 / 0.25.
-    let alpha = shape
-        .1
-        .iter()
-        .find(|parameter| parameter.starts_with("alpha "))
-        .expect("shape alpha");
-    assert!(
-        alpha.contains("2.0") || alpha.contains("Finite(2"),
-        "{alpha}"
-    );
+    (shape.1.clone(), debug)
 }
 
 #[test]
