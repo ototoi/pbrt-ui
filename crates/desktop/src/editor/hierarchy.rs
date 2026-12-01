@@ -1442,9 +1442,7 @@ impl Render for Hierarchy {
                             let can_drop_parent = contents_parent.clone();
                             let item = item
                                 .can_drop(move |value, _, _| {
-                                    can_drop_parent.is_some()
-                                        && value.downcast_ref::<super::panels::contents::ContentsDrag>()
-                                            .is_some_and(|drag| super::instance_drop::definition_of(&drag.entry).is_some())
+                                    row_accepts_drop(value, can_drop_parent.is_some())
                                 })
                                 .drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
                                 .on_drop(move |drag: &super::panels::contents::ContentsDrag, _, cx| {
@@ -1904,6 +1902,15 @@ fn definition_root_drop_allowed(
     definition_scope_for_node(tree, dragged_node).as_deref() == Some(target_scope)
 }
 
+/// One predicate covers every drop on a row: Hierarchy moves keep their own
+/// checks in `on_drop`; Contents rows count only as object definitions.
+fn row_accepts_drop(value: &dyn std::any::Any, takes_contents: bool) -> bool {
+    match value.downcast_ref::<super::panels::contents::ContentsDrag>() {
+        Some(drag) => takes_contents && super::instance_drop::definition_of(&drag.entry).is_some(),
+        None => value.is::<HierarchyDrag>(),
+    }
+}
+
 fn contents_drop_parent(
     object: &str,
     node_id: Option<&str>,
@@ -2263,6 +2270,24 @@ mod contents_drop_tests {
             None
         );
         assert_eq!(contents_drop_parent("group", Some("G"), true), None);
+    }
+
+    #[test]
+    fn row_drop_keeps_hierarchy_moves_and_filters_contents_rows() {
+        use super::{HierarchyDrag, row_accepts_drop};
+        use crate::editor::panels::contents::ContentsDrag;
+        let move_drag = HierarchyDrag { node: "N".into() };
+        assert!(row_accepts_drop(&move_drag, false));
+        assert!(row_accepts_drop(&move_drag, true));
+        let object = ContentsDrag {
+            entry: serde_json::json!({"kind":"resource","resource_kind":"object_definition","id":"D"}),
+        };
+        assert!(row_accepts_drop(&object, true));
+        assert!(!row_accepts_drop(&object, false));
+        let material = ContentsDrag {
+            entry: serde_json::json!({"kind":"resource","resource_kind":"material","id":"M"}),
+        };
+        assert!(!row_accepts_drop(&material, true));
     }
 
     #[test]
