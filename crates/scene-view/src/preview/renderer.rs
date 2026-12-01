@@ -1967,14 +1967,14 @@ impl PreviewRenderer {
                 .map(|(_, key)| key.clone());
             let scale = f32::from_bits(instruction.c);
             let (color, reason) = if instruction.a as usize >= capacity {
-                let Some(key) = key else {
+                let Some(key) = key.as_deref() else {
                     instruction.op = lit::texture_vm::OP_SPECTRUM;
                     instruction.value = [0.5 * scale; 4];
                     continue;
                 };
                 let color = self
                     .image_memos
-                    .average_of(&key, manifest, &manifest.textures, blobs);
+                    .average_of(key, manifest, &manifest.textures, blobs);
                 let reason = if self.device.limits().max_texture_array_layers as usize <= capacity {
                     "image array layer limit exceeded: replaced by its average"
                 } else {
@@ -1991,8 +1991,12 @@ impl PreviewRenderer {
                 }
                 ([0.5f32; 3], "missing or invalid imagemap: replaced by 0.5")
             };
-            instruction.op = lit::texture_vm::OP_SPECTRUM;
-            instruction.value = [color[0] * scale, color[1] * scale, color[2] * scale, 1.0];
+            // A missing or invalid image reads 0.5 through every channel.
+            let exceeded = instruction.a as usize >= capacity;
+            lit::texture_vm::demote_image(instruction, color, || match key.as_deref() {
+                Some(key) if exceeded => lit::average_alpha(key, &manifest.textures, blobs),
+                _ => 0.5,
+            });
             lit.notes.push(lit::LitNote {
                 reason: reason.into(),
                 material: None,
@@ -2806,9 +2810,15 @@ impl PreviewRenderer {
                 instruction.a = *mapped;
             } else {
                 let color = fallbacks.get(&instruction.a).copied().unwrap_or([0.5; 3]);
-                let scale = f32::from_bits(instruction.c);
-                instruction.op = lit::texture_vm::OP_SPECTRUM;
-                instruction.value = [color[0] * scale, color[1] * scale, color[2] * scale, 1.];
+                let slot = instruction.a;
+                lit::texture_vm::demote_image(instruction, color, || {
+                    lit.image_slots
+                        .iter()
+                        .find(|(at, _)| *at == slot)
+                        .map_or(1.0, |(_, key)| {
+                            lit::average_alpha(key, &manifest.textures, blobs)
+                        })
+                });
             }
         }
         for (slot, reason) in &rejected_light_slots {

@@ -709,18 +709,12 @@ impl<'a> ProgramLinker<'a> {
             self.image_slots.push((slot, key));
             instruction.a = slot;
         } else {
-            let scale = f32::from_bits(instruction.c);
             let color = self
                 .memos
-                .average_of(&key, self.manifest, self.textures, self.blobs)
-                .map(|v| v * scale);
-            *instruction = texture_vm::TextureInstruction {
-                op: texture_vm::OP_SPECTRUM,
-                a: 0,
-                b: 0,
-                c: 0,
-                value: [color[0], color[1], color[2], 1.0],
-            };
+                .average_of(&key, self.manifest, self.textures, self.blobs);
+            texture_vm::demote_image(instruction, color, || {
+                average_alpha(&key, self.textures, self.blobs)
+            });
             diagnostics.push(format!(
                 "image layer budget exceeded: {key} replaced by its average"
             ));
@@ -1332,6 +1326,25 @@ pub(super) fn average_texture(
         return [0.5; 3];
     };
     mean_rgb(&image)
+}
+
+/// The mean alpha of an image a coverage reads (`channel a`), 1 when it
+/// cannot be decoded. Only images demoted past a budget ask for it.
+pub(crate) fn average_alpha(
+    key: &str,
+    records: &[TextureRecord],
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> f32 {
+    let decoded = texture_from_key(key, records)
+        .zip(texture_bytes(key, blobs))
+        .and_then(|(record, bytes)| decode_texture(record, bytes).ok());
+    match decoded {
+        Some(image) if !image.is_empty() => {
+            let sum: f64 = image.pixels().map(|pixel| pixel[3] as f64).sum();
+            (sum / (image.width() as f64 * image.height() as f64)) as f32
+        }
+        _ => 1.0,
+    }
 }
 
 pub(crate) fn mean_rgb(image: &image::Rgba32FImage) -> [f32; 3] {

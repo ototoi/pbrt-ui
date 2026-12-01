@@ -88,6 +88,26 @@ pub(crate) const NOISE_PERM: [u32; 256] = [
 
 /// A program's place in the instruction buffer, as `program_value` reads it.
 /// Zero means none: a program always has an instruction.
+/// Replace an image instruction with a constant: the image's mean `rgb`, read
+/// through the instruction's channel selector as the shader would (`alpha` is
+/// asked for only when the selector reads alpha), times the image's scale.
+pub(crate) fn demote_image(
+    instruction: &mut TextureInstruction,
+    rgb: [f32; 3],
+    alpha: impl FnOnce() -> f32,
+) {
+    let scale = f32::from_bits(instruction.c);
+    let value = match (instruction.b >> 9) & 0x7 {
+        1 => [rgb[0]; 3],
+        2 => [rgb[1]; 3],
+        3 => [rgb[2]; 3],
+        4 => [alpha(); 3],
+        _ => rgb,
+    };
+    instruction.op = OP_SPECTRUM;
+    instruction.value = [value[0] * scale, value[1] * scale, value[2] * scale, 1.0];
+}
+
 pub(crate) fn pack(start: usize, count: usize) -> u32 {
     debug_assert!((1..=MAX_INSTRUCTIONS_PER_ROOT).contains(&count));
     (start as u32) << 9 | count as u32
@@ -1030,6 +1050,36 @@ mod tests {
             floats: floats.to_vec(),
             texts: texts.iter().map(|text| (*text).into()).collect(),
             truncated: false,
+        }
+    }
+
+    #[test]
+    fn demoted_images_keep_their_channel_selection() {
+        let image = |channel: u32| TextureInstruction {
+            op: OP_IMAGE,
+            a: 0,
+            b: channel << 9,
+            c: 2.0f32.to_bits(),
+            value: [0.; 4],
+        };
+        let rgb = [0.1, 0.2, 0.3];
+        for (channel, expected) in [
+            (0, [0.2, 0.4, 0.6]),
+            (1, [0.2; 3]),
+            (2, [0.4; 3]),
+            (3, [0.6; 3]),
+            (4, [1.6; 3]),
+        ] {
+            let mut instruction = image(channel);
+            demote_image(&mut instruction, rgb, || 0.8);
+            assert_eq!(instruction.op, OP_SPECTRUM);
+            for c in 0..3 {
+                assert!(
+                    (instruction.value[c] - expected[c]).abs() < 1e-6,
+                    "channel {channel}: {:?}",
+                    instruction.value
+                );
+            }
         }
     }
 
