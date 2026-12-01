@@ -859,3 +859,12 @@ fn gltf_extension_helper_names_avoid_other_materials() {
         "{text}"
     );
 }
+
+#[test]
+fn gltf_zero_dielectric_f0_sets_eta_one() {
+    // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("specular", [0.]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
+}

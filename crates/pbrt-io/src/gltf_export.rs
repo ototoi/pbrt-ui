@@ -510,7 +510,9 @@ pub(crate) fn declarations(
     dielectric.insert(0, reflectance.clone());
     let f0 = dielectric_f0(ior, specular, &specular_color);
     let f0_luminance = (0.2126 * f0[0] + 0.7152 * f0[1] + 0.0722 * f0[2]).min(0.99);
-    if f0_luminance > 0. && (f0_luminance.sqrt() - 0.2).abs() > 1e-6 {
+    // eta from the F0's luminance; 0 (no dielectric reflection) is eta 1,
+    // not coateddiffuse's default 1.5.
+    if (f0_luminance.sqrt() - 0.2).abs() > 1e-6 {
         let root = f0_luminance.sqrt();
         dielectric.push(floats("eta", [(1. + root) / (1. - root)]));
     }
