@@ -244,8 +244,8 @@ indices, the renderer keeps each image's native dimensions and mip chain.
 Other adapters use a 1024×1024 mipmapped 2D array of linear RGBA16F. The
 native path stores 8-bit images as RGBA8 (R8 for float uses), capped at a
 2048 edge, and everything else as 16-bit float. Both paths hold at most 64
-images within a 256 MiB budget (`TEXTURE_MEMORY_BUDGET`); the fallback array
-fits 24 layers. Later images are replaced by their scaled linear
+images within a 1 GiB budget (`TEXTURE_MEMORY_BUDGET`), allocated only for
+the images in use; the fallback array reaches the 64-image limit first. Later images are replaced by their scaled linear
 average and reported in `lit_notes`. sRGB, linear, and `gamma N` encodings
 are decoded on the CPU. Float RGBA images use alpha for every pixel when
 any pixel has nonopaque alpha, matching r4.

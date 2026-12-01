@@ -46,9 +46,11 @@ pub(crate) const TEXTURE_SIZE: u32 = 1024;
 /// come from the header alone. The portable array path still resizes every
 /// layer to `TEXTURE_SIZE`.
 pub(crate) const TEXTURE_MAX_EDGE: u32 = 2048;
-/// The binding path's byte budget over its live texture set. 256 MiB holds
-/// a full villa (11 images, the largest three at the 2048-edge cap).
-pub(crate) const TEXTURE_MEMORY_BUDGET: u64 = 256 * 1024 * 1024;
+/// The byte budget over the live texture set. A cap, not a reservation: both
+/// paths allocate only for the images a scene uses. 1 GiB holds about 48
+/// 2048² 8-bit maps with their mips; the fallback array stops at
+/// `MAX_TEXTURES` layers (about 690 MiB) first.
+pub(crate) const TEXTURE_MEMORY_BUDGET: u64 = 1024 * 1024 * 1024;
 pub(crate) const MAX_TEXTURE_INSTRUCTIONS: usize = 65_536;
 pub(crate) const LIGHT_POINT: u32 = 0;
 pub(crate) const LIGHT_SPOT: u32 = 1;
@@ -2632,10 +2634,9 @@ mod tests {
             / 3;
         let memory_layers = (TEXTURE_MEMORY_BUDGET / bytes_per_layer) as usize;
         assert!(memory_layers > 8);
-        // The shared texture budget is 256 MiB: the array
-        // path fits 24 of its fixed 1024² RGBA16Float layers now, still
-        // under MAX_TEXTURES.
-        assert_eq!(memory_layers, 24);
+        // The shared texture budget is 1 GiB: it would fit 96 of the array
+        // path's fixed 1024² RGBA16Float layers, so MAX_TEXTURES binds first.
+        assert_eq!(memory_layers, 96);
         assert_eq!(MAX_TEXTURES, 64);
     }
 

@@ -667,7 +667,7 @@ fn lit_shared_image_aliases_do_not_consume_the_fallback_layer_budget() {
 #[ignore = "requires a GPU adapter"]
 fn lit_fallback_layer_overflow_keeps_the_scaled_image_average() {
     check_image_layers(
-        25, // one layer beyond the 256 MiB array budget
+        65, // one image beyond the array's 64-image limit
         false,
     );
 }
@@ -675,10 +675,10 @@ fn lit_fallback_layer_overflow_keeps_the_scaled_image_average() {
 fn check_image_layers(count: u8, share_body: bool) {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    // The array-path fixtures' overflow limit: beyond the 24 layers the
-    // 256 MiB budget holds, the array folds images to their scaled
-    // averages.
-    let overflow = count == 25 && !share_body;
+    // The array-path fixtures' overflow limit: beyond the 64 images the
+    // array holds (the 1 GiB budget would fit 96 layers), it folds images
+    // to their scaled averages.
+    let overflow = count == 65 && !share_body;
     let mut source = String::from("WorldBegin\n");
     for index in 0..count {
         let pixels = if share_body || index == count - 1 {
@@ -739,12 +739,15 @@ fn check_image_layers(count: u8, share_body: bool) {
             .unwrap();
         // The two paths sample the same image beyond the old eight-image limit.
         let pixel = &frame.rgba[(64 * 128 + 48) * 4..(64 * 128 + 48) * 4 + 3];
-        if overflow && !prefer_binding_arrays {
+        // Past the 64-image limit both paths fold the last image.
+        if overflow {
             assert!(
                 renderer
                     .lit_notes()
                     .iter()
-                    .any(|note| note.reason.contains("image array byte budget exceeded"))
+                    .any(|note| note.reason.contains("exceeded")),
+                "{:?}",
+                renderer.lit_notes()
             );
             assert!(
                 !renderer
@@ -756,12 +759,11 @@ fn check_image_layers(count: u8, share_body: bool) {
                 (pixel[0] as i16 - 137).abs() < 5
                     && pixel[1] < 5
                     && (pixel[2] as i16 - 137).abs() < 5,
-                "scaled average was lost: {pixel:?}"
+                "scaled average was lost (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
             );
         } else {
-            let separation = if overflow { 60 } else { 100 };
             assert!(
-                pixel[2] as i16 > pixel[0] as i16 + separation,
+                pixel[2] as i16 > pixel[0] as i16 + 100,
                 "last image was not sampled (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
             );
         }
