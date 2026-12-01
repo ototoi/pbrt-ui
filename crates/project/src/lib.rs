@@ -56,9 +56,10 @@ pub use session::{
 };
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
-    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, DERIVED_PLY_VERSION, DerivedPly, FolderScan,
-    FolderStore, FormatThreePlan, LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore,
-    SaveReceipt, cache_get, cache_put, ensure_cache,
+    AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,
+    DERIVED_PLY_VERSION, DerivedFile, DerivedPly, FolderScan, FolderStore, FormatThreePlan,
+    LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore, SaveReceipt, cache_get,
+    cache_put, ensure_cache,
 };
 pub use transform_parents::resolve_transform_parents;
 
