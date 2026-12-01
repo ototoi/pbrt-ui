@@ -1,5 +1,5 @@
 use project::{ColorSpaceBinding, Parameter, ParameterValues, Resource, gltf_material as gltf};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
@@ -12,24 +12,110 @@ pub(crate) struct Declaration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeclarationKind {
     Texture,
+    /// A float texture: the preview's single-channel reads.
+    FloatTexture,
     Material,
 }
 
+/// The preview's glTF material for Lit: values and maps as they are, not the
+/// pbrt-v4 approximation. Each map becomes an imagemap; a map Lit reads one
+/// channel of gets a float imagemap with the preview-only `channel`. Returns
+/// the shape `alpha` a mask cuts with, which the shape emits itself.
 pub(crate) fn preview_declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
-) -> Vec<Declaration> {
+) -> (Vec<Declaration>, Option<Parameter>) {
     let mut used = occupied.clone();
     let mut declarations = Vec::new();
-    let mut textures = BTreeMap::new();
-    for (key, suffix, encoding) in [
-        (gltf::BASE_COLOR_MAP, "base_color", "sRGB"),
-        (gltf::METALLIC_ROUGHNESS_MAP, "metallic_roughness", "linear"),
-        (gltf::OCCLUSION_MAP, "occlusion", "linear"),
-        (gltf::EMISSIVE_MAP, "emissive", "sRGB"),
-        (gltf::NORMAL_MAP, "normal", "linear"),
-    ] {
+    let mut maps = Vec::new();
+    let base_alpha = scalar(resource, gltf::ALPHA, 1.);
+    let mode = words(resource, gltf::ALPHA_MODE)
+        .and_then(|values| values.first().cloned())
+        .unwrap_or_else(|| "opaque".into());
+    let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
+    // The shape's cutout is at 0.5: scale so that it falls at the cutoff.
+    let mask_scale = base_alpha * 0.5 / cutoff.max(1e-6);
+    // (glTF map, texture suffix, material slot, type, encoding, channel, scale)
+    let mut reads = vec![
+        (
+            gltf::BASE_COLOR_MAP,
+            "base_color",
+            "base_color_map",
+            "spectrum",
+            "sRGB",
+            None,
+            1.,
+        ),
+        (
+            gltf::METALLIC_ROUGHNESS_MAP,
+            "roughness",
+            "roughness_map",
+            "float",
+            "linear",
+            Some("g"),
+            1.,
+        ),
+        (
+            gltf::METALLIC_ROUGHNESS_MAP,
+            "metallic",
+            "metallic_map",
+            "float",
+            "linear",
+            Some("b"),
+            1.,
+        ),
+        (
+            gltf::OCCLUSION_MAP,
+            "occlusion",
+            "occlusion_map",
+            "float",
+            "linear",
+            Some("r"),
+            1.,
+        ),
+        (
+            gltf::EMISSIVE_MAP,
+            "emissive",
+            "emissive_map",
+            "spectrum",
+            "sRGB",
+            None,
+            1.,
+        ),
+        (
+            gltf::NORMAL_MAP,
+            "normal",
+            "normal_map",
+            "spectrum",
+            "linear",
+            None,
+            1.,
+        ),
+    ];
+    match mode.as_str() {
+        "blend" => reads.push((
+            gltf::BASE_COLOR_MAP,
+            "coverage",
+            "coverage_map",
+            "float",
+            "linear",
+            Some("a"),
+            1.,
+        )),
+        "mask" => reads.push((
+            gltf::BASE_COLOR_MAP,
+            "mask",
+            "",
+            "float",
+            "linear",
+            Some("a"),
+            mask_scale,
+        )),
+        _ => {}
+    }
+    let mut mask = None;
+    for (key, suffix, slot, value_type, encoding, channel, scale) in reads {
         let Some(image) = asset(resource, key) else {
             continue;
         };
@@ -38,74 +124,100 @@ pub(crate) fn preview_declarations(
             param("filename", "string", ParameterValues::Assets(vec![image])),
             strings("encoding", [encoding.into()]),
         ];
-        let transform = floats_for(resource, &format!("{key}.transform"))
-            .unwrap_or_else(|| vec![0., 0., 0., 1., 1.]);
-        for (parameter, value, default) in [
-            ("uscale", transform[3], 1.),
-            ("udelta", transform[0], 0.),
-            ("vscale", transform[4], 1.),
-            ("vdelta", 1. - transform[4] - transform[1], 0.),
-        ] {
-            if value != default {
-                parameters.push(floats(parameter, [value]));
-            }
+        parameters.extend(map_placement(resource, key));
+        if let Some(channel) = channel {
+            parameters.push(strings("channel", [channel.into()]));
+        }
+        if scale != 1. {
+            parameters.push(floats("scale", [scale]));
         }
         declarations.push(Declaration {
             name: texture_name.clone(),
-            kind: DeclarationKind::Texture,
+            kind: if value_type == "float" {
+                DeclarationKind::FloatTexture
+            } else {
+                DeclarationKind::Texture
+            },
             implementation: "imagemap".into(),
             parameters,
         });
-        textures.insert(key, texture_name);
+        if slot.is_empty() {
+            mask = Some(param(
+                "alpha",
+                "texture",
+                ParameterValues::Strings(vec![texture_name]),
+            ));
+        } else {
+            maps.push(param(
+                slot,
+                "texture",
+                ParameterValues::Strings(vec![texture_name]),
+            ));
+        }
     }
+    if mode == "mask" && mask.is_none() {
+        mask = Some(floats("alpha", [mask_scale]));
+    }
+    let emissive = floats_for(resource, gltf::EMISSIVE).unwrap_or_else(|| vec![0.; 3]);
+    let strength = scalar(resource, gltf::EMISSIVE_STRENGTH, 1.);
     let mut parameters = vec![
         param(
             "base_color",
             "rgb",
             ParameterValues::Floats(color(resource).map(project::FloatValue::Finite).into()),
         ),
+        floats("base_alpha", [base_alpha]),
         floats("metallic", [scalar(resource, gltf::METALLIC, 1.)]),
         floats("roughness", [scalar(resource, gltf::ROUGHNESS, 1.)]),
+        floats(
+            "occlusion_strength",
+            [scalar(resource, gltf::OCCLUSION_STRENGTH, 1.)],
+        ),
+        floats("normal_scale", [scalar(resource, gltf::NORMAL_SCALE, 1.)]),
         param(
             "emissive",
             "rgb",
             ParameterValues::Floats(
-                floats_for(resource, gltf::EMISSIVE)
-                    .unwrap_or_else(|| vec![0.; 3])
-                    .into_iter()
-                    .map(project::FloatValue::Finite)
+                emissive
+                    .iter()
+                    .map(|value| project::FloatValue::Finite(value * strength))
                     .collect(),
             ),
         ),
-        floats(
-            "emissive_strength",
-            [scalar(resource, gltf::EMISSIVE_STRENGTH, 1.)],
-        ),
-        floats("alpha", [scalar(resource, gltf::ALPHA, 1.)]),
-        floats("alpha_cutoff", [scalar(resource, gltf::ALPHA_CUTOFF, 0.5)]),
+        strings("alpha_mode", [mode]),
     ];
-    if let Some(mode) = words(resource, gltf::ALPHA_MODE).and_then(|values| values.first().cloned())
-    {
-        parameters.push(strings("alpha_mode", [mode]));
-    }
-    for (key, parameter) in [
-        (gltf::BASE_COLOR_MAP, "base_color_map"),
-        (gltf::METALLIC_ROUGHNESS_MAP, "metallic_roughness_map"),
-        (gltf::OCCLUSION_MAP, "occlusion_map"),
-        (gltf::EMISSIVE_MAP, "emissive_map"),
-        (gltf::NORMAL_MAP, "normal_map"),
-    ] {
-        if let Some(texture) = textures.get(key) {
-            parameters.push(strings(parameter, [texture.clone()]));
-        }
-    }
+    parameters.extend(maps);
     declarations.push(Declaration {
         name: name.into(),
         kind: DeclarationKind::Material,
         implementation: "gltf".into(),
         parameters,
     });
-    declarations
+    (declarations, mask)
+}
+
+/// A map's `KHR_texture_transform` scale and offset and its wrap, as the
+/// imagemap's uv placement (rotation is not expressible and is left out).
+fn map_placement(resource: &Resource, key: &str) -> Vec<Parameter> {
+    let mut out = Vec::new();
+    let transform = floats_for(resource, &format!("{key}.transform"))
+        .unwrap_or_else(|| vec![0., 0., 0., 1., 1.]);
+    for (parameter, value, default) in [
+        ("uscale", transform[3], 1.),
+        ("udelta", transform[0], 0.),
+        ("vscale", transform[4], 1.),
+        ("vdelta", 1. - transform[4] - transform[1], 0.),
+    ] {
+        if value != default {
+            out.push(floats(parameter, [value]));
+        }
+    }
+    let wrap = words(resource, &format!("{key}.wrap"))
+        .unwrap_or_else(|| vec!["repeat".into(), "repeat".into()]);
+    if wrap.len() == 2 && wrap[0] == wrap[1] && wrap[0] == "clamp" {
+        out.push(strings("wrap", ["clamp".into()]));
+    }
+    out
 }
 
 fn param(name: &str, value_type: &str, values: ParameterValues) -> Parameter {

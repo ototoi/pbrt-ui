@@ -629,15 +629,24 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                         )
+                        .0
                     } else {
                         crate::gltf_export::declarations(r, &self.resource_name(r.id), &occupied).0
                     };
                     for declaration in declarations {
                         match declaration.kind {
-                            crate::gltf_export::DeclarationKind::Texture => {
+                            kind @ (crate::gltf_export::DeclarationKind::Texture
+                            | crate::gltf_export::DeclarationKind::FloatTexture) => {
                                 sink.begin("Texture", false)?;
                                 sink.positional(&Token::Quoted(declaration.name))?;
-                                sink.positional(&Token::Quoted("spectrum".into()))?;
+                                sink.positional(&Token::Quoted(
+                                    if kind == crate::gltf_export::DeclarationKind::FloatTexture {
+                                        "float"
+                                    } else {
+                                        "spectrum"
+                                    }
+                                    .into(),
+                                ))?;
                                 sink.positional(&Token::Quoted(declaration.implementation))?;
                             }
                             crate::gltf_export::DeclarationKind::Material => {
@@ -1192,9 +1201,27 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                     .to_owned(),
                 ))?;
-                let coverage = gltf_material
-                    .filter(|_| !self.preview)
-                    .and_then(crate::gltf_export::alpha);
+                // Export folds the approximated coverage in; the preview
+                // cuts a mask with the material's own alpha (Lit reads blend
+                // from the material).
+                let coverage = match gltf_material {
+                    Some(r) if self.preview => {
+                        let occupied = self
+                            .names
+                            .values()
+                            .map(|name| name.to_ascii_lowercase())
+                            .collect();
+                        crate::gltf_export::preview_declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                        )
+                        .1
+                    }
+                    Some(r) => crate::gltf_export::alpha(r)
+                        .map(|value| project::Parameter::floats("alpha", [value])),
+                    None => None,
+                };
                 if let Some((mesh, mut extras)) = tangent_mesh {
                     let mut values = mesh_parameters(&mesh);
                     values.append(&mut extras);
@@ -1735,19 +1762,24 @@ mod tangent_mesh_tests {
     }
 }
 
-/// Folds a glTF material's coverage into the shape's `alpha`, so only one is written.
+/// Folds a glTF material's coverage into the shape's `alpha`, so only one is
+/// written: two float alphas multiply, a texture coverage replaces it.
 // shortcut: a texture-valued shape alpha is replaced by the coverage, upgrade if someone combines the two.
-fn apply_coverage(values: &mut Vec<project::Parameter>, coverage: f64) {
+fn apply_coverage(values: &mut Vec<project::Parameter>, coverage: project::Parameter) {
     let own = values
         .iter()
         .position(|p| p.name == "alpha")
         .map(|index| values.remove(index));
-    let alpha = match own.map(|p| p.values) {
-        Some(project::ParameterValues::Floats(v)) => match v.first() {
-            Some(project::FloatValue::Finite(a)) => a * coverage,
-            _ => coverage,
-        },
+    let alpha = match (&coverage.values, own.map(|p| p.values)) {
+        (project::ParameterValues::Floats(c), Some(project::ParameterValues::Floats(v))) => {
+            match (c.first(), v.first()) {
+                (Some(project::FloatValue::Finite(c)), Some(project::FloatValue::Finite(a))) => {
+                    project::Parameter::floats("alpha", [a * c])
+                }
+                _ => coverage,
+            }
+        }
         _ => coverage,
     };
-    values.push(project::Parameter::floats("alpha", [alpha]));
+    values.push(alpha);
 }

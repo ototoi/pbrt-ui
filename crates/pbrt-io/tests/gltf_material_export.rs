@@ -162,16 +162,16 @@ fn preview_keeps_the_gltf_material_as_values() {
 fn preview_declares_each_gltf_map_with_its_encoding() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF preview maps");
-    let names = [
-        ("base_color_map", "base_color", "sRGB"),
-        ("metallic_roughness_map", "metallic_roughness", "linear"),
-        ("occlusion_map", "occlusion", "linear"),
-        ("emissive_map", "emissive", "sRGB"),
-        ("normal_map", "normal", "linear"),
+    let maps = [
+        "base_color_map",
+        "metallic_roughness_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
     ];
     let mut files = Vec::new();
     let mut value = material("Maps", 0.4);
-    for (parameter, _, _) in names {
+    for parameter in maps {
         let asset = image(&mut document, &format!("Textures/{parameter}.png"));
         set(&mut value, map(parameter, asset));
         files.push((asset, PNG));
@@ -180,20 +180,56 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
     let (_, _, program) = output_with(document, &temp, &files);
     let directives = program_directives(&program);
     let debug = format!("{directives:?}");
-    for (_, texture_name, _) in names {
-        assert!(debug.contains(&format!("Maps:{texture_name}")), "{debug}");
+    // (texture, value type, encoding, channel); metallic-roughness splits in two.
+    for (texture, value_type, encoding, channel) in [
+        ("Maps:base_color", "spectrum", "sRGB", None),
+        ("Maps:roughness", "float", "linear", Some("g")),
+        ("Maps:metallic", "float", "linear", Some("b")),
+        ("Maps:occlusion", "float", "linear", Some("r")),
+        ("Maps:emissive", "spectrum", "sRGB", None),
+        ("Maps:normal", "spectrum", "linear", None),
+    ] {
+        let (_, tokens) = directives
+            .iter()
+            .find(|(name, tokens)| {
+                name == "Texture"
+                    && tokens
+                        .first()
+                        .is_some_and(|t| *t == format!("\"{texture}\""))
+            })
+            .unwrap_or_else(|| panic!("{texture} missing: {debug}"));
+        assert_eq!(tokens[1], format!("\"{value_type}\""), "{tokens:?}");
+        let text = tokens.join(" ");
+        assert!(text.contains(encoding), "{text}");
+        match channel {
+            Some(channel) => assert!(
+                text.contains(&format!("channel [Text(\"{channel}\")]")),
+                "{text}"
+            ),
+            None => assert!(!text.contains("channel"), "{text}"),
+        }
     }
-    for (_, _, encoding) in names {
-        assert!(debug.contains(encoding), "{debug}");
+    let (_, material) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|t| t.contains("gltf"))
+        })
+        .expect("gltf material");
+    let text = material.join(" ");
+    for slot in [
+        "base_color_map",
+        "roughness_map",
+        "metallic_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
+    ] {
+        assert!(text.contains(slot), "{slot}: {text}");
     }
-    let declaration = directives.iter().find(|(name, tokens)| {
-        name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
-    });
-    assert!(declaration.is_some(), "{debug}");
 }
 
 #[test]
-fn preview_does_not_wrap_gltf_emission_or_add_shape_alpha() {
+fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF preview shape");
     let mut value = material("MaskedGlow", 0.);
@@ -241,13 +277,16 @@ fn preview_does_not_wrap_gltf_emission_or_add_shape_alpha() {
         .iter()
         .find(|(name, _)| name == "Shape")
         .expect("shape directive");
+    // The cutout at 0.5 falls at the cutoff: alpha 1 × 0.5 / 0.25.
+    let alpha = shape
+        .1
+        .iter()
+        .find(|parameter| parameter.starts_with("alpha "))
+        .expect("shape alpha");
     assert!(
-        !shape
-            .1
-            .iter()
-            .any(|parameter| parameter.starts_with("alpha "))
+        alpha.contains("2.0") || alpha.contains("Finite(2"),
+        "{alpha}"
     );
-    assert!(debug.contains("mask") && debug.contains("0.25"), "{debug}");
 }
 
 #[test]
