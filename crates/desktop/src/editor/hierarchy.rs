@@ -1433,7 +1433,7 @@ impl Render for Hierarchy {
                             let accepts_definition_drop = tree.clone();
                             let definition_parent = parent.clone();
                             let content_parent = contents_drop_parent(
-                                if source_id.is_none() && object == "group" { "scene_root" } else { &object },
+                                &object,
                                 Some(&parent),
                                 target_object == "definition_root" || is_definition_descendant(&tree, &parent),
                             );
@@ -1913,7 +1913,7 @@ fn contents_drop_parent(
         return None;
     }
     match object {
-        "group" | "scene_root" => node_id.map(str::to_owned),
+        "group" | "scene" => node_id.map(str::to_owned),
         _ => None,
     }
 }
@@ -2251,7 +2251,7 @@ mod contents_drop_tests {
             Some("G".into())
         );
         assert_eq!(
-            contents_drop_parent("scene_root", Some("S"), false),
+            contents_drop_parent("scene", Some("S"), false),
             Some("S".into())
         );
     }
