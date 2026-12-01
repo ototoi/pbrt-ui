@@ -682,17 +682,7 @@ impl<'a> ProgramLinker<'a> {
             key.starts_with("texture/spectrum/")
                 .then(|| texture_from_key(key, self.textures))
                 .flatten()
-                .map(|record| {
-                    let text = |name: &str| {
-                        record
-                            .parameters
-                            .iter()
-                            .find(|parameter| parameter.matches(name))
-                            .and_then(|parameter| parameter.texts.first().cloned())
-                    };
-                    (text("filename"), text("encoding"))
-                })
-                .filter(|(filename, _)| filename.is_some())
+                .and_then(shared_image_identity)
         };
         let Some(mine) = identity(&key) else {
             return key;
@@ -1050,6 +1040,17 @@ pub(crate) const CONTROL_SETTINGS: &str = "light";
 /// The decode settings that affect a texture blob: value type, filename
 /// extension, encoding and gamma. The renderer reused to build identities out
 /// of the byte copies themselves.
+/// What two image reads must agree on to share one slot: the file and every
+/// setting that changes its decode (`texture_settings`: type, encoding, gamma).
+pub(crate) fn shared_image_identity(record: &TextureRecord) -> Option<(String, String)> {
+    let filename = record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.matches("filename"))
+        .and_then(|parameter| parameter.texts.first())?;
+    Some((filename.clone(), texture_settings(record)))
+}
+
 pub(crate) fn texture_settings(record: &TextureRecord) -> String {
     format!(
         "{}:{:?}:{:?}",
@@ -2333,6 +2334,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn images_share_a_slot_only_when_they_decode_alike() {
+        let with = |name: &str, extra: Vec<protocol::geometry::PreviewParameter>| {
+            let mut record = test_texture("linear");
+            record.name = name.into();
+            record.parameters.retain(|p| !p.matches("encoding"));
+            record
+                .parameters
+                .push(protocol::geometry::PreviewParameter {
+                    name: "filename".into(),
+                    value_type: "string".into(),
+                    floats: vec![],
+                    texts: vec!["shared.png".into()],
+                    truncated: false,
+                });
+            record.parameters.extend(extra);
+            record
+        };
+        let gamma = |value: f64| protocol::geometry::PreviewParameter {
+            name: "gamma".into(),
+            value_type: "float".into(),
+            floats: vec![value],
+            texts: vec![],
+            truncated: false,
+        };
+        let a = with("a", vec![gamma(2.2)]);
+        let b = with("b", vec![gamma(1.0)]);
+        let c = with("c", vec![gamma(2.2)]);
+        assert_ne!(shared_image_identity(&a), shared_image_identity(&b));
+        assert_eq!(shared_image_identity(&a), shared_image_identity(&c));
+        assert!(shared_image_identity(&a).is_some());
+    }
 
     fn test_texture(encoding: &str) -> TextureRecord {
         TextureRecord {
