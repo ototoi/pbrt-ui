@@ -715,7 +715,9 @@ pub(crate) fn declarations(
     }
     if clearcoat_enabled {
         let coated_name = unique(format!("{name}:clearcoat"), &mut used);
-        let mut coated = if metallic == 1. {
+        // With a metallic map the coated variant is a mix too, like the body.
+        let pure_metal = metallic == 1. && metallic_texture.is_none();
+        let mut coated = if pure_metal {
             let mut params = vec![
                 reflectance.clone(),
                 floats("interface.roughness", [clearcoat_roughness.powi(2)]),
@@ -750,7 +752,7 @@ pub(crate) fn declarations(
             }
             params
         };
-        if metallic == 1. {
+        if pure_metal {
             declarations.push(Declaration {
                 name: coated_name.clone(),
                 kind: DeclarationKind::Material,
@@ -805,7 +807,10 @@ pub(crate) fn declarations(
                 implementation: "mix".into(),
                 parameters: vec![
                     strings("materials", [coated_dielectric, coated_metal]),
-                    floats("amount", [metallic]),
+                    metallic_texture.as_ref().map_or_else(
+                        || floats("amount", [metallic]),
+                        |texture_name| texture("amount", texture_name),
+                    ),
                 ],
             });
         }

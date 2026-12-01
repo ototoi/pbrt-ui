@@ -1199,3 +1199,24 @@ fn gltf_clearcoat_keeps_its_own_roughness_with_a_mr_map() {
     assert!(coated.contains("\"float roughness\" [ 0.09 ]"), "{coated}");
     assert!(!coated.contains("\"texture roughness\""), "{coated}");
 }
+
+#[test]
+fn gltf_clearcoat_variant_follows_the_metallic_map() {
+    // At metallic 1 the map still decides where the coated material is metal.
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF clearcoat metal map");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let coated = declaration_of(&text, "N:clearcoat");
+    assert!(coated.contains("\"mix\""), "{coated}");
+    assert!(
+        coated.contains("\"texture amount\" [ \"N:metal_b\" ]"),
+        "{coated}"
+    );
+}
