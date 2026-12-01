@@ -90,37 +90,39 @@ fn ensure_base(base: &Path) -> std::io::Result<Arc<OwnerLock>> {
     static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<OwnerLock>>>> = OnceLock::new();
     let pid = std::process::id();
     let owners = OWNERS.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let owners = owners.lock().expect("stage owner map poisoned");
-        if let Some(owner) = owners.get(base).and_then(Weak::upgrade) {
-            return Ok(owner);
-        }
-    }
-
-    // An owner file that is already there and free belongs to a dead
-    // predecessor with this pid; the sweep skips its own pid, so its
-    // stages go here, before this process creates any.
-    let inherited = owner_path(base, pid).is_file();
-    let file = take_owner_lock(base, pid);
-    if inherited
-        && file.is_some()
-        && let Some(dirs) = stages_by_pid(base).remove(&pid)
-    {
-        remove_all(dirs);
-    }
-    let owner = Arc::new(OwnerLock {
-        path: owner_path(base, pid),
-        file,
-    });
-    {
+    // Taking the lock and publishing the owner happen under one guard: two
+    // threads staging into a new base at once must not race, or one could
+    // publish a lockless owner while the other drops the only lock. Nothing
+    // in here can fail with `?`.
+    let (owner, fresh) = {
         let mut owners = owners.lock().expect("stage owner map poisoned");
-        if let Some(existing) = owners.get(base).and_then(Weak::upgrade) {
-            return Ok(existing);
+        match owners.get(base).and_then(Weak::upgrade) {
+            Some(owner) => (owner, false),
+            None => {
+                // An owner file that is already there and free belongs to a
+                // dead predecessor with this pid; the sweep skips its own
+                // pid, so its stages go here, before this process creates any.
+                let inherited = owner_path(base, pid).is_file();
+                let file = take_owner_lock(base, pid);
+                if inherited
+                    && file.is_some()
+                    && let Some(dirs) = stages_by_pid(base).remove(&pid)
+                {
+                    remove_all(dirs);
+                }
+                let owner = Arc::new(OwnerLock {
+                    path: owner_path(base, pid),
+                    file,
+                });
+                owners.insert(base.to_path_buf(), Arc::downgrade(&owner));
+                (owner, true)
+            }
         }
-        owners.insert(base.to_path_buf(), Arc::downgrade(&owner));
+    };
+    if fresh {
+        let sweep_base = base.to_path_buf();
+        std::thread::spawn(move || sweep(&sweep_base, pid));
     }
-    let sweep_base = base.to_path_buf();
-    std::thread::spawn(move || sweep(&sweep_base, pid));
     Ok(owner)
 }
 
@@ -249,6 +251,32 @@ mod tests {
             .open(path)
             .unwrap();
         file.try_lock().is_err()
+    }
+
+    #[test]
+    fn concurrent_first_stages_keep_a_locked_owner() {
+        // Threads that stage into a new base at once must end up sharing the
+        // owner that holds the lock, never a lockless one.
+        for _ in 0..30 {
+            let temporary = tempfile::tempdir().unwrap();
+            let base = temporary.path().to_path_buf();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let stages = (0..8)
+                .map(|index| {
+                    let (base, barrier) = (base.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        tempdir_in(&base, KINDS[index % 2]).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>();
+            assert!(owner_path(&base, std::process::id()).exists());
+            assert!(owner_is_locked(&base));
+            assert_eq!(stages.len(), 8);
+        }
     }
 
     #[test]
