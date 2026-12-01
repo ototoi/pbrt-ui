@@ -24,6 +24,17 @@ impl Display {
                 )
             })
         };
+        let active_base = if self.last_project["context"]["project"].is_object() {
+            project_folder
+                .map(|folder| folder.join("Library/Preview"))
+                .or_else(|| {
+                    project::cache_directory()
+                        .ok()
+                        .map(|root| root.join("Library/Preview"))
+                })
+        } else {
+            None
+        };
         // Side effects needing a whole-Display borrow run after the retain
         // closure: the closure already owns &mut self.project_preview_cleanup.
         let mut parked_preview_failed = false;
@@ -43,7 +54,15 @@ impl Display {
                     if current_slot.as_deref() == Some(slot) {
                         let _ = std::fs::remove_dir_all(slot);
                     } else {
-                        preview_sweep::remove_slot_and_store(slot);
+                        if preview_sweep::remove_slot_and_store(slot)
+                            && let Some(base) = slot.parent()
+                        {
+                            preview_sweep::release_slot(
+                                base,
+                                slot,
+                                active_base.as_deref() == Some(base),
+                            );
+                        }
                     }
                 }
                 // Issue the parked replacement only when this display still
@@ -131,7 +150,12 @@ impl Display {
                         )
                     });
                 if terminal {
-                    preview_sweep::remove_slot_and_store(std::path::Path::new(&entry.directory));
+                    let slot = std::path::Path::new(&entry.directory);
+                    if preview_sweep::remove_slot_and_store(slot)
+                        && let Some(base) = slot.parent()
+                    {
+                        preview_sweep::release_slot(base, slot, false);
+                    }
                 }
                 !terminal
             });
