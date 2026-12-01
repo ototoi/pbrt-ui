@@ -228,6 +228,13 @@ Image programs can select a single `r`, `g`, `b`, or `a` channel; glTF uses
 this for metallic-roughness (B for metallic, G for roughness), occlusion (R),
 and base-color alpha (A).
 
+Only the preview program carries the material this way (`"gltf"`, from
+`pbrt-io`'s preview emitter): each single-channel read is a float imagemap
+naming its `channel`, and reads of one file and encoding share an image slot.
+A mask reaches Lit as the shape's `alpha`, scaled by `0.5 / cutoff` so the
+usual 0.5 cutout falls at the cutoff. Stored UVs are pbrt's (`v = 1 − v_glTF`),
+so a normal map's green (+Y) runs along ∂p/∂v.
+
 Keep one call site each for `surface`, `noise_sum`, `perlin_noise` and the
 reflectance programs. Drivers inline every call, and extra sites multiplied the
 cold pipeline build from seconds to minutes.
