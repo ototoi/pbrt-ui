@@ -7,7 +7,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const KINDS: [&str; 4] = [
@@ -21,25 +24,58 @@ const OWNER_PREFIX: &str = "pbrt-ui-stage-";
 /// Create a stage of `kind` (one of `KINDS`) below `base`, readable by this user only:
 /// staged payloads are hard links to project assets, and a world-readable
 /// stage would expose them to other users.
-pub(crate) fn tempdir_in(base: &Path, kind: &str) -> std::io::Result<tempfile::TempDir> {
+pub(crate) fn tempdir_in(base: &Path, kind: &str) -> std::io::Result<Stage> {
     fs::create_dir_all(base)?;
-    ensure_base(base)?;
+    let owner = ensure_base(base)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    builder.prefix(&prefix(kind)).tempdir_in(base)
+    let dir = builder.prefix(&prefix(kind)).tempdir_in(base)?;
+    Ok(Stage {
+        dir: Some(dir),
+        owner,
+    })
+}
+
+/// A temporary stage and the owner lock protecting every stage in its base.
+#[derive(Debug)]
+pub struct Stage {
+    // `Some` until drop, which removes the directory before the owner can go.
+    dir: Option<tempfile::TempDir>,
+    owner: Arc<OwnerLock>,
+}
+
+impl Stage {
+    pub fn path(&self) -> &Path {
+        self.dir
+            .as_ref()
+            .expect("a stage keeps its directory until drop")
+            .path()
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // A directory that resists removal keeps the owner marker, so a later
+        // process's sweep can retry it.
+        if let Some(dir) = self.dir.take()
+            && dir.close().is_err()
+        {
+            self.owner.keep_marker.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Create a swept, private temporary project root for a PBRT Viewer session.
-pub fn viewer_tempdir_in(base: &Path) -> std::io::Result<tempfile::TempDir> {
+pub fn viewer_tempdir_in(base: &Path) -> std::io::Result<Stage> {
     tempdir_in(base, KINDS[2])
 }
 
 /// Create a swept, private folder for one process's render and capture jobs.
-pub fn jobs_tempdir_in(base: &Path) -> std::io::Result<tempfile::TempDir> {
+pub fn jobs_tempdir_in(base: &Path) -> std::io::Result<Stage> {
     tempdir_in(base, KINDS[3])
 }
 
@@ -57,28 +93,63 @@ pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
 
 /// Takes this process's owner lock before the first stage exists, and
 /// starts the one-time sweep.
-fn ensure_base(base: &Path) -> std::io::Result<()> {
-    static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Option<File>>>> = OnceLock::new();
+#[derive(Debug)]
+struct OwnerLock {
+    path: PathBuf,
+    file: Option<File>,
+    /// Set when a stage under this owner could not be removed.
+    keep_marker: AtomicBool,
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // Only the holder of the lock owns the marker; it goes before the
+        // lock does, so no sweep sees a free lock beside a live stage.
+        if self.file.is_some() && !self.keep_marker.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn ensure_base(base: &Path) -> std::io::Result<Arc<OwnerLock>> {
+    static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<OwnerLock>>>> = OnceLock::new();
     let pid = std::process::id();
     let owners = OWNERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut owners = owners.lock().expect("stage owner map poisoned");
-    if !owners.contains_key(base) {
-        // An owner file that is already there and free belongs to a dead
-        // predecessor with this pid; the sweep skips its own pid, so its
-        // stages go here, before this process creates any.
-        let inherited = owner_path(base, pid).is_file();
-        let owner = take_owner_lock(base, pid);
-        if inherited
-            && owner.is_some()
-            && let Some(dirs) = stages_by_pid(base).remove(&pid)
-        {
-            remove_all(dirs);
+    // Taking the lock and publishing the owner happen under one guard: two
+    // threads staging into a new base at once must not race, or one could
+    // publish a lockless owner while the other drops the only lock. Nothing
+    // in here can fail with `?`.
+    let (owner, fresh) = {
+        let mut owners = owners.lock().expect("stage owner map poisoned");
+        match owners.get(base).and_then(Weak::upgrade) {
+            Some(owner) => (owner, false),
+            None => {
+                // An owner file that is already there and free belongs to a
+                // dead predecessor with this pid; the sweep skips its own
+                // pid, so its stages go here, before this process creates any.
+                let inherited = owner_path(base, pid).is_file();
+                let file = take_owner_lock(base, pid);
+                if inherited
+                    && file.is_some()
+                    && let Some(dirs) = stages_by_pid(base).remove(&pid)
+                {
+                    remove_all(dirs);
+                }
+                let owner = Arc::new(OwnerLock {
+                    path: owner_path(base, pid),
+                    file,
+                    keep_marker: AtomicBool::new(false),
+                });
+                owners.insert(base.to_path_buf(), Arc::downgrade(&owner));
+                (owner, true)
+            }
         }
-        owners.insert(base.to_path_buf(), owner);
-        let base = base.to_path_buf();
-        std::thread::spawn(move || sweep(&base, pid));
+    };
+    if fresh {
+        let sweep_base = base.to_path_buf();
+        std::thread::spawn(move || sweep(&sweep_base, pid));
     }
-    Ok(())
+    Ok(owner)
 }
 
 fn prefix(kind: &str) -> String {
@@ -196,6 +267,148 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("x.payload"), b"bytes").unwrap();
         dir
+    }
+
+    fn owner_is_locked(base: &Path) -> bool {
+        let path = owner_path(base, std::process::id());
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.try_lock().is_err()
+    }
+
+    #[test]
+    fn concurrent_first_stages_keep_a_locked_owner() {
+        // Threads that stage into a new base at once must end up sharing the
+        // owner that holds the lock, never a lockless one.
+        for _ in 0..30 {
+            let temporary = tempfile::tempdir().unwrap();
+            let base = temporary.path().to_path_buf();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let stages = (0..8)
+                .map(|index| {
+                    let (base, barrier) = (base.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        tempdir_in(&base, KINDS[index % 2]).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>();
+            assert!(owner_path(&base, std::process::id()).exists());
+            assert!(owner_is_locked(&base));
+            assert_eq!(stages.len(), 8);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stage_that_resists_removal_keeps_its_owner_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        // Permissions do not stop root, so there is nothing to observe.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let stage = tempdir_in(base, KINDS[0]).unwrap();
+        let stuck = stage.path().join("stuck");
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("payload"), b"x").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+        let stage_path = stage.path().to_path_buf();
+        {
+            let _stage = stage;
+        }
+        // A later sweep can only retry a stage whose owner marker is left.
+        assert!(owner_path(base, std::process::id()).exists());
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&stage_path).unwrap();
+    }
+
+    #[test]
+    fn the_last_stage_of_a_base_releases_its_owner() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let stage = tempdir_in(base, KINDS[0]).unwrap();
+        let owner = owner_path(base, std::process::id());
+
+        assert!(owner.exists());
+        assert!(owner_is_locked(base));
+
+        drop(stage);
+
+        assert!(!owner.exists());
+    }
+
+    #[test]
+    fn stages_in_one_base_share_one_owner() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let first = tempdir_in(base, KINDS[0]).unwrap();
+        let second = tempdir_in(base, KINDS[1]).unwrap();
+        let owner = owner_path(base, std::process::id());
+
+        drop(first);
+        assert!(owner.exists());
+        assert!(owner_is_locked(base));
+
+        drop(second);
+        assert!(!owner.exists());
+    }
+
+    #[test]
+    fn a_released_base_takes_its_owner_again() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let first = tempdir_in(base, KINDS[0]).unwrap();
+        let owner = owner_path(base, std::process::id());
+        drop(first);
+        assert!(!owner.exists());
+
+        let second = tempdir_in(base, KINDS[0]).unwrap();
+
+        assert!(owner.exists());
+        assert!(owner_is_locked(base));
+        drop(second);
+    }
+
+    #[test]
+    fn an_owner_that_never_got_the_lock_removes_nothing() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let owner = take_owner_lock(base, std::process::id()).unwrap();
+        let stage = tempdir_in(base, KINDS[0]).unwrap();
+        let path = owner_path(base, std::process::id());
+
+        drop(stage);
+
+        assert!(path.exists());
+        assert!(owner_is_locked(base));
+        let _owner = owner;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_owner_file_stays_open_after_release() {
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let stage = tempdir_in(base, KINDS[0]).unwrap();
+        let owner = owner_path(base, std::process::id());
+        let owner_string = owner.to_string_lossy().into_owned();
+
+        drop(stage);
+
+        let open_owner = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| fs::read_link(entry.path()).ok())
+            .any(|path| path.to_string_lossy() == owner_string);
+        assert!(!open_owner, "owner descriptor remains open: {owner:?}");
     }
 
     #[test]

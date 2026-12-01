@@ -447,7 +447,7 @@ impl SourceStamp {
 }
 
 /// A payload stage in `<project>/Library/Staging`, beside the project's `Assets/`.
-fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
+fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<crate::Stage> {
     let project_root = assets_root.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -463,7 +463,7 @@ fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<tempf
 /// Retained payloads linked (or copied) into a new project's stage, made
 /// on the Save As worker so the copy never blocks the session's thread.
 pub struct RelocatedPayloads {
-    owner: Arc<tempfile::TempDir>,
+    owner: Arc<crate::Stage>,
     assets_root: std::path::PathBuf,
     /// Old staged file → its lease in the new stage.
     moved: BTreeMap<std::path::PathBuf, Arc<PayloadLease>>,
@@ -495,7 +495,7 @@ impl RelocatedPayloads {
 struct PayloadStaging {
     staging: std::path::PathBuf,
     assets_root: std::path::PathBuf,
-    owner: Option<Arc<tempfile::TempDir>>,
+    owner: Option<Arc<crate::Stage>>,
 }
 impl ProjectSession {
     pub fn new(document: ProjectDocument) -> Result<Self> {

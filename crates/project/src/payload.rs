@@ -22,7 +22,7 @@ pub struct PayloadLease {
     origin: Option<AssetMetaOrigin>,
     /// Keeps a session-owned temporary directory alive while a snapshot/job
     /// still holds the payload after the session closes.
-    _staging_owner: Option<Arc<tempfile::TempDir>>,
+    _staging_owner: Option<Arc<crate::Stage>>,
 }
 
 impl PayloadLease {
@@ -37,7 +37,7 @@ impl PayloadLease {
         size: u64,
         source: &Path,
         origin: Option<AssetMetaOrigin>,
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<crate::Stage>>,
     ) -> Result<Arc<Self>> {
         Self::stage_cancellable(
             staging,
@@ -61,7 +61,7 @@ impl PayloadLease {
         size: u64,
         source: &Path,
         origin: Option<AssetMetaOrigin>,
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<crate::Stage>>,
         // Only for application-owned files: a link shares later in-place writes.
         link_source: bool,
         cancelled: impl Fn() -> bool,
@@ -171,7 +171,7 @@ impl PayloadLease {
         size: u64,
         expected_sha256: &str,
         patches: &[(u64, Vec<u8>)],
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<crate::Stage>>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Arc<Self>> {
         if size > MAX_STAGED_PAYLOAD_BYTES {
@@ -289,7 +289,7 @@ impl PayloadLease {
     pub(crate) fn relink(
         &self,
         staging: &Path,
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<crate::Stage>>,
     ) -> Result<Arc<Self>> {
         let path = staging.join(format!("{}.payload", uuid::Uuid::new_v4()));
         let mut pending = PendingPayloadFile::new(path.clone());

@@ -24,7 +24,7 @@ pub(crate) enum Completion {
 }
 pub(crate) fn run(commands: Receiver<IoCommand>, done: Sender<Completion>) {
     let mut stores = HashMap::<Uuid, ProjectStore>::new();
-    let mut staging = HashMap::<Uuid, std::sync::Arc<tempfile::TempDir>>::new();
+    let mut staging = HashMap::<Uuid, std::sync::Arc<project::Stage>>::new();
     while let Ok(command) = commands.recv() {
         let task = match command {
             IoCommand::Release(id) => {
@@ -88,7 +88,7 @@ fn asset_root(store: &ProjectStore) -> Option<String> {
 fn execute(
     task: IoTask,
     stores: &mut HashMap<Uuid, ProjectStore>,
-    staging: &mut HashMap<Uuid, std::sync::Arc<tempfile::TempDir>>,
+    staging: &mut HashMap<Uuid, std::sync::Arc<project::Stage>>,
 ) -> Result<IoOutput, ErrorPayload> {
     let cancelled = || task.control.is_cancelled();
     if cancelled() {

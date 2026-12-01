@@ -142,7 +142,7 @@ pub(crate) enum IoOutput {
         asset_root: Option<String>,
         /// Keeps Viewer import staging alive after the I/O store is released
         /// while immutable preview work still reads its assets.
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<project::Stage>>,
     },
     Saved {
         receipt: SaveReceipt,
@@ -176,7 +176,7 @@ struct ActiveProject {
     unregistered: Vec<String>,
     mode: dto::ProjectMode,
     asset_root: Option<String>,
-    staging_owner: Option<Arc<tempfile::TempDir>>,
+    staging_owner: Option<Arc<project::Stage>>,
 }
 enum Pending {
     ArrayEdit {

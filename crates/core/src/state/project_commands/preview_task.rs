@@ -31,7 +31,7 @@ pub(crate) struct PreparedPreview {
     pub snapshot: project::ProjectSnapshot,
     pub asset_root: Option<String>,
     pub cache_root: std::path::PathBuf,
-    pub _staging_owner: Option<std::sync::Arc<tempfile::TempDir>>,
+    pub _staging_owner: Option<std::sync::Arc<project::Stage>>,
 }
 
 impl PreparedPreview {
@@ -184,8 +184,8 @@ mod tests {
     #[test]
     fn prepared_preview_keeps_viewer_staging_alive_until_task_drop() {
         let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().to_path_buf();
-        let owner = Arc::new(temporary);
+        let owner = Arc::new(project::viewer_tempdir_in(temporary.path()).unwrap());
+        let path = owner.path().to_path_buf();
         let snapshot = project::ProjectSession::new(project::ProjectDocument::new("preview"))
             .unwrap()
             .snapshot();

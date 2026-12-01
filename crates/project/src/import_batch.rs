@@ -164,7 +164,7 @@ impl PreparedImport {
 /// Decoder-independent ownership boundary. Importers perform format validation
 /// against the returned immutable lease, never the mutable source path.
 pub struct ImportStaging {
-    owner: Arc<tempfile::TempDir>,
+    owner: Arc<crate::Stage>,
     copied: u64,
 }
 impl ImportStaging {
