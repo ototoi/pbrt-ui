@@ -148,7 +148,13 @@ def image_job(endpoint, command, destination):
         [artifact_id for _, artifact_id in images]
     if not final:
         raise RuntimeError(f"{command} produced no image artifact")
-    invoke(endpoint, "export", final[-1], destination)
+    # Export is a job of its own: wait for it, and never keep a stale image
+    # from an earlier run (export does not overwrite).
+    destination.unlink(missing_ok=True)
+    exported = invoke(endpoint, "export", final[-1], destination, "--wait",
+                      "--timeout-ms", "600000", timeout=605)
+    if exported.get("state") != "succeeded" or not destination.is_file():
+        raise RuntimeError(exported.get("error", {}).get("message", "image export failed"))
 
 
 def run_model(endpoint, output, name, source, render):
