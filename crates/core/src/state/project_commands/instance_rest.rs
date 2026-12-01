@@ -1,8 +1,16 @@
+//! Rest a viewport drop of an object definition on the floor: lift the
+//! drop so the definition's lowest point, not its origin, lands where the
+//! drop was aimed.
+use project::math::Mat4;
 use project::{AssetId, ProjectDocument, ProjectSnapshot, ResourceId};
+use protocol::project as dto;
 use std::collections::HashMap;
+use std::path::Path;
 
+/// Lowest point of a mesh along a mesh-local direction, by content hash and
+/// direction, so repeated drops of one definition decode its meshes once.
 #[derive(Default)]
-pub(crate) struct MeshBoundsCache(HashMap<String, ([f64; 3], [f64; 3])>);
+pub(crate) struct MeshBoundsCache(HashMap<(String, [u64; 3]), f64>);
 
 impl MeshBoundsCache {
     #[cfg(test)]
@@ -11,285 +19,301 @@ impl MeshBoundsCache {
     }
 }
 
-/// Lift each viewport drop of an object definition so its lowest point,
-/// not its origin, lands where the drop was aimed. The snapshot is only
-/// taken when a transaction holds such a drop: every gizmo step goes
-/// through apply.
-pub(super) fn rest_dropped_instances(
-    active: &mut super::ActiveProject,
-    edits: &[protocol::project::ProjectEdit],
-) -> Vec<protocol::project::ProjectEdit> {
-    use protocol::project::ProjectEdit;
-    let is_drop = |edit: &ProjectEdit| {
-        matches!(edit, ProjectEdit::CreatePreset { preset, definition: Some(_), view: Some(_), .. }
-            if *preset == project::presets::INSTANCE_OBJECT.id.0)
+/// The drop with its view lifted along the scene's up axis, or `None` when
+/// the edit is not a viewport drop into the scene or nothing can be measured.
+/// `session` must already hold the transaction's earlier edits.
+pub(super) fn rest_dropped_instance(
+    session: &project::ProjectSession,
+    assets_root: &Path,
+    cache: &mut MeshBoundsCache,
+    edit: &dto::ProjectEdit,
+) -> Option<dto::ProjectEdit> {
+    let dto::ProjectEdit::CreatePreset {
+        preset,
+        parent,
+        after,
+        definition: Some(definition),
+        view: Some(view),
+    } = edit
+    else {
+        return None;
     };
-    let mut edits = edits.to_vec();
-    if !edits.iter().any(is_drop) {
-        return edits;
+    if *preset != project::presets::INSTANCE_OBJECT.id.0 {
+        return None;
     }
-    let snapshot = active.session.snapshot();
-    let document = active.session.document();
-    let assets_root = active
-        .asset_root
-        .as_deref()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            active
-                .path
-                .as_deref()
-                .map(|path| std::path::Path::new(path).join("Assets"))
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let up = active
-        .session
-        .active_scene()
-        .and_then(|scene| document.scenes.get(&scene))
-        .map(|scene| scene.coordinate_system.up_vector())
-        .unwrap_or([0., 1., 0.]);
-    for edit in &mut edits {
-        if let ProjectEdit::CreatePreset {
-            preset,
-            definition: Some(definition),
-            view: Some(view),
-            ..
-        } = edit
-            && *preset == project::presets::INSTANCE_OBJECT.id.0
-            && let Some(lowest) = definition_lowest(
-                document,
-                &assets_root,
-                &snapshot,
-                ResourceId(*definition),
-                up,
-                &mut active.mesh_bounds,
-            )
-        {
-            for (coordinate, up_component) in view.look_at.iter_mut().zip(up) {
-                *coordinate -= up_component * lowest;
-            }
-        }
+    let snapshot = session.snapshot();
+    let scene = snapshot.scene_view().ok()?;
+    // The viewport drops onto the scene itself, which stands for its World.
+    let parent = match session.active_scene() {
+        Some(active) if *parent == active.0 => scene.scene.world,
+        _ => project::NodeId(*parent),
+    };
+    // Drops into a definition are placed through its first instance; only
+    // scene drops land on the floor.
+    let project::NodeKind::Scope { children, .. } = &scene.scene.nodes.get(&parent)?.data else {
+        return None;
+    };
+    let evaluated = project::evaluate(&scene).ok()?;
+    // The new group inherits the transform at its insertion point.
+    let at = after
+        .map(project::NodeId)
+        .or(children.last().copied())
+        .unwrap_or(parent);
+    let inherited = evaluated.nodes.get(&at)?.start;
+    let up = scene.scene.coordinate_system.up_vector();
+    let lowest = lowest_in(
+        scene.document,
+        assets_root,
+        &snapshot,
+        &evaluated,
+        ResourceId(*definition),
+        linear_transpose_times(inherited, up),
+        cache,
+    )?;
+    let mut edit = edit.clone();
+    if let dto::ProjectEdit::CreatePreset {
+        view: Some(view_out),
+        ..
+    } = &mut edit
+    {
+        // Move the eye with the target: the drop stays a valid view.
+        view_out.look_at = std::array::from_fn(|i| view.look_at[i] - up[i] * lowest);
+        view_out.position = std::array::from_fn(|i| view.position[i] - up[i] * lowest);
     }
-    edits
+    Some(edit)
 }
 
-pub(crate) fn definition_lowest(
+/// Lowest point of a definition along `direction`, in the definition's
+/// own coordinates (`direction` need not be unit length).
+#[cfg(test)]
+fn definition_lowest(
     document: &ProjectDocument,
-    assets_root: &std::path::Path,
+    assets_root: &Path,
     snapshot: &ProjectSnapshot,
     definition: ResourceId,
-    up: [f64; 3],
+    direction: [f64; 3],
     cache: &mut MeshBoundsCache,
 ) -> Option<f64> {
-    let resource = document.resources.get(&definition)?;
-    let scope = resource.definition_scope?;
     let scene = snapshot.scene_view().ok()?;
     let evaluated = project::evaluate(&scene).ok()?;
-    let mut lowest = f64::INFINITY;
-    let mut found = false;
-    let mut visit = |id: project::NodeId| {
-        let node = document.definition_nodes.get(&id)?;
-        let project::NodeKind::Entity {
-            entity: project::EntityKind::Shape,
-            implementation,
-            parameters,
-            ..
-        } = &node.data
-        else {
-            return None;
-        };
-        let state = evaluated.nodes.get(&id)?;
-        let transform = state.start;
-        let parameter = |name: &str| parameters.iter().find(|p| p.name == name);
-        let float = |name: &str, default: f64| {
-            parameter(name)
-                .and_then(|p| match &p.values {
-                    project::ParameterValues::Floats(v) => v.first().map(|v| match v {
-                        project::FloatValue::Finite(x) => *x,
-                        _ => default,
-                    }),
-                    _ => None,
-                })
-                .unwrap_or(default)
-        };
-        let bounds = match implementation.as_str() {
-            "sphere" => {
-                let radius = float("radius", 1.);
-                let center = transform.transform_point([0., 0., 0.]);
-                let projected = (0..3)
-                    .map(|column| {
-                        let value = (0..3)
-                            .map(|row| up[row] * transform.0[row * 4 + column])
-                            .sum::<f64>();
-                        value * value
-                    })
-                    .sum::<f64>()
-                    .sqrt()
-                    * radius;
-                Some((dot(up, center) - projected, true))
-            }
-            "cylinder" | "disk" => {
-                let radius = float("radius", 1.);
-                let z_min = if implementation == "disk" {
-                    0.
-                } else {
-                    float("zmin", 0.)
-                };
-                let z_max = if implementation == "disk" {
-                    0.
-                } else {
-                    float("zmax", 1.)
-                };
-                let radial_x = (0..3)
-                    .map(|row| up[row] * transform.0[row * 4])
-                    .sum::<f64>();
-                let radial_y = (0..3)
-                    .map(|row| up[row] * transform.0[row * 4 + 1])
-                    .sum::<f64>();
-                let radial_extent = radius.abs() * radial_x.hypot(radial_y);
-                let z_points = [
-                    transform.transform_point([0., 0., z_min]),
-                    transform.transform_point([0., 0., z_max]),
-                ];
-                Some((
-                    z_points
-                        .iter()
-                        .map(|point| dot(up, *point) - radial_extent)
-                        .fold(f64::INFINITY, f64::min),
-                    true,
-                ))
-            }
-            "plymesh" => {
-                let asset = parameter("filename").and_then(|p| match &p.values {
-                    project::ParameterValues::Assets(ids) => ids.first().copied(),
-                    _ => None,
-                })?;
-                let (min, max) = cached_mesh_bounds(document, assets_root, snapshot, asset, cache)?;
-                Some((
-                    box_corners(min, max)
-                        .into_iter()
-                        .map(|p| dot(up, transform.transform_point(p)))
-                        .fold(f64::INFINITY, f64::min),
-                    true,
-                ))
-            }
-            _ => {
-                let values = parameter("P").and_then(|p| match &p.values {
-                    project::ParameterValues::Floats(values) => Some(
-                        values
-                            .iter()
-                            .filter_map(|v| match v {
-                                project::FloatValue::Finite(x) => Some(*x),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>(),
-                    ),
-                    project::ParameterValues::Array {
-                        asset,
-                        encoding: project::ArrayEncoding::F64Le,
-                        count,
-                    } => {
-                        let bytes =
-                            std::fs::read(snapshot.folder_asset_path(assets_root, *asset).ok()?)
-                                .ok()?;
-                        (bytes.len() as u64 == count.checked_mul(8)?).then(|| {
-                            bytes
-                                .chunks_exact(8)
-                                .map(|bytes| f64::from_le_bytes(bytes.try_into().unwrap()))
-                                .collect()
-                        })
-                    }
-                    _ => None,
-                })?;
-                let points = values
-                    .chunks_exact(3)
-                    .map(|p| [p[0], p[1], p[2]])
-                    .collect::<Vec<_>>();
-                if points.is_empty() {
-                    return None;
-                }
-                Some((
-                    points
-                        .iter()
-                        .map(|p| dot(up, transform.transform_point(*p)))
-                        .fold(f64::INFINITY, f64::min),
-                    true,
-                ))
-            }
-        }?;
-        Some((bounds.0, bounds.1))
-    };
-    fn walk(
-        document: &ProjectDocument,
-        id: project::NodeId,
-        visit: &mut impl FnMut(project::NodeId) -> Option<(f64, bool)>,
-        lowest: &mut f64,
-        found: &mut bool,
-    ) {
+    lowest_in(
+        document,
+        assets_root,
+        snapshot,
+        &evaluated,
+        definition,
+        direction,
+        cache,
+    )
+}
+
+fn lowest_in(
+    document: &ProjectDocument,
+    assets_root: &Path,
+    snapshot: &ProjectSnapshot,
+    evaluated: &project::EvaluatedScene,
+    definition: ResourceId,
+    direction: [f64; 3],
+    cache: &mut MeshBoundsCache,
+) -> Option<f64> {
+    let scope = document.resources.get(&definition)?.definition_scope?;
+    let mut lowest = None::<f64>;
+    let mut stack = vec![scope];
+    while let Some(id) = stack.pop() {
         let Some(node) = document.definition_nodes.get(&id) else {
-            return;
+            continue;
         };
-        if let Some(value) = visit(id) {
-            *lowest = lowest.min(value.0);
-            *found |= value.1;
+        // Export skips inactive nodes and their subtrees.
+        if !node.active {
+            continue;
         }
-        if let project::NodeKind::Scope { children, .. } = &node.data {
-            for child in children {
-                walk(document, *child, visit, lowest, found);
+        match &node.data {
+            project::NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+            project::NodeKind::Entity {
+                entity: project::EntityKind::Shape,
+                implementation,
+                parameters,
+                ..
+            } => {
+                let Some(state) = evaluated.nodes.get(&id) else {
+                    continue;
+                };
+                if let Some(value) = shape_lowest(
+                    document,
+                    assets_root,
+                    snapshot,
+                    implementation,
+                    parameters,
+                    state.start,
+                    direction,
+                    cache,
+                ) {
+                    lowest = Some(lowest.map_or(value, |lowest| lowest.min(value)));
+                }
             }
+            _ => {}
         }
     }
-    walk(document, scope, &mut visit, &mut lowest, &mut found);
-    (found && lowest.is_finite()).then_some(lowest)
+    lowest.filter(|value| value.is_finite())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_lowest(
+    document: &ProjectDocument,
+    assets_root: &Path,
+    snapshot: &ProjectSnapshot,
+    implementation: &str,
+    parameters: &[project::Parameter],
+    transform: Mat4,
+    direction: [f64; 3],
+    cache: &mut MeshBoundsCache,
+) -> Option<f64> {
+    let parameter = |name: &str| parameters.iter().find(|p| p.name == name);
+    let float = |name: &str, default: f64| match parameter(name).map(|p| &p.values) {
+        Some(project::ParameterValues::Floats(values)) => match values.first() {
+            Some(project::FloatValue::Finite(value)) => *value,
+            _ => default,
+        },
+        _ => default,
+    };
+    // Measure in the shape's own space: d·(T p) = (Tᵀd)·p + d·t.
+    let local = linear_transpose_times(transform, direction);
+    let offset = dot(direction, transform.transform_point([0., 0., 0.]));
+    let phi_max = float("phimax", 360.).clamp(0., 360.).to_radians();
+    let local_min = match implementation {
+        "sphere" => {
+            let radius = float("radius", 1.);
+            let z_min = float("zmin", -radius).clamp(-radius, radius);
+            let z_max = float("zmax", radius).clamp(-radius, radius);
+            let (z_min, z_max) = (z_min.min(z_max), z_min.max(z_max));
+            let length = dot(local, local).sqrt();
+            // The full sphere's support point, when the clipping keeps it.
+            let support = (length > 0.)
+                .then(|| local.map(|v| -radius * v / length))
+                .filter(|p| p[2] >= z_min && p[2] <= z_max && azimuth(*p) <= phi_max);
+            // shortcut: a sampled clipped surface may sit up to ~1e-3 of the
+            // radius high; solve the boundary arcs exactly if that shows.
+            let samples = (0..=32).flat_map(|i| {
+                let z = z_min + (z_max - z_min) * i as f64 / 32.;
+                let ring = (radius * radius - z * z).max(0.).sqrt();
+                ring_points(ring, z, phi_max)
+            });
+            support
+                .into_iter()
+                .chain(samples)
+                .map(|p| dot(local, p))
+                .reduce(f64::min)
+        }
+        "cylinder" => {
+            let radius = float("radius", 1.);
+            let (z_min, z_max) = (float("zmin", -1.), float("zmax", 1.));
+            ring_points(radius, z_min, phi_max)
+                .chain(ring_points(radius, z_max, phi_max))
+                .map(|p| dot(local, p))
+                .reduce(f64::min)
+        }
+        "disk" => {
+            let height = float("height", 0.);
+            ring_points(float("radius", 1.), height, phi_max)
+                .chain(ring_points(float("innerradius", 0.), height, phi_max))
+                .map(|p| dot(local, p))
+                .reduce(f64::min)
+        }
+        "plymesh" => {
+            let asset = match parameter("filename").map(|p| &p.values) {
+                Some(project::ParameterValues::Assets(ids)) => *ids.first()?,
+                _ => return None,
+            };
+            mesh_lowest(document, assets_root, snapshot, asset, local, cache)
+        }
+        _ => {
+            let values: Vec<f64> = match &parameter("P")?.values {
+                project::ParameterValues::Floats(values) => values
+                    .iter()
+                    .filter_map(|v| match v {
+                        project::FloatValue::Finite(x) => Some(*x),
+                        _ => None,
+                    })
+                    .collect(),
+                project::ParameterValues::Array {
+                    asset,
+                    encoding: project::ArrayEncoding::F64Le,
+                    count,
+                } => {
+                    let bytes =
+                        std::fs::read(snapshot.folder_asset_path(assets_root, *asset).ok()?)
+                            .ok()?;
+                    if bytes.len() as u64 != count.checked_mul(8)? {
+                        return None;
+                    }
+                    bytes
+                        .chunks_exact(8)
+                        .map(|bytes| f64::from_le_bytes(bytes.try_into().unwrap()))
+                        .collect()
+                }
+                _ => return None,
+            };
+            values
+                .chunks_exact(3)
+                .map(|p| dot(local, [p[0], p[1], p[2]]))
+                .reduce(f64::min)
+        }
+    }?;
+    Some(local_min + offset)
+}
+
+/// Points around a circle of `radius` at height `z`, from 0 to `phi_max`.
+fn ring_points(radius: f64, z: f64, phi_max: f64) -> impl Iterator<Item = [f64; 3]> {
+    (0..=256).map(move |i| {
+        let phi = phi_max * i as f64 / 256.;
+        [radius * phi.cos(), radius * phi.sin(), z]
+    })
+}
+
+fn azimuth(p: [f64; 3]) -> f64 {
+    let phi = p[1].atan2(p[0]);
+    if phi < 0. {
+        phi + std::f64::consts::TAU
+    } else {
+        phi
+    }
+}
+
+/// The lowest vertex along a mesh-local direction. Box corners would
+/// overshoot once the direction is not along an axis.
+fn mesh_lowest(
+    document: &ProjectDocument,
+    assets_root: &Path,
+    snapshot: &ProjectSnapshot,
+    asset: AssetId,
+    direction: [f64; 3],
+    cache: &mut MeshBoundsCache,
+) -> Option<f64> {
+    let record = document.assets.get(&asset)?;
+    let key = (record.sha256.clone(), direction.map(f64::to_bits));
+    if let Some(lowest) = cache.0.get(&key) {
+        return Some(*lowest);
+    }
+    let path = snapshot.folder_asset_path(assets_root, asset).ok()?;
+    let mesh = mesh::decode(&std::fs::read(path).ok()?).ok()?;
+    let lowest = match mesh.positions {
+        mesh::Positions::F32(points) => points
+            .iter()
+            .map(|p| dot(direction, p.map(f64::from)))
+            .reduce(f64::min),
+        mesh::Positions::F64(points) => points.iter().map(|p| dot(direction, *p)).reduce(f64::min),
+    }?;
+    cache.0.insert(key, lowest);
+    Some(lowest)
+}
+
+/// `Lᵀ v` for the linear part `L` of a row-major affine matrix.
+fn linear_transpose_times(matrix: Mat4, v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|column| (0..3).map(|row| v[row] * matrix.0[row * 4 + column]).sum())
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
-}
-
-fn box_corners(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 8] {
-    std::array::from_fn(|i| {
-        [
-            if i & 1 == 0 { min[0] } else { max[0] },
-            if i & 2 == 0 { min[1] } else { max[1] },
-            if i & 4 == 0 { min[2] } else { max[2] },
-        ]
-    })
-}
-
-fn cached_mesh_bounds(
-    document: &ProjectDocument,
-    assets_root: &std::path::Path,
-    snapshot: &ProjectSnapshot,
-    asset: AssetId,
-    cache: &mut MeshBoundsCache,
-) -> Option<([f64; 3], [f64; 3])> {
-    let record = document.assets.get(&asset)?;
-    if let Some(bounds) = cache.0.get(&record.sha256) {
-        return Some(*bounds);
-    }
-    let path = snapshot.folder_asset_path(assets_root, asset).ok()?;
-    let bytes = std::fs::read(path).ok()?;
-    let mesh = mesh::decode(&bytes).ok()?;
-    let positions = match mesh.positions {
-        mesh::Positions::F32(points) => points
-            .into_iter()
-            .map(|p| p.map(f64::from))
-            .collect::<Vec<_>>(),
-        mesh::Positions::F64(points) => points,
-    };
-    let first = *positions.first()?;
-    let bounds = positions
-        .iter()
-        .skip(1)
-        .fold((first, first), |(mut min, mut max), point| {
-            for i in 0..3 {
-                min[i] = min[i].min(point[i]);
-                max[i] = max[i].max(point[i]);
-            }
-            (min, max)
-        });
-    cache.0.insert(record.sha256.clone(), bounds);
-    Some(bounds)
 }
 
 #[cfg(test)]
@@ -360,6 +384,67 @@ mod tests {
         assert_eq!(cache.len(), 1);
     }
 
+    /// The triangle's box has a corner at the origin that no vertex holds:
+    /// rotated, the vertices stay 0.707 up while that corner stays at 0.
+    #[test]
+    fn a_rotated_mesh_counts_its_vertices_not_its_box() {
+        let triangle = vec![[1., 0., 0.], [0., 1., 0.], [1., 1., 0.]];
+        let rotate = project::TransformOperation::Rotate {
+            degrees: 45.,
+            axis: [0., 0., 1.],
+        };
+        let lowest = measure(&build(Shape::Mesh(triangle), vec![rotate], vec![]), up_y());
+        let expected = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((lowest.unwrap() - expected).abs() < 1e-12, "{lowest:?}");
+    }
+
+    /// A Z-up hemisphere (zmin 0) already rests on its origin.
+    #[test]
+    fn a_clipped_sphere_counts_only_what_it_keeps() {
+        let hemisphere = Shape::Other(
+            "sphere",
+            vec![
+                Parameter::floats("radius", [1.]),
+                Parameter::floats("zmin", [0.]),
+            ],
+        );
+        let lowest = measure(&build(hemisphere, vec![], vec![]), [0., 0., 1.]).unwrap();
+        assert!(lowest.abs() < 1e-12, "{lowest}");
+        let full = Shape::Other("sphere", vec![Parameter::floats("radius", [1.])]);
+        assert_eq!(
+            measure(&build(full, vec![], vec![]), [0., 0., 1.]),
+            Some(-1.)
+        );
+    }
+
+    /// pbrt-v4's cylinder spans z -1 to 1 unless told otherwise.
+    #[test]
+    fn a_default_cylinder_reaches_its_zmin() {
+        let cylinder = Shape::Other("cylinder", vec![]);
+        let lowest = measure(&build(cylinder, vec![], vec![]), [0., 0., 1.]);
+        assert_eq!(lowest, Some(-1.));
+    }
+
+    /// Export skips an inactive shape, so it cannot hold the drop up.
+    #[test]
+    fn an_inactive_shape_is_not_measured() {
+        let mut hidden = project::Node::new(
+            "Hidden",
+            project::NodeKind::Entity {
+                entity: project::EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: vec![Parameter::floats("radius", [5.])],
+                pose: None,
+            },
+        );
+        hidden.active = false;
+        let sphere = Shape::Other("sphere", vec![Parameter::floats("radius", [0.5])]);
+        assert_eq!(
+            measure(&build(sphere, vec![], vec![hidden]), up_y()),
+            Some(-0.5)
+        );
+    }
+
     fn up_y() -> [f64; 3] {
         [0., 1., 0.]
     }
@@ -392,62 +477,84 @@ mod tests {
             .expect("fixture has a definition")
     }
 
-    fn fixture(
-        centred: bool,
-        translated: bool,
-        sphere: bool,
-    ) -> (
+    type Fixture = (
         tempfile::TempDir,
         project::ProjectDocument,
         project::ProjectStore,
         project::ProjectSnapshot,
-    ) {
+    );
+
+    fn fixture(centred: bool, translated: bool, sphere: bool) -> Fixture {
+        let shape = if sphere {
+            Shape::Other("sphere", vec![Parameter::floats("radius", [0.5])])
+        } else if centred {
+            Shape::Mesh(cube(-1.))
+        } else {
+            Shape::Mesh(cube(0.))
+        };
+        let prefix = if translated {
+            vec![project::TransformOperation::Translate([0., 3., 0.])]
+        } else {
+            vec![]
+        };
+        build(shape, prefix, vec![])
+    }
+
+    enum Shape {
+        Mesh(Vec<[f64; 3]>),
+        Other(&'static str, Vec<Parameter>),
+    }
+
+    /// A 2-unit cube from `bottom` up in Y, centred in X and Z.
+    fn cube(bottom: f64) -> Vec<[f64; 3]> {
+        (0..8)
+            .map(|i| {
+                [
+                    if i & 1 == 0 { -1. } else { 1. },
+                    bottom + if i & 2 == 0 { 0. } else { 2. },
+                    if i & 4 == 0 { -1. } else { 1. },
+                ]
+            })
+            .collect()
+    }
+
+    /// One definition: `prefix` transforms, then the shape, then `extra`
+    /// nodes after it.
+    fn build(
+        shape: Shape,
+        prefix: Vec<project::TransformOperation>,
+        extra: Vec<project::Node>,
+    ) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let mut document = project::ProjectDocument::new("Bounds");
         let definition_id = project::ResourceId::new();
         let asset_id = AssetId::new();
-        let mesh_bytes = if !sphere {
+        let sphere = matches!(shape, Shape::Other(..));
+        let mesh_bytes = if let Shape::Mesh(positions) = &shape {
             let mut bytes = Vec::new();
-            let positions = if centred {
+            let positions = positions.clone();
+            let triangles = if positions.len() == 8 {
                 vec![
-                    [-1., -1., -1.],
-                    [1., -1., -1.],
-                    [-1., 1., -1.],
-                    [1., 1., -1.],
-                    [-1., -1., 1.],
-                    [1., -1., 1.],
-                    [-1., 1., 1.],
-                    [1., 1., 1.],
+                    [0, 1, 2],
+                    [1, 3, 2],
+                    [4, 6, 5],
+                    [5, 6, 7],
+                    [0, 4, 1],
+                    [1, 4, 5],
+                    [2, 3, 6],
+                    [3, 7, 6],
+                    [0, 2, 4],
+                    [2, 6, 4],
+                    [1, 5, 3],
+                    [3, 5, 7],
                 ]
             } else {
-                vec![
-                    [-1., 0., -1.],
-                    [1., 0., -1.],
-                    [-1., 2., -1.],
-                    [1., 2., -1.],
-                    [-1., 0., 1.],
-                    [1., 0., 1.],
-                    [-1., 2., 1.],
-                    [1., 2., 1.],
-                ]
+                vec![[0, 1, 2]]
             };
             mesh::encode(
                 &mesh::Mesh {
                     positions: mesh::Positions::F64(positions),
-                    triangles: vec![
-                        [0, 1, 2],
-                        [1, 3, 2],
-                        [4, 6, 5],
-                        [5, 6, 7],
-                        [0, 4, 1],
-                        [1, 4, 5],
-                        [2, 3, 6],
-                        [3, 7, 6],
-                        [0, 2, 4],
-                        [2, 6, 4],
-                        [1, 5, 3],
-                        [3, 5, 7],
-                    ],
+                    triangles,
                     ..mesh::Mesh::default()
                 },
                 &mut bytes,
@@ -459,12 +566,10 @@ mod tests {
         };
         let mut children = Vec::new();
         let mut definition_nodes = Vec::new();
-        let mut shape_parameters = if sphere {
-            vec![Parameter::floats("radius", [0.5])]
-        } else {
-            Vec::new()
+        let (implementation, mut shape_parameters) = match shape {
+            Shape::Other(implementation, parameters) => (implementation, parameters),
+            Shape::Mesh(_) => ("plymesh", Vec::new()),
         };
-        let implementation = if sphere { "sphere" } else { "plymesh" };
         if !sphere {
             use sha2::Digest;
             let sha256 = format!("{:x}", sha2::Sha256::digest(&mesh_bytes));
@@ -484,7 +589,7 @@ mod tests {
                 values: ParameterValues::Assets(vec![asset_id]),
             }];
         }
-        let shape = project::Node::new(
+        let shape_node = project::Node::new(
             "Shape",
             project::NodeKind::Entity {
                 entity: project::EntityKind::Shape,
@@ -493,19 +598,21 @@ mod tests {
                 pose: None,
             },
         );
-        children.push(shape.id);
-        definition_nodes.push(shape);
-        if translated {
-            let translate = project::Node::new(
-                "Translate",
+        for operation in prefix {
+            let node = project::Node::new(
+                "Transform",
                 project::NodeKind::State {
-                    operation: project::StateOperation::Transform(
-                        project::TransformOperation::Translate([0., 3., 0.]),
-                    ),
+                    operation: project::StateOperation::Transform(operation),
                 },
             );
-            children.insert(0, translate.id);
-            definition_nodes.push(translate);
+            children.push(node.id);
+            definition_nodes.push(node);
+        }
+        children.push(shape_node.id);
+        definition_nodes.push(shape_node);
+        for node in extra {
+            children.push(node.id);
+            definition_nodes.push(node);
         }
         let scope = project::Node::new(
             "Definition",

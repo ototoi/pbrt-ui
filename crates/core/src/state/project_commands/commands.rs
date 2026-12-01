@@ -717,11 +717,18 @@ impl CoreState {
                 if let Some(capture) = &p.capture {
                     self.check_capture_ready(&p.project, &capture.view, None)?;
                 }
-                let wire_edits = super::instance_rest::rest_dropped_instances(
-                    self.projects.active.as_mut().unwrap(),
-                    &p.edits,
-                );
                 let active = self.projects.active.as_ref().unwrap();
+                let assets_root = active
+                    .asset_root
+                    .as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        active
+                            .path
+                            .as_deref()
+                            .map(|path| std::path::Path::new(path).join("Assets"))
+                    })
+                    .unwrap_or_default();
                 let active_scene = active.session.active_scene();
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
@@ -743,7 +750,15 @@ impl CoreState {
                 // per changed target, the kept parameters the new
                 // implementation's table does not know.
                 let mut kept_unknown = Vec::new();
-                for wire_edit in &wire_edits {
+                for wire_edit in &p.edits {
+                    // Measured against the transaction's earlier edits.
+                    let rested = super::instance_rest::rest_dropped_instance(
+                        &validation_session,
+                        &assets_root,
+                        &mut active.mesh_bounds.borrow_mut(),
+                        wire_edit,
+                    );
+                    let wire_edit = rested.as_ref().unwrap_or(wire_edit);
                     validate_item_edit(
                         wire_edit,
                         validation_session.document(),

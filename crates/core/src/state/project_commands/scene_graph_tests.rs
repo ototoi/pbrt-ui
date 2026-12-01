@@ -2215,3 +2215,94 @@ fn builtin_mesh_statistics_do_not_need_an_assets_file() {
         (Some(8), Some(12))
     );
 }
+
+/// Applies `edits` (the drop last) to a Y-up unit-sphere definition whose
+/// World starts with `world`; returns the dropped group's world origin.
+fn drop_after(
+    world: Vec<Node>,
+    edits: impl FnOnce(&ProjectDocument, &project::ResourceId, project::NodeId) -> Vec<Value>,
+) -> [f64; 3] {
+    let (mut doc, definition) = floor_definition(false);
+    let scene_id = doc.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(doc.scenes.get_mut(&scene_id).unwrap());
+    let world_id = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world_id).unwrap().data else {
+        unreachable!()
+    };
+    children.extend(world.iter().map(|node| node.id));
+    for node in world {
+        scene.nodes.insert(node.id, node);
+    }
+    let edits = edits(&doc, &definition, world_id);
+    let mut core = loaded(doc);
+    let result = ok(&mut core, Method::ProjectApply, json!({ "edits": edits }));
+    let created = result["created"].as_array().unwrap();
+    let node = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":created.last().unwrap()["id"]}),
+    );
+    let world = component(&node, "transform")["world"]["start"].clone();
+    [3, 7, 11].map(|i| world[i].as_f64().unwrap())
+}
+
+fn drop_edit(
+    definition: &project::ResourceId,
+    world: project::NodeId,
+    position: [f64; 3],
+) -> Value {
+    json!({"kind":"create_preset", "preset":project::presets::INSTANCE_OBJECT.id.0,
+        "parent":world.0, "definition":definition.0,
+        "view":{"position":position, "look_at":[1,0,2]}})
+}
+
+/// The viewport drops onto the scene id, which stands for its World.
+#[test]
+fn a_drop_onto_the_scene_itself_rests_on_the_floor() {
+    let position = drop_after(vec![], |doc, definition, _| {
+        let scene = project::NodeId(doc.default_scene.unwrap().0);
+        vec![drop_edit(definition, scene, [0., 5., 5.])]
+    });
+    assert_eq!(position, [1., 1., 2.]);
+}
+
+/// The inherited scale doubles the sphere, so its origin rises by 2.
+#[test]
+fn a_drop_under_an_inherited_scale_rests_its_scaled_bottom() {
+    let scale = state(
+        "Scale",
+        StateOperation::Transform(TransformOperation::Scale([2., 2., 2.])),
+    );
+    let position = drop_after(vec![scale], |_, definition, world| {
+        vec![drop_edit(definition, world, [0., 5., 5.])]
+    });
+    assert_eq!(position, [1., 2., 2.]);
+}
+
+/// An edit earlier in the same transaction is measured: hiding the only
+/// shape leaves nothing to rest, so the drop lands where it was aimed.
+#[test]
+fn a_drop_is_measured_after_the_transactions_earlier_edits() {
+    let position = drop_after(vec![], |doc, definition, world| {
+        let shape = doc
+            .definition_nodes
+            .values()
+            .find(|node| matches!(node.data, NodeKind::Entity { .. }))
+            .unwrap()
+            .id;
+        vec![
+            json!({"kind":"set_node_active","node_id":shape.0,"active":false}),
+            drop_edit(definition, world, [0., 5., 5.]),
+        ]
+    });
+    assert_eq!(position, [1., 0., 2.]);
+}
+
+/// Lifting the target alone would put it on the eye and reject the drop.
+#[test]
+fn a_drop_whose_lift_reaches_the_eye_is_still_placed() {
+    let position = drop_after(vec![], |_, definition, world| {
+        vec![drop_edit(definition, world, [1., 1., 2.])]
+    });
+    assert_eq!(position, [1., 1., 2.]);
+}
