@@ -551,7 +551,9 @@ impl Material {
             } => {
                 let base = base_color.evaluate(ctx);
                 let metal = metallic.scalar(ctx).clamp(0., 1.);
-                let alpha = roughness.scalar(ctx).clamp(0., 1.).max(0.0001).sqrt();
+                // glTF's GGX alpha is roughness squared, as in Lit.
+                let r = roughness.scalar(ctx).clamp(0., 1.);
+                let alpha = (r * r).max(0.0001);
                 let (lobe, cos_h) = highlight(n, alpha);
                 let f0 = std::array::from_fn(|c| 0.04 * (1. - metal) + base[c] * metal);
                 let diffuse = scaled(irradiance(n) * (1. - metal), base);

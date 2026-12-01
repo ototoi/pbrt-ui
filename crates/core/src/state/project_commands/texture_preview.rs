@@ -392,7 +392,11 @@ impl<'a> Builder<'a> {
         Ok(texture)
     }
 
-    fn build_texture(&mut self, resource: &Resource, depth: usize) -> Result<Texture, String> {
+    pub(super) fn build_texture(
+        &mut self,
+        resource: &Resource,
+        depth: usize,
+    ) -> Result<Texture, String> {
         let rows = pbrt_io::parameter_schema::schema("Texture")
             .and_then(|table| {
                 pbrt_io::parameter_schema::implementation(table, &resource.implementation)

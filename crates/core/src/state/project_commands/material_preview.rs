@@ -6,7 +6,9 @@
 use super::texture_preview::{
     Builder, MAX_DEPTH, MAX_NODES, Parameters, builder, cache_key, encode_png, expanded,
 };
-use project::{ParameterValues, ProjectDocument, Resource, ResourceId, ResourceKind};
+use project::{
+    ParameterValues, ProjectDocument, Resource, ResourceId, ResourceKind, gltf_material as gltf,
+};
 use scene_parse::material_preview::{Material, Roughness, Tint, thumbnail};
 use scene_parse::texture_eval::{Operand, spectra, with_image_channel};
 use std::sync::Arc;
@@ -57,6 +59,74 @@ impl MetalSide {
 }
 
 impl Builder<'_> {
+    /// A glTF material's map (an image asset) as the imagemap the preview
+    /// evaluates, with `KHR_texture_transform`'s scale and offset (rotation is
+    /// left out, as in Lit and the export).
+    fn gltf_map(
+        &mut self,
+        material: &Resource,
+        key: &str,
+        encoding: &str,
+        depth: usize,
+    ) -> Result<Option<Arc<scene_parse::texture_eval::Texture>>, String> {
+        let find = |name: &str| material.parameters.iter().find(|p| p.name == name);
+        let Some(asset) = find(key).and_then(|p| match &p.values {
+            ParameterValues::Assets(ids) => ids.first().copied(),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let parameter = |name: &str, value_type: &str, values| project::Parameter {
+            value_type: value_type.into(),
+            name: name.into(),
+            color_space: project::ColorSpaceBinding::Inherit,
+            values,
+        };
+        let mut parameters = vec![
+            parameter("filename", "string", ParameterValues::Assets(vec![asset])),
+            parameter(
+                "encoding",
+                "string",
+                ParameterValues::Strings(vec![encoding.into()]),
+            ),
+        ];
+        if let Some(ParameterValues::Floats(t)) =
+            find(&format!("{key}.transform")).map(|p| p.values.clone())
+            && t.len() == 5
+        {
+            let t: Vec<f64> = t
+                .iter()
+                .map(|v| match v {
+                    project::FloatValue::Finite(v) => *v,
+                    _ => 0.,
+                })
+                .collect();
+            for (name, value) in [
+                ("uscale", t[3]),
+                ("udelta", t[0]),
+                ("vscale", t[4]),
+                ("vdelta", 1. - t[4] - t[1]),
+            ] {
+                parameters.push(project::Parameter::floats(name, [value]));
+            }
+        }
+        let texture = Resource {
+            id: ResourceId::new(),
+            label: key.into(),
+            location: String::new(),
+            edition: project::Revision::initial(),
+            kind: ResourceKind::Texture,
+            texture_value_type: Some(project::TextureValueType::Spectrum),
+            implementation: "imagemap".into(),
+            parameters,
+            definition_scope: None,
+            declared_in: None,
+            origin: None,
+        };
+        self.build_texture(&texture, depth + 1)
+            .map(|texture| Some(Arc::new(texture)))
+    }
+
     pub(super) fn material(
         &mut self,
         id: ResourceId,
@@ -300,54 +370,44 @@ impl Builder<'_> {
         let p = &parameters;
         Ok(match resource.implementation.as_str() {
             "gltf" => {
-                let factor = self.operand(p, "base_color", [1.; 3], depth)?;
-                let base = match p.texture("base_color_map") {
-                    Some(id) => {
-                        Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
-                            tex: Operand::Texture(self.texture(id, depth + 1)?),
-                            scale: factor,
-                        }))
-                    }
+                use scene_parse::texture_eval::Texture;
+                let times = |map: Option<Arc<Texture>>, factor: Operand| match map {
+                    Some(map) => Operand::Texture(Arc::new(Texture::Scale {
+                        tex: Operand::Texture(map),
+                        scale: factor,
+                    })),
                     None => factor,
                 };
-                let alpha = self.operand(p, "alpha", [1.; 3], depth)?;
-                let metallic = self.operand(p, "metallic", [1.; 3], depth)?;
-                let roughness = self.operand(p, "roughness", [1.; 3], depth)?;
-                let (metallic, roughness) = match p.texture("metallic_roughness_map") {
-                    Some(id) => {
-                        let image = self.texture(id, depth + 1)?;
-                        (
-                            Operand::Texture(with_image_channel(&image, 2)),
-                            Operand::Texture(with_image_channel(&image, 1)),
-                        )
-                    }
-                    None => (metallic, roughness),
-                };
-                let emissive_factor = self.operand(p, "emissive", [0.; 3], depth)?;
-                let emissive = match p.texture("emissive_map") {
-                    Some(id) => {
-                        Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
-                            tex: Operand::Texture(self.texture(id, depth + 1)?),
-                            scale: emissive_factor,
-                        }))
-                    }
-                    None => emissive_factor,
-                };
-                let emissive = if p.float("emissive_strength", 1.) != 1. {
-                    Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
-                        tex: emissive,
-                        scale: Operand::Constant([p.float("emissive_strength", 1.); 3]),
-                    }))
-                } else {
-                    emissive
-                };
-                Ok::<_, String>(Material::Gltf {
-                    base_color: base,
+                let base_color = times(
+                    self.gltf_map(resource, gltf::BASE_COLOR_MAP, "sRGB", depth)?,
+                    self.operand(p, gltf::BASE_COLOR, [1.; 3], depth)?,
+                );
+                let alpha = self.operand(p, gltf::ALPHA, [1.; 3], depth)?;
+                // The metallic-roughness map: roughness in G, metallic in B.
+                let map = self.gltf_map(resource, gltf::METALLIC_ROUGHNESS_MAP, "linear", depth)?;
+                let metallic = times(
+                    map.as_ref().map(|map| with_image_channel(map, 2)),
+                    self.operand(p, gltf::METALLIC, [1.; 3], depth)?,
+                );
+                let roughness = times(
+                    map.as_ref().map(|map| with_image_channel(map, 1)),
+                    self.operand(p, gltf::ROUGHNESS, [1.; 3], depth)?,
+                );
+                let strength = p.float(gltf::EMISSIVE_STRENGTH, 1.);
+                let emissive = times(
+                    self.gltf_map(resource, gltf::EMISSIVE_MAP, "sRGB", depth)?,
+                    match self.operand(p, gltf::EMISSIVE, [0.; 3], depth)? {
+                        Operand::Constant(value) => Operand::Constant(value.map(|v| v * strength)),
+                        other => other,
+                    },
+                );
+                Material::Gltf {
+                    base_color,
                     alpha,
                     metallic,
                     roughness,
                     emissive,
-                })?
+                }
             }
             "diffuse" => Material::Diffuse {
                 reflectance: self.operand(p, "reflectance", [0.5; 3], depth)?,
@@ -617,28 +677,23 @@ mod tests {
         };
         let asset_id = asset.id;
         document.assets.insert(asset_id, asset);
-        let texture = resource(
-            &mut document,
-            ResourceKind::Texture,
-            "imagemap",
-            vec![parameter(
-                "filename",
-                "string",
-                ParameterValues::Assets(vec![asset_id]),
-            )],
-        );
+        // Imported glTF materials hold their maps as image assets.
         let material = resource(
             &mut document,
             ResourceKind::Material,
             "gltf",
-            vec![parameter(
-                "metallic_roughness_map",
-                "string",
-                ParameterValues::Resources {
-                    kind: ResourceKind::Texture,
-                    ids: vec![texture],
-                },
-            )],
+            vec![
+                parameter(
+                    "metallic_roughness_map",
+                    "string",
+                    ParameterValues::Assets(vec![asset_id]),
+                ),
+                parameter(
+                    "metallic",
+                    "float",
+                    ParameterValues::Floats(vec![project::FloatValue::Finite(0.5)]),
+                ),
+            ],
         );
         let tree = tree(&document, material, Some(folder.path().to_str().unwrap())).unwrap();
         let Material::Gltf {
@@ -650,20 +705,17 @@ mod tests {
         else {
             panic!("{tree:?}")
         };
-        assert!(matches!(
-            metal.as_ref(),
-            scene_parse::texture_eval::Texture::Image {
-                channel: Some(2),
-                ..
-            }
-        ));
-        assert!(matches!(
-            rough.as_ref(),
-            scene_parse::texture_eval::Texture::Image {
-                channel: Some(1),
-                ..
-            }
-        ));
+        // factor × the map's channel: metallic from B (2), roughness from G (1).
+        use scene_parse::texture_eval::Texture;
+        let channel_times = |texture: &Texture, channel: usize, factor: f32| {
+            matches!(texture, Texture::Scale {
+                tex: Operand::Texture(image),
+                scale: Operand::Constant(scale),
+            } if *scale == [factor; 3]
+                && matches!(image.as_ref(), Texture::Image { channel: Some(c), .. } if *c == channel))
+        };
+        assert!(channel_times(metal, 2, 0.5), "{metal:?}");
+        assert!(channel_times(rough, 1, 1.), "{rough:?}");
     }
 
     #[test]
