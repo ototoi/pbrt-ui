@@ -45,6 +45,90 @@ pub fn material_parameters(
     out.push(bool_param(gm::DOUBLE_SIDED, material.double_sided()));
     if let Some(extensions) = material.extensions() {
         for (name, value) in extensions {
+            let parameter = match name.as_str() {
+                "KHR_materials_transmission" => Some((gm::TRANSMISSION, "transmissionFactor")),
+                "KHR_materials_ior" => Some((gm::IOR, "ior")),
+                "KHR_materials_volume" => None,
+                "KHR_materials_clearcoat" => Some((gm::CLEARCOAT, "clearcoatFactor")),
+                "KHR_materials_specular" => Some((gm::SPECULAR, "specularFactor")),
+                _ => None,
+            };
+            if let Some((parameter, field)) = parameter
+                && let Some(value) = value.get(field).and_then(serde_json::Value::as_f64)
+            {
+                out.push(Parameter::floats(parameter, [value]));
+            }
+            match name.as_str() {
+                "KHR_materials_volume" => {
+                    for (field, parameter) in [
+                        ("thicknessFactor", gm::THICKNESS),
+                        ("attenuationDistance", gm::ATTENUATION_DISTANCE),
+                    ] {
+                        if let Some(value) = value.get(field).and_then(serde_json::Value::as_f64) {
+                            out.push(Parameter::floats(parameter, [value]));
+                        }
+                    }
+                    if let Some(values) = value
+                        .get("attenuationColor")
+                        .and_then(serde_json::Value::as_array)
+                        && let Ok(rgb_value) = <[f64; 3]>::try_from(
+                            values
+                                .iter()
+                                .filter_map(serde_json::Value::as_f64)
+                                .collect::<Vec<_>>(),
+                        )
+                    {
+                        out.push(rgb(
+                            gm::ATTENUATION_COLOR,
+                            rgb_value.map(|component| component as f32),
+                        ));
+                    }
+                }
+                "KHR_materials_clearcoat" => {
+                    if let Some(value) = value
+                        .get("clearcoatRoughnessFactor")
+                        .and_then(serde_json::Value::as_f64)
+                    {
+                        out.push(Parameter::floats(gm::CLEARCOAT_ROUGHNESS, [value]));
+                    }
+                }
+                "KHR_materials_specular" => {
+                    if let Some(values) = value
+                        .get("specularColorFactor")
+                        .and_then(serde_json::Value::as_array)
+                        && let Ok(rgb_value) = <[f64; 3]>::try_from(
+                            values
+                                .iter()
+                                .filter_map(serde_json::Value::as_f64)
+                                .collect::<Vec<_>>(),
+                        )
+                    {
+                        out.push(rgb(
+                            gm::SPECULAR_COLOR,
+                            rgb_value.map(|component| component as f32),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            let supported = matches!(
+                name.as_str(),
+                "KHR_materials_transmission"
+                    | "KHR_materials_ior"
+                    | "KHR_materials_volume"
+                    | "KHR_materials_clearcoat"
+                    | "KHR_materials_specular"
+            );
+            if supported {
+                if extension_texture_fields(value, name) {
+                    warn.push(ImportDiagnostic::warning(
+                        "gltf_extension_texture_dropped",
+                        format!("Texture references in {name} are not imported."),
+                        None,
+                    ));
+                }
+                continue;
+            }
             if name.starts_with("KHR_materials_") && name != "KHR_materials_emissive_strength" {
                 if contains_texture_reference(value) {
                     warn.push(ImportDiagnostic::warning(
@@ -193,6 +277,21 @@ pub fn material_parameters(
         }
     }
     Ok(out)
+}
+
+fn extension_texture_fields(value: &serde_json::Value, extension: &str) -> bool {
+    let fields: &[&str] = match extension {
+        "KHR_materials_transmission" => &["transmissionTexture"],
+        "KHR_materials_volume" => &["thicknessTexture"],
+        "KHR_materials_clearcoat" => &[
+            "clearcoatTexture",
+            "clearcoatRoughnessTexture",
+            "clearcoatNormalTexture",
+        ],
+        "KHR_materials_specular" => &["specularTexture", "specularColorTexture"],
+        _ => &[],
+    };
+    fields.iter().any(|field| value.get(*field).is_some())
 }
 
 fn contains_texture_reference(value: &serde_json::Value) -> bool {

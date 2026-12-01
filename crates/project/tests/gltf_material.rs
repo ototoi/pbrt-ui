@@ -108,6 +108,25 @@ fn float_shapes_require_float_type_and_parameter_names_are_unique() {
 }
 
 #[test]
+fn gltf_material_validates_the_extension_parameters() {
+    let mut wrong_ior = Parameter::floats("ior", [1.5, 1.0, 1.0]);
+    wrong_ior.value_type = "rgb".into();
+    assert!(gltf_material::validate(&[wrong_ior]).is_err());
+    let specular_color = Parameter {
+        value_type: "rgb".into(),
+        name: "specular_color".into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Floats(
+            vec![0.8, 0.7, 0.6]
+                .into_iter()
+                .map(FloatValue::Finite)
+                .collect(),
+        ),
+    };
+    assert!(gltf_material::validate(&[specular_color]).is_ok());
+}
+
+#[test]
 fn a_gltf_material_resource_passes_document_validation() {
     let mut document = ProjectDocument::new("Test");
     let asset = Asset {
