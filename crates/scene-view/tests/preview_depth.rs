@@ -693,22 +693,33 @@ fn check_image_layers(count: u8, share_body: bool) {
     check_image_layer_capacity(count as usize, false, false, share_body);
 }
 
+/// Lit shades at most `LIT_MAX_APPEARANCES` materials, so the images before
+/// the last one share a few filler materials, each a balanced tree of `mix`
+/// textures over up to `PER_FILLER` images. The last image keeps its own material on a
+/// quad in front, linked last so it takes the final image slot.
 fn check_image_layer_capacity(
     capacity: usize,
     binding_arrays: bool,
     overflow: bool,
     share_body: bool,
 ) {
+    const PER_FILLER: usize = 32;
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let count = capacity + usize::from(overflow);
-    assert!(count <= u16::MAX as usize);
+    let fillers = (count - 1).div_ceil(PER_FILLER);
+    assert!(fillers + 1 <= scene_view::preview::LIT_MAX_APPEARANCES);
     let mut source = String::from("WorldBegin\n");
     for index in 0..count {
         let pixels = if share_body || index == count - 1 {
             vec![image::Rgb([255, 0, 0]), image::Rgb([0, 0, 255])]
         } else {
-            vec![image::Rgb([20 + (index % 200) as u8, 40, 60])]
+            // Distinct bytes per image: identical images share one slot.
+            vec![image::Rgb([
+                20 + (index % 200) as u8,
+                40 + (index / 200) as u8,
+                60,
+            ])]
         };
         let image = image::RgbImage::from_fn(pixels.len() as u32, 1, |x, _| pixels[x as usize]);
         image
@@ -721,14 +732,45 @@ fn check_image_layer_capacity(
             let line_end = source.len() - 1;
             source.insert_str(line_end, " \"float scale\" 0.5");
         }
+    }
+    let quad = |z: f64| {
+        format!(
+            "Shape \"trianglemesh\" \"point3 P\" [-1 -1 {z} 1 -1 {z} 1 1 {z} -1 1 {z}] \"texcoord2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n"
+        )
+    };
+    for filler in 0..fillers {
+        // A balanced tree of mixes keeps the reference depth small.
+        let mut level = (filler * PER_FILLER..((filler + 1) * PER_FILLER).min(count - 1))
+            .map(|index| format!("t{index:02}"))
+            .collect::<Vec<_>>();
+        let mut step = 0;
+        while level.len() > 1 {
+            let mut next = Vec::new();
+            for pair in level.chunks(2) {
+                if let [a, b] = pair {
+                    let name = format!("f{filler}m{step}");
+                    step += 1;
+                    source.push_str(&format!(
+                        "Texture \"{name}\" \"spectrum\" \"mix\" \"texture tex1\" \"{a}\" \"texture tex2\" \"{b}\" \"float amount\" 0.5\n"
+                    ));
+                    next.push(name);
+                } else {
+                    next.push(pair[0].clone());
+                }
+            }
+            level = next;
+        }
+        let root = &level[0];
         source.push_str(&format!(
-            "MakeNamedMaterial \"m{index}\" \"string type\" \"diffuse\" \"texture reflectance\" [t{index:02}]\n"
-        ));
-        let z = if index == count - 1 { 0.5 } else { 0.0 };
-        source.push_str(&format!(
-            "NamedMaterial \"m{index}\"\nShape \"trianglemesh\" \"point3 P\" [-1 -1 {z} 1 -1 {z} 1 1 {z} -1 1 {z}] \"texcoord2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n"
+            "MakeNamedMaterial \"filler{filler}\" \"string type\" \"diffuse\" \"texture reflectance\" \"{root}\"\nNamedMaterial \"filler{filler}\"\n{}",
+            quad(0.0)
         ));
     }
+    let last = count - 1;
+    source.push_str(&format!(
+        "MakeNamedMaterial \"last\" \"string type\" \"diffuse\" \"texture reflectance\" \"t{last:02}\"\nNamedMaterial \"last\"\n{}",
+        quad(0.5)
+    ));
     let path = dir.path().join("scene.pbrt");
     std::fs::write(&path, source).unwrap();
     let preview = scene_parse::parse_scene(&path, scene_parse::ParseOptions::default()).unwrap();
@@ -741,77 +783,55 @@ fn check_image_layer_capacity(
             .count(),
         count
     );
+    let mut renderer = PreviewRenderer::new_with_texture_arrays(binding_arrays).unwrap();
+    renderer
+        .upload_scene(&preview.manifest, &preview.blobs)
+        .unwrap();
+    let frame = renderer
+        .render_with_options(
+            camera(),
+            128,
+            128,
+            PreviewMode::Lit,
+            0.0,
+            scene_view::LitDebug::Albedo,
+        )
+        .unwrap();
+    // The last quad covers this pixel: the image's blue half, or its average.
+    let pixel = &frame.rgba[(64 * 128 + 48) * 4..(64 * 128 + 48) * 4 + 3];
+    let notes = renderer.lit_notes();
+    let exceeded = notes.iter().any(|note| note.reason.contains("exceeded"));
     assert!(
-        preview
-            .manifest
-            .blobs
-            .contains_key(&format!("texture/spectrum/t{:02}", count - 1)),
-        "manifest omitted last image reference"
-    );
-    assert_eq!(
-        preview
-            .blobs
-            .keys()
-            .filter(|key| key.starts_with("texture/spectrum/"))
-            .count(),
-        count
-    );
-    {
-        let prefer_binding_arrays = binding_arrays;
-        let mut renderer = PreviewRenderer::new_with_texture_arrays(prefer_binding_arrays).unwrap();
-        renderer
-            .upload_scene(&preview.manifest, &preview.blobs)
-            .unwrap();
-        let frame = renderer
-            .render_with_options(
-                camera(),
-                128,
-                128,
-                PreviewMode::Lit,
-                0.0,
-                scene_view::LitDebug::Albedo,
-            )
-            .unwrap();
-        let pixel = &frame.rgba[(64 * 128 + 48) * 4..(64 * 128 + 48) * 4 + 3];
-        let demoted = renderer
-            .lit_notes()
+        !notes
             .iter()
-            .any(|note| note.reason.contains("exceeded"));
-        if overflow || demoted {
-            assert!(
-                renderer
-                    .lit_notes()
-                    .iter()
-                    .any(|note| note.reason.contains("exceeded")),
-                "{:?}",
-                renderer.lit_notes()
-            );
-            assert!(
-                !renderer
-                    .lit_notes()
-                    .iter()
-                    .any(|note| note.reason.contains("missing or invalid imagemap"))
-            );
-            if count <= scene_view::preview::LIT_MAX_APPEARANCES {
-                let expected_average = if overflow { 137 } else { 188 };
-                assert!(
-                    (pixel[0] as i16 - expected_average).abs() < 5
-                        && pixel[1] < 5
-                        && (pixel[2] as i16 - expected_average).abs() < 5,
-                    "scaled average was lost (binding arrays preferred={prefer_binding_arrays}): {pixel:?}; notes={:?}",
-                    renderer.lit_notes()
-                );
-            }
-        } else {
-            if !binding_arrays {
-                assert!(
-                    pixel[2] as i16 > pixel[0] as i16 + 100,
-                    "last image was not sampled (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
-                );
-            } else {
-                assert!(pixel.iter().any(|channel| *channel > 0));
-            }
-        }
+            .any(|note| note.reason.contains("missing or invalid imagemap")),
+        "{notes:?}"
+    );
+    // Every filler program linked, so its images really took their slots.
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.reason.starts_with("texture VM:")),
+        "{notes:?}"
+    );
+    if overflow {
+        assert!(
+            exceeded,
+            "the image past capacity was not folded: {notes:?}"
+        );
+        assert!(
+            (pixel[0] as i16 - 137).abs() < 5 && pixel[1] < 5 && (pixel[2] as i16 - 137).abs() < 5,
+            "scaled average was lost (binding arrays preferred={binding_arrays}): {pixel:?}; notes={notes:?}"
+        );
+    } else {
+        assert!(
+            !exceeded,
+            "an image at capacity was folded (binding arrays preferred={binding_arrays}): {notes:?}"
+        );
+        assert!(
+            pixel[2] as i16 > pixel[0] as i16 + 100,
+            "last image was not sampled (binding arrays preferred={binding_arrays}): {pixel:?}"
+        );
     }
 }
 
