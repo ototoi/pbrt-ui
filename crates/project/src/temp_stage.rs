@@ -7,7 +7,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const KINDS: [&str; 4] = [
@@ -31,20 +34,38 @@ pub(crate) fn tempdir_in(base: &Path, kind: &str) -> std::io::Result<Stage> {
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     let dir = builder.prefix(&prefix(kind)).tempdir_in(base)?;
-    Ok(Stage { dir, _owner: owner })
+    Ok(Stage {
+        dir: Some(dir),
+        owner,
+    })
 }
 
 /// A temporary stage and the owner lock protecting every stage in its base.
 #[derive(Debug)]
 pub struct Stage {
-    // Keep the directory first so it is removed before the last owner releases its lock.
-    dir: tempfile::TempDir,
-    _owner: Arc<OwnerLock>,
+    // `Some` until drop, which removes the directory before the owner can go.
+    dir: Option<tempfile::TempDir>,
+    owner: Arc<OwnerLock>,
 }
 
 impl Stage {
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        self.dir
+            .as_ref()
+            .expect("a stage keeps its directory until drop")
+            .path()
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // A directory that resists removal keeps the owner marker, so a later
+        // process's sweep can retry it.
+        if let Some(dir) = self.dir.take()
+            && dir.close().is_err()
+        {
+            self.owner.keep_marker.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -76,11 +97,15 @@ pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
 struct OwnerLock {
     path: PathBuf,
     file: Option<File>,
+    /// Set when a stage under this owner could not be removed.
+    keep_marker: AtomicBool,
 }
 
 impl Drop for OwnerLock {
     fn drop(&mut self) {
-        if self.file.is_some() {
+        // Only the holder of the lock owns the marker; it goes before the
+        // lock does, so no sweep sees a free lock beside a live stage.
+        if self.file.is_some() && !self.keep_marker.load(Ordering::Relaxed) {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -113,6 +138,7 @@ fn ensure_base(base: &Path) -> std::io::Result<Arc<OwnerLock>> {
                 let owner = Arc::new(OwnerLock {
                     path: owner_path(base, pid),
                     file,
+                    keep_marker: AtomicBool::new(false),
                 });
                 owners.insert(base.to_path_buf(), Arc::downgrade(&owner));
                 (owner, true)
@@ -277,6 +303,31 @@ mod tests {
             assert!(owner_is_locked(&base));
             assert_eq!(stages.len(), 8);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stage_that_resists_removal_keeps_its_owner_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        // Permissions do not stop root, so there is nothing to observe.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let base = temporary.path();
+        let stage = tempdir_in(base, KINDS[0]).unwrap();
+        let stuck = stage.path().join("stuck");
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("payload"), b"x").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+        let stage_path = stage.path().to_path_buf();
+        {
+            let _stage = stage;
+        }
+        // A later sweep can only retry a stage whose owner marker is left.
+        assert!(owner_path(base, std::process::id()).exists());
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&stage_path).unwrap();
     }
 
     #[test]
