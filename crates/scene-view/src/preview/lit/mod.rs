@@ -675,12 +675,42 @@ impl<'a> ProgramLinker<'a> {
         packed
     }
 
+    /// An RGBA image already linked from the same file and encoding: glTF
+    /// reads metallic and roughness from one file through two textures.
+    fn shared_image_key(&self, key: String) -> String {
+        let identity = |key: &str| {
+            key.starts_with("texture/spectrum/")
+                .then(|| texture_from_key(key, self.textures))
+                .flatten()
+                .map(|record| {
+                    let text = |name: &str| {
+                        record
+                            .parameters
+                            .iter()
+                            .find(|parameter| parameter.matches(name))
+                            .and_then(|parameter| parameter.texts.first().cloned())
+                    };
+                    (text("filename"), text("encoding"))
+                })
+                .filter(|(filename, _)| filename.is_some())
+        };
+        let Some(mine) = identity(&key) else {
+            return key;
+        };
+        self.slot_by_key
+            .keys()
+            .find(|linked| identity(linked).as_ref() == Some(&mine))
+            .cloned()
+            .unwrap_or(key)
+    }
+
     fn link_image(
         &mut self,
         instruction: &mut texture_vm::TextureInstruction,
         key: String,
         diagnostics: &mut Vec<String>,
     ) {
+        let key = self.shared_image_key(key);
         if let Some(slot) = self.slot_by_key.get(&key) {
             instruction.a = *slot;
         } else if self.slot_by_key.len() < self.image_capacity {
@@ -805,25 +835,31 @@ fn link_material_inputs(
         }
     }
     if implementation == "gltf" {
-        for (name, slot, channel) in [
-            ("base_color_map", 0, None),
-            ("metallic_roughness_map", 1, Some("g")),
-            ("metallic_roughness_map", 2, Some("b")),
-            ("occlusion_map", 3, Some("r")),
-            ("emissive_map", 4, None),
-            ("normal_map", 5, None),
+        // The slots `resolved_lobe` reads for KIND_GLTF; the preview declares
+        // single-channel reads as float textures.
+        use texture_vm::ValueType::{Float, Spectrum};
+        for (name, slot, value_type) in [
+            ("base_color_map", 0, Spectrum),
+            ("roughness_map", 1, Float),
+            ("metallic_map", 2, Float),
+            ("occlusion_map", 3, Float),
+            ("emissive_map", 4, Spectrum),
+            ("normal_map", 5, Spectrum),
+            ("coverage_map", 6, Float),
         ] {
-            if let Some(root) = p.iter().find(|v| v.matches(name)).and_then(texture_root)
-                && let Some(program) =
-                    linker.root(root, texture_vm::ValueType::Spectrum, material, draws)
-            {
-                if slot < 4 {
-                    lobe.programs_a[slot] = program;
-                } else {
-                    lobe.programs_b[slot - 4] = program;
-                }
+            let Some(program) = p
+                .iter()
+                .find(|v| v.matches(name))
+                .and_then(texture_root)
+                .and_then(|root| linker.root(root, value_type, material, draws))
+            else {
+                continue;
+            };
+            if slot < 4 {
+                lobe.programs_a[slot] = program;
+            } else {
+                lobe.programs_b[slot - 4] = program;
             }
-            let _ = channel;
         }
     }
     if let Some((u, v)) =
