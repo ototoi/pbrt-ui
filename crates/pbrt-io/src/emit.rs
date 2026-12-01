@@ -1183,21 +1183,20 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                     .to_owned(),
                 ))?;
+                let coverage = gltf_material.and_then(crate::gltf_export::alpha);
                 if let Some((mesh, mut extras)) = tangent_mesh {
                     let mut values = mesh_parameters(&mesh);
                     values.append(&mut extras);
-                    if let Some(alpha) = gltf_material.and_then(crate::gltf_export::alpha) {
-                        values.push(project::Parameter::floats("alpha", [alpha]));
+                    if let Some(coverage) = coverage {
+                        apply_coverage(&mut values, coverage);
                     }
                     self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                } else if let Some(coverage) = coverage {
+                    let mut values = parameters.clone();
+                    apply_coverage(&mut values, coverage);
+                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                 } else {
-                    if let Some(alpha) = gltf_material.and_then(crate::gltf_export::alpha) {
-                        let mut values = parameters.clone();
-                        values.push(project::Parameter::floats("alpha", [alpha]));
-                        self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
-                    } else {
-                        self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
-                    }
+                    self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
                 }
                 sink.end_directive()?;
                 if wrapped_emission {
@@ -1722,4 +1721,21 @@ mod tangent_mesh_tests {
             ParameterValues::Integers(vec![7, 9, 9])
         );
     }
+}
+
+/// Folds a glTF material's coverage into the shape's `alpha`, so only one is written.
+// shortcut: a texture-valued shape alpha is replaced by the coverage, upgrade if someone combines the two.
+fn apply_coverage(values: &mut Vec<project::Parameter>, coverage: f64) {
+    let own = values
+        .iter()
+        .position(|p| p.name == "alpha")
+        .map(|index| values.remove(index));
+    let alpha = match own.map(|p| p.values) {
+        Some(project::ParameterValues::Floats(v)) => match v.first() {
+            Some(project::FloatValue::Finite(a)) => a * coverage,
+            _ => coverage,
+        },
+        _ => coverage,
+    };
+    values.push(project::Parameter::floats("alpha", [alpha]));
 }

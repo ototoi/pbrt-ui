@@ -320,10 +320,13 @@ fn gltf_unapproximated_parts_are_warned_once_per_material() {
 
 #[test]
 fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
-    for (mode, alpha, expected) in [
-        ("mask", 0.3, Some("\"float alpha\" [ 0 ]")),
-        ("mask", 0.7, None),
-        ("opaque", 0.3, None),
+    for (mode, alpha, shape_alpha, expected) in [
+        ("mask", 0.3, None, Some("\"float alpha\" [ 0 ]")),
+        ("mask", 0.7, None, None),
+        ("opaque", 0.3, None, None),
+        // The shape's own alpha and the material's coverage multiply into one parameter.
+        ("mask", 0.3, Some(1.), Some("\"float alpha\" [ 0 ]")),
+        ("blend", 0.5, Some(0.5), Some("\"float alpha\" [ 0.25 ]")),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let mut document = ProjectDocument::new("glTF mask");
@@ -343,7 +346,9 @@ fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
             NodeKind::Entity {
                 entity: EntityKind::Shape,
                 implementation: "sphere".into(),
-                parameters: vec![Parameter::floats("radius", [1.])],
+                parameters: std::iter::once(Parameter::floats("radius", [1.]))
+                    .chain(shape_alpha.map(|a| Parameter::floats("alpha", [a])))
+                    .collect(),
                 pose: None,
             },
         );
@@ -358,7 +363,10 @@ fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
         scene.nodes.insert(shape.id, shape);
         let (text, _) = output(document, &temp);
         match expected {
-            Some(line) => assert!(text.contains(line), "{mode} {alpha}: {text}"),
+            Some(line) => {
+                assert!(text.contains(line), "{mode} {alpha}: {text}");
+                assert_eq!(text.matches("\"float alpha\"").count(), 1, "{text}");
+            }
             None => assert!(!text.contains("\"float alpha\""), "{mode} {alpha}: {text}"),
         }
     }
