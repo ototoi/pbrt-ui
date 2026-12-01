@@ -327,16 +327,19 @@ fn gltf_mask_cuts_below_the_cutoff_and_blend_lets_the_background_through() {
             "{white} \"string alpha_mode\" \"blend\" \"texture coverage_map\" \"a\""
         ))
     );
-    let frame = render_in(dir.path(), &scene(HEAD_ON, &blend, ""), LitDebug::Off);
-    let (left, right) = (
-        luminance(linear(&frame, FIRST_TEXEL)),
-        luminance(linear(&frame, SECOND_TEXEL)),
-    );
-    let ratio = left / right;
-    assert!(
-        (ratio - 0.25).abs() < 0.06,
-        "coverage 0.2 vs 0.8: {left} / {right} = {ratio}"
-    );
+    // The albedo view blends the same way.
+    for debug in [LitDebug::Off, LitDebug::Albedo] {
+        let frame = render_in(dir.path(), &scene(HEAD_ON, &blend, ""), debug);
+        let (left, right) = (
+            luminance(linear(&frame, FIRST_TEXEL)),
+            luminance(linear(&frame, SECOND_TEXEL)),
+        );
+        let ratio = left / right;
+        assert!(
+            (ratio - 0.25).abs() < 0.06,
+            "{debug:?}: coverage 0.2 vs 0.8: {left} / {right} = {ratio}"
+        );
+    }
 }
 
 #[test]

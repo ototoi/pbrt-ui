@@ -209,7 +209,10 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
     }
     let lobe = resolved_lobe(base, point);
     if view.mode.w == 1u {
-        return vec4<f32>(lobe.diffuse, 1.0 - lobe.transmission);
+        // A glTF blend's coverage premultiplies here too (glass keeps its
+        // diffuse as is).
+        let coverage = select(1.0, 1.0 - lobe.transmission, base.kind == KIND_GLTF);
+        return vec4<f32>(lobe.diffuse * coverage, 1.0 - lobe.transmission);
     }
     // glTF: occlusion darkens indirect light only (the environment's AO),
     // emission adds, and blend coverage comes out premultiplied. One
