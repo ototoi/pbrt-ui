@@ -155,7 +155,24 @@ impl Display {
                                 .any(|entry| entry.directory == previous_path.as_ref());
                         if !is_busy {
                             let started = Instant::now();
-                            preview_sweep::remove_slot_and_store(&previous_slot);
+                            if preview_sweep::remove_slot_and_store(&previous_slot) {
+                                let base = previous_slot.parent().unwrap();
+                                let current_base = self.last_project["path"]
+                                    .as_str()
+                                    .map(|folder| {
+                                        std::path::PathBuf::from(folder).join("Library/Preview")
+                                    })
+                                    .or_else(|| {
+                                        project::cache_directory()
+                                            .ok()
+                                            .map(|root| root.join("Library/Preview"))
+                                    });
+                                preview_sweep::release_slot(
+                                    base,
+                                    &previous_slot,
+                                    current_base.as_deref() == Some(base),
+                                );
+                            }
                             preview_timing::record(
                                 "remove_slot",
                                 started,
@@ -265,6 +282,7 @@ impl Display {
                             ));
                             return;
                         }
+                        preview_sweep::acquire_slot(directory.parent().unwrap(), &directory);
                         let destination = directory.to_string_lossy().into_owned();
                         let content_store = preview_sweep::store_path_for_slot(&directory)
                             .to_string_lossy()

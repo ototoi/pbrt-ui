@@ -205,6 +205,40 @@ fn activation_change_retires_the_previous_preview_slot_and_store() {
 }
 
 #[test]
+fn closing_a_project_releases_its_preview_base_lock() {
+    let (temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let core = host.handle();
+    let (mut display, _updates) = bare_display(core.clone());
+    display.sync_state();
+    let job = display.project_preview_job.as_ref().unwrap().0.clone();
+    assert_eq!(wait_job(&core, json!({"job_id":job}))["state"], "succeeded");
+    display.poll_project_preview();
+
+    let base = temp.path().join("project/Library/Preview");
+    let owner = base.join(format!("pbrt-ui-preview-{}.owner", std::process::id()));
+    assert!(owner.is_file());
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&owner)
+        .unwrap();
+    let state = request(&core, Method::ProjectGetState, json!({})).unwrap();
+    request(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state["context"],"discard_unsaved":true}),
+    )
+    .unwrap();
+    display.sync_state();
+
+    assert!(
+        !owner.exists(),
+        "closing the project removes its owner file"
+    );
+    assert!(probe.try_lock().is_ok(), "the project lock is released");
+}
+
+#[test]
 fn a_parked_refresh_on_the_same_slot_keeps_the_store() {
     let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
     let core = host.handle();

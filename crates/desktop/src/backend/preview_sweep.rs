@@ -6,11 +6,23 @@
 //! One lock per process, not per slot: the core replaces slot contents
 //! on publish, so a file inside a slot would not survive it.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
+
+struct PreviewBase {
+    owner: Option<PreviewSlotOwner>,
+    slots: HashSet<PathBuf>,
+    private_cache: bool,
+}
+
+fn bases() -> &'static Mutex<std::collections::HashMap<PathBuf, PreviewBase>> {
+    static BASES: OnceLock<Mutex<std::collections::HashMap<PathBuf, PreviewBase>>> =
+        OnceLock::new();
+    BASES.get_or_init(Default::default)
+}
 
 /// `state_sync` names slot directories
 /// `pbrt-ui-preview-<pid>-<project id>-<activation>`; the owner lock
@@ -25,41 +37,95 @@ pub(super) struct PreviewSlotOwner {
     _file: File,
 }
 
-/// Initialize each preview base once. Locks remain held for the process
-/// lifetime, including after a project is closed while jobs still hold leases.
+/// Initialize each preview base once. Cache locks remain held for the process
+/// lifetime; project locks remain until their last slot is retired.
 pub(super) fn initialize_base(base: &Path, private_cache: bool) -> bool {
-    static BASES: OnceLock<Mutex<std::collections::HashMap<PathBuf, Option<PreviewSlotOwner>>>> =
-        OnceLock::new();
-    let bases = BASES.get_or_init(Default::default);
-    let mut bases = bases.lock().expect("preview base map poisoned");
+    let mut bases = bases().lock().expect("preview base map poisoned");
     if bases.contains_key(base) {
-        return true;
-    }
-    if fs::create_dir_all(base).is_err() {
-        eprintln!("pbrt-ui: cannot create preview base; preview sweep is unavailable");
-        return false;
-    }
-    if private_cache {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for directory in [base.parent(), Some(base)].into_iter().flatten() {
-                if fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).is_err() {
-                    eprintln!("pbrt-ui: cannot make preview cache directories private");
-                    return false;
+        true
+    } else {
+        let mut ready = if fs::create_dir_all(base).is_ok() {
+            true
+        } else {
+            eprintln!("pbrt-ui: cannot create preview base; preview sweep is unavailable");
+            false
+        };
+        if ready && private_cache {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for directory in [base.parent(), Some(base)].into_iter().flatten() {
+                    if fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).is_err() {
+                        eprintln!("pbrt-ui: cannot make preview cache directories private");
+                        ready = false;
+                        break;
+                    }
                 }
             }
         }
+        if ready {
+            let pid = std::process::id();
+            let (owner, own_pid_stale) = take_owner_lock(base, pid);
+            if own_pid_stale {
+                remove_own_slots(base, pid);
+            }
+            bases.insert(
+                base.to_path_buf(),
+                PreviewBase {
+                    owner,
+                    slots: HashSet::new(),
+                    private_cache,
+                },
+            );
+            let base = base.to_path_buf();
+            std::thread::spawn(move || sweep_orphaned_slots(&base, pid));
+            true
+        } else {
+            false
+        }
     }
-    let pid = std::process::id();
-    let (owner, own_pid_stale) = take_owner_lock(base, pid);
-    if own_pid_stale {
-        remove_own_slots(base, pid);
+}
+
+pub(super) fn acquire_slot(base: &Path, slot: &Path) {
+    if let Some(state) = bases()
+        .lock()
+        .expect("preview base map poisoned")
+        .get_mut(base)
+    {
+        state.slots.insert(slot.to_path_buf());
     }
-    bases.insert(base.to_path_buf(), owner);
-    let base = base.to_path_buf();
-    std::thread::spawn(move || sweep_orphaned_slots(&base, pid));
-    true
+}
+
+/// Retire one slot reference. `still_in_use` is true when this base remains
+/// the active project base; private cache bases are always process-lifetime.
+pub(super) fn release_slot(base: &Path, slot: &Path, still_in_use: bool) {
+    let released = {
+        let mut bases = bases().lock().expect("preview base map poisoned");
+        let releasable = match bases.get_mut(base) {
+            Some(state) => {
+                let removed = state.slots.remove(slot);
+                removed
+                    && state.slots.is_empty()
+                    && !still_in_use
+                    && !state.private_cache
+                    && state.owner.is_some()
+            }
+            None => false,
+        };
+        if releasable {
+            let owner_path = base.join(format!("{SLOT_PREFIX}{}.owner", std::process::id()));
+            if fs::remove_file(owner_path).is_ok() {
+                bases.remove(base)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(released) = released {
+        let _released = released;
+    }
 }
 
 pub(super) fn store_path_for_slot(slot: &Path) -> PathBuf {
@@ -71,9 +137,16 @@ pub(super) fn store_path_for_slot(slot: &Path) -> PathBuf {
     slot.with_file_name(format!("{STORE_PREFIX}{suffix}"))
 }
 
-pub(super) fn remove_slot_and_store(slot: &Path) {
-    let _ = fs::remove_dir_all(slot);
-    let _ = fs::remove_dir_all(store_path_for_slot(slot));
+pub(super) fn remove_slot_and_store(slot: &Path) -> bool {
+    let remove_directory = |path: &Path| match fs::remove_dir_all(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    let slot_removed = remove_directory(slot);
+    let store = store_path_for_slot(slot);
+    let store_removed = remove_directory(&store);
+    slot_removed && store_removed
 }
 
 /// The owning pid of a slot name `state_sync` produces —
@@ -484,5 +557,97 @@ mod tests {
                 0o700
             );
         }
+    }
+
+    fn owner_probe(base: &Path, pid: u32) -> File {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(owner_path(base, pid))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_last_slot_of_a_closed_project_releases_its_base_lock() {
+        let base = TempDir::new().unwrap();
+        let pid = std::process::id();
+        assert!(initialize_base(base.path(), false));
+        let probe = owner_probe(base.path(), pid);
+        let slot = slot(base.path(), pid, "closed", 1);
+        acquire_slot(base.path(), &slot);
+        remove_slot_and_store(&slot);
+        release_slot(base.path(), &slot, false);
+        assert!(!owner_path(base.path(), pid).exists());
+        assert!(
+            probe.try_lock().is_ok(),
+            "the separate open handle can lock the released inode"
+        );
+    }
+
+    #[test]
+    fn a_base_in_use_keeps_its_lock() {
+        let base = TempDir::new().unwrap();
+        let pid = std::process::id();
+        assert!(initialize_base(base.path(), false));
+        let probe = owner_probe(base.path(), pid);
+        let slot = slot(base.path(), pid, "active", 1);
+        acquire_slot(base.path(), &slot);
+        remove_slot_and_store(&slot);
+        release_slot(base.path(), &slot, true);
+        assert!(owner_path(base.path(), pid).is_file());
+        assert!(probe.try_lock().is_err());
+    }
+
+    #[test]
+    fn a_slot_still_held_by_a_job_keeps_the_lock() {
+        let base = TempDir::new().unwrap();
+        let pid = std::process::id();
+        assert!(initialize_base(base.path(), false));
+        let probe = owner_probe(base.path(), pid);
+        let first = slot(base.path(), pid, "first", 1);
+        let second = slot(base.path(), pid, "second", 2);
+        acquire_slot(base.path(), &first);
+        acquire_slot(base.path(), &second);
+        remove_slot_and_store(&first);
+        release_slot(base.path(), &first, false);
+        assert!(owner_path(base.path(), pid).is_file());
+        assert!(probe.try_lock().is_err());
+        remove_slot_and_store(&second);
+        release_slot(base.path(), &second, false);
+        assert!(!owner_path(base.path(), pid).exists());
+        assert!(probe.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_released_base_takes_its_lock_again() {
+        let base = TempDir::new().unwrap();
+        let pid = std::process::id();
+        assert!(initialize_base(base.path(), false));
+        let old_probe = owner_probe(base.path(), pid);
+        let slot = slot(base.path(), pid, "reopen", 1);
+        acquire_slot(base.path(), &slot);
+        remove_slot_and_store(&slot);
+        release_slot(base.path(), &slot, false);
+        assert!(old_probe.try_lock().is_ok());
+        assert!(initialize_base(base.path(), false));
+        assert!(owner_path(base.path(), pid).is_file());
+        let current_probe = owner_probe(base.path(), pid);
+        assert!(current_probe.try_lock().is_err());
+    }
+
+    #[test]
+    fn a_base_that_never_got_the_lock_removes_nothing() {
+        let base = TempDir::new().unwrap();
+        let pid = std::process::id();
+        let external = owner_lock_file(base.path(), pid);
+        let probe = owner_probe(base.path(), pid);
+        assert!(initialize_base(base.path(), false));
+        let slot = slot(base.path(), pid, "unowned", 1);
+        acquire_slot(base.path(), &slot);
+        remove_slot_and_store(&slot);
+        release_slot(base.path(), &slot, false);
+        assert!(owner_path(base.path(), pid).is_file());
+        assert!(probe.try_lock().is_err());
+        assert!(external.metadata().is_ok());
     }
 }
