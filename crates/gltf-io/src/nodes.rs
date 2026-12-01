@@ -165,23 +165,38 @@ fn own_children(
                 )],
             ),
         };
+        // Own scope, so the flip does not mirror the node's meshes, lights or children.
+        let camera_children = [
+            Node::new(
+                "Camera Z flip",
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Concat([
+                        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
+                    ])),
+                },
+            ),
+            Node::new(
+                camera.name().unwrap_or("Camera"),
+                NodeKind::Entity {
+                    entity: EntityKind::Camera,
+                    implementation: implementation.into(),
+                    parameters,
+                    pose: None,
+                },
+            ),
+        ];
         children.push(Node::new(
-            "Camera Z flip",
-            NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Concat([
-                    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
-                ])),
+            "Camera",
+            NodeKind::Scope {
+                scope: ScopeKind::Attribute,
+                children: camera_children.iter().map(|n| n.id).collect(),
+                owned_object: None,
+                parent_camera: None,
             },
         ));
-        children.push(Node::new(
-            camera.name().unwrap_or("Camera"),
-            NodeKind::Entity {
-                entity: EntityKind::Camera,
-                implementation: implementation.into(),
-                parameters,
-                pose: None,
-            },
-        ));
+        for child in camera_children {
+            nodes.insert(child.id, child);
+        }
     }
     if let Some(light) = source.light() {
         let (implementation, mut params) = match light.kind() {

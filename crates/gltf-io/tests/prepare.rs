@@ -393,6 +393,33 @@ fn lights_stay_and_cameras_are_kept_in_the_definition() {
 }
 
 #[test]
+fn camera_z_flip_does_not_reach_the_nodes_other_contents() {
+    let dir = std::env::temp_dir().join(format!("gltf-camera-scope-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let root = json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"directional"}]}},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],"nodes":[{"camera":0,"extensions":{"KHR_lights_punctual":{"light":0}},"children":[1]},{"translation":[0,0,1]}],"scenes":[{"nodes":[0]}]});
+    let path = write_gltf(&dir, "CL.gltf", root, None);
+    let result = prepare_doc(&path, &dir, ImportOptions::default());
+    let doc = result.prepared.document();
+    let flip = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
+    ];
+    let light_id = entities(doc, EntityKind::Light)[0].id;
+    let light_scope = doc
+        .definition_nodes
+        .values()
+        .find_map(|node| match &node.data {
+            NodeKind::Scope { children, .. } if children.contains(&light_id) => Some(children),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!light_scope.iter().any(|id| matches!(
+        &doc.definition_nodes[id].data,
+        NodeKind::State { operation: StateOperation::Transform(project::TransformOperation::Concat(m)) } if *m == flip
+    )));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn gltf_orthographic_camera_uses_screenwindow() {
     let dir = std::env::temp_dir().join(format!("gltf-ortho-camera-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
