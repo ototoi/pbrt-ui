@@ -312,6 +312,11 @@ fn unique(base: String, used: &mut BTreeSet<String>) -> String {
     candidate
 }
 
+fn dielectric_f0(ior: f64, specular: f64, color: &[f64]) -> [f64; 3] {
+    let base = ((ior - 1.) / (ior + 1.)).powi(2) * specular;
+    [0, 1, 2].map(|index| (base * color[index]).min(1.))
+}
+
 pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
@@ -321,6 +326,16 @@ pub(crate) fn declarations(
     let base_color = color(resource);
     let roughness = scalar(resource, gltf::ROUGHNESS, 1.);
     let metallic = scalar(resource, gltf::METALLIC, 1.);
+    let transmission = scalar(resource, gltf::TRANSMISSION, 0.);
+    let ior = scalar(resource, gltf::IOR, 1.5);
+    let thickness = scalar(resource, gltf::THICKNESS, 0.);
+    let attenuation_distance = scalar(resource, gltf::ATTENUATION_DISTANCE, 0.);
+    let attenuation_color =
+        floats_for(resource, gltf::ATTENUATION_COLOR).unwrap_or_else(|| vec![1.; 3]);
+    let clearcoat = scalar(resource, gltf::CLEARCOAT, 0.);
+    let clearcoat_roughness = scalar(resource, gltf::CLEARCOAT_ROUGHNESS, 0.);
+    let specular = scalar(resource, gltf::SPECULAR, 1.);
+    let specular_color = floats_for(resource, gltf::SPECULAR_COLOR).unwrap_or_else(|| vec![1.; 3]);
     let color_map = asset(resource, gltf::BASE_COLOR_MAP);
     let mut declarations = Vec::new();
     let mut lost = BTreeSet::new();
@@ -358,6 +373,29 @@ pub(crate) fn declarations(
         .any(|p| p.name.starts_with("extension."))
     {
         lost.insert("extension.*".into());
+    }
+    if attenuation_distance > 0.
+        && attenuation_color
+            .iter()
+            .any(|value| (*value - 1.).abs() > 1e-6)
+    {
+        lost.insert("attenuation".into());
+    }
+    if (specular_color[0] - specular_color[1]).abs() > 1e-6
+        || (specular_color[1] - specular_color[2]).abs() > 1e-6
+    {
+        lost.insert("specular_color".into());
+    }
+    for texture in [
+        "transmission",
+        "clearcoat",
+        "clearcoat_roughness",
+        "specular",
+        "specular_color",
+    ] {
+        if asset(resource, &format!("{texture}_map")).is_some() {
+            lost.insert(format!("{texture}_texture"));
+        }
     }
     if color_map.is_some() && (base_color[0] != base_color[1] || base_color[1] != base_color[2]) {
         lost.insert("base_color with base_color_map".into());
@@ -448,8 +486,14 @@ pub(crate) fn declarations(
     }
     let mut dielectric = rough_params.clone();
     dielectric.insert(0, reflectance.clone());
+    let f0 = dielectric_f0(ior, specular, &specular_color);
+    let f0_luminance = (0.2126 * f0[0] + 0.7152 * f0[1] + 0.0722 * f0[2]).min(0.99);
+    if f0_luminance > 0. && (f0_luminance.sqrt() - 0.2).abs() > 1e-6 {
+        let root = f0_luminance.sqrt();
+        dielectric.push(floats("eta", [(1. + root) / (1. - root)]));
+    }
     let mut metal = vec![
-        reflectance,
+        reflectance.clone(),
         floats("roughness", [roughness * roughness]),
         param(
             "remaproughness",
@@ -464,12 +508,25 @@ pub(crate) fn declarations(
             ParameterValues::Assets(vec![normal]),
         ));
     }
+    let clearcoat_enabled = clearcoat > 0.;
+    let transmission_enabled = transmission > 0. && metallic < 1.;
+    let final_name = name.to_owned();
+    let body_name = if clearcoat_enabled {
+        unique(format!("{name}:base"), &mut used)
+    } else {
+        name.to_owned()
+    };
+    let opaque_name = if transmission_enabled {
+        unique(format!("{name}:opaque"), &mut used)
+    } else {
+        body_name.clone()
+    };
     if metallic == 0. {
         declarations.push(Declaration {
-            name: name.into(),
+            name: opaque_name.clone(),
             kind: DeclarationKind::Material,
             implementation: "coateddiffuse".into(),
-            parameters: dielectric,
+            parameters: dielectric.clone(),
         });
     } else if metallic < 1. {
         let dname = unique(format!("{name}:dielectric"), &mut used);
@@ -478,7 +535,7 @@ pub(crate) fn declarations(
             name: dname.clone(),
             kind: DeclarationKind::Material,
             implementation: "coateddiffuse".into(),
-            parameters: dielectric,
+            parameters: dielectric.clone(),
         });
         declarations.push(Declaration {
             name: mname.clone(),
@@ -487,7 +544,7 @@ pub(crate) fn declarations(
             parameters: metal,
         });
         declarations.push(Declaration {
-            name: name.into(),
+            name: opaque_name.clone(),
             kind: DeclarationKind::Material,
             implementation: "mix".into(),
             parameters: vec![
@@ -497,10 +554,155 @@ pub(crate) fn declarations(
         });
     } else {
         declarations.push(Declaration {
-            name: name.into(),
+            name: opaque_name.clone(),
             kind: DeclarationKind::Material,
             implementation: "conductor".into(),
             parameters: metal,
+        });
+    }
+    if transmission_enabled {
+        let glass_name = unique(format!("{name}:glass"), &mut used);
+        let eta = floats("eta", [ior]);
+        declarations.push(Declaration {
+            name: glass_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: if thickness == 0. {
+                "thindielectric"
+            } else {
+                "dielectric"
+            }
+            .into(),
+            parameters: vec![
+                eta,
+                floats("roughness", [roughness * roughness]),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ]
+            .into_iter()
+            .chain(
+                (thickness > 0.)
+                    .then(|| {
+                        asset(resource, gltf::NORMAL_MAP).map(|normal| {
+                            param("normalmap", "string", ParameterValues::Assets(vec![normal]))
+                        })
+                    })
+                    .flatten(),
+            )
+            .collect(),
+        });
+        declarations.push(Declaration {
+            name: body_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "mix".into(),
+            parameters: vec![
+                strings("materials", [opaque_name, glass_name]),
+                floats("amount", [transmission * (1. - metallic)]),
+            ],
+        });
+    }
+    if clearcoat_enabled {
+        let coated_name = unique(format!("{name}:clearcoat"), &mut used);
+        let mut coated = if metallic == 1. {
+            let mut params = vec![
+                reflectance.clone(),
+                floats("interface.roughness", [clearcoat_roughness.powi(2)]),
+                floats("conductor.roughness", [roughness.powi(2)]),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ];
+            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+                params.push(param(
+                    "normalmap",
+                    "string",
+                    ParameterValues::Assets(vec![normal]),
+                ));
+            }
+            params
+        } else if metallic == 0. {
+            let mut params = dielectric.clone();
+            if let Some(roughness_parameter) = params
+                .iter_mut()
+                .find(|parameter| parameter.name == "roughness")
+            {
+                roughness_parameter.values =
+                    ParameterValues::Floats(vec![project::FloatValue::Finite(
+                        clearcoat_roughness.powi(2),
+                    )]);
+            }
+            params
+        } else {
+            Vec::new()
+        };
+        if metallic == 1. {
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coatedconductor".into(),
+                parameters: std::mem::take(&mut coated),
+            });
+        } else if metallic == 0. {
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coateddiffuse".into(),
+                parameters: std::mem::take(&mut coated),
+            });
+        } else {
+            let coated_dielectric = unique(format!("{name}:clearcoat:dielectric"), &mut used);
+            let coated_metal = unique(format!("{name}:clearcoat:metal"), &mut used);
+            declarations.push(Declaration {
+                name: coated_dielectric.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coateddiffuse".into(),
+                parameters: coated,
+            });
+            let mut coated_metal_parameters = vec![
+                reflectance.clone(),
+                floats("interface.roughness", [clearcoat_roughness.powi(2)]),
+                floats("conductor.roughness", [roughness.powi(2)]),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ];
+            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+                coated_metal_parameters.push(param(
+                    "normalmap",
+                    "string",
+                    ParameterValues::Assets(vec![normal]),
+                ));
+            }
+            declarations.push(Declaration {
+                name: coated_metal.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coatedconductor".into(),
+                parameters: coated_metal_parameters,
+            });
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "mix".into(),
+                parameters: vec![
+                    strings("materials", [coated_dielectric, coated_metal]),
+                    floats("amount", [metallic]),
+                ],
+            });
+        }
+        declarations.push(Declaration {
+            name: final_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "mix".into(),
+            parameters: vec![
+                strings("materials", [body_name, coated_name]),
+                floats("amount", [clearcoat]),
+            ],
         });
     }
     (declarations, lost.into_iter().collect())
