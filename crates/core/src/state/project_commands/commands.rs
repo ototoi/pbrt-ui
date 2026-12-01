@@ -718,6 +718,26 @@ impl CoreState {
                     self.check_capture_ready(&p.project, &capture.view, None)?;
                 }
                 let active = self.projects.active.as_ref().unwrap();
+                let mut mesh_bounds = super::instance_rest::MeshBoundsCache::default();
+                let document = active.session.document();
+                let snapshot = active.session.snapshot();
+                let assets_root = active
+                    .asset_root
+                    .as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        active
+                            .path
+                            .as_deref()
+                            .map(|path| std::path::Path::new(path).join("Assets"))
+                    })
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let up = active
+                    .session
+                    .active_scene()
+                    .and_then(|scene| document.scenes.get(&scene))
+                    .map(|scene| scene.coordinate_system.up_vector())
+                    .unwrap_or([0., 1., 0.]);
                 let active_scene = active.session.active_scene();
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
@@ -740,15 +760,36 @@ impl CoreState {
                 // implementation's table does not know.
                 let mut kept_unknown = Vec::new();
                 for wire_edit in &p.edits {
+                    let mut wire_edit = wire_edit.clone();
+                    if let dto::ProjectEdit::CreatePreset {
+                        preset,
+                        definition: Some(definition),
+                        view: Some(view),
+                        ..
+                    } = &mut wire_edit
+                        && *preset == project::presets::INSTANCE_OBJECT.id.0
+                        && let Some(lowest) = super::instance_rest::definition_lowest(
+                            document,
+                            &assets_root,
+                            &snapshot,
+                            project::ResourceId(*definition),
+                            up,
+                            &mut mesh_bounds,
+                        )
+                    {
+                        for (coordinate, up_component) in view.look_at.iter_mut().zip(up) {
+                            *coordinate -= up_component * lowest;
+                        }
+                    }
                     validate_item_edit(
-                        wire_edit,
+                        &wire_edit,
                         validation_session.document(),
                         // the delete checks read the session's
                         // per-revision cached index.
                         &validation_session.reference_index(),
                         validation_session.active_scene(),
                     )?;
-                    let planned = match wire_edit {
+                    let planned = match &wire_edit {
                         dto::ProjectEdit::SetImplementation {
                             target,
                             implementation,
@@ -792,10 +833,10 @@ impl CoreState {
                         | dto::ProjectEdit::DisconnectTexture { .. } => edits::plan_connection(
                             validation_session.document(),
                             validation_session.active_scene(),
-                            wire_edit,
+                            &wire_edit,
                         )?,
                         dto::ProjectEdit::SetParameterValues { .. } => edits::plan_inline_values(
-                            wire_edit,
+                            &wire_edit,
                             validation_session.document(),
                             validation_session.active_scene(),
                         )?,

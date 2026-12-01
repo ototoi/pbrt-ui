@@ -1,12 +1,11 @@
-#![allow(dead_code)] // Consumed by project.apply in Task 2.
-
-use project::{AssetId, ProjectDocument, ProjectSnapshot, ProjectStore, ResourceId};
+use project::{AssetId, ProjectDocument, ProjectSnapshot, ResourceId};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct MeshBoundsCache(HashMap<String, ([f64; 3], [f64; 3])>);
 
 impl MeshBoundsCache {
+    #[cfg(test)]
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -14,7 +13,7 @@ impl MeshBoundsCache {
 
 pub(crate) fn definition_lowest(
     document: &ProjectDocument,
-    store: &ProjectStore,
+    assets_root: &std::path::Path,
     snapshot: &ProjectSnapshot,
     definition: ResourceId,
     up: [f64; 3],
@@ -103,7 +102,7 @@ pub(crate) fn definition_lowest(
                     project::ParameterValues::Assets(ids) => ids.first().copied(),
                     _ => None,
                 })?;
-                let (min, max) = cached_mesh_bounds(document, store, snapshot, asset, cache)?;
+                let (min, max) = cached_mesh_bounds(document, assets_root, snapshot, asset, cache)?;
                 Some((
                     box_corners(min, max)
                         .into_iter()
@@ -128,7 +127,9 @@ pub(crate) fn definition_lowest(
                         encoding: project::ArrayEncoding::F64Le,
                         count,
                     } => {
-                        let bytes = std::fs::read(snapshot.asset_path(store, *asset).ok()?).ok()?;
+                        let bytes =
+                            std::fs::read(snapshot.folder_asset_path(assets_root, *asset).ok()?)
+                                .ok()?;
                         (bytes.len() as u64 == count.checked_mul(8)?).then(|| {
                             bytes
                                 .chunks_exact(8)
@@ -196,7 +197,7 @@ fn box_corners(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 8] {
 
 fn cached_mesh_bounds(
     document: &ProjectDocument,
-    store: &ProjectStore,
+    assets_root: &std::path::Path,
     snapshot: &ProjectSnapshot,
     asset: AssetId,
     cache: &mut MeshBoundsCache,
@@ -205,7 +206,7 @@ fn cached_mesh_bounds(
     if let Some(bounds) = cache.0.get(&record.sha256) {
         return Some(*bounds);
     }
-    let path = snapshot.asset_path(store, asset).ok()?;
+    let path = snapshot.folder_asset_path(assets_root, asset).ok()?;
     let bytes = std::fs::read(path).ok()?;
     let mesh = mesh::decode(&bytes).ok()?;
     let positions = match mesh.positions {
@@ -270,15 +271,29 @@ mod tests {
 
     #[test]
     fn the_mesh_is_decoded_once() {
-        let (_temp, document, store, snapshot) = fixture(true, false, false);
+        let (temp, document, _store, snapshot) = fixture(true, false, false);
         let mut cache = MeshBoundsCache::default();
         let definition = definition_id(&document);
         assert_eq!(
-            definition_lowest(&document, &store, &snapshot, definition, up_y(), &mut cache),
+            definition_lowest(
+                &document,
+                &temp.path().join("project/Assets"),
+                &snapshot,
+                definition,
+                up_y(),
+                &mut cache
+            ),
             Some(-1.)
         );
         assert_eq!(
-            definition_lowest(&document, &store, &snapshot, definition, up_y(), &mut cache),
+            definition_lowest(
+                &document,
+                &temp.path().join("project/Assets"),
+                &snapshot,
+                definition,
+                up_y(),
+                &mut cache
+            ),
             Some(-1.)
         );
         assert_eq!(cache.len(), 1);
@@ -297,10 +312,10 @@ mod tests {
         ),
         up: [f64; 3],
     ) -> Option<f64> {
-        let (_, document, store, snapshot) = input;
+        let (temp, document, _store, snapshot) = input;
         definition_lowest(
             document,
-            store,
+            &temp.path().join("project/Assets"),
             snapshot,
             definition_id(document),
             up,
