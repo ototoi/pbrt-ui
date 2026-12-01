@@ -61,7 +61,7 @@ impl MetalSide {
 impl Builder<'_> {
     /// A glTF material's map (an image asset) as the imagemap the preview
     /// evaluates, with `KHR_texture_transform`'s scale and offset (rotation is
-    /// left out, as in Lit and the export).
+    /// left out, as in Lit and the export) and a clamp wrap.
     fn gltf_map(
         &mut self,
         material: &Resource,
@@ -109,6 +109,19 @@ impl Builder<'_> {
             ] {
                 parameters.push(project::Parameter::floats(name, [value]));
             }
+        }
+        // Clamp on both axes is the only wrap besides repeat the imagemap can
+        // say; mirror and mixed modes stay repeat, as in Lit.
+        if let Some(ParameterValues::Strings(wrap)) =
+            find(&format!("{key}.wrap")).map(|p| p.values.clone())
+            && wrap.len() == 2
+            && wrap.iter().all(|mode| mode == "clamp")
+        {
+            parameters.push(parameter(
+                "wrap",
+                "string",
+                ParameterValues::Strings(vec!["clamp".into()]),
+            ));
         }
         let texture = Resource {
             id: ResourceId::new(),
@@ -655,6 +668,71 @@ mod tests {
         let tree = tree(&document, material, None).unwrap();
         assert!(matches!(&*tree, Material::Gltf { .. }));
         assert!(png(&tree, 16).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn gltf_thumbnail_maps_keep_clamp_wrapping() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("base.png");
+        image::RgbaImage::from_raw(1, 1, vec![64, 128, 192, 255])
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut document = ProjectDocument::new("Materials");
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "base.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let asset_id = asset.id;
+        document.assets.insert(asset_id, asset);
+        let material = resource(
+            &mut document,
+            ResourceKind::Material,
+            "gltf",
+            vec![
+                parameter(
+                    "base_color_map",
+                    "string",
+                    ParameterValues::Assets(vec![asset_id]),
+                ),
+                parameter(
+                    "base_color_map.wrap",
+                    "string",
+                    ParameterValues::Strings(vec!["clamp".into(), "clamp".into()]),
+                ),
+            ],
+        );
+        let tree = tree(&document, material, Some(folder.path().to_str().unwrap())).unwrap();
+        let Material::Gltf {
+            base_color: Operand::Texture(base),
+            ..
+        } = &*tree
+        else {
+            panic!("{tree:?}")
+        };
+        use scene_parse::texture_eval::{Texture, Wrap};
+        let Texture::Scale {
+            tex: Operand::Texture(image),
+            ..
+        } = base.as_ref()
+        else {
+            panic!("{base:?}")
+        };
+        assert!(
+            matches!(
+                image.as_ref(),
+                Texture::Image {
+                    wrap: Wrap::Clamp,
+                    ..
+                }
+            ),
+            "{image:?}"
+        );
     }
 
     #[test]
