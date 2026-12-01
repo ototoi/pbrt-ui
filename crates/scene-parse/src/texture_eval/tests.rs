@@ -162,6 +162,7 @@ fn images_flip_t_wrap_scale_and_invert() {
         width: 2,
         height: 1,
         pixels: vec![[0.; 3], [1.; 3]],
+        alpha: None,
     });
     let texture = |wrap, scale, invert| Texture::Image {
         mapping: Mapping2D::Uv {
@@ -174,6 +175,7 @@ fn images_flip_t_wrap_scale_and_invert() {
         wrap,
         scale,
         invert,
+        channel: None,
     };
     // Texel centers: s 0.25 is the left texel, 0.75 the right one.
     assert_eq!(

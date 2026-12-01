@@ -286,6 +286,7 @@ impl<'a> Builder<'a> {
                 width: 0,
                 height: 0,
                 pixels: Vec::new(),
+                alpha: None,
             }));
         }
         let bytes = verified_asset_bytes(self.snapshot, self.asset_root, asset)?;
@@ -357,6 +358,7 @@ impl<'a> Builder<'a> {
             width: rgba.width() as usize,
             height: rgba.height() as usize,
             pixels,
+            alpha: Some(rgba.pixels().map(|pixel| pixel[3]).collect()),
         });
         self.images.insert(identity, image.clone());
         Ok(image)
@@ -519,6 +521,7 @@ impl<'a> Builder<'a> {
                 },
                 scale: p.float("scale", 1.),
                 invert: p.boolean("invert"),
+                channel: None,
             },
             other => return Err(format!("no preview for {other} textures")),
         })

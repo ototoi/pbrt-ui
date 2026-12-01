@@ -8,13 +8,13 @@ use super::texture_preview::{
 };
 use project::{ParameterValues, ProjectDocument, Resource, ResourceId, ResourceKind};
 use scene_parse::material_preview::{Material, Roughness, Tint, thumbnail};
-use scene_parse::texture_eval::{Operand, spectra};
+use scene_parse::texture_eval::{Operand, spectra, with_image_channel};
 use std::sync::Arc;
 
 /// Bumped whenever the shading, the defaults it reads or the PNG change.
 /// glass-name etas and names that are not refractive
 /// indices now shade their own colours (4).
-const PREVIEW_VERSION: &str = "material-preview 4";
+const PREVIEW_VERSION: &str = "material-preview 5";
 
 /// r4's conductor defaults as the old per-channel operands kept them
 /// (the copper channel samples), fallbacks for a texture-connected side
@@ -299,6 +299,56 @@ impl Builder<'_> {
         let parameters = Parameters { resource, rows };
         let p = &parameters;
         Ok(match resource.implementation.as_str() {
+            "gltf" => {
+                let factor = self.operand(p, "base_color", [1.; 3], depth)?;
+                let base = match p.texture("base_color_map") {
+                    Some(id) => {
+                        Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
+                            tex: Operand::Texture(self.texture(id, depth + 1)?),
+                            scale: factor,
+                        }))
+                    }
+                    None => factor,
+                };
+                let alpha = self.operand(p, "alpha", [1.; 3], depth)?;
+                let metallic = self.operand(p, "metallic", [1.; 3], depth)?;
+                let roughness = self.operand(p, "roughness", [1.; 3], depth)?;
+                let (metallic, roughness) = match p.texture("metallic_roughness_map") {
+                    Some(id) => {
+                        let image = self.texture(id, depth + 1)?;
+                        (
+                            Operand::Texture(with_image_channel(&image, 2)),
+                            Operand::Texture(with_image_channel(&image, 1)),
+                        )
+                    }
+                    None => (metallic, roughness),
+                };
+                let emissive_factor = self.operand(p, "emissive", [0.; 3], depth)?;
+                let emissive = match p.texture("emissive_map") {
+                    Some(id) => {
+                        Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
+                            tex: Operand::Texture(self.texture(id, depth + 1)?),
+                            scale: emissive_factor,
+                        }))
+                    }
+                    None => emissive_factor,
+                };
+                let emissive = if p.float("emissive_strength", 1.) != 1. {
+                    Operand::Texture(Arc::new(scene_parse::texture_eval::Texture::Scale {
+                        tex: emissive,
+                        scale: Operand::Constant([p.float("emissive_strength", 1.); 3]),
+                    }))
+                } else {
+                    emissive
+                };
+                Ok::<_, String>(Material::Gltf {
+                    base_color: base,
+                    alpha,
+                    metallic,
+                    roughness,
+                    emissive,
+                })?
+            }
             "diffuse" => Material::Diffuse {
                 reflectance: self.operand(p, "reflectance", [0.5; 3], depth)?,
             },
@@ -401,6 +451,19 @@ fn material_expanded(material: &Material, budget: &mut usize) -> bool {
             transmittance,
             ..
         } => operand(reflectance, budget) && operand(transmittance, budget),
+        Material::Gltf {
+            base_color,
+            alpha,
+            metallic,
+            roughness,
+            emissive,
+        } => {
+            operand(base_color, budget)
+                && operand(alpha, budget)
+                && operand(metallic, budget)
+                && operand(roughness, budget)
+                && operand(emissive, budget)
+        }
         Material::Mix { materials, amount } => {
             material_expanded(&materials[0], budget)
                 && material_expanded(&materials[1], budget)
@@ -466,6 +529,7 @@ pub(super) fn png(tree: &Material, size: u32) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use project::{ColorSpaceBinding, FloatValue, Parameter, Revision};
+    use sha2::Digest;
 
     fn resource(
         document: &mut ProjectDocument,
@@ -525,10 +589,81 @@ mod tests {
     }
 
     #[test]
-    fn material_preview_of_a_gltf_material_returns_an_error_without_panicking() {
+    fn gltf_material_builds_a_gltf_thumbnail() {
         let mut document = ProjectDocument::new("Materials");
         let material = resource(&mut document, ResourceKind::Material, "gltf", vec![]);
-        assert!(tree(&document, material, None).is_err());
+        let tree = tree(&document, material, None).unwrap();
+        assert!(matches!(&*tree, Material::Gltf { .. }));
+        assert!(png(&tree, 16).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn gltf_thumbnail_reads_the_metallic_roughness_channels() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("mr.png");
+        image::RgbaImage::from_raw(1, 1, vec![64, 128, 192, 255])
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut document = ProjectDocument::new("Materials");
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "mr.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let asset_id = asset.id;
+        document.assets.insert(asset_id, asset);
+        let texture = resource(
+            &mut document,
+            ResourceKind::Texture,
+            "imagemap",
+            vec![parameter(
+                "filename",
+                "string",
+                ParameterValues::Assets(vec![asset_id]),
+            )],
+        );
+        let material = resource(
+            &mut document,
+            ResourceKind::Material,
+            "gltf",
+            vec![parameter(
+                "metallic_roughness_map",
+                "string",
+                ParameterValues::Resources {
+                    kind: ResourceKind::Texture,
+                    ids: vec![texture],
+                },
+            )],
+        );
+        let tree = tree(&document, material, Some(folder.path().to_str().unwrap())).unwrap();
+        let Material::Gltf {
+            alpha: _,
+            metallic: Operand::Texture(metal),
+            roughness: Operand::Texture(rough),
+            ..
+        } = &*tree
+        else {
+            panic!("{tree:?}")
+        };
+        assert!(matches!(
+            metal.as_ref(),
+            scene_parse::texture_eval::Texture::Image {
+                channel: Some(2),
+                ..
+            }
+        ));
+        assert!(matches!(
+            rough.as_ref(),
+            scene_parse::texture_eval::Texture::Image {
+                channel: Some(1),
+                ..
+            }
+        ));
     }
 
     #[test]

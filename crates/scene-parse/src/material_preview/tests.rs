@@ -213,6 +213,50 @@ fn thumbnails_are_rgba_with_the_backdrop_around_the_sphere() {
 }
 
 #[test]
+fn gltf_thumbnail_metal_has_no_diffuse() {
+    let diffuse = Material::Gltf {
+        base_color: Operand::Constant([1., 0., 0.]),
+        alpha: constant(1.),
+        metallic: constant(0.),
+        roughness: constant(0.8),
+        emissive: constant(0.),
+    };
+    let metal = Material::Gltf {
+        base_color: Operand::Constant([1., 0., 0.]),
+        alpha: constant(1.),
+        metallic: constant(1.),
+        roughness: constant(0.8),
+        emissive: constant(0.),
+    };
+    let hit = hit_at(-0.65, 0., 0.01).unwrap();
+    assert!(
+        metal.shade(&hit)[0] < diffuse.shade(&hit)[0],
+        "metal={:?} diffuse={:?}",
+        metal.shade(&hit),
+        diffuse.shade(&hit)
+    );
+}
+
+#[test]
+fn gltf_thumbnail_adds_emission() {
+    let base = Material::Gltf {
+        base_color: constant(0.),
+        alpha: constant(1.),
+        metallic: constant(0.),
+        roughness: constant(1.),
+        emissive: constant(0.),
+    };
+    let lit = Material::Gltf {
+        base_color: constant(0.),
+        alpha: constant(1.),
+        metallic: constant(0.),
+        roughness: constant(1.),
+        emissive: Operand::Constant([1., 0., 0.]),
+    };
+    assert!(lit.shade(&centre())[0] > base.shade(&centre())[0]);
+}
+
+#[test]
 fn roughness_past_one_stays_finite() {
     // r4's roughness_to_alpha is a bare sqrt(max(r, 0)) - no ceiling - so
     // the wire accepts roughness past 1. The preview's Blinn-Phong

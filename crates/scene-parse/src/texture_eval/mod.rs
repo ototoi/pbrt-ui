@@ -126,6 +126,7 @@ pub struct Image {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Rgb>,
+    pub alpha: Option<Vec<f32>>,
 }
 
 impl Image {
@@ -255,7 +256,29 @@ pub enum Texture {
         wrap: Wrap,
         scale: f32,
         invert: bool,
+        channel: Option<usize>,
     },
+}
+
+pub fn with_image_channel(texture: &Arc<Texture>, channel: usize) -> Arc<Texture> {
+    match texture.as_ref() {
+        Texture::Image {
+            mapping,
+            image,
+            wrap,
+            scale,
+            invert,
+            ..
+        } => Arc::new(Texture::Image {
+            mapping: mapping.clone(),
+            image: image.clone(),
+            wrap: *wrap,
+            scale: *scale,
+            invert: *invert,
+            channel: Some(channel),
+        }),
+        _ => texture.clone(),
+    }
 }
 
 fn grey(v: f32) -> Rgb {
@@ -413,11 +436,30 @@ impl Texture {
                 wrap,
                 scale,
                 invert,
+                channel,
             } => {
                 let mut st = mapping.map(ctx);
                 // pbrt flips t: image rows run top to bottom.
                 st[1] = 1. - st[1];
-                let value = image.bilerp(st, *wrap).map(|v| v * scale);
+                let mut value = image.bilerp(st, *wrap).map(|v| v * scale);
+                if let Some(channel) = channel {
+                    let selected = if *channel == 3 {
+                        image
+                            .alpha
+                            .as_ref()
+                            .and_then(|alpha| {
+                                let x = (st[0] * image.width as f32 - 0.5).round() as i64;
+                                let y = (st[1] * image.height as f32 - 0.5).round() as i64;
+                                let x = x.clamp(0, image.width as i64 - 1) as usize;
+                                let y = y.clamp(0, image.height as i64 - 1) as usize;
+                                alpha.get(y * image.width + x).copied()
+                            })
+                            .unwrap_or(1.)
+                    } else {
+                        value[*channel]
+                    };
+                    value = [selected; 3];
+                }
                 if *invert {
                     value.map(|v| (1. - v).max(0.))
                 } else {
