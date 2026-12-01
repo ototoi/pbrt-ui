@@ -165,6 +165,26 @@ Draws whose lobe transmits light are drawn in a second, blended pipeline:
 - Glass stays out of the shadow maps.
 - Glass is still pickable.
 
+### glTF materials
+
+The `gltf` lobe shades the metallic-roughness values directly. Its base color
+and alpha are the factors multiplied by the base-color map; roughness and
+metallic are their factors multiplied by the map's G and B channels. Diffuse
+is `base × (1 − metallic)`, specular F0 is `mix(0.04, base, metallic)`, and
+GGX alpha is `max(roughness², 1e-4)`. The normal-map tangent frame comes from
+screen-space derivatives of position and UV, so it does not require mesh
+tangents. The sampled normal is remapped from `[0, 1]` to `[-1, 1]`; its X and
+Y are scaled by `normal_scale` before transforming through that frame.
+
+Occlusion affects only infinite and image-based environment lighting, in
+addition to screen-space AO. Emissive (`emissive × emissive_strength ×
+emissive_map.rgb`) is added to the shaded color as the material's own color;
+it does not illuminate other surfaces. Mask materials discard fragments below
+the alpha cutoff. Blend materials use the transparent pipeline and do not cast
+shadows. Lit does not implement glTF extensions such as `KHR_materials_*` or
+texture-transform rotation. Render and Export still use the pbrt-v4 material
+approximation, so their results can differ from Lit.
+
 ## Notes (`lit_notes`)
 
 `lit::evaluate` collects each approximation as a `LitNote`. Notes are
@@ -203,6 +223,10 @@ them per frame relative to the eye (Lit) or the shadow origin (shadow pass).
 Missing references, cycles, singular transforms, invalid images, and instruction
 or stack budget overflow produce a diagnostic and a constant fallback. Alpha is
 a cutout at 0.5.
+
+Image programs can select a single `r`, `g`, `b`, or `a` channel; glTF uses
+this for metallic-roughness (B for metallic, G for roughness), occlusion (R),
+and base-color alpha (A).
 
 Keep one call site each for `surface`, `noise_sum`, `perlin_noise` and the
 reflectance programs. Drivers inline every call, and extra sites multiplied the
