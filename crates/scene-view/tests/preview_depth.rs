@@ -708,7 +708,8 @@ fn check_image_layer_capacity(
     let dir = tempfile::tempdir().unwrap();
     let count = capacity + usize::from(overflow);
     let fillers = (count - 1).div_ceil(PER_FILLER);
-    assert!(fillers + 1 <= scene_view::preview::LIT_MAX_APPEARANCES);
+    // The fillers and the last material all get an appearance.
+    assert!(fillers < scene_view::preview::LIT_MAX_APPEARANCES);
     let mut source = String::from("WorldBegin\n");
     for index in 0..count {
         let pixels = if share_body || index == count - 1 {
