@@ -162,11 +162,15 @@ def run_model(endpoint, output, name, source, render):
            "lit": None, "render": None, "error": None}
     with tempfile.TemporaryDirectory(prefix="pbrt-ui-gltf-report-") as temporary:
         project = Path(temporary) / "project"
+        ours = None
         try:
             # glTF's own axes in a +Y-up right-handed project, so the bounds
             # read from the file frame the model as placed.
-            invoke(endpoint, "project", "new", project, "--title", name, "--up", "+Y",
-                   "--handedness", "right", "--wait", timeout=180)
+            created = invoke(endpoint, "project", "new", project, "--title", name, "--up", "+Y",
+                             "--handedness", "right", "--wait", timeout=180)
+            if created.get("state") != "succeeded":
+                raise RuntimeError(created.get("error", {}).get("message", "project new failed"))
+            ours = created.get("result", {}).get("project", {}).get("project_id")
             imported = invoke(endpoint, "project", "import-gltf", source, "--axes", "gltf",
                               "--wait", "--timeout-ms", "600000", timeout=605)
             if imported.get("state") != "succeeded":
@@ -203,8 +207,14 @@ def run_model(endpoint, output, name, source, render):
         except Exception as error:  # Continue so one bad model does not hide later results.
             row["error"] = str(error)
         finally:
+            # Close only the report's own project: when `project new` was
+            # refused (say, the host's project has unsaved edits), the active
+            # project is the user's and must stay as it is.
             try:
-                invoke(endpoint, "project", "close", "--discard-unsaved", timeout=60)
+                state = invoke(endpoint, "project", "state")
+                active = (state.get("context") or {}).get("project") or {}
+                if ours and active.get("project_id") == ours:
+                    invoke(endpoint, "project", "close", "--discard-unsaved", timeout=60)
             except Exception:
                 pass
     return row
