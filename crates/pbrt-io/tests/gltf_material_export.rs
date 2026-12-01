@@ -299,6 +299,33 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
 }
 
 #[test]
+fn preview_alpha_textures_share_the_base_color_encoding() {
+    for mode in ["blend", "mask"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut document = ProjectDocument::new("glTF alpha encoding");
+        let asset = image(&mut document, "Textures/base.png");
+        let mut value = material("Alpha", 0.4);
+        set(&mut value, map("base_color_map", asset));
+        value.parameters.push(word("alpha_mode", mode));
+        document.resources.insert(value.id, value);
+        let (_, _, program) = output_with(document, &temp, &[(asset, PNG)]);
+        let directives = program_directives(&program);
+        let suffix = if mode == "blend" { "coverage" } else { "mask" };
+        let texture = format!("Alpha:{suffix}");
+        let (_, tokens) = directives
+            .iter()
+            .find(|(name, tokens)| {
+                name == "Texture"
+                    && tokens
+                        .first()
+                        .is_some_and(|token| *token == format!("\"{texture}\""))
+            })
+            .unwrap_or_else(|| panic!("{texture} missing: {directives:?}"));
+        assert!(tokens.join(" ").contains("sRGB"), "{tokens:?}");
+    }
+}
+
+#[test]
 fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() {
     let mut value = material("MaskedGlow", 0.);
     value.parameters.extend([

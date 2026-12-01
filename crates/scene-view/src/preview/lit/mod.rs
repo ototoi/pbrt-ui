@@ -1050,7 +1050,24 @@ pub(crate) fn shared_image_identity(record: &TextureRecord) -> Option<(String, S
         .iter()
         .find(|parameter| parameter.matches("filename"))
         .and_then(|parameter| parameter.texts.first())?;
-    Some((filename.clone(), texture_settings(record)))
+    let has_channel = record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.matches("channel"))
+        .and_then(|parameter| parameter.texts.first())
+        .is_some_and(|channel| {
+            matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+        });
+    let value_type = if record.value_type == "float" && has_channel {
+        "spectrum"
+    } else {
+        record.value_type.as_str()
+    };
+    let mut settings = texture_settings(record);
+    if value_type != record.value_type {
+        settings = settings.replacen(&record.value_type, value_type, 1);
+    }
+    Some((filename.clone(), settings))
 }
 
 pub(crate) fn texture_settings(record: &TextureRecord) -> String {
@@ -2415,6 +2432,62 @@ mod tests {
         assert_ne!(shared_image_identity(&a), shared_image_identity(&b));
         assert_eq!(shared_image_identity(&a), shared_image_identity(&c));
         assert!(shared_image_identity(&a).is_some());
+    }
+
+    #[test]
+    fn a_float_texture_without_a_channel_keeps_its_own_image() {
+        let mut float = test_texture("sRGB");
+        float.name = "alpha_read".into();
+        float.value_type = "float".into();
+        float.implementation = "imagemap".into();
+        float
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut spectrum = float.clone();
+        spectrum.name = "color_read".into();
+        spectrum.value_type = "spectrum".into();
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![spectrum, float];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 2);
+    }
+
+    #[test]
+    fn a_gltf_alpha_read_shares_the_base_color_image() {
+        let mut color = test_texture("sRGB");
+        color.name = "color_read".into();
+        color.implementation = "imagemap".into();
+        color
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut alpha = color.clone();
+        alpha.name = "alpha_read".into();
+        alpha.value_type = "float".into();
+        alpha
+            .parameters
+            .push(parameter("channel", "string", &[], &["a"]));
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![color, alpha];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 1);
     }
 
     fn test_texture(encoding: &str) -> TextureRecord {
