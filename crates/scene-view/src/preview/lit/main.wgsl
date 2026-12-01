@@ -47,6 +47,9 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     // pbrt's diffuse reflection works on whichever side is seen: face the
     // shading normal toward the eye (points are eye-relative).
     var n = normalize(i.normal);
+    if lobe.kind == KIND_GLTF && dot(lobe.texture.xyz, lobe.texture.xyz) > 0.1 {
+        n = normalize(lobe.texture.xyz);
+    }
     let v = normalize(-i.world);
     if dot(n, v) < 0.0 {
         n = -n;
@@ -116,11 +119,11 @@ fn program_alpha(u: vec3<f32>, v: vec3<f32>, remap: bool) -> f32 {
 // The lobe with its texture inputs evaluated at this pixel. One program call
 // site: drivers inline every call, and each one multiplies the compile time.
 fn resolved_lobe(base: Lobe, point: TexturePoint) -> Lobe {
-    var programs = array<u32, 5>(
-        base.programs_a.x, base.programs_a.y, base.programs_a.z, base.programs_a.w, base.programs_b.x,
+    var programs = array<u32, 6>(
+        base.programs_a.x, base.programs_a.y, base.programs_a.z, base.programs_a.w, base.programs_b.x, base.programs_b.y,
     );
-    var values: array<vec3<f32>, 5>;
-    for (var k = 0u; k < 5u; k = k + 1u) {
+    var values: array<vec3<f32>, 6>;
+    for (var k = 0u; k < 6u; k = k + 1u) {
         if programs[k] != 0u {
             values[k] = program_value(programs[k], point);
         }
@@ -143,6 +146,31 @@ fn resolved_lobe(base: Lobe, point: TexturePoint) -> Lobe {
     if programs[3] != 0u {
         lobe.coat.y = program_alpha(values[3], values[4], remap);
     }
+    if base.kind == KIND_GLTF {
+        let base_color = base.diffuse * select(vec3<f32>(1.0), values[0], programs[0] != 0u);
+        let roughness = base.spec_alpha * select(1.0, values[1].x, programs[1] != 0u);
+        let metallic = base.coat.x * select(1.0, values[2].x, programs[2] != 0u);
+        lobe.diffuse = base_color * (1.0 - metallic);
+        lobe.spec_f0 = mix(vec3<f32>(0.04), base_color, metallic);
+        lobe.spec_alpha = max(roughness * roughness, 1e-4);
+        lobe.coat.x = metallic;
+        lobe.coat.y = base.coat.y * select(1.0, values[3].x, programs[3] != 0u);
+        if programs[4] != 0u {
+            lobe.spec_f90 = values[4];
+        } else {
+            lobe.spec_f90 = vec3<f32>(1.0);
+        }
+        if programs[5] != 0u {
+            let tangent = normalize(point.position_dx * point.uv_dy.y - point.position_dy * point.uv_dx.y);
+            let bitangent = normalize(point.position_dy * point.uv_dx.x - point.position_dx * point.uv_dy.x);
+            let tangent_normal = (values[5] * 2.0 - vec3<f32>(1.0)) * vec3<f32>(base.coat.z, base.coat.z, 1.0);
+            var mapped = normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + point.normal * tangent_normal.z);
+            if dot(mapped, normalize(-point.position)) < 0.0 { mapped = -mapped; }
+            lobe.texture = vec4<f32>(mapped, 1.0);
+        }
+        let alpha = base.coat.w * select(1.0, values[0].x, programs[0] != 0u);
+        lobe.transmission = select(0.0, 1.0 - alpha, base.transmission > 0.5);
+    }
     return lobe;
 }
 
@@ -158,7 +186,12 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
     if view.mode.w == 1u {
         return vec4<f32>(lobe.diffuse, 1.0 - lobe.transmission);
     }
-    return vec4<f32>(surface(lobe, i, ao), 1.0 - lobe.transmission);
+    let env_ao = select(ao, ao * lobe.coat.y, base.kind == KIND_GLTF);
+    var color = surface(lobe, i, env_ao);
+    if base.kind == KIND_GLTF && view.mode.w != 1u {
+        color += base.spec_f0 * lobe.spec_f90;
+    }
+    return vec4<f32>(color, 1.0 - lobe.transmission);
 }
 
 // pbrt's mix picks a child with probability `amount` per ray, so its expected
