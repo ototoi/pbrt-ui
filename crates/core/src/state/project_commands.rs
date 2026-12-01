@@ -5,6 +5,7 @@ mod asset_preview;
 mod commands;
 mod completion;
 mod edits;
+mod instance_rest;
 mod material_preview;
 pub(crate) mod preview_task;
 mod preview_transforms;
@@ -177,6 +178,8 @@ struct ActiveProject {
     mode: dto::ProjectMode,
     asset_root: Option<String>,
     staging_owner: Option<Arc<project::Stage>>,
+    /// Mesh bounds by content hash, so repeated drops decode a mesh once.
+    mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
 }
 enum Pending {
     ArrayEdit {
