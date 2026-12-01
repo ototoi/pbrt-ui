@@ -253,6 +253,7 @@ pub(crate) trait Emission {
 /// The node traversal. `document`, `evaluated`, `store` and `assets` are the
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
+    pub preview: bool,
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
     pub evaluated: &'a EvaluatedScene,
@@ -622,8 +623,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         .values()
                         .map(|name| name.to_ascii_lowercase())
                         .collect();
-                    let (declarations, _) =
-                        crate::gltf_export::declarations(r, &self.resource_name(r.id), &occupied);
+                    let declarations = if self.preview {
+                        crate::gltf_export::preview_declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                        )
+                    } else {
+                        crate::gltf_export::declarations(r, &self.resource_name(r.id), &occupied).0
+                    };
                     for declaration in declarations {
                         match declaration.kind {
                             crate::gltf_export::DeclarationKind::Texture => {
@@ -1135,6 +1143,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     None
                 };
                 let area_light = gltf_material
+                    .filter(|_| !self.preview)
                     .filter(|_| {
                         self.evaluated.nodes[&id].area_light.is_none()
                             && !self.view.document.definition_nodes.contains_key(&id)
@@ -1183,7 +1192,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                     .to_owned(),
                 ))?;
-                let coverage = gltf_material.and_then(crate::gltf_export::alpha);
+                let coverage = gltf_material
+                    .filter(|_| !self.preview)
+                    .and_then(crate::gltf_export::alpha);
                 if let Some((mesh, mut extras)) = tangent_mesh {
                     let mut values = mesh_parameters(&mesh);
                     values.append(&mut extras);
@@ -1659,6 +1670,7 @@ mod tests {
                 .unwrap(),
             );
             let emitter = Emitter {
+                preview: false,
                 snapshot: None,
                 view,
                 evaluated: &evaluated,

@@ -1,5 +1,5 @@
 use project::{ColorSpaceBinding, Parameter, ParameterValues, Resource, gltf_material as gltf};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
@@ -13,6 +13,99 @@ pub(crate) struct Declaration {
 pub(crate) enum DeclarationKind {
     Texture,
     Material,
+}
+
+pub(crate) fn preview_declarations(
+    resource: &Resource,
+    name: &str,
+    occupied: &BTreeSet<String>,
+) -> Vec<Declaration> {
+    let mut used = occupied.clone();
+    let mut declarations = Vec::new();
+    let mut textures = BTreeMap::new();
+    for (key, suffix, encoding) in [
+        (gltf::BASE_COLOR_MAP, "base_color", "sRGB"),
+        (gltf::METALLIC_ROUGHNESS_MAP, "metallic_roughness", "linear"),
+        (gltf::OCCLUSION_MAP, "occlusion", "linear"),
+        (gltf::EMISSIVE_MAP, "emissive", "sRGB"),
+        (gltf::NORMAL_MAP, "normal", "linear"),
+    ] {
+        let Some(image) = asset(resource, key) else {
+            continue;
+        };
+        let texture_name = unique(format!("{name}:{suffix}"), &mut used);
+        let mut parameters = vec![
+            param("filename", "string", ParameterValues::Assets(vec![image])),
+            strings("encoding", [encoding.into()]),
+        ];
+        let transform = floats_for(resource, &format!("{key}.transform"))
+            .unwrap_or_else(|| vec![0., 0., 0., 1., 1.]);
+        for (parameter, value, default) in [
+            ("uscale", transform[3], 1.),
+            ("udelta", transform[0], 0.),
+            ("vscale", transform[4], 1.),
+            ("vdelta", 1. - transform[4] - transform[1], 0.),
+        ] {
+            if value != default {
+                parameters.push(floats(parameter, [value]));
+            }
+        }
+        declarations.push(Declaration {
+            name: texture_name.clone(),
+            kind: DeclarationKind::Texture,
+            implementation: "imagemap".into(),
+            parameters,
+        });
+        textures.insert(key, texture_name);
+    }
+    let mut parameters = vec![
+        param(
+            "base_color",
+            "rgb",
+            ParameterValues::Floats(color(resource).map(project::FloatValue::Finite).into()),
+        ),
+        floats("metallic", [scalar(resource, gltf::METALLIC, 1.)]),
+        floats("roughness", [scalar(resource, gltf::ROUGHNESS, 1.)]),
+        param(
+            "emissive",
+            "rgb",
+            ParameterValues::Floats(
+                floats_for(resource, gltf::EMISSIVE)
+                    .unwrap_or_else(|| vec![0.; 3])
+                    .into_iter()
+                    .map(project::FloatValue::Finite)
+                    .collect(),
+            ),
+        ),
+        floats(
+            "emissive_strength",
+            [scalar(resource, gltf::EMISSIVE_STRENGTH, 1.)],
+        ),
+        floats("alpha", [scalar(resource, gltf::ALPHA, 1.)]),
+        floats("alpha_cutoff", [scalar(resource, gltf::ALPHA_CUTOFF, 0.5)]),
+    ];
+    if let Some(mode) = words(resource, gltf::ALPHA_MODE).and_then(|values| values.first().cloned())
+    {
+        parameters.push(strings("alpha_mode", [mode]));
+    }
+    for (key, parameter) in [
+        (gltf::BASE_COLOR_MAP, "base_color_map"),
+        (gltf::METALLIC_ROUGHNESS_MAP, "metallic_roughness_map"),
+        (gltf::OCCLUSION_MAP, "occlusion_map"),
+        (gltf::EMISSIVE_MAP, "emissive_map"),
+        (gltf::NORMAL_MAP, "normal_map"),
+    ] {
+        if let Some(texture) = textures.get(key) {
+            parameters.push(strings(parameter, [texture.clone()]));
+        }
+    }
+    declarations.push(Declaration {
+        name: name.into(),
+        kind: DeclarationKind::Material,
+        implementation: "gltf".into(),
+        parameters,
+    });
+    declarations
 }
 
 fn param(name: &str, value_type: &str, values: ParameterValues) -> Parameter {

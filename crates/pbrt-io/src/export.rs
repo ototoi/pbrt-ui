@@ -47,6 +47,7 @@ pub fn export_project(
         };
         {
             let emitter = Emitter {
+                preview: false,
                 snapshot: Some(snapshot),
                 view,
                 store,
@@ -450,6 +451,7 @@ pub fn program_from_project(
     // fallback for the parameter's text.
     let spectra = BTreeMap::new();
     let emitter = Emitter {
+        preview: true,
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
