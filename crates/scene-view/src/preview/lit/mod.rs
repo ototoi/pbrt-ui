@@ -392,9 +392,6 @@ pub(crate) fn evaluate_with_lit_environment(
         if appearances[material_id].kind == KIND_MIX {
             appearances[material_id].transmission =
                 mix_transmission(material_id, &appearances, &linker.instructions);
-            if appearances[material_id].transmission > 0. {
-                appearances[material_id].flags[0] |= LOBE_GLTF_BLEND;
-            }
         }
     }
     // Glass stays out of PreZ, so it neither casts nor receives the
@@ -1022,6 +1019,9 @@ fn mix_transmission(
             }
         }
         KIND_INVISIBLE => 1.,
+        // A glTF blend may be fully clear at a pixel; only the blend pass
+        // draws it right.
+        _ if lobe.flags[0] & LOBE_GLTF_BLEND != 0 => 1.,
         _ => lobe.transmission,
     }
 }
@@ -2281,6 +2281,34 @@ mod tests {
     }
 
     /// A child a literal amount never selects cannot make the mix transparent.
+    #[test]
+    fn a_mix_with_a_gltf_blend_leaf_is_drawn_as_transparent() {
+        let lit = evaluate(
+            &scene_of(vec![
+                named_material(
+                    "outer",
+                    "mix",
+                    vec![
+                        parameter("materials", "string", &[], &["blend", "opaque"]),
+                        parameter("amount", "float", &[0.5], &[]),
+                    ],
+                ),
+                named_material(
+                    "blend",
+                    "gltf",
+                    vec![parameter("alpha_mode", "string", &[], &["blend"])],
+                ),
+                named_material("opaque", "diffuse", vec![]),
+            ]),
+            &BTreeMap::new(),
+        );
+        assert!(
+            lit.appearances[0].transmission > 0.,
+            "{:?}",
+            lit.appearances[0]
+        );
+    }
+
     #[test]
     fn mix_transmission_skips_children_with_zero_weight() {
         let transmission = |amount: f64| {
