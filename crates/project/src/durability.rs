@@ -26,7 +26,12 @@ pub(crate) fn barrier(
     {
         std::fs::read_dir(root)?;
         for path in files {
-            std::fs::File::open(path)?.sync_all()?;
+            // Windows flushes only through a handle with write access
+            // (`FlushFileBuffers`); opening for write does not truncate.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .sync_all()?;
         }
         for directory in directories {
             crate::sync_path(directory)?;
