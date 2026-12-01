@@ -13,8 +13,9 @@ pub use texture_types::texture_type_mismatches;
 
 pub use emit::spectrum_samples;
 pub use export::{
-    ExportWarning, asset_store_paths, export_project, export_warnings, program_asset_sha256,
-    program_from_project, stage_assets, stage_snapshot_assets,
+    ExportWarning, asset_store_channel_paths, asset_store_paths, export_project, export_warnings,
+    program_asset_sha256, program_from_project, stage_assets, stage_snapshot_assets,
+    stage_snapshot_channels,
 };
 pub use import::{
     ImportOptions, ImportReport, import_into, import_project, import_project_with_report,
