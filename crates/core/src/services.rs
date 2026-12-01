@@ -16,7 +16,7 @@ pub struct ServiceConfig {
     pub gui: bool,
     pub capture: Option<PathBuf>,
     pub renderer: Option<PathBuf>,
-    pub directory: Arc<tempfile::TempDir>,
+    pub directory: Arc<project::Stage>,
     /// Shared content-keyed tessellation cache so repeated project captures
     /// (and capture/pick pairs of one snapshot) skip re-tessellation, exactly
     /// like the desktop preview refresh. Interior-mutable and process-local.
@@ -27,7 +27,7 @@ pub struct ServiceConfig {
     /// One `Library/Jobs` folder per project, shared by every clone so job
     /// artifacts outlive the project; removed when the last clone drops.
     pub project_directories:
-        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<tempfile::TempDir>>>>,
+        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<project::Stage>>>>,
 }
 impl ServiceConfig {
     pub(crate) fn for_project(&self, project: Option<&Path>) -> Result<Self, ErrorPayload> {
@@ -40,7 +40,7 @@ impl ServiceConfig {
         Ok(config)
     }
 
-    fn project_job_directory(&self, folder: &Path) -> std::io::Result<Arc<tempfile::TempDir>> {
+    fn project_job_directory(&self, folder: &Path) -> std::io::Result<Arc<project::Stage>> {
         let mut directories = self
             .project_directories
             .lock()
@@ -167,7 +167,7 @@ mod directory_tests {
             gui: false,
             capture: None,
             renderer: None,
-            directory: Arc::new(private_tempdir_in(cache.path()).unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(cache.path()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),

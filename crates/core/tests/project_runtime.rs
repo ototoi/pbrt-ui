@@ -36,7 +36,7 @@ Path(sys.argv[sys.argv.index('--outfile') + 1]).write_bytes(bytes([0x76,0x2f,0x3
             gui: false,
             capture: None,
             renderer: Some(renderer),
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -167,6 +167,72 @@ fn project_render_uses_the_scene_camera_unless_a_view_is_asked_for() {
     assert!(
         !argv.contains("--spp") && argv.contains("--nthreads 4"),
         "{argv}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_job_artifacts_remain_readable_after_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = render_host(temp.path());
+    let core = host.handle();
+    fs::write(temp.path().join("renderer.release"), "").unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(
+        &source,
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\"\n\
+         Film \"rgb\" \"integer xresolution\" [16] \"integer yresolution\" [16]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    )
+    .unwrap();
+    let project_dir = temp.path().join("project");
+    import(&core, &source, &project_dir);
+    let project = state(&core)["context"]["project"].clone();
+    let settings = call(&core, Method::RenderGetSettings, json!({}));
+    let rendered = wait(
+        &core,
+        call(
+            &core,
+            Method::ProjectRender,
+            json!({"project":project,"expected_settings_revision":settings["settings_revision"]}),
+        ),
+    );
+    assert_eq!(rendered["state"], "succeeded", "{rendered}");
+    let artifact_id = rendered["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|id| {
+            call(&core, Method::ArtifactGet, json!({"artifact_id":id}))["metadata"]["kind"]
+                == "renderer_log"
+        })
+        .unwrap()
+        .clone();
+    let artifact_path = call(
+        &core,
+        Method::ArtifactGet,
+        json!({"artifact_id":artifact_id}),
+    )["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+
+    let artifact = call(
+        &core,
+        Method::ArtifactGet,
+        json!({"artifact_id":artifact_id}),
+    );
+    assert_eq!(artifact["path"], artifact_path);
+    assert!(
+        fs::read_to_string(artifact_path)
+            .unwrap()
+            .contains("WorldBegin")
     );
 }
 
@@ -489,6 +555,149 @@ fn import_viewer(core: &CoreHandle, path: &std::path::Path) -> Value {
     assert_eq!(result["result"]["path"], Value::Null);
     assert_eq!(result["result"]["mode"], "viewer");
     result
+}
+
+fn copy_builtin_mesh(core: &CoreHandle) {
+    let project = state(core)["context"]["project"].clone();
+    let copied = call(
+        core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"copy_builtin_asset","asset":project::builtin_assets::CUBE_MESH.id.0}]}),
+    );
+    assert!(
+        copied["created"]
+            .as_array()
+            .is_some_and(|created| !created.is_empty())
+    );
+}
+
+fn staging_owner_path(project: &std::path::Path) -> std::path::PathBuf {
+    let staging = project.join("Library/Staging");
+    fs::read_dir(staging)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("pbrt-ui-stage-") && name.ends_with(".owner"))
+        })
+        .unwrap_or_else(|| project.join("Library/Staging/pbrt-ui-stage-missing.owner"))
+}
+
+fn wait_for_owner_state(path: &std::path::Path, exists: bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while path.exists() != exists {
+        assert!(
+            Instant::now() < deadline,
+            "owner state did not become exists={exists}: {path:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn owner_is_locked(path: &std::path::Path) -> bool {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    file.try_lock().is_err()
+}
+
+#[test]
+fn closing_a_project_releases_its_staging_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let project_dir = temp.path().join("project");
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &project_dir);
+    copy_builtin_mesh(&core);
+    let owner = staging_owner_path(&project_dir);
+    assert!(owner_is_locked(&owner));
+
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+    wait_for_owner_state(&owner, false);
+
+    #[cfg(target_os = "linux")]
+    {
+        let owner_string = owner.to_string_lossy().into_owned();
+        let open_owner = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| fs::read_link(entry.path()).ok())
+            .any(|path| path.to_string_lossy() == owner_string);
+        assert!(!open_owner, "owner descriptor remains open: {owner:?}");
+    }
+}
+
+#[test]
+fn reopening_a_closed_project_stages_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let project_dir = temp.path().join("project");
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &project_dir);
+    copy_builtin_mesh(&core);
+    let owner = staging_owner_path(&project_dir);
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+    wait_for_owner_state(&owner, false);
+
+    let opened = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":project_dir,"expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, opened)["state"], "succeeded");
+    copy_builtin_mesh(&core);
+
+    assert!(owner.exists());
+    assert!(owner_is_locked(&owner));
+}
+
+#[test]
+fn save_as_keeps_the_new_projects_stage() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let old_project = temp.path().join("old-project");
+    let new_project = temp.path().join("new-project");
+    fs::create_dir(&new_project).unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &old_project);
+    copy_builtin_mesh(&core);
+    let old_owner = staging_owner_path(&old_project);
+    let saved = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":state(&core)["context"]["project"],"destination":new_project}),
+    );
+    assert_eq!(wait(&core, saved)["state"], "succeeded");
+    wait_for_owner_state(&old_owner, false);
+
+    let new_owner = staging_owner_path(&new_project);
+    assert!(new_owner.exists());
+    assert!(owner_is_locked(&new_owner));
+    let saved_asset = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":state(&core)["context"]["project"]}),
+    );
+    assert_eq!(wait(&core, saved_asset)["state"], "succeeded");
+    assert!(new_project.join("Assets/Meshes/Cube.mesh").is_file());
 }
 
 #[test]
@@ -978,7 +1187,7 @@ open(sys.argv[3], 'wb').write(json.dumps({'draws': len(geometry['draws'])}).enco
     )
     .unwrap();
     fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
-    let directory = Arc::new(tempfile::tempdir().unwrap());
+    let directory = Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
     let host = CoreHost::start_with_services(
         Limits::default(),
         Some(core::services::ServiceConfig {
@@ -1639,7 +1848,7 @@ open(sys.argv[3], 'wb').write(json.dumps({'draws': len(geometry['draws']), 'size
     )
     .unwrap();
     fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
-    let services = Arc::new(tempfile::tempdir().unwrap());
+    let services = Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
     let project_folder = temp.path().join("project");
     let host = CoreHost::start_with_services(
         Limits::default(),
@@ -1821,7 +2030,7 @@ fn capture_sizes_the_scene_camera_at_the_films_aspect_ratio() {
             gui: false,
             capture: Some(recording_capture_adapter(temp.path())),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -1900,7 +2109,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
             gui: false,
             capture: Some(recording_capture_adapter(temp.path())),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2039,7 +2248,7 @@ open(sys.argv[3].rsplit('.', 1)[0] + '.pick', 'wb').write(struct.pack('<I', pick
             gui: false,
             capture: Some(capture),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2093,7 +2302,7 @@ fn project_apply_with_capture_captures_the_edited_revision() {
                 gui: false,
                 capture,
                 renderer: None,
-                directory: Arc::new(tempfile::tempdir().unwrap()),
+                directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
                 geometry_cache: Default::default(),
                 capture_daemon: Default::default(),
                 project_directories: Default::default(),
@@ -2486,7 +2695,7 @@ for line in sys.stdin:
             gui: false,
             capture: Some(capture.clone()),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2539,7 +2748,7 @@ for line in sys.stdin:
             gui: false,
             capture: Some(capture.clone()),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2614,7 +2823,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
             gui: false,
             capture: Some(capture),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -3336,7 +3545,9 @@ fn second_in_place_preview_opens_no_ply() {
             gui: false,
             capture: None,
             renderer: None,
-            directory: std::sync::Arc::new(tempfile::tempdir().unwrap()),
+            directory: std::sync::Arc::new(
+                project::jobs_tempdir_in(&std::env::temp_dir()).unwrap(),
+            ),
             geometry_cache: geometry_cache.clone(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),

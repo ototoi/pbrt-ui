@@ -176,7 +176,9 @@ fn long_render_keeps_publishing_the_latest_preview() {
             gui: false,
             capture: Some(capture),
             renderer: Some(renderer),
-            directory: std::sync::Arc::new(tempfile::tempdir().unwrap()),
+            directory: std::sync::Arc::new(
+                project::jobs_tempdir_in(&std::env::temp_dir()).unwrap(),
+            ),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
