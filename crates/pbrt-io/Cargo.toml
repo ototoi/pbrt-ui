@@ -18,9 +18,9 @@ flate2 = "1"
 tempfile = "3"
 
 [dev-dependencies]
+image = { workspace = true }
 sha2 = { workspace = true }
 tempfile = "3"
-image = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
