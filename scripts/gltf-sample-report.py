@@ -29,11 +29,18 @@ def invoke(endpoint, *args, timeout=180):
     return json.loads(result.stdout)
 
 
+# The built-in Object Instance preset (`create_preset`).
+OBJECT_INSTANCE_PRESET = "a62d8a1c-f165-40f7-adef-c5d3bf027006"
+
+# Variants in the order tried: plain files first, compressed ones last.
+VARIANTS = ("glTF-Binary", "glTF", "glTF-Embedded", "glTF-Quantized")
+
+
 def models_under(assets):
     for metadata in sorted(assets.rglob("metadata.json")):
         directory = metadata.parent
-        models = sorted(p for p in directory.rglob("*")
-                        if p.is_file() and p.suffix.lower() in (".gltf", ".glb"))
+        models = [p for variant in VARIANTS for p in sorted((directory / variant).glob("*"))
+                  if p.is_file() and p.suffix.lower() in (".gltf", ".glb")]
         if models:
             try:
                 details = json.loads(metadata.read_text(encoding="utf-8"))
@@ -41,7 +48,79 @@ def models_under(assets):
                 screenshot = details.get("previewImage") or details.get("screenshot")
             except (OSError, ValueError):
                 name, screenshot = directory.name, None
-            yield name, models[0], (directory / screenshot if screenshot else None)
+            yield directory.name, name, models[0], (directory / screenshot if screenshot else None)
+
+
+def gltf_json(source):
+    data = source.read_bytes()
+    if source.suffix.lower() == ".glb":
+        length = int.from_bytes(data[12:16], "little")
+        return json.loads(data[20:20 + length])
+    return json.loads(data)
+
+
+def multiply(a, b):
+    """4×4 column-major matrices, as glTF stores them."""
+    return [sum(a[k * 4 + r] * b[c * 4 + k] for k in range(4)) for c in range(4) for r in range(4)]
+
+
+def local_matrix(node):
+    if "matrix" in node:
+        return node["matrix"]
+    x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+    sx, sy, sz = node.get("scale", [1, 1, 1])
+    tx, ty, tz = node.get("translation", [0, 0, 0])
+    rotation = [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+                2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+                2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0,
+                0, 0, 0, 1]
+    scaled = [v * s for s, column in zip((sx, sy, sz, 1), range(4)) for v in rotation[column * 4:column * 4 + 4]]
+    scaled[12:15] = [tx, ty, tz]
+    return scaled
+
+
+def model_bounds(source):
+    """World-space bounds of the default scene, from the POSITION min/max."""
+    root = gltf_json(source)
+    nodes, meshes, accessors = root.get("nodes", []), root.get("meshes", []), root.get("accessors", [])
+    scenes = root.get("scenes", [])
+    roots = scenes[root.get("scene", 0)].get("nodes", []) if scenes else range(len(nodes))
+    low, high = [float("inf")] * 3, [float("-inf")] * 3
+    stack = [(index, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0) for index in roots]
+    while stack:
+        index, parent, depth = stack.pop()
+        if depth > 256 or index >= len(nodes):
+            continue
+        node = nodes[index]
+        world = multiply(parent, local_matrix(node))
+        for primitive in meshes[node["mesh"]]["primitives"] if "mesh" in node else []:
+            accessor = accessors[primitive.get("attributes", {}).get("POSITION", -1)] \
+                if primitive.get("attributes", {}).get("POSITION") is not None else {}
+            if "min" not in accessor or "max" not in accessor:
+                continue
+            for corner in range(8):
+                p = [accessor["max" if corner >> axis & 1 else "min"][axis] for axis in range(3)]
+                q = [sum(world[k * 4 + r] * v for k, v in enumerate(p + [1])) for r in range(3)]
+                low = [min(a, b) for a, b in zip(low, q)]
+                high = [max(a, b) for a, b in zip(high, q)]
+        stack.extend((child, world, depth + 1) for child in node.get("children", []))
+    if low[0] == float("inf"):
+        return [-1, -1, -1], [1, 1, 1]
+    return low, high
+
+
+def framed_view(low, high):
+    """A view camera looking at the bounds from the front (+Z), above."""
+    center = [(a + b) / 2 for a, b in zip(low, high)]
+    radius = max(sum((b - a) ** 2 for a, b in zip(low, high)) ** 0.5 / 2, 1e-3)
+    direction = [0.35, 0.3, 1.0]
+    length = sum(v * v for v in direction) ** 0.5
+    distance = radius / 0.34 * 1.1  # sin(20°): the fov's half-angle, with a margin.
+    eye = [c + d / length * distance for c, d in zip(center, direction)]
+    # The project is right-handed: the view mirrors like its camera does.
+    return {"eye": eye, "target": center, "up": [0, 1, 0], "projection": "perspective",
+            "fov_y_degrees": 40, "near": distance / 1000, "far": distance * 100,
+            "mirror": True}
 
 
 def diagnostics(result):
@@ -54,8 +133,8 @@ def diagnostics(result):
 
 
 def image_job(endpoint, command, destination):
-    job = invoke(endpoint, "project", command, "--wait", "--timeout-ms", "3600000",
-                 timeout=3605)
+    job = invoke(endpoint, "project", command, "--camera", "view", "--wait",
+                 "--timeout-ms", "3600000", timeout=3605)
     if job.get("state") != "succeeded":
         raise RuntimeError(job.get("error", {}).get("message", f"{command} failed"))
     artifact_ids = job.get("artifacts", [])
@@ -70,8 +149,11 @@ def run_model(endpoint, output, name, source, render):
     with tempfile.TemporaryDirectory(prefix="pbrt-ui-gltf-report-") as temporary:
         project = Path(temporary) / "project"
         try:
-            invoke(endpoint, "project", "new", project, "--title", name, "--wait", timeout=180)
-            imported = invoke(endpoint, "project", "import-gltf", source, "--axes", "project",
+            # glTF's own axes in a +Y-up right-handed project, so the bounds
+            # read from the file frame the model as placed.
+            invoke(endpoint, "project", "new", project, "--title", name, "--up", "+Y",
+                   "--handedness", "right", "--wait", timeout=180)
+            imported = invoke(endpoint, "project", "import-gltf", source, "--axes", "gltf",
                               "--wait", "--timeout-ms", "600000", timeout=605)
             if imported.get("state") != "succeeded":
                 raise RuntimeError(imported.get("error", {}).get("message", "import failed"))
@@ -81,8 +163,19 @@ def run_model(endpoint, output, name, source, render):
                        if str(item.get("location", "")).endswith(".object")]
             if not objects:
                 raise RuntimeError("import produced no object definition")
-            invoke(endpoint, "project", "create", "instance.object", "--definition",
-                   objects[0]["id"])
+            # Rest the model on the default floor (y = 0): the instance moves
+            # to the view's look-at point, and the camera follows.
+            low, high = model_bounds(source)
+            lift = -low[1]
+            scene = next(s for s in invoke(endpoint, "project", "scenes")["scenes"] if s["active"])
+            invoke(endpoint, "project", "apply", json.dumps([{
+                "kind": "create_preset", "preset": OBJECT_INSTANCE_PRESET,
+                "parent": scene["id"], "definition": objects[0]["id"],
+                "view": {"position": [0, lift + 1, 1], "look_at": [0, lift, 0]},
+            }]))
+            low, high = [low[0], 0, low[2]], [high[0], high[1] + lift, high[2]]
+            invoke(endpoint, "project", "view", json.dumps(framed_view(low, high)),
+                   "--mode", "lit", "--size", "640x480")
             image_dir = output / "images"
             image_dir.mkdir(parents=True, exist_ok=True)
             lit = image_dir / f"{safe_name(name)}-lit.png"
@@ -139,7 +232,8 @@ def main():
     parser.add_argument("--assets", type=Path, help="glTF-Sample-Assets/Models directory")
     parser.add_argument("--out", type=Path, help="report output directory")
     parser.add_argument("--endpoint", type=Path, help="running pbrt-ui-host control socket")
-    parser.add_argument("--render", default="", help="comma-separated model names to render")
+    parser.add_argument("--render", default="",
+                        help="comma-separated model folder (or display) names to render")
     args = parser.parse_args()
     if args.assets is None:
         parser.print_help()
@@ -151,8 +245,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     selected = {item.strip() for item in args.render.split(",") if item.strip()}
     rows = []
-    for name, source, screenshot in models_under(assets):
-        row = run_model(args.endpoint, output, name, source, name in selected)
+    for folder, name, source, screenshot in models_under(assets):
+        # --render takes the sample's folder name or its display name.
+        row = run_model(args.endpoint, output, name, source, bool({folder, name} & selected))
         row["screenshot"] = screenshot if screenshot and screenshot.is_file() else None
         rows.append(row)
         print(f"{name}: {'ok' if row['ok'] else 'failed'}", flush=True)
