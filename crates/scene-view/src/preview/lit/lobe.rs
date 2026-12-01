@@ -1,4 +1,4 @@
-use super::KIND_LAMBERT;
+use super::{KIND_GLTF, KIND_LAMBERT};
 use protocol::geometry::{MaterialRecord, PreviewParameter};
 
 pub(crate) const MIN_ALPHA: f32 = 0.00001;
@@ -445,6 +445,21 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
         out.flags[0] |= LOBE_REMAP_ROUGHNESS;
     }
     match name.as_str() {
+        "gltf" => {
+            out.kind = KIND_GLTF;
+            out.diffuse = color("base_color", [1.; 3]).map(|x| x as f32);
+            out.spec_alpha = float(p, "roughness").unwrap_or(1.) as f32;
+            out.spec_f0 = color("emissive", [0.; 3]).map(|x| x as f32);
+            out.coat = [
+                float(p, "metallic").unwrap_or(1.) as f32,
+                float(p, "occlusion_strength").unwrap_or(1.) as f32,
+                float(p, "normal_scale").unwrap_or(1.) as f32,
+                float(p, "base_alpha").unwrap_or(1.) as f32,
+            ];
+            out.transmission = find(p, "alpha_mode")
+                .and_then(|v| v.texts.first())
+                .is_some_and(|v| v == "blend") as u8 as f32;
+        }
         "diffuse" => out.diffuse = color("reflectance", [0.5; 3]).map(|x| x as f32),
         // Lit has no transmission through diffusers: only the reflected part.
         "diffusetransmission" => out.diffuse = color("reflectance", [0.25; 3]).map(|x| x as f32),
@@ -585,6 +600,45 @@ mod tests {
         let (l, _) = convert(material("diffuse", &[]));
         assert_eq!(l.diffuse, [0.5; 3]);
         assert_eq!(l.spec_alpha, 0.0);
+    }
+    #[test]
+    fn gltf_material_becomes_a_gltf_lobe_with_factors() {
+        let m = MaterialRecord {
+            implementation: "gltf".into(),
+            resource_id: None,
+            name: None,
+            source: None,
+            parameters: vec![
+                PreviewParameter {
+                    name: "base_color".into(),
+                    value_type: "rgb".into(),
+                    floats: vec![0.2, 0.4, 0.6],
+                    texts: vec![],
+                    truncated: false,
+                },
+                PreviewParameter {
+                    name: "metallic".into(),
+                    value_type: "float".into(),
+                    floats: vec![0.3],
+                    texts: vec![],
+                    truncated: false,
+                },
+                PreviewParameter {
+                    name: "roughness".into(),
+                    value_type: "float".into(),
+                    floats: vec![0.6],
+                    texts: vec![],
+                    truncated: false,
+                },
+            ],
+        };
+        let (l, _) = convert(m);
+        assert_eq!(l.kind, super::super::KIND_GLTF);
+        assert_eq!(l.diffuse, [0.2, 0.4, 0.6]);
+        assert_eq!(l.spec_alpha, 0.6);
+        assert_eq!(l.coat, [0.3, 1., 1., 1.]);
+        assert_eq!(l.programs_a, [0; 4]);
+        assert_eq!(l.programs_b, [0; 4]);
     }
     /// Lit's answers within `tolerance` of the named-metal tables (the
     /// 10 nm grid Lit's crate integration reads against the tables' 1 nm

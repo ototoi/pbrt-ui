@@ -71,6 +71,7 @@ pub(crate) const KIND_LAMBERT: u32 = 0;
 pub(crate) const KIND_EMISSIVE: u32 = 1;
 pub(crate) const KIND_INVISIBLE: u32 = 3;
 pub(crate) const KIND_MIX: u32 = 4;
+pub(crate) const KIND_GLTF: u32 = 5;
 /// Lobes one `mix` tree may blend; the shader shades each one.
 pub(crate) const MAX_MIX_LEAVES: usize = 8;
 
@@ -781,6 +782,7 @@ fn link_material_inputs(
         "coateddiffuse" | "subsurface" => (true, None, Some("")),
         "coatedconductor" => (true, Some("conductor."), Some("interface.")),
         // Everything else shows as diffuse with its reflectance, if it has one.
+        "gltf" => (false, None, None),
         _ => (true, None, None),
     };
     if has_reflectance {
@@ -800,6 +802,28 @@ fn link_material_inputs(
                 Some(program) => lobe.programs_a[0] = program,
                 None => lobe.diffuse = [0.5; 3],
             }
+        }
+    }
+    if implementation == "gltf" {
+        for (name, slot, channel) in [
+            ("base_color_map", 0, None),
+            ("metallic_roughness_map", 1, Some("g")),
+            ("metallic_roughness_map", 2, Some("b")),
+            ("occlusion_map", 3, Some("r")),
+            ("emissive_map", 4, None),
+            ("normal_map", 5, None),
+        ] {
+            if let Some(root) = p.iter().find(|v| v.matches(name)).and_then(texture_root)
+                && let Some(program) =
+                    linker.root(root, texture_vm::ValueType::Spectrum, material, draws)
+            {
+                if slot < 4 {
+                    lobe.programs_a[slot] = program;
+                } else {
+                    lobe.programs_b[slot - 4] = program;
+                }
+            }
+            let _ = channel;
         }
     }
     if let Some((u, v)) =
@@ -3333,6 +3357,7 @@ mod tests {
             ("KIND_EMISSIVE", KIND_EMISSIVE),
             ("KIND_INVISIBLE", KIND_INVISIBLE),
             ("KIND_MIX", KIND_MIX),
+            ("KIND_GLTF", KIND_GLTF),
             ("TEX_MAP", texture_vm::OP_MAP),
             ("TEX_CHECKERBOARD3D", texture_vm::OP_CHECKERBOARD3D),
             ("TEX_FBM", texture_vm::OP_FBM),
