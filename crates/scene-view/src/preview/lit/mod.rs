@@ -39,7 +39,7 @@ use lobe::material_lobe;
 pub(crate) const MAX_LIGHTS: usize = 64;
 pub(crate) const SHADOW_SIZE: u32 = shadow::SHADOW_SIZE;
 pub(crate) const MAX_APPEARANCES: usize = 128;
-pub(crate) const MAX_TEXTURES: usize = 64;
+pub(crate) const MAX_TEXTURES: usize = 1024;
 pub(crate) const TEXTURE_SIZE: u32 = 1024;
 /// Images longer than this on their longest edge are
 /// stored downscaled to it, so their budget and resolution decisions can
@@ -49,7 +49,7 @@ pub(crate) const TEXTURE_MAX_EDGE: u32 = 2048;
 /// The byte budget over the live texture set. A cap, not a reservation: both
 /// paths allocate only for the images a scene uses. 1 GiB holds about 48
 /// 2048² 8-bit maps with their mips; the fallback array stops at
-/// `MAX_TEXTURES` layers (about 690 MiB) first.
+/// about 96 fallback layers first.
 pub(crate) const TEXTURE_MEMORY_BUDGET: u64 = 1024 * 1024 * 1024;
 pub(crate) const MAX_TEXTURE_INSTRUCTIONS: usize = 65_536;
 pub(crate) const LIGHT_POINT: u32 = 0;
@@ -1050,7 +1050,24 @@ pub(crate) fn shared_image_identity(record: &TextureRecord) -> Option<(String, S
         .iter()
         .find(|parameter| parameter.matches("filename"))
         .and_then(|parameter| parameter.texts.first())?;
-    Some((filename.clone(), texture_settings(record)))
+    let has_channel = record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.matches("channel"))
+        .and_then(|parameter| parameter.texts.first())
+        .is_some_and(|channel| {
+            matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+        });
+    let value_type = if record.value_type == "float" && has_channel {
+        "spectrum"
+    } else {
+        record.value_type.as_str()
+    };
+    let mut settings = texture_settings(record);
+    if value_type != record.value_type {
+        settings = settings.replacen(&record.value_type, value_type, 1);
+    }
+    Some((filename.clone(), settings))
 }
 
 pub(crate) fn texture_settings(record: &TextureRecord) -> String {
@@ -2417,6 +2434,62 @@ mod tests {
         assert!(shared_image_identity(&a).is_some());
     }
 
+    #[test]
+    fn a_float_texture_without_a_channel_keeps_its_own_image() {
+        let mut float = test_texture("sRGB");
+        float.name = "alpha_read".into();
+        float.value_type = "float".into();
+        float.implementation = "imagemap".into();
+        float
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut spectrum = float.clone();
+        spectrum.name = "color_read".into();
+        spectrum.value_type = "spectrum".into();
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![spectrum, float];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 2);
+    }
+
+    #[test]
+    fn a_gltf_alpha_read_shares_the_base_color_image() {
+        let mut color = test_texture("sRGB");
+        color.name = "color_read".into();
+        color.implementation = "imagemap".into();
+        color
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut alpha = color.clone();
+        alpha.name = "alpha_read".into();
+        alpha.value_type = "float".into();
+        alpha
+            .parameters
+            .push(parameter("channel", "string", &[], &["a"]));
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![color, alpha];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 1);
+    }
+
     fn test_texture(encoding: &str) -> TextureRecord {
         TextureRecord {
             name: "pixel".into(),
@@ -2668,10 +2741,11 @@ mod tests {
             / 3;
         let memory_layers = (TEXTURE_MEMORY_BUDGET / bytes_per_layer) as usize;
         assert!(memory_layers > 8);
-        // The shared texture budget is 1 GiB: it would fit 96 of the array
-        // path's fixed 1024² RGBA16Float layers, so MAX_TEXTURES binds first.
+        // The shared texture budget is 1 GiB: it fits 96 of the array
+        // path's fixed 1024² RGBA16Float layers, before MAX_TEXTURES.
         assert_eq!(memory_layers, 96);
-        assert_eq!(MAX_TEXTURES, 64);
+        assert_eq!(MAX_TEXTURES, 1024);
+        assert!(memory_layers < MAX_TEXTURES);
     }
 
     /// A draw of mesh `index` bound to material `index`.
