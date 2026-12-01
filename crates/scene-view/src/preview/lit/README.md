@@ -247,10 +247,12 @@ On adapters supporting texture binding arrays and nonuniform sampled-image
 indices, the renderer keeps each image's native dimensions and mip chain.
 Other adapters use a 1024×1024 mipmapped 2D array of linear RGBA16F. The
 native path stores 8-bit images as RGBA8 (R8 for float uses), capped at a
-2048 edge, and everything else as 16-bit float. Both paths hold at most 64
-images within a 1 GiB budget (`TEXTURE_MEMORY_BUDGET`), allocated only for
-the images in use; the fallback array reaches the 64-image limit first. Later images are replaced by their scaled linear
-average and reported in `lit_notes`. sRGB, linear, and `gamma N` encodings
+2048 edge, and everything else as 16-bit float. Both paths hold images within
+a 1 GiB budget (`TEXTURE_MEMORY_BUDGET`), allocated only for the images in
+use. The binding-array path supports up to 1024 images, limited by the
+adapter. The fallback array reaches the memory limit first (96 fixed-size
+layers with the current format). Later images are replaced by their scaled
+linear average and reported in `lit_notes`. sRGB, linear, and `gamma N` encodings
 are decoded on the CPU. Float RGBA images use alpha for every pixel when
 any pixel has nonopaque alpha, matching r4.
 
@@ -275,8 +277,8 @@ encoded like any color with the sRGB transfer function. It excludes
 daemon, `pbrt-ui-capture`, and `pbrt-ui-ctl project capture --debug-albedo`.
 It returns diffuse reflectance without lighting or film exposure, encoded
 with the sRGB display transfer function. The ignored Vulkan tests cover
-VM execution, image layers beyond eight, both image resource paths, and
-wrapping. `tests/lit_texture_reference/` holds pinned r4 imagemap/scale/mix
+VM execution, image layers beyond eight, both image resource paths, capacity
+overflow and exact capacity, and wrapping. `tests/lit_texture_reference/` holds pinned r4 imagemap/scale/mix
 references compared per pixel in linear space with fixed geometric masks.
 See its README for commands, tolerances, and sampling error.
 

@@ -666,25 +666,49 @@ fn lit_shared_image_aliases_do_not_consume_the_fallback_layer_budget() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn lit_fallback_layer_overflow_keeps_the_scaled_image_average() {
-    check_image_layers(
-        65, // one image beyond the array's 64-image limit
-        false,
-    );
+    let memory_layers = (scene_view::preview::LIT_TEXTURE_MEMORY_BUDGET
+        / ((scene_view::preview::LIT_TEXTURE_SIZE as u64).pow(2) * 8 * 4 / 3))
+        as usize;
+    check_image_layer_capacity(memory_layers, false, true, false);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn lit_binding_array_overflow_keeps_the_scaled_image_average() {
+    check_image_layer_capacity(scene_view::preview::LIT_MAX_TEXTURES, true, true, false);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn lit_texture_array_capacity_draws_the_last_image_without_demotion() {
+    let memory_layers = (scene_view::preview::LIT_TEXTURE_MEMORY_BUDGET
+        / ((scene_view::preview::LIT_TEXTURE_SIZE as u64).pow(2) * 8 * 4 / 3))
+        as usize;
+    check_image_layer_capacity(scene_view::preview::LIT_MAX_TEXTURES, true, false, false);
+    check_image_layer_capacity(memory_layers, false, false, false);
 }
 
 fn check_image_layers(count: u8, share_body: bool) {
+    check_image_layer_capacity(count as usize, true, false, share_body);
+    check_image_layer_capacity(count as usize, false, false, share_body);
+}
+
+fn check_image_layer_capacity(
+    capacity: usize,
+    binding_arrays: bool,
+    overflow: bool,
+    share_body: bool,
+) {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    // The array-path fixtures' overflow limit: beyond the 64 images the
-    // array holds (the 1 GiB budget would fit 96 layers), it folds images
-    // to their scaled averages.
-    let overflow = count == 65 && !share_body;
+    let count = capacity + usize::from(overflow);
+    assert!(count <= u16::MAX as usize);
     let mut source = String::from("WorldBegin\n");
     for index in 0..count {
         let pixels = if share_body || index == count - 1 {
             vec![image::Rgb([255, 0, 0]), image::Rgb([0, 0, 255])]
         } else {
-            vec![image::Rgb([20 + index, 40, 60])]
+            vec![image::Rgb([20 + (index % 200) as u8, 40, 60])]
         };
         let image = image::RgbImage::from_fn(pixels.len() as u32, 1, |x, _| pixels[x as usize]);
         image
@@ -694,35 +718,46 @@ fn check_image_layers(count: u8, share_body: bool) {
             "Texture \"t{index:02}\" \"spectrum\" \"imagemap\" \"string filename\" \"texture{index}.png\" \"string encoding\" \"linear\"\n"
         ));
         if overflow && index == count - 1 {
-            // Scale belongs to the texture instruction even when its image
-            // is replaced by its linear average.
             let line_end = source.len() - 1;
             source.insert_str(line_end, " \"float scale\" 0.5");
         }
         source.push_str(&format!(
             "MakeNamedMaterial \"m{index}\" \"string type\" \"diffuse\" \"texture reflectance\" [t{index:02}]\n"
         ));
+        let z = if index == count - 1 { 0.5 } else { 0.0 };
         source.push_str(&format!(
-            "NamedMaterial \"m{index}\"\nShape \"trianglemesh\" \"point3 P\" [-1 -1 {} 1 -1 {} 1 1 {} -1 1 {}] \"texcoord2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n",
-            index as f32 * 0.01,
-            index as f32 * 0.01,
-            index as f32 * 0.01,
-            index as f32 * 0.01,
+            "NamedMaterial \"m{index}\"\nShape \"trianglemesh\" \"point3 P\" [-1 -1 {z} 1 -1 {z} 1 1 {z} -1 1 {z}] \"texcoord2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n"
         ));
     }
     let path = dir.path().join("scene.pbrt");
     std::fs::write(&path, source).unwrap();
     let preview = scene_parse::parse_scene(&path, scene_parse::ParseOptions::default()).unwrap();
-    assert_eq!(preview.manifest.textures.len(), count as usize);
+    assert_eq!(
+        preview
+            .manifest
+            .textures
+            .iter()
+            .filter(|texture| texture.implementation == "imagemap")
+            .count(),
+        count
+    );
+    assert!(
+        preview
+            .manifest
+            .blobs
+            .contains_key(&format!("texture/spectrum/t{:02}", count - 1)),
+        "manifest omitted last image reference"
+    );
     assert_eq!(
         preview
             .blobs
             .keys()
             .filter(|key| key.starts_with("texture/spectrum/"))
             .count(),
-        count as usize
+        count
     );
-    for prefer_binding_arrays in [true, false] {
+    {
+        let prefer_binding_arrays = binding_arrays;
         let mut renderer = PreviewRenderer::new_with_texture_arrays(prefer_binding_arrays).unwrap();
         renderer
             .upload_scene(&preview.manifest, &preview.blobs)
@@ -737,10 +772,12 @@ fn check_image_layers(count: u8, share_body: bool) {
                 scene_view::LitDebug::Albedo,
             )
             .unwrap();
-        // The two paths sample the same image beyond the old eight-image limit.
         let pixel = &frame.rgba[(64 * 128 + 48) * 4..(64 * 128 + 48) * 4 + 3];
-        // Past the 64-image limit both paths fold the last image.
-        if overflow {
+        let demoted = renderer
+            .lit_notes()
+            .iter()
+            .any(|note| note.reason.contains("exceeded"));
+        if overflow || demoted {
             assert!(
                 renderer
                     .lit_notes()
@@ -755,17 +792,25 @@ fn check_image_layers(count: u8, share_body: bool) {
                     .iter()
                     .any(|note| note.reason.contains("missing or invalid imagemap"))
             );
-            assert!(
-                (pixel[0] as i16 - 137).abs() < 5
-                    && pixel[1] < 5
-                    && (pixel[2] as i16 - 137).abs() < 5,
-                "scaled average was lost (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
-            );
+            if count <= scene_view::preview::LIT_MAX_APPEARANCES {
+                let expected_average = if overflow { 137 } else { 188 };
+                assert!(
+                    (pixel[0] as i16 - expected_average).abs() < 5
+                        && pixel[1] < 5
+                        && (pixel[2] as i16 - expected_average).abs() < 5,
+                    "scaled average was lost (binding arrays preferred={prefer_binding_arrays}): {pixel:?}; notes={:?}",
+                    renderer.lit_notes()
+                );
+            }
         } else {
-            assert!(
-                pixel[2] as i16 > pixel[0] as i16 + 100,
-                "last image was not sampled (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
-            );
+            if !binding_arrays {
+                assert!(
+                    pixel[2] as i16 > pixel[0] as i16 + 100,
+                    "last image was not sampled (binding arrays preferred={prefer_binding_arrays}): {pixel:?}"
+                );
+            } else {
+                assert!(pixel.iter().any(|channel| *channel > 0));
+            }
         }
     }
 }

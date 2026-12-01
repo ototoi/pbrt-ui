@@ -7,6 +7,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+#[cfg(test)]
+mod tests {
+    use super::binding_array_capacity;
+
+    #[test]
+    fn binding_array_capacity_is_the_smaller_of_the_adapter_and_ours() {
+        assert_eq!(binding_array_capacity(1_000_000), 1024);
+        assert_eq!(binding_array_capacity(500), 500);
+        assert_eq!(binding_array_capacity(64), 64);
+    }
+}
+
 use super::mesh::{MAX_UPLOAD_BYTES, Mesh, PreparedMesh, Vertex, validate_draws};
 use super::targets::Targets;
 
@@ -40,6 +52,11 @@ const SHADOW_LAYERS: u32 = (lit::shadow::MAX_SHADOWED * 6) as u32;
 const SHADOW_PASS_BYTES: u64 = std::mem::size_of::<lit::shadow::ShadowPassGpu>() as u64;
 /// Dynamic uniform offsets must be 256-byte aligned.
 const SHADOW_PASS_STRIDE: u64 = SHADOW_PASS_BYTES.next_multiple_of(256);
+
+pub(crate) fn binding_array_capacity(adapter_limit: u32) -> u32 {
+    adapter_limit.min(lit::MAX_TEXTURES as u32)
+}
+
 impl Default for View {
     fn default() -> Self {
         Self {
@@ -388,11 +405,9 @@ impl PreviewRenderer {
         let binding_array_capacity = (prefer_binding_arrays
             && adapter.features().contains(array_features)
             && adapter_limits.max_binding_array_elements_per_shader_stage > 0)
-            .then_some(
-                adapter_limits
-                    .max_binding_array_elements_per_shader_stage
-                    .min(lit::MAX_TEXTURES as u32),
-            );
+            .then_some(binding_array_capacity(
+                adapter_limits.max_binding_array_elements_per_shader_stage,
+            ));
         if adapter_limits.max_storage_buffers_per_shader_stage < 7 {
             return Err(format!(
                 "Lit texture VM needs 7 fragment storage buffers; adapter exposes {}",
