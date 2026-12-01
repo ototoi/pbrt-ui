@@ -1416,7 +1416,7 @@ impl Render for Hierarchy {
                                 item
                             };
                             let tree = project_tree.clone();
-                            let parent = source_id
+                            let parent = source_id.clone()
                                 .filter(|_| super::node_edits::accepts_children(&object))
                                 .or_else(|| {
                                     (object == "definition_root")
@@ -1432,6 +1432,34 @@ impl Render for Hierarchy {
                             let is_definition_root = target_object == "definition_root";
                             let accepts_definition_drop = tree.clone();
                             let definition_parent = parent.clone();
+                            let content_parent = contents_drop_parent(
+                                if source_id.is_none() && object == "group" { "scene_root" } else { &object },
+                                Some(&parent),
+                                target_object == "definition_root" || is_definition_descendant(&tree, &parent),
+                            );
+                            let contents_session = session.clone();
+                            let contents_parent = content_parent.clone();
+                            let can_drop_parent = contents_parent.clone();
+                            let item = item
+                                .can_drop(move |value, _, _| {
+                                    can_drop_parent.is_some()
+                                        && value.downcast_ref::<super::panels::contents::ContentsDrag>()
+                                            .is_some_and(|drag| super::instance_drop::definition_of(&drag.entry).is_some())
+                                })
+                                .drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
+                                .on_drop(move |drag: &super::panels::contents::ContentsDrag, _, cx| {
+                                    let Some(definition) = super::instance_drop::definition_of(&drag.entry) else { return; };
+                                    let Some(parent) = contents_parent.as_deref() else { return; };
+                                    let edit = super::instance_drop::instance_edit(&definition, parent, None);
+                                    contents_session.update(cx, |session, cx| {
+                                        let project = session.project_value();
+                                        session.send(Command::Apply {
+                                            project, edits: vec![edit],
+                                            follow: crate::backend::Follow::Reveal { parent: parent.to_owned() },
+                                            form: None,
+                                        }, cx);
+                                    });
+                                });
                             item.drag_over::<HierarchyDrag>(move |style, drag, _, _| {
                                 if !is_definition_root
                                     || definition_root_drop_allowed(
@@ -1876,6 +1904,20 @@ fn definition_root_drop_allowed(
     definition_scope_for_node(tree, dragged_node).as_deref() == Some(target_scope)
 }
 
+fn contents_drop_parent(
+    object: &str,
+    node_id: Option<&str>,
+    in_definition: bool,
+) -> Option<String> {
+    if in_definition {
+        return None;
+    }
+    match object {
+        "group" | "scene_root" => node_id.map(str::to_owned),
+        _ => None,
+    }
+}
+
 /// The row text: the label, plus the area-light / medium marks a shape carries.
 fn object_label(node: &serde_json::Value) -> String {
     let mut label = node["label"].as_str().unwrap_or("Node").to_owned();
@@ -2195,6 +2237,39 @@ mod lazy_tests {
         assert_eq!(item.children.len(), 2);
         assert_eq!(item.children[1].id.as_str(), "p:more:scope:800");
         assert!(!items.contains_key("p:more:scope:800"));
+    }
+}
+
+#[cfg(test)]
+mod contents_drop_tests {
+    use super::contents_drop_parent;
+
+    #[test]
+    fn contents_drop_parent_accepts_groups_and_the_scene_root() {
+        assert_eq!(
+            contents_drop_parent("group", Some("G"), false),
+            Some("G".into())
+        );
+        assert_eq!(
+            contents_drop_parent("scene_root", Some("S"), false),
+            Some("S".into())
+        );
+    }
+
+    #[test]
+    fn contents_drop_parent_refuses_definition_rows() {
+        assert_eq!(
+            contents_drop_parent("definition_root", Some("D"), false),
+            None
+        );
+        assert_eq!(contents_drop_parent("group", Some("G"), true), None);
+    }
+
+    #[test]
+    fn contents_drop_parent_refuses_leaves() {
+        for object in ["shape", "light", "instance"] {
+            assert_eq!(contents_drop_parent(object, Some("N"), false), None);
+        }
     }
 }
 

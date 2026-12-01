@@ -1288,8 +1288,8 @@ mod spectrum_kind_tests {
 }
 
 /// What a Contents row carries while it is dragged.
-struct ContentsDrag {
-    entry: Value,
+pub(crate) struct ContentsDrag {
+    pub(crate) entry: Value,
 }
 
 /// The label that follows the pointer during a drag.
