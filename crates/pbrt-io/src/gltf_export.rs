@@ -263,6 +263,13 @@ fn strings(name: &str, values: impl IntoIterator<Item = String>) -> Parameter {
         ParameterValues::Strings(values.into_iter().collect()),
     )
 }
+fn texture(name: &str, value: &str) -> Parameter {
+    param(
+        name,
+        "texture",
+        ParameterValues::Strings(vec![value.into()]),
+    )
+}
 fn color(resource: &Resource) -> [f64; 3] {
     match resource
         .parameters
@@ -343,6 +350,7 @@ pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
+    channels: &std::collections::BTreeMap<(project::AssetId, &'static str), String>,
 ) -> (Vec<Declaration>, Vec<String>) {
     let mut used = occupied.clone();
     let base_color = color(resource);
@@ -361,11 +369,7 @@ pub(crate) fn declarations(
     let color_map = asset(resource, gltf::BASE_COLOR_MAP);
     let mut declarations = Vec::new();
     let mut lost = BTreeSet::new();
-    for key in [
-        gltf::METALLIC_ROUGHNESS_MAP,
-        gltf::OCCLUSION_MAP,
-        gltf::EMISSIVE_MAP,
-    ] {
+    for key in [gltf::OCCLUSION_MAP, gltf::EMISSIVE_MAP] {
         if asset(resource, key).is_some() {
             lost.insert(key.to_owned());
         }
@@ -491,8 +495,81 @@ pub(crate) fn declarations(
         )
     };
 
+    let mr_map = asset(resource, gltf::METALLIC_ROUGHNESS_MAP);
+    let mut roughness_texture = None;
+    let mut metallic_texture = None;
+    if let Some(image) = mr_map {
+        if roughness != 0. {
+            let image_name = unique(format!("{name}:rough_g"), &mut used);
+            let filename = channels.get(&(image, "g")).cloned().unwrap_or_default();
+            let mut parameters = vec![
+                strings("filename", [filename]),
+                strings("encoding", ["linear".into()]),
+            ];
+            parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
+            declarations.push(Declaration {
+                name: image_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "imagemap".into(),
+                parameters,
+            });
+            let squared_name = unique(format!("{name}:roughness"), &mut used);
+            declarations.push(Declaration {
+                name: squared_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "scale".into(),
+                parameters: vec![texture("tex", &image_name), texture("scale", &image_name)],
+            });
+            if roughness == 1. {
+                roughness_texture = Some(squared_name);
+            } else {
+                let alpha_name = unique(format!("{name}:alpha"), &mut used);
+                declarations.push(Declaration {
+                    name: alpha_name.clone(),
+                    kind: DeclarationKind::FloatTexture,
+                    implementation: "scale".into(),
+                    parameters: vec![
+                        texture("tex", &squared_name),
+                        floats("scale", [roughness * roughness]),
+                    ],
+                });
+                roughness_texture = Some(alpha_name);
+            }
+        }
+        if metallic > 0. {
+            let image_name = unique(format!("{name}:metal_b"), &mut used);
+            let filename = channels.get(&(image, "b")).cloned().unwrap_or_default();
+            let mut parameters = vec![
+                strings("filename", [filename]),
+                strings("encoding", ["linear".into()]),
+            ];
+            parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
+            declarations.push(Declaration {
+                name: image_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "imagemap".into(),
+                parameters,
+            });
+            if metallic == 1. {
+                metallic_texture = Some(image_name);
+            } else {
+                let scaled_name = unique(format!("{name}:metallic"), &mut used);
+                declarations.push(Declaration {
+                    name: scaled_name.clone(),
+                    kind: DeclarationKind::FloatTexture,
+                    implementation: "scale".into(),
+                    parameters: vec![texture("tex", &image_name), floats("scale", [metallic])],
+                });
+                metallic_texture = Some(scaled_name);
+            }
+        }
+    }
+
     let mut rough_params = vec![
-        floats("roughness", [roughness * roughness]),
+        roughness_texture.as_ref().map_or_else(
+            || floats("roughness", [roughness * roughness]),
+            |texture_name| texture("roughness", texture_name),
+        ),
         param(
             "remaproughness",
             "bool",
@@ -518,7 +595,10 @@ pub(crate) fn declarations(
     }
     let mut metal = vec![
         reflectance.clone(),
-        floats("roughness", [roughness * roughness]),
+        roughness_texture.as_ref().map_or_else(
+            || floats("roughness", [roughness * roughness]),
+            |texture_name| texture("roughness", texture_name),
+        ),
         param(
             "remaproughness",
             "bool",
@@ -552,7 +632,7 @@ pub(crate) fn declarations(
             implementation: "coateddiffuse".into(),
             parameters: dielectric.clone(),
         });
-    } else if metallic < 1. {
+    } else if metallic < 1. || metallic_texture.is_some() {
         let dname = unique(format!("{name}:dielectric"), &mut used);
         let mname = unique(format!("{name}:metal"), &mut used);
         declarations.push(Declaration {
@@ -573,7 +653,10 @@ pub(crate) fn declarations(
             implementation: "mix".into(),
             parameters: vec![
                 strings("materials", [dname, mname]),
-                floats("amount", [metallic]),
+                metallic_texture.as_ref().map_or_else(
+                    || floats("amount", [metallic]),
+                    |texture_name| texture("amount", texture_name),
+                ),
             ],
         });
     } else {
@@ -598,7 +681,10 @@ pub(crate) fn declarations(
             .into(),
             parameters: vec![
                 eta,
-                floats("roughness", [roughness * roughness]),
+                roughness_texture.as_ref().map_or_else(
+                    || floats("roughness", [roughness * roughness]),
+                    |texture_name| texture("roughness", texture_name),
+                ),
                 param(
                     "remaproughness",
                     "bool",
@@ -633,7 +719,10 @@ pub(crate) fn declarations(
             let mut params = vec![
                 reflectance.clone(),
                 floats("interface.roughness", [clearcoat_roughness.powi(2)]),
-                floats("conductor.roughness", [roughness.powi(2)]),
+                roughness_texture.as_ref().map_or_else(
+                    || floats("conductor.roughness", [roughness.powi(2)]),
+                    |texture_name| texture("conductor.roughness", texture_name),
+                ),
                 param(
                     "remaproughness",
                     "bool",
@@ -656,10 +745,14 @@ pub(crate) fn declarations(
                 .iter_mut()
                 .find(|parameter| parameter.name == "roughness")
             {
-                roughness_parameter.values =
-                    ParameterValues::Floats(vec![project::FloatValue::Finite(
-                        clearcoat_roughness.powi(2),
-                    )]);
+                if let Some(texture_name) = &roughness_texture {
+                    *roughness_parameter = texture("roughness", texture_name);
+                } else {
+                    roughness_parameter.values =
+                        ParameterValues::Floats(vec![project::FloatValue::Finite(
+                            clearcoat_roughness.powi(2),
+                        )]);
+                }
             }
             params
         };
@@ -689,7 +782,10 @@ pub(crate) fn declarations(
             let mut coated_metal_parameters = vec![
                 reflectance.clone(),
                 floats("interface.roughness", [clearcoat_roughness.powi(2)]),
-                floats("conductor.roughness", [roughness.powi(2)]),
+                roughness_texture.as_ref().map_or_else(
+                    || floats("conductor.roughness", [roughness.powi(2)]),
+                    |texture_name| texture("conductor.roughness", texture_name),
+                ),
                 param(
                     "remaproughness",
                     "bool",

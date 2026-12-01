@@ -30,6 +30,7 @@ pub fn export_project(
     let staged = temporary.path().join("bundle");
     fs::create_dir(&staged)?;
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
+    let channels = stage_snapshot_channels(snapshot, store, &staged, &cancelled)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
@@ -52,6 +53,7 @@ pub fn export_project(
                 view,
                 store,
                 assets: &assets,
+                channels: &channels,
                 names: &names,
                 spectra: &spectra,
                 cancelled: &cancelled,
@@ -187,6 +189,105 @@ pub fn asset_store_paths(
         assets.insert(*id, path.to_string_lossy().into_owned());
     }
     Ok(assets)
+}
+
+/// Paths for the G and B grayscale images used by glTF metallic-roughness
+/// materials. They remain in the project derived cache for direct render use.
+pub fn asset_store_channel_paths(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+    let mut paths = BTreeMap::new();
+    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+        let source = snapshot
+            .asset_path(store, id)
+            .map_err(|error| match error {
+                ProjectError::AssetFileMissing(_) => Error::AssetMissing {
+                    asset: id,
+                    location: asset.location.clone(),
+                },
+                error => error.into(),
+            })?;
+        for channel in [Channel::G, Channel::B] {
+            let derived = store.derived_channel(asset, &source, channel)?;
+            paths.insert(
+                (id, channel.as_str()),
+                derived.path.to_string_lossy().into_owned(),
+            );
+        }
+    }
+    Ok(paths)
+}
+
+/// Stage channel images next to the source images in a self-contained bundle.
+pub fn stage_snapshot_channels(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    staged: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+    let mut paths = BTreeMap::new();
+    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+        check(cancelled)?;
+        let source = snapshot
+            .asset_path(store, id)
+            .map_err(|error| match error {
+                ProjectError::AssetFileMissing(_) => Error::AssetMissing {
+                    asset: id,
+                    location: asset.location.clone(),
+                },
+                error => error.into(),
+            })?;
+        let basename = Path::new(&asset.location)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("asset");
+        let safe: String = basename
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        for channel in [Channel::G, Channel::B] {
+            check(cancelled)?;
+            let derived = store.derived_channel(asset, &source, channel)?;
+            let name = format!("assets/{id}-{safe}.{}.png", channel.as_str());
+            let destination = staged.join(&name);
+            let (size, sha256) = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            let actual = fs::metadata(&derived.path)?.len();
+            if size != actual || sha256 != derived.sha256 {
+                return Err(invalid("derived channel image changed during export"));
+            }
+            paths.insert((id, channel.as_str()), name);
+        }
+    }
+    Ok(paths)
+}
+
+fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &Asset> {
+    document
+        .resources
+        .values()
+        .filter(|resource| {
+            resource.kind == ResourceKind::Material
+                && resource.implementation == project::gltf_material::IMPLEMENTATION
+        })
+        .filter_map(|resource| {
+            resource
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name == project::gltf_material::METALLIC_ROUGHNESS_MAP)
+        })
+        .filter_map(|parameter| match &parameter.values {
+            ParameterValues::Assets(ids) => ids.first().copied(),
+            _ => None,
+        })
+        .filter_map(|id| document.assets.get(&id).map(|asset| (id, asset)))
+        .collect()
 }
 
 /// Program filename → the sha256 of that file's bytes, which keys the
@@ -450,6 +551,7 @@ pub fn program_from_project(
     // lands, no staged files exist and the emitter keeps its resource-name
     // fallback for the parameter's text.
     let spectra = BTreeMap::new();
+    let channels = BTreeMap::new();
     let emitter = Emitter {
         preview: true,
         snapshot: Some(snapshot),
@@ -457,6 +559,7 @@ pub fn program_from_project(
         evaluated: &evaluated,
         store,
         assets,
+        channels: &channels,
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,
@@ -503,7 +606,12 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         resource.kind == ResourceKind::Material
             && resource.implementation == project::gltf_material::IMPLEMENTATION
     }) {
-        let (_, lost) = crate::gltf_export::declarations(resource, &resource.label, &occupied);
+        let (_, lost) = crate::gltf_export::declarations(
+            resource,
+            &resource.label,
+            &occupied,
+            &BTreeMap::new(),
+        );
         // The approximation itself is expected; only what it drops is news.
         if !lost.is_empty() {
             warnings.push(ExportWarning {

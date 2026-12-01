@@ -259,6 +259,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub evaluated: &'a EvaluatedScene,
     pub store: &'a ProjectStore,
     pub assets: &'a BTreeMap<AssetId, String>,
+    pub channels: &'a BTreeMap<(AssetId, &'static str), String>,
     pub names: &'a BTreeMap<ResourceId, String>,
     /// Exported spd paths for SpectrumData resources, as a `spectrum`
     /// parameter references them. The text export stages the files; the
@@ -631,7 +632,13 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         )
                         .0
                     } else {
-                        crate::gltf_export::declarations(r, &self.resource_name(r.id), &occupied).0
+                        crate::gltf_export::declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        )
+                        .0
                     };
                     for declaration in declarations {
                         match declaration.kind {
@@ -1685,6 +1692,7 @@ mod tests {
             let names = resource_names(&document);
             let assets = BTreeMap::new();
             let spectra = BTreeMap::new();
+            let channels = BTreeMap::new();
             let project_path = temp.path().join(format!("project-{}", next_project.get()));
             next_project.set(next_project.get() + 1);
             let store = project::ProjectStore::Folder(
@@ -1703,6 +1711,7 @@ mod tests {
                 evaluated: &evaluated,
                 store: &store,
                 assets: &assets,
+                channels: &channels,
                 names: &names,
                 spectra: &spectra,
                 cancelled: &|| false,

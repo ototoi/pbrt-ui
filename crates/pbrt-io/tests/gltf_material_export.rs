@@ -1,6 +1,37 @@
 use pbrt_io::{export_project, export_warnings};
 use project::*;
 
+fn mr_png() -> Vec<u8> {
+    let image = image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn add_mr_map(document: &mut ProjectDocument, value: &mut Resource, bytes: &[u8]) -> AssetId {
+    use sha2::Digest as _;
+    let id = AssetId::new();
+    document.assets.insert(
+        id,
+        Asset {
+            id,
+            location: "Textures/mr.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        },
+    );
+    set(value, map("metallic_roughness_map", id));
+    id
+}
+
+fn export_directory(temp: &tempfile::TempDir) -> std::path::PathBuf {
+    temp.path().join("export")
+}
+
 fn material(label: &str, metallic: f64) -> Resource {
     Resource {
         id: ResourceId::new(),
@@ -239,12 +270,21 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
         "emissive_map",
         "normal_map",
     ];
+    let real_png = mr_png();
     let mut files = Vec::new();
     let mut value = material("Maps", 0.4);
     for parameter in maps {
-        let asset = image(&mut document, &format!("Textures/{parameter}.png"));
+        let (asset, bytes) = if parameter == "metallic_roughness_map" {
+            (
+                add_mr_map(&mut document, &mut value, &real_png),
+                real_png.as_slice(),
+            )
+        } else {
+            let asset = image(&mut document, &format!("Textures/{parameter}.png"));
+            (asset, PNG)
+        };
         set(&mut value, map(parameter, asset));
-        files.push((asset, PNG));
+        files.push((asset, bytes));
     }
     document.resources.insert(value.id, value);
     let (_, _, program) = output_with(document, &temp, &files);
@@ -769,6 +809,209 @@ fn gltf_without_extensions_exports_as_before() {
         assert!(!text.contains("coatedconductor"), "{text}");
         assert!(!text.contains(" eta "), "{text}");
     }
+}
+
+#[test]
+fn gltf_metallic_roughness_map_exports_channel_textures() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness map");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+
+    for expected in [
+        "Texture \"N:rough_g\" \"float\" \"imagemap\"",
+        "Texture \"N:metal_b\" \"float\" \"imagemap\"",
+        "Texture \"N:roughness\" \"float\" \"scale\"",
+        "\"texture amount\" [ \"N:metal_b\" ]",
+        "\"texture roughness\"",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+    let files = std::fs::read_dir(export_directory(&temp).join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry.path().file_name().is_some_and(|name| {
+                name.to_string_lossy().ends_with(".g.png")
+                    || name.to_string_lossy().ends_with(".b.png")
+            })
+        })
+        .map(|entry| image::open(entry.path()).unwrap().to_luma8().into_raw())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&vec![20, 50]), "{files:?}");
+    assert!(files.contains(&vec![30, 60]), "{files:?}");
+}
+
+#[test]
+fn gltf_mr_factors_scale_the_channel_textures() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness factors");
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [0.8]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"N:metallic\" \"float\" \"scale\""),
+        "{text}"
+    );
+    assert!(text.contains("\"float scale\" [ 0.5 ]"), "{text}");
+    assert!(
+        text.contains("Texture \"N:alpha\" \"float\" \"scale\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"float scale\" [ 0.6400000000000001 ]")
+            || text.contains("\"float scale\" [ 0.64 ]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn gltf_mr_map_shared_by_two_materials_derives_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("shared glTF metallic roughness map");
+    let mut first = material("First", 1.);
+    let asset = add_mr_map(&mut document, &mut first, &bytes);
+    let mut second = material("Second", 1.);
+    set(&mut second, map("metallic_roughness_map", asset));
+    document
+        .resources
+        .extend([(first.id, first), (second.id, second)]);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("First:rough_g") && text.contains("Second:rough_g"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_dir(temp.path().join("project/Library/Derived/1"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn gltf_without_a_mr_map_exports_as_before() {
+    for (metallic, declaration) in [
+        (
+            0.,
+            "MakeNamedMaterial \"N\" \"string type\" [\"coateddiffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+        ),
+        (
+            0.4,
+            "MakeNamedMaterial \"N\" \"string type\" [\"mix\"] \"string materials\" [ \"N:dielectric\" \"N:metal\" ] \"float amount\" [ 0.4 ]",
+        ),
+        (
+            1.,
+            "MakeNamedMaterial \"N\" \"string type\" [\"conductor\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+        ),
+    ] {
+        let (text, _) = export_gltf_value(material("N", metallic), &[]);
+        assert!(text.contains(declaration), "{text}");
+        assert!(
+            !text.contains("rough_g") && !text.contains("metal_b"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn gltf_mr_map_is_no_longer_reported_as_dropped() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness warning");
+    let mut value = material("N", 1.);
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    let id = value.id;
+    document.resources.insert(id, value);
+    let (_, snapshot, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        export_warnings(&snapshot)
+            .unwrap()
+            .iter()
+            .all(|warning| warning.resource != id
+                || warning.code != "gltf_material_approximated"
+                || !warning.message.contains("metallic_roughness_map"))
+    );
+}
+
+#[test]
+fn render_program_points_at_the_derived_channels() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("render glTF channels");
+    let mut value = material("N", 1.);
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], bytes.as_slice(), || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let paths = pbrt_io::asset_store_channel_paths(&snapshot, &store).unwrap();
+    for (channel, expected) in [(Channel::G, vec![20, 50]), (Channel::B, vec![30, 60])] {
+        let source = paths
+            .get(&(asset, channel.as_str()))
+            .expect("render channel path");
+        assert!(source.contains("Library/Derived"), "{source}");
+        assert_eq!(image::open(source).unwrap().to_luma8().into_raw(), expected);
+    }
+}
+
+#[test]
+fn gltf_mr_map_with_an_unreadable_image_fails_export() {
+    use sha2::Digest as _;
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = b"not a decodable image";
+    let mut document = ProjectDocument::new("unreadable glTF map");
+    let mut value = material("N", 1.);
+    let asset = AssetId::new();
+    document.assets.insert(
+        asset,
+        Asset {
+            id: asset,
+            location: "Textures/broken.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        },
+    );
+    set(&mut value, map("metallic_roughness_map", asset));
+    document.resources.insert(value.id, value);
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], bytes.as_slice(), || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let error = export_project(&snapshot, &store, &temp.path().join("export"), || false)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Textures/broken.png"), "{error}");
 }
 
 #[test]

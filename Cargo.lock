@@ -4815,6 +4815,7 @@ name = "pbrt-io"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "image 0.24.9",
  "mesh",
  "project",
  "protocol",
