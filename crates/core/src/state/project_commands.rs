@@ -5,6 +5,7 @@ mod asset_preview;
 mod commands;
 mod completion;
 mod edits;
+mod instance_rest;
 mod material_preview;
 pub(crate) mod preview_task;
 mod preview_transforms;
