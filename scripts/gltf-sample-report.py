@@ -137,10 +137,18 @@ def image_job(endpoint, command, destination):
                  "--timeout-ms", "3600000", timeout=3605)
     if job.get("state") != "succeeded":
         raise RuntimeError(job.get("error", {}).get("message", f"{command} failed"))
-    artifact_ids = job.get("artifacts", [])
-    if not artifact_ids:
+    # A render also leaves progress images, logs and its package: take the
+    # final image (the last PNG that is not partial).
+    images = []
+    for artifact_id in job.get("artifacts", []):
+        artifact = invoke(endpoint, "artifact", artifact_id)
+        if artifact.get("mime") == "image/png":
+            images.append((not artifact.get("metadata", {}).get("partial", False), artifact_id))
+    final = [artifact_id for complete, artifact_id in images if complete] or \
+        [artifact_id for _, artifact_id in images]
+    if not final:
         raise RuntimeError(f"{command} produced no image artifact")
-    invoke(endpoint, "export", artifact_ids[0], destination)
+    invoke(endpoint, "export", final[-1], destination)
 
 
 def run_model(endpoint, output, name, source, render):
