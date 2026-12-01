@@ -24,7 +24,7 @@ mod session;
 mod spectrum_data;
 mod store;
 mod temp_stage;
-pub use temp_stage::{jobs_tempdir_in, viewer_tempdir_in};
+pub use temp_stage::{Stage, jobs_tempdir_in, viewer_tempdir_in};
 pub mod transform_parents;
 pub mod transform_trs;
 pub use store::meta_v2;
