@@ -1,23 +1,42 @@
-//! Vulkan coverage for the glTF metallic-roughness lobe.
-use scene_view::{PreviewMode, PreviewRenderer, ViewerCamera};
+//! Vulkan coverage for the glTF metallic-roughness lobe. The scenes are the
+//! preview program's shape: a `gltf` material with factors, and maps as
+//! imagemaps (float ones read one `channel`).
+use scene_view::{LitDebug, PreviewMode, PreviewRenderer, ViewerCamera};
+use std::path::Path;
 use std::sync::Mutex;
 
 static GPU: Mutex<()> = Mutex::new(());
+const SIZE: u32 = 64;
 const HEADER: &str = "Film \"rgb\" \"integer xresolution\" 64 \"integer yresolution\" 64\nLookAt 0 0 4 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 35\nWorldBegin\n";
+/// A unit quad facing the camera; uv runs with world +x and +y.
+const QUAD: &str = "Shape \"trianglemesh\" \"point3 P\" [-1 -1 0 1 -1 0 1 1 0 -1 1 0] \"normal N\" [0 0 1 0 0 1 0 0 1 0 0 1] \"point2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n";
+// pbrt's LookAt is left-handed: world +x, where u grows, is on the image's
+// left. The first texel of a 2×1 map (u < 0.5) shows on the right.
+const FIRST_TEXEL: (usize, usize) = (44, 32);
+const SECOND_TEXEL: (usize, usize) = (20, 32);
+const CENTER: (usize, usize) = (32, 32);
 
-fn quad(z: f64, half: f64) -> String {
+fn scene(lights: &str, material: &str, shape_extra: &str) -> String {
     format!(
-        "Shape \"trianglemesh\" \"point3 P\" [-{half} -{half} {z} {half} -{half} {z} {half} {half} {z} -{half} {half} {z}] \"texcoord2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n"
+        "{HEADER}{lights}\n{material}\nAttributeBegin\nNamedMaterial \"m\"\n{}AttributeEnd\n",
+        QUAD.replace("\n", &format!(" {shape_extra}\n"))
     )
 }
 
-fn gltf(name: &str, props: &str) -> String {
-    format!("MakeNamedMaterial \"{name}\" \"string type\" \"gltf\" {props}\n")
+fn gltf(props: &str) -> String {
+    format!("MakeNamedMaterial \"m\" \"string type\" \"gltf\" {props}")
 }
 
-fn render(source: &str) -> scene_view::PreviewFrame {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("scene.pbrt");
+fn png(dir: &Path, name: &str, pixels: &[[u8; 4]]) {
+    let mut image = image::RgbaImage::new(pixels.len() as u32, 1);
+    for (x, pixel) in pixels.iter().enumerate() {
+        image.put_pixel(x as u32, 0, image::Rgba(*pixel));
+    }
+    image.save(dir.join(name)).unwrap();
+}
+
+fn render_in(dir: &Path, source: &str, debug: LitDebug) -> Vec<u8> {
+    let path = dir.join("scene.pbrt");
     std::fs::write(&path, source).unwrap();
     let scene = scene_parse::parse_scene(path, scene_parse::ParseOptions::default()).unwrap();
     let mut renderer = PreviewRenderer::new().unwrap();
@@ -25,40 +44,73 @@ fn render(source: &str) -> scene_view::PreviewFrame {
         .update_scene(&scene.manifest, &scene.blobs, &Default::default())
         .unwrap();
     renderer
-        .render(
+        .render_with_options(
             ViewerCamera::from_manifest(&scene.manifest, 1.),
-            64,
-            64,
+            SIZE,
+            SIZE,
             PreviewMode::Lit,
             0.,
+            debug,
         )
         .unwrap()
+        .rgba
 }
 
-fn pixel(frame: &scene_view::PreviewFrame, x: usize, y: usize) -> [u8; 3] {
-    frame.rgba[(y * 64 + x) * 4..][..3].try_into().unwrap()
+fn render(source: &str, debug: LitDebug) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    render_in(dir.path(), source, debug)
 }
+
+/// Linear RGB at a pixel (the frame is sRGB-encoded).
+fn linear(rgba: &[u8], (x, y): (usize, usize)) -> [f64; 3] {
+    let at = (y * SIZE as usize + x) * 4;
+    std::array::from_fn(|c| {
+        let v = rgba[at + c] as f64 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+fn luminance(rgb: [f64; 3]) -> f64 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+const HEAD_ON: &str =
+    "LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0] \"rgb L\" [2 2 2]";
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_metallic_one_has_no_diffuse_and_a_colored_highlight() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let source = format!(
-        "{HEADER}LightSource \"distant\" \"point3 from\" [1 0 2] \"point3 to\" [0 0 0] \"rgb L\" [3 3 3]\n{}{}AttributeBegin\nNamedMaterial \"metal\"\nTranslate 1.1 0 0\n{}AttributeEnd\n",
-        gltf(
-            "metal",
-            "\"rgb base_color\" [1 0 0] \"float metallic\" 1 \"float roughness\" 0.25"
-        ),
-        gltf(
-            "dielectric",
-            "\"rgb base_color\" [1 0 0] \"float metallic\" 0 \"float roughness\" 0.25"
-        ),
-        quad(0., 0.8)
+    let red = |metallic: f64| {
+        gltf(&format!(
+            "\"rgb base_color\" [1 0 0] \"float metallic\" {metallic} \"float roughness\" 0.4"
+        ))
+    };
+    // Albedo is base × (1 − metallic).
+    let metal = linear(
+        &render(&scene(HEAD_ON, &red(1.), ""), LitDebug::Albedo),
+        CENTER,
     );
-    let frame = render(&source);
-    assert!(pixel(&frame, 22, 32)[0] < pixel(&frame, 42, 32)[0] / 10);
-    let [r, g, _] = pixel(&frame, 42, 20);
-    assert!(r > 2 * g, "colored metal highlight: {r}, {g}");
+    let dielectric = linear(
+        &render(&scene(HEAD_ON, &red(0.), ""), LitDebug::Albedo),
+        CENTER,
+    );
+    assert!(metal[0] < 0.01, "metal albedo {metal:?}");
+    assert!(dielectric[0] > 0.9, "dielectric albedo {dielectric:?}");
+    // The metal's highlight takes the base color; a dielectric's would be white.
+    let shaded = linear(
+        &render(&scene(HEAD_ON, &red(1.), ""), LitDebug::Off),
+        CENTER,
+    );
+    assert!(shaded[0] > 0.05, "metal highlight {shaded:?}");
+    assert!(
+        shaded[1] < shaded[0] * 0.05,
+        "metal highlight is red: {shaded:?}"
+    );
 }
 
 #[test]
@@ -66,48 +118,118 @@ fn gltf_metallic_one_has_no_diffuse_and_a_colored_highlight() {
 fn gltf_metallic_roughness_map_reads_green_and_blue() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let mut map = image::RgbImage::new(2, 1);
-    map.put_pixel(0, 0, image::Rgb([0, 51, 255]));
-    map.put_pixel(1, 0, image::Rgb([0, 255, 0]));
-    map.save(dir.path().join("mr.png")).unwrap();
-    let path = dir.path().join("scene.pbrt");
-    let source = format!(
-        "{HEADER}LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0] \"rgb L\" [3 3 3]\nTexture \"mr\" \"spectrum\" \"imagemap\" \"string filename\" \"mr.png\"\n{}AttributeBegin\nNamedMaterial \"m\"\n{}AttributeEnd\n",
-        gltf(
-            "m",
-            "\"rgb base_color\" [1 0 0] \"float metallic\" 1 \"float roughness\" 1 \"texture metallic_roughness_map\" \"mr\""
-        ),
-        quad(0., 1.)
-    );
-    std::fs::write(path, source).unwrap();
-    let scene = scene_parse::parse_scene(
-        dir.path().join("scene.pbrt"),
-        scene_parse::ParseOptions::default(),
-    )
-    .unwrap();
-    let mut renderer = PreviewRenderer::new().unwrap();
-    renderer
-        .update_scene(&scene.manifest, &scene.blobs, &Default::default())
-        .unwrap();
-    let frame = renderer
-        .render(
-            ViewerCamera::from_manifest(&scene.manifest, 1.),
-            64,
-            64,
-            PreviewMode::Lit,
-            0.,
+    let maps = "Texture \"rough\" \"float\" \"imagemap\" \"string filename\" \"mr.png\" \"string encoding\" \"linear\" \"string channel\" \"g\"\nTexture \"metal\" \"float\" \"imagemap\" \"string filename\" \"mr.png\" \"string encoding\" \"linear\" \"string channel\" \"b\"\n";
+    let material = |base: &str| {
+        format!(
+            "{maps}{}",
+            gltf(&format!(
+                "\"rgb base_color\" [{base}] \"float metallic\" 1 \"float roughness\" 1 \"texture roughness_map\" \"rough\" \"texture metallic_map\" \"metal\""
+            ))
         )
-        .unwrap();
-    assert!(pixel(&frame, 24, 30)[0] > pixel(&frame, 40, 30)[0]);
+    };
+    // Metallic from blue: the first texel is metal (no albedo), the second dielectric.
+    png(
+        dir.path(),
+        "mr.png",
+        &[[0, 255, 255, 255], [0, 255, 0, 255]],
+    );
+    let albedo = render_in(
+        dir.path(),
+        &scene(HEAD_ON, &material("1 1 1"), ""),
+        LitDebug::Albedo,
+    );
+    assert!(
+        linear(&albedo, FIRST_TEXEL)[0] < 0.02,
+        "{:?}",
+        linear(&albedo, FIRST_TEXEL)
+    );
+    assert!(
+        linear(&albedo, SECOND_TEXEL)[0] > 0.9,
+        "{:?}",
+        linear(&albedo, SECOND_TEXEL)
+    );
+    // Roughness from green, on a black dielectric (specular only): off the
+    // highlight's center a mirror is dark, a rough surface is not.
+    png(dir.path(), "mr.png", &[[0, 0, 0, 255], [0, 255, 0, 255]]);
+    let shaded = render_in(
+        dir.path(),
+        &scene(HEAD_ON, &material("0 0 0"), ""),
+        LitDebug::Off,
+    );
+    let (smooth, rough) = (
+        luminance(linear(&shaded, FIRST_TEXEL)),
+        luminance(linear(&shaded, SECOND_TEXEL)),
+    );
+    assert!(
+        rough > 0.005 && smooth < rough * 0.25,
+        "smooth {smooth}, rough {rough}"
+    );
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_occlusion_darkens_only_the_environment() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = gltf(
-        "occluded",
-        "\"rgb base_color\" [1 1 1] \"texture occlusion_map\" \"occ\" \"float occlusion_strength\" 1",
+    let dir = tempfile::tempdir().unwrap();
+    png(dir.path(), "occlusion.png", &[[0, 0, 0, 255]]);
+    let material = |occluded: bool| {
+        let map = if occluded {
+            "Texture \"occ\" \"float\" \"imagemap\" \"string filename\" \"occlusion.png\" \"string encoding\" \"linear\" \"string channel\" \"r\"\n"
+        } else {
+            ""
+        };
+        let slot = if occluded {
+            "\"texture occlusion_map\" \"occ\""
+        } else {
+            ""
+        };
+        format!(
+            "{map}{}",
+            gltf(&format!(
+                "\"rgb base_color\" [0.8 0.8 0.8] \"float metallic\" 0 \"float roughness\" 1 \"float occlusion_strength\" 1 {slot}"
+            ))
+        )
+    };
+    let environment = "LightSource \"infinite\" \"rgb L\" [1 1 1]";
+    let open = luminance(linear(
+        &render_in(
+            dir.path(),
+            &scene(environment, &material(false), ""),
+            LitDebug::Off,
+        ),
+        CENTER,
+    ));
+    let occluded = luminance(linear(
+        &render_in(
+            dir.path(),
+            &scene(environment, &material(true), ""),
+            LitDebug::Off,
+        ),
+        CENTER,
+    ));
+    assert!(
+        open > 0.05 && occluded < open * 0.2,
+        "environment: {open} → {occluded}"
+    );
+    let open = luminance(linear(
+        &render_in(
+            dir.path(),
+            &scene(HEAD_ON, &material(false), ""),
+            LitDebug::Off,
+        ),
+        CENTER,
+    ));
+    let occluded = luminance(linear(
+        &render_in(
+            dir.path(),
+            &scene(HEAD_ON, &material(true), ""),
+            LitDebug::Off,
+        ),
+        CENTER,
+    ));
+    assert!(
+        (occluded - open).abs() <= open * 0.02,
+        "distant light: {open} vs {occluded}"
     );
 }
 
@@ -115,52 +237,132 @@ fn gltf_occlusion_darkens_only_the_environment() {
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_emissive_shows_without_lights() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let source = format!(
-        "{HEADER}{}AttributeBegin\nNamedMaterial \"e\"\n{}AttributeEnd\n",
-        gltf("e", "\"rgb emissive\" [1 0.5 0]"),
-        quad(0., 1.)
+    let material = gltf("\"rgb base_color\" [0 0 0] \"rgb emissive\" [1 0.5 0]");
+    let [r, g, b] = linear(&render(&scene("", &material, ""), LitDebug::Off), CENTER);
+    assert!(
+        (r - 1.).abs() < 0.03 && (g - 0.5).abs() < 0.03 && b < 0.01,
+        "{r} {g} {b}"
     );
-    let [r, g, b] = pixel(&render(&source), 32, 32);
-    assert!(r > g && g > b, "emission ratio {r}, {g}, {b}");
+    // Albedo shows reflectance, not emission.
+    let albedo = linear(&render(&scene("", &material, ""), LitDebug::Albedo), CENTER);
+    assert!(albedo[0] < 0.01, "{albedo:?}");
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_normal_map_tilts_toward_u_and_v() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = render(&format!(
-        "{HEADER}{}AttributeBegin\nNamedMaterial \"n\"\n{}AttributeEnd\n",
-        gltf(
-            "n",
-            "\"rgb base_color\" [1 1 1] \"texture normal_map\" \"normal\""
-        ),
-        quad(0., 1.)
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    // +u is world +x and +v is +y; glTF's green (+Y) runs along +v.
+    let shade = |pixel: [u8; 4], light_from: &str| {
+        png(dir.path(), "normal.png", &[pixel]);
+        let material = format!(
+            "Texture \"n\" \"spectrum\" \"imagemap\" \"string filename\" \"normal.png\" \"string encoding\" \"linear\"\n{}",
+            gltf(
+                "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 1 \"texture normal_map\" \"n\""
+            )
+        );
+        let lights = format!(
+            "LightSource \"distant\" \"point3 from\" [{light_from}] \"point3 to\" [0 0 0] \"rgb L\" [2 2 2]"
+        );
+        luminance(linear(
+            &render_in(dir.path(), &scene(&lights, &material, ""), LitDebug::Off),
+            CENTER,
+        ))
+    };
+    let flat = [128, 128, 255, 255];
+    for (toward, away, light) in [
+        ([191, 128, 238, 255], [64, 128, 238, 255], "1 0 1"),
+        ([128, 191, 238, 255], [128, 64, 238, 255], "0 1 1"),
+    ] {
+        let (level, lit, unlit) = (shade(flat, light), shade(toward, light), shade(away, light));
+        assert!(
+            lit > level * 1.1,
+            "light from {light}: toward {lit} vs flat {level}"
+        );
+        assert!(
+            unlit < level * 0.9,
+            "light from {light}: away {unlit} vs flat {level}"
+        );
+    }
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_mask_cuts_below_the_cutoff_and_blend_lets_the_background_through() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = render(&format!(
-        "{HEADER}{}AttributeBegin\nNamedMaterial \"a\"\n{}AttributeEnd\n",
-        gltf(
-            "a",
-            "\"rgb base_color\" [1 1 1] \"string alpha_mode\" \"mask\" \"float alpha_cutoff\" 0.5"
-        ),
-        quad(0., 1.)
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    // Alpha 0.2 in the first texel, 0.8 in the second, over a black background.
+    png(
+        dir.path(),
+        "base.png",
+        &[[255, 255, 255, 51], [255, 255, 255, 204]],
+    );
+    let alpha = "Texture \"a\" \"float\" \"imagemap\" \"string filename\" \"base.png\" \"string encoding\" \"linear\" \"string channel\" \"a\"\n";
+    let white = "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 1";
+    // A mask cuts through the shape's alpha (cutoff 0.5 is the cutout itself).
+    let mask = format!(
+        "{alpha}{}",
+        gltf(&format!("{white} \"string alpha_mode\" \"mask\""))
+    );
+    let frame = render_in(
+        dir.path(),
+        &scene(HEAD_ON, &mask, "\"texture alpha\" \"a\""),
+        LitDebug::Off,
+    );
+    assert!(
+        luminance(linear(&frame, FIRST_TEXEL)) < 0.001,
+        "{:?}",
+        linear(&frame, FIRST_TEXEL)
+    );
+    assert!(
+        luminance(linear(&frame, SECOND_TEXEL)) > 0.1,
+        "{:?}",
+        linear(&frame, SECOND_TEXEL)
+    );
+    // Blend: coverage scales what the surface adds over the background.
+    let blend = format!(
+        "{alpha}{}",
+        gltf(&format!(
+            "{white} \"string alpha_mode\" \"blend\" \"texture coverage_map\" \"a\""
+        ))
+    );
+    let frame = render_in(dir.path(), &scene(HEAD_ON, &blend, ""), LitDebug::Off);
+    let (left, right) = (
+        luminance(linear(&frame, FIRST_TEXEL)),
+        luminance(linear(&frame, SECOND_TEXEL)),
+    );
+    let ratio = left / right;
+    assert!(
+        (ratio - 0.25).abs() < 0.06,
+        "coverage 0.2 vs 0.8: {left} / {right} = {ratio}"
+    );
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_inside_a_mix_shades() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let source = format!(
-        "{HEADER}LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0] \"rgb L\" [3 3 3]\n{}MakeNamedMaterial \"d\" \"string type\" \"diffuse\" \"rgb reflectance\" [0.5 0.5 0.5]\nMakeNamedMaterial \"mix\" \"string type\" \"mix\" \"string materials\" [\"g\" \"d\"] \"float amount\" 0.5\nAttributeBegin\nNamedMaterial \"mix\"\n{}AttributeEnd\n",
-        gltf("g", "\"rgb base_color\" [1 0 0] \"float metallic\" 0"),
-        quad(0., 1.)
+    let leaf = "MakeNamedMaterial \"g\" \"string type\" \"gltf\" \"rgb base_color\" [1 0 0] \"float metallic\" 0 \"float roughness\" 1\nMakeNamedMaterial \"d\" \"string type\" \"diffuse\" \"rgb reflectance\" [0 0 0.5]\n";
+    let alone = |name: &str| {
+        let material = format!(
+            "{leaf}MakeNamedMaterial \"m\" \"string type\" \"mix\" \"string materials\" [\"{name}\" \"{name}\"] \"float amount\" 0"
+        );
+        linear(
+            &render(&scene(HEAD_ON, &material, ""), LitDebug::Off),
+            CENTER,
+        )
+    };
+    let (g, d) = (alone("g"), alone("d"));
+    let mixed = format!(
+        "{leaf}MakeNamedMaterial \"m\" \"string type\" \"mix\" \"string materials\" [\"g\" \"d\"] \"float amount\" 0.5"
     );
-    let frame = render(&source);
-    assert!(pixel(&frame, 32, 32).iter().any(|value| *value > 0));
+    let both = linear(&render(&scene(HEAD_ON, &mixed, ""), LitDebug::Off), CENTER);
+    for c in 0..3 {
+        let expected = (g[c] + d[c]) / 2.;
+        assert!(
+            (both[c] - expected).abs() <= expected.max(0.01) * 0.1,
+            "channel {c}: {both:?} vs {g:?} and {d:?}"
+        );
+    }
 }
