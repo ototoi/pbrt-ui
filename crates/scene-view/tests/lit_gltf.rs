@@ -505,3 +505,31 @@ fn gltf_blend_and_transmission_multiply() {
         "background {background_only}, combined {both}, coverage only {only_coverage}, transmission only {only_transmission}"
     );
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_a_faint_clearcoat_barely_changes_the_base() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    // The coat grows with its factor: a 2% coat must not darken the diffuse
+    // by the full coat's η² (gray, so the coat's terms do not cancel).
+    let shade = |coat: f64| {
+        luminance(linear(
+            &render(
+                &scene(
+                    HEAD_ON,
+                    &gltf(&format!(
+                        "\"rgb base_color\" [0.3 0.3 0.3] \"float metallic\" 0 \"float roughness\" 1 \"float clearcoat\" {coat} \"float clearcoat_roughness\" 0.5"
+                    )),
+                    "",
+                ),
+                LitDebug::Off,
+            ),
+            CENTER,
+        ))
+    };
+    let (bare, faint) = (shade(0.), shade(0.02));
+    assert!(
+        (faint - bare).abs() <= bare * 0.05,
+        "bare {bare}, faint coat {faint}"
+    );
+}

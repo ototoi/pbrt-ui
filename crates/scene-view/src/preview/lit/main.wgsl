@@ -139,7 +139,12 @@ fn gltf_lobe(base: Lobe, point: TexturePoint, programs: array<u32, 7>, values: a
     lobe.diffuse = clamp(base_color * (1.0 - metallic) * (1.0 - transmission), vec3<f32>(0.0), vec3<f32>(1.0));
     lobe.spec_f0 = mix(base.spec_f90, base_color, metallic);
     lobe.spec_alpha = max(roughness * roughness, 1e-4);
-    lobe.coat = vec4<f32>(0.04 * base.texture.y, max(base.texture.z * base.texture.z, 1e-4), 1.5, 1.0 - 1.0 / (1.5 * 1.5));
+    // Clearcoat through `surface`'s coat: its index grows with the factor
+    // (1 → 1.5), so a faint coat neither reflects nor dims the layer below
+    // much; at 1 it is glTF's 1.5 coat (F0 0.04).
+    let coat_eta = 1.0 + 0.5 * clamp(base.texture.y, 0.0, 1.0);
+    let coat_f0 = ((coat_eta - 1.0) / (coat_eta + 1.0)) * ((coat_eta - 1.0) / (coat_eta + 1.0));
+    lobe.coat = vec4<f32>(coat_f0, max(base.texture.z * base.texture.z, 1e-4), coat_eta, 1.0 - 1.0 / (coat_eta * coat_eta));
     lobe.transmission = transmission;
     lobe.texture = vec4<f32>(0.0);
     if programs[5] != 0u {
