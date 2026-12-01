@@ -103,6 +103,270 @@ fn word(name: &str, value: &str) -> Parameter {
     }
 }
 
+fn program_directives(program: &scene_parse::PreviewProgram) -> Vec<(String, Vec<String>)> {
+    program
+        .directives
+        .iter()
+        .map(|directive| {
+            (
+                directive.name.clone(),
+                directive
+                    .positional_tokens
+                    .iter()
+                    .cloned()
+                    .chain(
+                        directive
+                            .parameters
+                            .iter()
+                            .map(|parameter| format!("{} {:?}", parameter.name, parameter.values)),
+                    )
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn preview_keeps_the_gltf_material_as_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview values");
+    let mut value = material("Preview", 0.3);
+    set(&mut value, Parameter::floats("roughness", [0.6]));
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "base_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([0.2, 0.4, 0.6].map(FloatValue::Finite).into()),
+        },
+    );
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives.iter().find(|(name, tokens)| {
+        name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+    });
+    assert!(material.is_some(), "{directives:?}");
+    let debug = format!("{directives:?}");
+    assert!(debug.contains("0.3"), "{debug}");
+    assert!(debug.contains("0.6"), "{debug}");
+    assert!(debug.contains("0.2") && debug.contains("0.4"), "{debug}");
+    assert!(
+        !debug.contains("conductor") && !debug.contains("mix"),
+        "{debug}"
+    );
+}
+
+#[test]
+fn preview_declares_each_gltf_map_with_its_encoding() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview maps");
+    let maps = [
+        "base_color_map",
+        "metallic_roughness_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
+    ];
+    let mut files = Vec::new();
+    let mut value = material("Maps", 0.4);
+    for parameter in maps {
+        let asset = image(&mut document, &format!("Textures/{parameter}.png"));
+        set(&mut value, map(parameter, asset));
+        files.push((asset, PNG));
+    }
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &files);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    // (texture, value type, encoding, channel); metallic-roughness splits in two.
+    for (texture, value_type, encoding, channel) in [
+        ("Maps:base_color", "spectrum", "sRGB", None),
+        ("Maps:roughness", "float", "linear", Some("g")),
+        ("Maps:metallic", "float", "linear", Some("b")),
+        ("Maps:occlusion", "float", "linear", Some("r")),
+        ("Maps:emissive", "spectrum", "sRGB", None),
+        ("Maps:normal", "spectrum", "linear", None),
+    ] {
+        let (_, tokens) = directives
+            .iter()
+            .find(|(name, tokens)| {
+                name == "Texture"
+                    && tokens
+                        .first()
+                        .is_some_and(|t| *t == format!("\"{texture}\""))
+            })
+            .unwrap_or_else(|| panic!("{texture} missing: {debug}"));
+        assert_eq!(tokens[1], format!("\"{value_type}\""), "{tokens:?}");
+        let text = tokens.join(" ");
+        assert!(text.contains(encoding), "{text}");
+        match channel {
+            Some(channel) => assert!(
+                text.contains(&format!("channel [Text(\"{channel}\")]")),
+                "{text}"
+            ),
+            None => assert!(!text.contains("channel"), "{text}"),
+        }
+    }
+    let (_, material) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|t| t.contains("gltf"))
+        })
+        .expect("gltf material");
+    let text = material.join(" ");
+    for slot in [
+        "base_color_map",
+        "roughness_map",
+        "metallic_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
+    ] {
+        assert!(text.contains(slot), "{slot}: {text}");
+    }
+}
+
+#[test]
+fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() {
+    let mut value = material("MaskedGlow", 0.);
+    value.parameters.extend([
+        word("alpha_mode", "mask"),
+        Parameter::floats("alpha_cutoff", [0.25]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
+        },
+    ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(!debug.contains("AreaLightSource"), "{debug}");
+    // The cutout at 0.5 falls at the cutoff: alpha 1 × 0.5 / 0.25.
+    let alpha = shape
+        .iter()
+        .find(|parameter| parameter.starts_with("alpha "))
+        .expect("shape alpha");
+    assert!(
+        alpha.contains("2.0") || alpha.contains("Finite(2"),
+        "{alpha}"
+    );
+}
+
+#[test]
+fn preview_mask_with_a_zero_cutoff_cuts_nothing() {
+    // Only alpha below the cutoff is cut: at 0, even alpha 0 stays.
+    let mut value = material("ZeroCutoff", 0.);
+    value.parameters.extend([
+        word("alpha_mode", "mask"),
+        Parameter::floats("alpha_cutoff", [0.]),
+        Parameter::floats("alpha", [0.]),
+    ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(
+        !shape
+            .iter()
+            .any(|parameter| parameter.starts_with("alpha ")),
+        "{debug}"
+    );
+}
+
+/// The preview program's Shape directive for a sphere bound to `value`, and
+/// the whole program's directives for context.
+fn preview_shape(value: Resource) -> (Vec<String>, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview shape");
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    let shape = directives
+        .iter()
+        .find(|(name, _)| name == "Shape")
+        .expect("shape directive");
+    (shape.1.clone(), debug)
+}
+
+#[test]
+fn export_still_approximates_gltf_materials() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF export parity");
+    let mut value = material("Export", 0.4);
+    value.parameters.extend([
+        word("alpha_mode", "blend"),
+        Parameter::floats("alpha", [0.4]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
+        },
+    ]);
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (text, _, _) = output_with(document, &temp, &[]);
+    assert!(
+        text.contains("\"coateddiffuse\"") || text.contains("\"mix\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"conductor\"") || text.contains("\"mix\""),
+        "{text}"
+    );
+    assert!(text.contains("AreaLightSource"), "{text}");
+    assert!(text.contains("\"float alpha\" [ 0.4 ]"), "{text}");
+}
+
 #[test]
 fn gltf_dielectric_exports_as_coateddiffuse() {
     let temp = tempfile::tempdir().unwrap();

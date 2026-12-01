@@ -21,6 +21,7 @@ const KIND_LAMBERT: u32 = 0u;
 const KIND_EMISSIVE: u32 = 1u;
 const KIND_INVISIBLE: u32 = 3u;
 const KIND_MIX: u32 = 4u;
+const KIND_GLTF: u32 = 5u;
 const LOBE_REFLECTANCE_IS_F0: u32 = 1u;
 const LOBE_REMAP_ROUGHNESS: u32 = 2u;
 // pbrt's default material is diffuse with reflectance 0.5.

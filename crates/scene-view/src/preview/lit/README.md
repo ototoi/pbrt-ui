@@ -165,6 +165,26 @@ Draws whose lobe transmits light are drawn in a second, blended pipeline:
 - Glass stays out of the shadow maps.
 - Glass is still pickable.
 
+### glTF materials
+
+The `gltf` lobe shades the metallic-roughness values directly. Its base color
+and alpha are the factors multiplied by the base-color map; roughness and
+metallic are their factors multiplied by the map's G and B channels. Diffuse
+is `base × (1 − metallic)`, specular F0 is `mix(0.04, base, metallic)`, and
+GGX alpha is `max(roughness², 1e-4)`. The normal-map tangent frame comes from
+screen-space derivatives of position and UV, so it does not require mesh
+tangents. The sampled normal is remapped from `[0, 1]` to `[-1, 1]`; its X and
+Y are scaled by `normal_scale` before transforming through that frame.
+
+Occlusion affects only infinite and image-based environment lighting, in
+addition to screen-space AO. Emissive (`emissive × emissive_strength ×
+emissive_map.rgb`) is added to the shaded color as the material's own color;
+it does not illuminate other surfaces. Mask materials discard fragments below
+the alpha cutoff. Blend materials use the transparent pipeline and do not cast
+shadows. Lit does not implement glTF extensions such as `KHR_materials_*` or
+texture-transform rotation. Render and Export still use the pbrt-v4 material
+approximation, so their results can differ from Lit.
+
 ## Notes (`lit_notes`)
 
 `lit::evaluate` collects each approximation as a `LitNote`. Notes are
@@ -204,15 +224,28 @@ Missing references, cycles, singular transforms, invalid images, and instruction
 or stack budget overflow produce a diagnostic and a constant fallback. Alpha is
 a cutout at 0.5.
 
+Image programs can select a single `r`, `g`, `b`, or `a` channel; glTF uses
+this for metallic-roughness (B for metallic, G for roughness), occlusion (R),
+and base-color alpha (A).
+
+Only the preview program carries the material this way (`"gltf"`, from
+`pbrt-io`'s preview emitter): each single-channel read is a float imagemap
+naming its `channel`, and reads of one file and encoding share an image slot.
+A mask reaches Lit as the shape's `alpha`, scaled by `0.5 / cutoff` so the
+usual 0.5 cutout falls at the cutoff. Stored UVs are pbrt's (`v = 1 − v_glTF`),
+so a normal map's green (+Y) runs along ∂p/∂v.
+
 Keep one call site each for `surface`, `noise_sum`, `perlin_noise` and the
 reflectance programs. Drivers inline every call, and extra sites multiplied the
 cold pipeline build from seconds to minutes.
 
 On adapters supporting texture binding arrays and nonuniform sampled-image
 indices, the renderer keeps each image's native dimensions and mip chain.
-Other adapters use a 1024×1024 mipmapped 2D array. Both paths use linear
-RGBA16F, at most 64 images, and a 128 MiB image budget. The fallback budget
-allows 12 full mip chains. Later images are replaced by their scaled linear
+Other adapters use a 1024×1024 mipmapped 2D array of linear RGBA16F. The
+native path stores 8-bit images as RGBA8 (R8 for float uses), capped at a
+2048 edge, and everything else as 16-bit float. Both paths hold at most 64
+images within a 256 MiB budget (`TEXTURE_MEMORY_BUDGET`); the fallback array
+fits 24 layers. Later images are replaced by their scaled linear
 average and reported in `lit_notes`. sRGB, linear, and `gamma N` encodings
 are decoded on the CPU. Float RGBA images use alpha for every pixel when
 any pixel has nonopaque alpha, matching r4.

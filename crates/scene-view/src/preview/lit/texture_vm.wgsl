@@ -346,9 +346,11 @@ fn eval_texture(start: u32, count: u32, point: TexturePoint) -> vec3<f32> {
                 // The wrap mode keeps the low byte of `b`; bit 8 marks a
                 // single-channel float image whose R the shader widens to
                 // RGB (the binding path stores R8/R16 for float uses, and the
-                // `node.kind == 0u` rule).
+                // `node.kind == 0u` rule). Bits 9..11 select one spectrum
+                // image channel and widen it to RGB.
                 let wrap = instruction.b & 0xffu;
                 let scalar_image = (instruction.b & 0x100u) != 0u;
+                let selected_channel = (instruction.b >> 9u) & 0x7u;
                 if wrap == 0u {
                     sample_uv = fract(sample_uv);
                 } else if wrap == 1u {
@@ -366,6 +368,15 @@ fn eval_texture(start: u32, count: u32, point: TexturePoint) -> vec3<f32> {
                 }
                 if scalar_image {
                     texel = vec4<f32>(texel.r, texel.r, texel.r, 1.0);
+                } else if selected_channel != 0u {
+                    var selected = texel.r;
+                    switch selected_channel {
+                        case 2u: { selected = texel.g; }
+                        case 3u: { selected = texel.b; }
+                        case 4u: { selected = texel.a; }
+                        default: {}
+                    }
+                    texel = vec4<f32>(selected, selected, selected, 1.0);
                 }
                 stack[depth] = texel * bitcast<f32>(instruction.c);
                 depth = depth + 1u;

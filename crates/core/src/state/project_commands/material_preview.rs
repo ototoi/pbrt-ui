@@ -6,15 +6,17 @@
 use super::texture_preview::{
     Builder, MAX_DEPTH, MAX_NODES, Parameters, builder, cache_key, encode_png, expanded,
 };
-use project::{ParameterValues, ProjectDocument, Resource, ResourceId, ResourceKind};
+use project::{
+    ParameterValues, ProjectDocument, Resource, ResourceId, ResourceKind, gltf_material as gltf,
+};
 use scene_parse::material_preview::{Material, Roughness, Tint, thumbnail};
-use scene_parse::texture_eval::{Operand, spectra};
+use scene_parse::texture_eval::{Operand, spectra, with_image_channel};
 use std::sync::Arc;
 
 /// Bumped whenever the shading, the defaults it reads or the PNG change.
 /// glass-name etas and names that are not refractive
 /// indices now shade their own colours (4).
-const PREVIEW_VERSION: &str = "material-preview 4";
+const PREVIEW_VERSION: &str = "material-preview 5";
 
 /// r4's conductor defaults as the old per-channel operands kept them
 /// (the copper channel samples), fallbacks for a texture-connected side
@@ -57,6 +59,87 @@ impl MetalSide {
 }
 
 impl Builder<'_> {
+    /// A glTF material's map (an image asset) as the imagemap the preview
+    /// evaluates, with `KHR_texture_transform`'s scale and offset (rotation is
+    /// left out, as in Lit and the export) and a clamp wrap.
+    fn gltf_map(
+        &mut self,
+        material: &Resource,
+        key: &str,
+        encoding: &str,
+        depth: usize,
+    ) -> Result<Option<Arc<scene_parse::texture_eval::Texture>>, String> {
+        let find = |name: &str| material.parameters.iter().find(|p| p.name == name);
+        let Some(asset) = find(key).and_then(|p| match &p.values {
+            ParameterValues::Assets(ids) => ids.first().copied(),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let parameter = |name: &str, value_type: &str, values| project::Parameter {
+            value_type: value_type.into(),
+            name: name.into(),
+            color_space: project::ColorSpaceBinding::Inherit,
+            values,
+        };
+        let mut parameters = vec![
+            parameter("filename", "string", ParameterValues::Assets(vec![asset])),
+            parameter(
+                "encoding",
+                "string",
+                ParameterValues::Strings(vec![encoding.into()]),
+            ),
+        ];
+        if let Some(ParameterValues::Floats(t)) =
+            find(&format!("{key}.transform")).map(|p| p.values.clone())
+            && t.len() == 5
+        {
+            let t: Vec<f64> = t
+                .iter()
+                .map(|v| match v {
+                    project::FloatValue::Finite(v) => *v,
+                    _ => 0.,
+                })
+                .collect();
+            for (name, value) in [
+                ("uscale", t[3]),
+                ("udelta", t[0]),
+                ("vscale", t[4]),
+                ("vdelta", 1. - t[4] - t[1]),
+            ] {
+                parameters.push(project::Parameter::floats(name, [value]));
+            }
+        }
+        // Clamp on both axes is the only wrap besides repeat the imagemap can
+        // say; mirror and mixed modes stay repeat, as in Lit.
+        if let Some(ParameterValues::Strings(wrap)) =
+            find(&format!("{key}.wrap")).map(|p| p.values.clone())
+            && wrap.len() == 2
+            && wrap.iter().all(|mode| mode == "clamp")
+        {
+            parameters.push(parameter(
+                "wrap",
+                "string",
+                ParameterValues::Strings(vec!["clamp".into()]),
+            ));
+        }
+        let texture = Resource {
+            id: ResourceId::new(),
+            label: key.into(),
+            location: String::new(),
+            edition: project::Revision::initial(),
+            kind: ResourceKind::Texture,
+            texture_value_type: Some(project::TextureValueType::Spectrum),
+            implementation: "imagemap".into(),
+            parameters,
+            definition_scope: None,
+            declared_in: None,
+            origin: None,
+        };
+        self.build_texture(&texture, depth + 1)
+            .map(|texture| Some(Arc::new(texture)))
+    }
+
     pub(super) fn material(
         &mut self,
         id: ResourceId,
@@ -299,6 +382,46 @@ impl Builder<'_> {
         let parameters = Parameters { resource, rows };
         let p = &parameters;
         Ok(match resource.implementation.as_str() {
+            "gltf" => {
+                use scene_parse::texture_eval::Texture;
+                let times = |map: Option<Arc<Texture>>, factor: Operand| match map {
+                    Some(map) => Operand::Texture(Arc::new(Texture::Scale {
+                        tex: Operand::Texture(map),
+                        scale: factor,
+                    })),
+                    None => factor,
+                };
+                let base_color = times(
+                    self.gltf_map(resource, gltf::BASE_COLOR_MAP, "sRGB", depth)?,
+                    self.operand(p, gltf::BASE_COLOR, [1.; 3], depth)?,
+                );
+                let alpha = self.operand(p, gltf::ALPHA, [1.; 3], depth)?;
+                // The metallic-roughness map: roughness in G, metallic in B.
+                let map = self.gltf_map(resource, gltf::METALLIC_ROUGHNESS_MAP, "linear", depth)?;
+                let metallic = times(
+                    map.as_ref().map(|map| with_image_channel(map, 2)),
+                    self.operand(p, gltf::METALLIC, [1.; 3], depth)?,
+                );
+                let roughness = times(
+                    map.as_ref().map(|map| with_image_channel(map, 1)),
+                    self.operand(p, gltf::ROUGHNESS, [1.; 3], depth)?,
+                );
+                let strength = p.float(gltf::EMISSIVE_STRENGTH, 1.);
+                let emissive = times(
+                    self.gltf_map(resource, gltf::EMISSIVE_MAP, "sRGB", depth)?,
+                    match self.operand(p, gltf::EMISSIVE, [0.; 3], depth)? {
+                        Operand::Constant(value) => Operand::Constant(value.map(|v| v * strength)),
+                        other => other,
+                    },
+                );
+                Material::Gltf {
+                    base_color,
+                    alpha,
+                    metallic,
+                    roughness,
+                    emissive,
+                }
+            }
             "diffuse" => Material::Diffuse {
                 reflectance: self.operand(p, "reflectance", [0.5; 3], depth)?,
             },
@@ -401,6 +524,19 @@ fn material_expanded(material: &Material, budget: &mut usize) -> bool {
             transmittance,
             ..
         } => operand(reflectance, budget) && operand(transmittance, budget),
+        Material::Gltf {
+            base_color,
+            alpha,
+            metallic,
+            roughness,
+            emissive,
+        } => {
+            operand(base_color, budget)
+                && operand(alpha, budget)
+                && operand(metallic, budget)
+                && operand(roughness, budget)
+                && operand(emissive, budget)
+        }
         Material::Mix { materials, amount } => {
             material_expanded(&materials[0], budget)
                 && material_expanded(&materials[1], budget)
@@ -466,6 +602,7 @@ pub(super) fn png(tree: &Material, size: u32) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use project::{ColorSpaceBinding, FloatValue, Parameter, Revision};
+    use sha2::Digest;
 
     fn resource(
         document: &mut ProjectDocument,
@@ -525,10 +662,138 @@ mod tests {
     }
 
     #[test]
-    fn material_preview_of_a_gltf_material_returns_an_error_without_panicking() {
+    fn gltf_material_builds_a_gltf_thumbnail() {
         let mut document = ProjectDocument::new("Materials");
         let material = resource(&mut document, ResourceKind::Material, "gltf", vec![]);
-        assert!(tree(&document, material, None).is_err());
+        let tree = tree(&document, material, None).unwrap();
+        assert!(matches!(&*tree, Material::Gltf { .. }));
+        assert!(png(&tree, 16).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn gltf_thumbnail_maps_keep_clamp_wrapping() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("base.png");
+        image::RgbaImage::from_raw(1, 1, vec![64, 128, 192, 255])
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut document = ProjectDocument::new("Materials");
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "base.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let asset_id = asset.id;
+        document.assets.insert(asset_id, asset);
+        let material = resource(
+            &mut document,
+            ResourceKind::Material,
+            "gltf",
+            vec![
+                parameter(
+                    "base_color_map",
+                    "string",
+                    ParameterValues::Assets(vec![asset_id]),
+                ),
+                parameter(
+                    "base_color_map.wrap",
+                    "string",
+                    ParameterValues::Strings(vec!["clamp".into(), "clamp".into()]),
+                ),
+            ],
+        );
+        let tree = tree(&document, material, Some(folder.path().to_str().unwrap())).unwrap();
+        let Material::Gltf {
+            base_color: Operand::Texture(base),
+            ..
+        } = &*tree
+        else {
+            panic!("{tree:?}")
+        };
+        use scene_parse::texture_eval::{Texture, Wrap};
+        let Texture::Scale {
+            tex: Operand::Texture(image),
+            ..
+        } = base.as_ref()
+        else {
+            panic!("{base:?}")
+        };
+        assert!(
+            matches!(
+                image.as_ref(),
+                Texture::Image {
+                    wrap: Wrap::Clamp,
+                    ..
+                }
+            ),
+            "{image:?}"
+        );
+    }
+
+    #[test]
+    fn gltf_thumbnail_reads_the_metallic_roughness_channels() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("mr.png");
+        image::RgbaImage::from_raw(1, 1, vec![64, 128, 192, 255])
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut document = ProjectDocument::new("Materials");
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "mr.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let asset_id = asset.id;
+        document.assets.insert(asset_id, asset);
+        // Imported glTF materials hold their maps as image assets.
+        let material = resource(
+            &mut document,
+            ResourceKind::Material,
+            "gltf",
+            vec![
+                parameter(
+                    "metallic_roughness_map",
+                    "string",
+                    ParameterValues::Assets(vec![asset_id]),
+                ),
+                parameter(
+                    "metallic",
+                    "float",
+                    ParameterValues::Floats(vec![project::FloatValue::Finite(0.5)]),
+                ),
+            ],
+        );
+        let tree = tree(&document, material, Some(folder.path().to_str().unwrap())).unwrap();
+        let Material::Gltf {
+            alpha: _,
+            metallic: Operand::Texture(metal),
+            roughness: Operand::Texture(rough),
+            ..
+        } = &*tree
+        else {
+            panic!("{tree:?}")
+        };
+        // factor × the map's channel: metallic from B (2), roughness from G (1).
+        use scene_parse::texture_eval::Texture;
+        let channel_times = |texture: &Texture, channel: usize, factor: f32| {
+            matches!(texture, Texture::Scale {
+                tex: Operand::Texture(image),
+                scale: Operand::Constant(scale),
+            } if *scale == [factor; 3]
+                && matches!(image.as_ref(), Texture::Image { channel: Some(c), .. } if *c == channel))
+        };
+        assert!(channel_times(metal, 2, 0.5), "{metal:?}");
+        assert!(channel_times(rough, 1, 1.), "{rough:?}");
     }
 
     #[test]
