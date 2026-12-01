@@ -12,6 +12,7 @@ const USER_KINDS: &[&str] = &[
     "project.import",
     "project.import_scene",
     "project.import_resource",
+    "project.import_gltf",
     "project.create",
     "project.save",
     "project.export",
@@ -247,6 +248,10 @@ mod tests {
         assert_eq!(
             console_end_line(&ended("project.import_resource", "succeeded"), None, false),
             Some("project.import_resource · succeeded".to_owned())
+        );
+        assert_eq!(
+            console_end_line(&ended("project.import_gltf", "succeeded"), None, false),
+            Some("project.import_gltf · succeeded".to_owned())
         );
         assert_eq!(
             console_end_line(&ended("project.export", "succeeded"), None, false),

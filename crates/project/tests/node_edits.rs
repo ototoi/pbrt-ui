@@ -65,6 +65,114 @@ fn unpack_instance_without_owned_wrapper_creates_a_group_and_is_undoable() {
 }
 
 #[test]
+fn unpack_leaves_definition_cameras_behind() {
+    let (mut document, _, _) = native_scene();
+    let (definition, root_id) = common::object_definition(&mut document);
+    let camera = Node::new(
+        "Definition camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let root = document.definition_nodes.get_mut(&root_id).unwrap();
+    let NodeKind::Scope { children, .. } = &mut root.data else {
+        unreachable!()
+    };
+    children.push(camera.id);
+    document.definition_nodes.insert(camera.id, camera);
+    let instance = Node::new("Instance", NodeKind::Instance { definition });
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+    let scene = scene(session.document());
+    assert!(!scene.nodes.values().any(|node| matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            ..
+        }
+    )));
+    assert!(scene.nodes.values().any(|node| matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            ..
+        }
+    )));
+    session.document().validate().unwrap();
+}
+
+#[test]
+fn unpack_leaves_a_nested_definition_camera_behind() {
+    let (mut document, _, _) = native_scene();
+    let (definition, root_id) = common::object_definition(&mut document);
+    let camera = Node::new(
+        "Definition camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let group = Node::new(
+        "Camera group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![camera.id],
+            parent_camera: None,
+            owned_object: None,
+        },
+    );
+    let root = document.definition_nodes.get_mut(&root_id).unwrap();
+    let NodeKind::Scope { children, .. } = &mut root.data else {
+        unreachable!()
+    };
+    children.push(group.id);
+    let group_id = group.id;
+    document.definition_nodes.insert(camera.id, camera);
+    document.definition_nodes.insert(group.id, group);
+    let instance = Node::new("Instance", NodeKind::Instance { definition });
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+    let scene = scene(session.document());
+    assert!(!scene.nodes.values().any(|node| matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            ..
+        }
+    )));
+    // The group comes out empty: none of its children names a missing node.
+    let copied_group = scene
+        .nodes
+        .values()
+        .find(|node| node.label == "Camera group" && node.id != group_id)
+        .expect("the camera's group is unpacked");
+    let NodeKind::Scope { children, .. } = &copied_group.data else {
+        unreachable!()
+    };
+    assert!(children.is_empty());
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn unpack_keeps_the_wrappers_other_children_in_place() {
     let (mut document, _, _) = native_scene();
     let (definition, _) = common::object_definition(&mut document);

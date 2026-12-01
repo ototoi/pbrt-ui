@@ -1390,6 +1390,8 @@ const SHAPES: &[ImplementationSchema] = &[
 ];
 
 const MATERIALS: &[ImplementationSchema] = &[
+    // This table describes the app's editable glTF source values; it is not copied from r4.
+    fixed("gltf", &[], GLTF_MATERIAL),
     fixed("diffuse", &[], DIFFUSE),
     fixed("thindielectric", &[], THINDIELECTRIC),
     fixed("hair", &[], HAIR),
@@ -1411,6 +1413,40 @@ const MATERIALS: &[ImplementationSchema] = &[
     },
     fixed("diffusetransmission", &[], DIFFUSETRANSMISSION),
     fixed("mix", &[], MIX_MATERIAL),
+];
+
+const GLTF_MATERIAL: &[ParameterSpec] = &[
+    value(
+        "base_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[1., 1., 1.])),
+    ),
+    float_row("alpha", &[1.]),
+    file("base_color_map", &["string"], None),
+    float_row("metallic", &[1.]),
+    float_row("roughness", &[1.]),
+    file("metallic_roughness_map", &["string"], None),
+    file("normal_map", &["string"], None),
+    float_row("normal_scale", &[1.]),
+    file("occlusion_map", &["string"], None),
+    float_row("occlusion_strength", &[1.]),
+    value(
+        "emissive",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[0., 0., 0.])),
+    ),
+    file("emissive_map", &["string"], None),
+    float_row("emissive_strength", &[1.]),
+    ParameterSpec {
+        choices: &["opaque", "mask", "blend"],
+        ..value(
+            "alpha_mode",
+            &["string"],
+            Some(DefaultValue::Strings(&["opaque"])),
+        )
+    },
+    float_row("alpha_cutoff", &[0.5]),
+    bool_row("double_sided", &[false]),
 ];
 
 const LIGHTS: &[ImplementationSchema] = &[

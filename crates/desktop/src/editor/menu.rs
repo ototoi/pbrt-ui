@@ -47,6 +47,7 @@ actions!(
         ContentsOpen,
         ContentsNewFolder,
         ContentsImportResource,
+        ContentsImportGltf,
         ContentsRename,
         ContentsMove,
         ContentsDelete,

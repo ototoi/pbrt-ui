@@ -2,12 +2,61 @@
 //! yes/no confirmation.
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{WindowExt as _, button::Button, button::ButtonVariants as _};
+use gpui_kit::component::{
+    WindowExt as _, button::Button, button::ButtonVariants as _, checkbox::Checkbox,
+};
 use gpui_kit::*;
 use std::rc::Rc;
 
 type OnText = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type OnConfirm = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnGltfImport = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+pub fn gltf_import(
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl Fn(bool, &mut Window, &mut App) + 'static,
+) {
+    let checked = Rc::new(std::cell::Cell::new(true));
+    let on_ok: OnGltfImport = Rc::new(on_ok);
+    window.open_dialog(cx, move |dialog, _, _| {
+        let state = checked.clone();
+        let ok_state = checked.clone();
+        let ok = on_ok.clone();
+        dialog
+            .title("Import glTF")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("gltf-match-axes")
+                            .checked(state.get())
+                            .on_click(move |value: &bool, _, _| state.set(*value)),
+                    )
+                    .child("Match the project's axes"),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(Button::new("gltf-import-cancel").label("Cancel").on_click(
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(
+                        Button::new("gltf-import-ok")
+                            .label("OK")
+                            .primary()
+                            .on_click(move |_, window, cx| {
+                                let value = ok_state.get();
+                                window.close_dialog(cx);
+                                ok(value, window, cx);
+                            }),
+                    ),
+            )
+    });
+}
 
 /// Ask for one line of text. `on_ok` runs with the trimmed value when the
 /// user presses OK or Enter; Cancel and Escape send nothing.

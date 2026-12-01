@@ -616,6 +616,37 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         match r.kind {
             ResourceKind::ObjectDefinition => self.object_definition(sink, r),
             ResourceKind::Material => {
+                if r.implementation == project::gltf_material::IMPLEMENTATION {
+                    let occupied = self
+                        .names
+                        .values()
+                        .map(|name| name.to_ascii_lowercase())
+                        .collect();
+                    let (declarations, _) =
+                        crate::gltf_export::declarations(r, &self.resource_name(r.id), &occupied);
+                    for declaration in declarations {
+                        match declaration.kind {
+                            crate::gltf_export::DeclarationKind::Texture => {
+                                sink.begin("Texture", false)?;
+                                sink.positional(&Token::Quoted(declaration.name))?;
+                                sink.positional(&Token::Quoted("spectrum".into()))?;
+                                sink.positional(&Token::Quoted(declaration.implementation))?;
+                            }
+                            crate::gltf_export::DeclarationKind::Material => {
+                                sink.begin("MakeNamedMaterial", false)?;
+                                sink.positional(&Token::Quoted(declaration.name))?;
+                                sink.builtin_type(&declaration.implementation)?;
+                            }
+                        }
+                        self.parameters(
+                            sink,
+                            &declaration.parameters,
+                            &self.evaluated.resources[&r.id].color_space,
+                        )?;
+                        sink.end_directive()?;
+                    }
+                    return Ok(());
+                }
                 let declared = r.declared_in.as_ref();
                 if declared.is_some_and(|d| d.transform.is_some()) {
                     return Err(invalid("material captures transform state"));
@@ -888,6 +919,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if !source.active {
             return Ok(());
         }
+        if self.view.document.definition_nodes.contains_key(&id)
+            && matches!(
+                source.data,
+                NodeKind::Entity {
+                    entity: EntityKind::Light | EntityKind::AreaLight | EntityKind::Camera,
+                    ..
+                }
+            )
+        {
+            return Ok(());
+        }
         if let NodeKind::Scope {
             owned_object: Some(owner),
             ..
@@ -1079,6 +1121,38 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 pose,
                 ..
             } => {
+                let gltf_material = if *entity == EntityKind::Shape {
+                    match &self.evaluated.nodes[&id].material {
+                        MaterialBinding::Resource(resource) => {
+                            self.view.resource(*resource).filter(|r| {
+                                r.kind == ResourceKind::Material
+                                    && r.implementation == project::gltf_material::IMPLEMENTATION
+                            })
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let area_light = gltf_material
+                    .filter(|_| {
+                        self.evaluated.nodes[&id].area_light.is_none()
+                            && !self.view.document.definition_nodes.contains_key(&id)
+                    })
+                    .and_then(crate::gltf_export::emissive);
+                let wrapped_emission = area_light.is_some();
+                if wrapped_emission {
+                    sink.begin("AttributeBegin", false)?;
+                    sink.end_directive()?;
+                    sink.begin("AreaLightSource", false)?;
+                    sink.positional(&Token::Quoted("diffuse".into()))?;
+                    sink.begin_parameter("rgb", "L")?;
+                    for value in area_light.unwrap() {
+                        sink.parameter_value(&Token::Number(value.to_string()))?;
+                    }
+                    sink.end_parameter()?;
+                    sink.end_directive()?;
+                }
                 let tangent_mesh =
                     if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
                         self.tangent_mesh(parameters)?
@@ -1109,14 +1183,26 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                     .to_owned(),
                 ))?;
+                let coverage = gltf_material.and_then(crate::gltf_export::alpha);
                 if let Some((mesh, mut extras)) = tangent_mesh {
                     let mut values = mesh_parameters(&mesh);
                     values.append(&mut extras);
+                    if let Some(coverage) = coverage {
+                        apply_coverage(&mut values, coverage);
+                    }
+                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                } else if let Some(coverage) = coverage {
+                    let mut values = parameters.clone();
+                    apply_coverage(&mut values, coverage);
                     self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                 } else {
                     self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
                 }
                 sink.end_directive()?;
+                if wrapped_emission {
+                    sink.begin("AttributeEnd", false)?;
+                    sink.end_directive()?;
+                }
             }
             NodeKind::Configuration {
                 configuration,
@@ -1635,4 +1721,21 @@ mod tangent_mesh_tests {
             ParameterValues::Integers(vec![7, 9, 9])
         );
     }
+}
+
+/// Folds a glTF material's coverage into the shape's `alpha`, so only one is written.
+// shortcut: a texture-valued shape alpha is replaced by the coverage, upgrade if someone combines the two.
+fn apply_coverage(values: &mut Vec<project::Parameter>, coverage: f64) {
+    let own = values
+        .iter()
+        .position(|p| p.name == "alpha")
+        .map(|index| values.remove(index));
+    let alpha = match own.map(|p| p.values) {
+        Some(project::ParameterValues::Floats(v)) => match v.first() {
+            Some(project::FloatValue::Finite(a)) => a * coverage,
+            _ => coverage,
+        },
+        _ => coverage,
+    };
+    values.push(project::Parameter::floats("alpha", [alpha]));
 }

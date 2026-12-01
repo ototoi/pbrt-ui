@@ -511,7 +511,9 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
             [str(ROOT / 'target/debug/pbrt-ui-ctl'), '--help'],
             capture_output=True, text=True).stdout)
         assert 'import-scene SOURCE [--folder FOLDER]' in usage['usage'], usage['usage']
+        assert 'import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]' in usage['usage'], usage['usage']
         assert '--folder FOLDER' in usage['query_options'], usage
+        assert '--axes project|gltf' in usage['query_options'], usage
         assert 'capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]' in usage['usage'], usage
         # Capture accepts --camera like render; pick does not.
         rejected = call('project', 'capture', '--camera', 'bogus', success=False)
@@ -616,6 +618,26 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert all(entry['id'] != asset['id'] for entry in meshes)
         assert call('project', 'state')['scene_count'] == 2
         call('project', 'redo')
+        call('project', 'apply', json.dumps([{'kind':'create_folder','path':'Models'}]))
+        gltf_bytes = __import__('struct').pack('<9f', 0,0,0, 1,0,0, 0,1,0)
+        gltf = directory / 'Tri.gltf'
+        gltf.write_text(json.dumps({
+            'asset': {'version':'2.0'},
+            'buffers': [{'byteLength':len(gltf_bytes), 'uri':'data:application/octet-stream;base64,' + base64.b64encode(gltf_bytes).decode()}],
+            'bufferViews': [{'buffer':0,'byteLength':len(gltf_bytes)}],
+            'accessors': [{'bufferView':0,'componentType':5126,'count':3,'type':'VEC3','min':[0,0,0],'max':[1,1,0]}],
+            'meshes': [{'name':'Mesh','primitives':[{'attributes':{'POSITION':0}}]}],
+            'nodes': [{'name':'Root','mesh':0}], 'scenes':[{'nodes':[0]}], 'scene':0,
+        }))
+        imported_gltf = call('project', 'import-gltf', str(gltf), '--folder', 'Models', '--wait')
+        assert imported_gltf['state'] == 'succeeded', imported_gltf
+        assert any(item['location'] == 'Models/Tri/Tri.object' for item in imported_gltf['result']['created']), imported_gltf
+        assert call('project', 'import-gltf', str(gltf), '--axes', 'bad', success=False)['error']['code'] == 'client_error'
+        call('project', 'open-scene', imported_scene['id'])
+        gltf_export = call('project', 'export', str(directory / 'gltf-bundle'), '--wait')
+        assert gltf_export['state'] == 'succeeded', gltf_export
+        assert isinstance(gltf_export['result']['warnings'], list), gltf_export
+        call('project', 'close-scene')
         assert any(entry['id'] == asset['id'] for entry in call('project', 'contents', 'Meshes')['entries'])
         # Saving persists the imported items; reopening shows them again.
         saved = call('project', 'save', '--wait')

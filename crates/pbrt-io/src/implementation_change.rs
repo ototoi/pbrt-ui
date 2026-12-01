@@ -104,7 +104,24 @@ pub fn implementation_change(
     let mut kept_unknown = Vec::new();
     let mut breaks_reference = Vec::new();
     for p in parameters {
+        if directive == "MakeNamedMaterial"
+            && implementation == project::gltf_material::IMPLEMENTATION
+        {
+            if !compatible(p, rows.unwrap_or_default()) {
+                // The glTF resource validator rejects unknown fields, so these
+                // must be removed as part of the transition.
+                breaks_reference.push(p.name.clone());
+            }
+            continue;
+        }
         if crate::schema::parameter(directive, &implementation, p).is_err() {
+            breaks_reference.push(p.name.clone());
+        } else if directive == "MakeNamedMaterial"
+            && current == project::gltf_material::IMPLEMENTATION
+            && !rows.is_some_and(|rows| compatible(p, rows))
+        {
+            // A glTF material's source-only fields cannot remain as free-form
+            // rows after switching to a PBRT material implementation.
             breaks_reference.push(p.name.clone());
         } else if p.value_type == "texture"
             && rows.is_some_and(|rows| !texture_lineage_matches(p, rows, texture_types))

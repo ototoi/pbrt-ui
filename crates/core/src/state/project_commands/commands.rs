@@ -168,7 +168,11 @@ impl CoreState {
                     Some(p.project.clone()),
                     Work::AddImport {
                         source: p.source_path,
-                        scene,
+                        kind: if scene {
+                            AddImportKind::Scene
+                        } else {
+                            AddImportKind::Resource
+                        },
                         staging_base: crate::import_prepare::staging_base(
                             (active.mode == dto::ProjectMode::Project)
                                 .then_some(active.path.as_deref())
@@ -183,6 +187,52 @@ impl CoreState {
                         reference: p.project,
                         store_id,
                         folder: p.folder,
+                        nested: false,
+                    },
+                ))
+            }
+            Method::ProjectImportGltf => {
+                let p: dto::GltfImportParams = params(request)?;
+                self.projects.check(&p.project)?;
+                if self.projects.is_read_only() {
+                    return Err(read_only_error());
+                }
+                absolute(&p.source_path)?;
+                let active = self.projects.active.as_ref().unwrap();
+                if !p.folder.is_empty() && !active.session.document().folders.contains(&p.folder) {
+                    return Err(invalid("import destination folder does not exist"));
+                }
+                let target = p.match_axes.then(|| {
+                    active
+                        .session
+                        .active_scene()
+                        .and_then(|scene| active.session.document().scene(scene))
+                        .map(|scene| scene.coordinate_system)
+                        .unwrap_or_default()
+                });
+                let store_id = active.store_id;
+                Ok(self.project_job(
+                    "project.import_gltf",
+                    p.source_path.clone(),
+                    Some(p.project.clone()),
+                    Work::AddImport {
+                        source: p.source_path,
+                        kind: AddImportKind::Gltf { target },
+                        staging_base: crate::import_prepare::staging_base(
+                            (active.mode == dto::ProjectMode::Project)
+                                .then_some(active.path.as_deref())
+                                .flatten()
+                                .map(std::path::Path::new)
+                                .filter(|path| path.is_dir()),
+                            &project::cache_directory()
+                                .map_err(|error| invalid(error.to_string()))?,
+                        ),
+                    },
+                    Pending::AddImport {
+                        reference: p.project,
+                        store_id,
+                        folder: Some(p.folder),
+                        nested: true,
                     },
                 ))
             }

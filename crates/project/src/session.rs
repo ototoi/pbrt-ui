@@ -2282,6 +2282,16 @@ impl ProjectSession {
                     let mut copies = Vec::new();
                     let mut copied_roots = Vec::new();
                     for child in body {
+                        // World cameras belong to Options: a definition camera stays behind.
+                        if matches!(
+                            node(&document, NodeLocation::Definition, child).map(|node| &node.data),
+                            Some(NodeKind::Entity {
+                                entity: EntityKind::Camera,
+                                ..
+                            })
+                        ) {
+                            continue;
+                        }
                         let source_ids =
                             subtree_ids_at(&document, NodeLocation::Definition, child)?;
                         let mut subtree =
@@ -2352,6 +2362,27 @@ impl ProjectSession {
                             };
                             *operation =
                                 StateOperation::Transform(TransformOperation::Concat(rebased.0));
+                        }
+                        let cameras = source_ids
+                            .iter()
+                            .zip(&subtree)
+                            .filter(|(source_id, _)| {
+                                matches!(
+                                    node(&document, NodeLocation::Definition, **source_id)
+                                        .map(|node| &node.data),
+                                    Some(NodeKind::Entity {
+                                        entity: EntityKind::Camera,
+                                        ..
+                                    })
+                                )
+                            })
+                            .map(|(_, copy)| copy.id)
+                            .collect::<BTreeSet<_>>();
+                        subtree.retain(|copy| !cameras.contains(&copy.id));
+                        for copy in &mut subtree {
+                            if let NodeKind::Scope { children, .. } = &mut copy.data {
+                                children.retain(|id| !cameras.contains(id));
+                            }
                         }
                         copied_roots.push(subtree[0].id);
                         copies.extend(subtree);

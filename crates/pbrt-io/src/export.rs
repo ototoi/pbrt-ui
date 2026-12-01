@@ -480,17 +480,89 @@ pub struct ExportWarning {
 /// one of them is written or referred to.
 pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>> {
     let view = snapshot.scene_view()?;
-    Ok(
-        crate::emit::unset_imagemaps(&view, &snapshot.reference_index())?
-            .into_iter()
-            .map(|resource| ExportWarning {
-                code: "imagemap_without_image_skipped",
+    let mut warnings = crate::emit::unset_imagemaps(&view, &snapshot.reference_index())?
+        .into_iter()
+        .map(|resource| ExportWarning {
+            code: "imagemap_without_image_skipped",
+            resource: resource.id,
+            message: format!(
+                "imagemap texture \"{}\" has no image and was left out",
+                resource.label
+            ),
+        })
+        .collect::<Vec<_>>();
+    let occupied = snapshot
+        .document()
+        .resources
+        .values()
+        .map(|resource| resource.label.to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    for resource in snapshot.document().resources.values().filter(|resource| {
+        resource.kind == ResourceKind::Material
+            && resource.implementation == project::gltf_material::IMPLEMENTATION
+    }) {
+        let (_, lost) = crate::gltf_export::declarations(resource, &resource.label, &occupied);
+        // The approximation itself is expected; only what it drops is news.
+        if !lost.is_empty() {
+            warnings.push(ExportWarning {
+                code: "gltf_material_approximated",
                 resource: resource.id,
                 message: format!(
-                    "imagemap texture \"{}\" has no image and was left out",
-                    resource.label
+                    "glTF material \"{}\": features approximated or omitted: {}",
+                    resource.label,
+                    lost.join(", ")
                 ),
-            })
-            .collect(),
-    )
+            });
+        }
+    }
+    for resource in snapshot
+        .document()
+        .resources
+        .values()
+        .filter(|resource| resource.kind == ResourceKind::ObjectDefinition)
+    {
+        let Some(root) = resource.definition_scope else {
+            continue;
+        };
+        let mut stack = vec![root];
+        let mut skipped = std::collections::BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            let Some(node) = snapshot.document().definition_nodes.get(&id) else {
+                continue;
+            };
+            match &node.data {
+                NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+                NodeKind::Entity {
+                    entity: EntityKind::Light,
+                    ..
+                } => {
+                    skipped.insert("light");
+                }
+                NodeKind::Entity {
+                    entity: EntityKind::AreaLight,
+                    ..
+                } => {
+                    skipped.insert("area light");
+                }
+                NodeKind::Entity {
+                    entity: EntityKind::Camera,
+                    ..
+                } => {
+                    skipped.insert("camera");
+                }
+                _ => {}
+            }
+        }
+        if !skipped.is_empty() {
+            warnings.push(ExportWarning {
+                code: "object_definition_nodes_skipped",
+                resource: resource.id,
+                message: format!(
+                    "Object definition nodes were skipped: {}",
+                    skipped.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            });
+        }
+    }
+    Ok(warnings)
 }

@@ -595,6 +595,29 @@
       ],
       "additionalProperties": false
     },
+    "params.project.import_gltf": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project_ref"
+        },
+        "source_path": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "match_axes": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "project",
+        "source_path"
+      ],
+      "additionalProperties": false
+    },
     "params.project.open": {
       "type": "object",
       "properties": {
@@ -5414,6 +5437,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.project.import_resource"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "project.import_gltf"
+            },
+            "params": {
+              "$ref": "#/$defs/params.project.import_gltf"
             }
           },
           "required": [

@@ -70,7 +70,11 @@ pub fn primitive_mesh(
         }
     };
     let normals = read_vec3(primitive, buffers, "NORMAL");
-    let uvs = read_vec2(primitive, buffers, "TEXCOORD_0");
+    let uvs = read_vec2(primitive, buffers, "TEXCOORD_0").map(|uvs| {
+        uvs.into_iter()
+            .map(|[u, v]| [u, 1.0 - v])
+            .collect::<Vec<[f32; 2]>>()
+    });
     if normals.is_none() && primitive.get(&gltf::Semantic::Normals).is_some()
         || uvs.is_none() && primitive.get(&gltf::Semantic::TexCoords(0)).is_some()
     {

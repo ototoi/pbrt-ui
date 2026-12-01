@@ -995,6 +995,21 @@ pub struct AddImportParams {
     pub folder: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GltfImportParams {
+    pub project: ProjectRef,
+    pub source_path: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default = "default_true")]
+    pub match_axes: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::ProjectEdit;

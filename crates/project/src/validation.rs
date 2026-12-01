@@ -586,10 +586,6 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                 NodeKind::Configuration { .. } | NodeKind::Option { .. } => {
                     return Err(invalid("render configuration must be in Options"));
                 }
-                NodeKind::Entity {
-                    entity: EntityKind::Camera,
-                    ..
-                } => return Err(invalid("camera must be in Options")),
                 NodeKind::Instance { .. } => {
                     return Err(invalid(
                         "nested instances are not supported in object definitions",

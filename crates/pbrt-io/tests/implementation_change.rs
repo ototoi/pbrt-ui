@@ -207,6 +207,24 @@ fn table_implementations_report_matching_rows() {
 }
 
 #[test]
+fn gltf_implementation_changes_drop_incompatible_parameters() {
+    let source = [
+        floats("reflectance", "rgb", &[0.2, 0.3, 0.4]),
+        floats("base_color", "rgb", &[0.8, 0.2, 0.1]),
+        file("base_color_map"),
+        floats("roughness", "float", &[0.4]),
+    ];
+    let to_gltf = change("MakeNamedMaterial", "diffuse", None, &source[..1], "gltf");
+    assert_eq!(to_gltf.breaks_reference, ["reflectance"]);
+    assert!(candidates("MakeNamedMaterial").contains(&"gltf"));
+    let from_gltf = change("MakeNamedMaterial", "gltf", None, &source[1..], "diffuse");
+    assert_eq!(
+        from_gltf.breaks_reference,
+        ["base_color", "base_color_map", "roughness"]
+    );
+}
+
+#[test]
 fn references_and_files_the_new_implementation_cannot_export_break() {
     let materials = parameter(
         "materials",

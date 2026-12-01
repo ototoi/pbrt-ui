@@ -85,6 +85,7 @@ fn changing(method: &Method) -> bool {
         Method::ProjectImport
             | Method::ProjectImportScene
             | Method::ProjectImportResource
+            | Method::ProjectImportGltf
             | Method::ProjectOpen
             | Method::ProjectCreate
             | Method::ProjectClose
@@ -247,6 +248,7 @@ impl CoreState {
             | Method::ProjectImport
             | Method::ProjectImportScene
             | Method::ProjectImportResource
+            | Method::ProjectImportGltf
             | Method::ProjectOpen
             | Method::ProjectCreate
             | Method::ProjectClose

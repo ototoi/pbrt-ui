@@ -229,7 +229,7 @@ impl Display {
                     // active scene and the whole layout stay untouched.
                     let add_import = matches!(
                         &method,
-                        Method::ProjectImportScene | Method::ProjectImportResource
+                        Method::ProjectImportScene | Method::ProjectImportResource | Method::ProjectImportGltf
                     );
                     let save = method == Method::ProjectSave;
                     let export = method == Method::ProjectExport;
@@ -239,6 +239,7 @@ impl Display {
                         Method::ProjectImport => Some("Import scene"),
                         Method::ProjectImportScene => Some("Add scene"),
                         Method::ProjectImportResource => Some("Import resources"),
+                        Method::ProjectImportGltf => Some("Import glTF"),
                         _ => None,
                     };
                     if import {

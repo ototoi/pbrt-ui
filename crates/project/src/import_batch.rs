@@ -8,6 +8,105 @@ pub struct PreparedImport {
     pub(crate) payloads: Vec<Arc<PayloadLease>>,
 }
 impl PreparedImport {
+    /// Place an importer's complete folder layout below `folder`, preserving
+    /// every relative path and choosing a fresh top-level name on collision.
+    pub fn placed_under(&self, target: &ProjectDocument, folder: &str) -> Result<Self> {
+        if !folder.is_empty() && !target.folders.contains(folder) {
+            return Err(ProjectError::Invalid(
+                "import destination folder does not exist".into(),
+            ));
+        }
+        let first = self
+            .document
+            .resources
+            .values()
+            .map(|value| value.location.as_str())
+            .chain(
+                self.document
+                    .assets
+                    .values()
+                    .map(|value| value.location.as_str()),
+            )
+            .chain(
+                self.document
+                    .scenes
+                    .values()
+                    .map(|value| value.location.as_str()),
+            )
+            .next()
+            .and_then(|path| path.split('/').next())
+            .ok_or_else(|| ProjectError::Invalid("import batch has no folder layout".into()))?
+            .to_owned();
+        let occupied = target
+            .scenes
+            .values()
+            .map(|value| value.location.as_str())
+            .chain(
+                target
+                    .resources
+                    .values()
+                    .map(|value| value.location.as_str()),
+            )
+            .chain(target.assets.values().map(|value| value.location.as_str()))
+            .chain(target.folders.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        let mut top = first.clone();
+        let mut suffix = 1;
+        loop {
+            let base = if folder.is_empty() {
+                top.clone()
+            } else {
+                format!("{folder}/{top}")
+            };
+            if !occupied
+                .iter()
+                .any(|path| *path == base || path.starts_with(&format!("{base}/")))
+            {
+                break;
+            }
+            top = format!("{first}_{suffix}");
+            suffix += 1;
+        }
+        let mut document = self.document.clone();
+        let rewrite = |path: &str| {
+            let tail = path.strip_prefix(&first).unwrap_or(path);
+            let mut output = if folder.is_empty() {
+                top.clone()
+            } else {
+                format!("{folder}/{top}")
+            };
+            output.push_str(tail);
+            output
+        };
+        for value in document.scenes.values_mut() {
+            Arc::make_mut(value).location = rewrite(&value.location);
+        }
+        for value in document.resources.values_mut() {
+            value.location = rewrite(&value.location);
+        }
+        for value in document.assets.values_mut() {
+            value.location = rewrite(&value.location);
+        }
+        document.folders.clear();
+        for location in document
+            .scenes
+            .values()
+            .map(|value| &value.location)
+            .chain(document.resources.values().map(|value| &value.location))
+            .chain(document.assets.values().map(|value| &value.location))
+        {
+            let mut parent = Path::new(location).parent();
+            while let Some(path) = parent {
+                if path.as_os_str().is_empty() {
+                    break;
+                }
+                document.folders.insert(path.to_string_lossy().into_owned());
+                parent = path.parent();
+            }
+        }
+        Self::new(document, self.payloads.clone())
+    }
+
     pub fn new(document: ProjectDocument, payloads: Vec<Arc<PayloadLease>>) -> Result<Self> {
         document.validate()?;
         if document.default_scene.is_some() {
