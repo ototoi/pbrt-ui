@@ -77,28 +77,29 @@ impl PayloadLease {
         std::fs::create_dir_all(staging)?;
         let path = staging.join(format!("{}.payload", uuid::Uuid::new_v4()));
         if link_source && std::fs::hard_link(source, &path).is_ok() {
-            let mut pending = PendingPayloadFile::new(path.clone());
-            match verify_staged_file(&path, size, sha256, &cancelled) {
-                Ok(()) => {
-                    pending.keep();
-                    return Ok(Arc::new(Self {
-                        asset,
-                        sha256: sha256.to_owned(),
-                        size,
-                        path,
-                        origin,
-                        _staging_owner: staging_owner,
-                    }));
+            {
+                let mut pending = PendingPayloadFile::new(path.clone());
+                match verify_staged_file(&path, size, sha256, &cancelled) {
+                    Ok(()) => {
+                        pending.keep();
+                        return Ok(Arc::new(Self {
+                            asset,
+                            sha256: sha256.to_owned(),
+                            size,
+                            path,
+                            origin,
+                            _staging_owner: staging_owner,
+                        }));
+                    }
+                    Err(crate::ProjectError::Cancelled) => {
+                        return Err(crate::ProjectError::Cancelled);
+                    }
+                    Err(_) => {}
                 }
-                Err(crate::ProjectError::Cancelled) => {
-                    return Err(crate::ProjectError::Cancelled);
-                }
-                Err(_) => {}
             }
             // A failed verification must not leave the link in place. Retry
             // through the copy path so its established error mapping remains
             // unchanged (and so a transient link/read failure can recover).
-            drop(pending);
         }
         let mut input = std::fs::File::open(source)?;
         let mut pending = PendingPayloadFile::new(path.clone());
@@ -127,7 +128,7 @@ impl PayloadLease {
             hasher.update(&buffer[..count]);
             output.write_all(&buffer[..count])?;
         }
-        output.sync_all()?;
+        // Staging is temporary; saves reread and verify these bytes before publishing them.
         if copied != size {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -145,7 +146,6 @@ impl PayloadLease {
             )
             .into());
         }
-        drop(output);
         pending.keep();
         Ok(Arc::new(Self {
             asset,
@@ -246,8 +246,7 @@ impl PayloadLease {
             )
             .into());
         }
-        output.sync_all()?;
-        drop(output);
+        // Staging is temporary; saves reread and verify these bytes before publishing them.
         pending.keep();
         Ok(Arc::new(Self {
             asset,

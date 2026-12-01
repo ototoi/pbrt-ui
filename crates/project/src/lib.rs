@@ -5,6 +5,7 @@ pub mod builtin_assets;
 mod cache_dir;
 mod content_id;
 pub mod coordinate;
+mod durability;
 mod evaluator;
 mod history;
 mod import_batch;

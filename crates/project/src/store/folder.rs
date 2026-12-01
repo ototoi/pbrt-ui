@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 mod meta_codec;
 
 const FOLDER_FORMAT_V4: &str = "pbrt-ui.project/4";
@@ -180,6 +181,23 @@ mod import_metrics {
     pub(super) fn note_folder_walk() {
         FOLDER_WALKS.with(|count| count.set(count.get() + 1));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_SAVE_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn save_barrier(
+    root: &Path,
+    files: &[PathBuf],
+    directories: &BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SAVE_BARRIER.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected save barrier failure"));
+    }
+    crate::durability::barrier(root, files, directories)
 }
 
 impl FolderStore {
@@ -1225,15 +1243,27 @@ impl FolderStore {
                 .map_err(|_| invalid("save parent escaped project"))?;
             create_directory_chain(&self.directory, parent_relative, &mut created_dirs)?;
             let temp = sibling_name(&path, "tmp");
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+            let staged = (|| -> std::io::Result<()> {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)?;
+                file.write_all(&bytes)
+            })();
+            if let Err(error) = staged {
+                let _ = fs::remove_file(&temp);
+                cleanup_plan(&self.directory, &plan);
+                cleanup_created_dirs(&created_dirs);
+                return Err(error.into());
+            }
             let backup = if current.is_some() {
                 let backup = sibling_name(&path, "bak");
-                copy_file_synced(&path, &backup)?;
+                if let Err(error) = copy_file_synced(&path, &backup) {
+                    let _ = fs::remove_file(&temp);
+                    cleanup_plan(&self.directory, &plan);
+                    cleanup_created_dirs(&created_dirs);
+                    return Err(error);
+                }
                 Some(
                     backup
                         .strip_prefix(&self.directory)
@@ -1254,7 +1284,6 @@ impl FolderStore {
                 delete: false,
                 sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
             });
-            crate::sync_path(parent)?;
         }
         for relative in deletes {
             validate_project_relative(&relative)?;
@@ -1276,7 +1305,11 @@ impl FolderStore {
                 return Err(error);
             }
             let backup = sibling_name(&path, "bak");
-            copy_file_synced(&path, &backup)?;
+            if let Err(error) = copy_file_synced(&path, &backup) {
+                cleanup_plan(&self.directory, &plan);
+                cleanup_created_dirs(&created_dirs);
+                return Err(error);
+            }
             plan.push(JournalFile {
                 path: relative,
                 temp: None,
@@ -1289,10 +1322,6 @@ impl FolderStore {
                 delete: true,
                 sha256: None,
             });
-            crate::sync_path(
-                path.parent()
-                    .ok_or_else(|| invalid("delete path has no parent"))?,
-            )?;
         }
         if cancelled() {
             cleanup_plan(&self.directory, &plan);
@@ -1300,6 +1329,28 @@ impl FolderStore {
             return Err(ProjectError::Cancelled);
         }
         plan.sort_by_key(|entry| (entry.path == Path::new(FOLDER_MANIFEST), entry.path.clone()));
+        let mut staged_files = Vec::new();
+        let mut staged_directories = BTreeSet::new();
+        for entry in &plan {
+            for relative in [entry.temp.as_ref(), entry.backup.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                staged_files.push(self.directory.join(relative));
+                let parent = self
+                    .directory
+                    .join(relative)
+                    .parent()
+                    .unwrap()
+                    .to_path_buf();
+                staged_directories.insert(parent);
+            }
+        }
+        if let Err(error) = save_barrier(&self.directory, &staged_files, &staged_directories) {
+            cleanup_plan(&self.directory, &plan);
+            cleanup_created_dirs(&created_dirs);
+            return Err(error.into());
+        }
         let journal = SaveJournal {
             files: plan,
             asset_folders: Some(asset_folders),
@@ -2004,7 +2055,6 @@ fn copy_file_synced(source: &Path, destination: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(_) => {
             fs::copy(source, destination)?;
-            crate::sync_path(destination)?;
             Ok(())
         }
     }
@@ -2116,6 +2166,7 @@ pub(crate) fn hash_file(path: &Path) -> Result<(String, u64)> {
 }
 
 fn apply_journal(root: &Path, journal: &SaveJournal) -> Result<()> {
+    let mut affected_directories = BTreeSet::new();
     for entry in &journal.files {
         validate_project_relative(&entry.path)?;
         validate_existing_parent_chain(root, &entry.path)?;
@@ -2140,24 +2191,18 @@ fn apply_journal(root: &Path, journal: &SaveJournal) -> Result<()> {
                 return Err(invalid("save journal is missing a staged file"));
             }
         }
-        if let Some(mut parent) = destination.parent() {
-            loop {
-                match crate::sync_path(parent) {
-                    Ok(()) => break,
-                    Err(error)
-                        if entry.delete
-                            && error.kind() == std::io::ErrorKind::NotFound
-                            && parent != root =>
-                    {
-                        parent = parent
-                            .parent()
-                            .ok_or_else(|| invalid("journal parent escaped project"))?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
+        if let Some(parent) = destination.parent() {
+            let mut parent = parent.to_path_buf();
+            while !parent.exists() && entry.delete && parent != root {
+                parent = parent
+                    .parent()
+                    .ok_or_else(|| invalid("journal parent escaped project"))?
+                    .to_path_buf();
             }
+            affected_directories.insert(parent);
         }
     }
+    save_barrier(root, &[], &affected_directories)?;
     // Retain the recovery record until the caller has validated readback.
     // Published files are sufficient for roll-forward after backups are removed.
     cleanup_plan(root, &journal.files);
@@ -3048,6 +3093,140 @@ mod tests {
         let (_, reopened) = FolderStore::open_project(&path).unwrap();
         assert_eq!(reopened.document().title, "Stable");
         assert_eq!(reopened.document().scenes.len(), 1);
+    }
+
+    #[test]
+    fn save_of_many_assets_publishes_them_all() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("Many");
+        let mut store =
+            FolderStore::create_v4(&path, ProjectId::new(), "Many", Revision::initial()).unwrap();
+        let mut writes = BTreeMap::new();
+        let mut expected = Vec::new();
+        for index in 0..200 {
+            let relative = PathBuf::from(format!("Assets/Images/asset-{index}.bin"));
+            let bytes = format!("asset-{index}").into_bytes();
+            let meta = PathBuf::from(format!("{}.meta", relative.display()));
+            writes.insert(relative.clone(), bytes.clone());
+            writes.insert(meta, format!("meta-{index}").into_bytes());
+            expected.push((relative, bytes));
+        }
+        writes.insert(PathBuf::from(FOLDER_MANIFEST), b"manifest".to_vec());
+        store
+            .commit_plan(
+                writes,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                &|| false,
+            )
+            .unwrap();
+        for (relative, bytes) in expected {
+            assert_eq!(fs::read(path.join(relative)).unwrap(), bytes);
+        }
+        for index in 0..200 {
+            assert!(
+                path.join(format!("Assets/Images/asset-{index}.bin.meta"))
+                    .is_file()
+            );
+        }
+        assert!(fs::read(path.join(FOLDER_MANIFEST)).is_ok());
+        finish_journal(&path).unwrap();
+        assert!(!path.join(".pbrtui/save-journal.json").exists());
+        assert_no_save_artifacts(&path);
+    }
+
+    #[test]
+    fn save_that_fails_its_barrier_leaves_nothing_behind() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("Barrier");
+        let document = ProjectDocument::new("Barrier");
+        let mut store =
+            FolderStore::create_v4(&path, document.id, "Barrier", Revision::initial()).unwrap();
+        let session = ProjectSession::loaded(document, 1).unwrap();
+        let manifest_before = fs::read(path.join(FOLDER_MANIFEST)).unwrap();
+        FAIL_SAVE_BARRIER.with(|flag| flag.set(true));
+        let result = store.save(&session.snapshot());
+        FAIL_SAVE_BARRIER.with(|flag| flag.set(false));
+        assert!(result.is_err());
+        assert!(!path.join(".pbrtui/save-journal.json").exists());
+        assert_eq!(
+            fs::read(path.join(FOLDER_MANIFEST)).unwrap(),
+            manifest_before
+        );
+        assert_no_save_artifacts(&path);
+    }
+
+    fn assert_no_save_artifacts(root: &Path) {
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.contains(".pbrtui-tmp") && !name.contains(".pbrtui-bak"),
+                "unexpected save artifact: {}",
+                entry.path().display()
+            );
+            if entry.file_type().unwrap().is_dir() {
+                assert_no_save_artifacts(&entry.path());
+            }
+        }
+    }
+
+    #[test]
+    fn journal_applied_after_a_crash_publishes_the_same_files() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".pbrtui")).unwrap();
+        fs::create_dir_all(root.join("Assets")).unwrap();
+        let files = (0..200)
+            .map(|index| {
+                let path = PathBuf::from(format!("Assets/file-{index}.bin"));
+                let temp = PathBuf::from(format!("Assets/.file-{index}.tmp"));
+                let bytes = format!("payload-{index}").into_bytes();
+                fs::write(root.join(&temp), &bytes).unwrap();
+                JournalFile {
+                    path,
+                    temp: Some(temp),
+                    backup: None,
+                    delete: false,
+                    sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+                }
+            })
+            .collect::<Vec<_>>();
+        let journal = SaveJournal {
+            files,
+            asset_folders: None,
+        };
+        write_json_atomic(&root.join(".pbrtui/save-journal.json"), &journal).unwrap();
+        recover_journal(root).unwrap();
+        for index in 0..200 {
+            assert_eq!(
+                fs::read(root.join(format!("Assets/file-{index}.bin"))).unwrap(),
+                format!("payload-{index}").as_bytes()
+            );
+        }
+        assert!(!root.join(".pbrtui/save-journal.json").exists());
+    }
+
+    #[test]
+    fn deleting_the_last_file_of_a_folder_still_syncs_its_parent_chain() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".pbrtui")).unwrap();
+        fs::create_dir_all(root.join("Assets/old/nested")).unwrap();
+        fs::write(root.join("Assets/old/nested/data.bin"), b"old").unwrap();
+        let journal = SaveJournal {
+            files: vec![JournalFile {
+                path: PathBuf::from("Assets/old/nested/data.bin"),
+                temp: None,
+                backup: None,
+                delete: true,
+                sha256: None,
+            }],
+            asset_folders: Some(Default::default()),
+        };
+        apply_journal(root, &journal).unwrap();
+        assert!(!root.join("Assets/old").exists());
     }
 
     #[test]
