@@ -103,6 +103,14 @@ pub fn material_parameters(
                                 .collect::<Vec<_>>(),
                         )
                     {
+                        // The factor scales a texture that is not imported:
+                        // alone it would apply everywhere (often ×10), so
+                        // the color stays white.
+                        let rgb_value = if value.get("specularColorTexture").is_some() {
+                            [1.; 3]
+                        } else {
+                            rgb_value
+                        };
                         out.push(rgb(
                             gm::SPECULAR_COLOR,
                             rgb_value.map(|component| component as f32),

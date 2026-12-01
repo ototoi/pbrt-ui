@@ -530,6 +530,35 @@ fn other_material_extensions_are_kept_as_json() {
 }
 
 #[test]
+fn a_specular_color_factor_meant_for_a_dropped_texture_is_ignored() {
+    // A factor scales its texture; with the texture dropped, a factor of 10
+    // would make the whole surface a mirror, so the color stays white.
+    let dir = std::env::temp_dir().join(format!("gltf-specular-tex-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (mut root, bytes) = base_model(json!([{"extensions":{
+        "KHR_materials_specular":{"specularFactor":1.0,"specularColorFactor":[10,10,10],"specularColorTexture":{"index":0}}
+    }}]));
+    root["textures"] = json!([{"source":0}]);
+    root["images"] = json!([{"uri":"missing.png"}]);
+    let path = write_gltf(&dir, "S.gltf", root, Some(bytes));
+    let document = prepare_doc(&path, &dir, ImportOptions::default());
+    let material = document
+        .prepared
+        .document()
+        .resources
+        .values()
+        .find(|r| r.implementation == "gltf")
+        .unwrap();
+    assert!(
+        matches!(&param(material, "specular_color").values, ParameterValues::Floats(actual)
+            if actual.iter().map(finite).all(|v| (v - 1.).abs() < 1e-9)),
+        "{:?}",
+        param(material, "specular_color")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn glass_and_coat_extensions_become_typed_parameters() {
     let dir = std::env::temp_dir().join(format!("gltf-typed-ext-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
