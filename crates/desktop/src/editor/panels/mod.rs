@@ -1,5 +1,5 @@
 //! Dock panel construction and dispatch to focused views.
-mod contents;
+pub(crate) mod contents;
 /// `project_actions` reads the where-used row label from this module.
 pub(in crate::editor) mod inspector;
 mod jobs;

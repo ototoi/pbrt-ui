@@ -19,6 +19,7 @@ mod graph_selection;
 mod hierarchy;
 mod image_display;
 mod implementation_menu;
+mod instance_drop;
 mod jobs;
 mod layout;
 /// The selected light's wire-frame target, from the same Inspector

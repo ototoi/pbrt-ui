@@ -673,8 +673,22 @@ pub(crate) fn align_rotation(from: [f64; 3], to: [f64; 3]) -> Option<TransformOp
     None
 }
 
-pub(crate) fn make_instance(definition: crate::ResourceId) -> Node {
-    Node::new("Object Instance", NodeKind::Instance { definition })
+pub(crate) fn make_instance(
+    definition: crate::ResourceId,
+    label: &str,
+    view: Option<PresetView>,
+) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    if let Some(view) = view {
+        nodes.push(Node::new(
+            "Placement",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Translate(view.look_at)),
+            },
+        ));
+    }
+    nodes.push(Node::new(label, NodeKind::Instance { definition }));
+    nodes
 }
 
 fn rgb(name: &str, values: [f64; 3]) -> Parameter {

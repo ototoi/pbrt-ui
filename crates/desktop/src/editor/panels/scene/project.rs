@@ -313,6 +313,16 @@ impl EditorPanel {
                 .child(Slider::new(&model.time_slider).w_48());
         }
         let bounds = self.viewport.clone();
+        let drop_bounds = bounds.clone();
+        let drop_session = self.session.clone();
+        let scene_root = model.project.active_scene.map(|id| id.to_string());
+        let drop_camera = model.view_camera;
+        let drop_size = model.image_size;
+        let drop_up = model
+            .project
+            .active_up
+            .map(|up| up.vector())
+            .unwrap_or([0., 1., 0.]);
         let mut viewport = div()
             .id("project-scene-viewport")
             .relative()
@@ -320,6 +330,58 @@ impl EditorPanel {
             .min_h_0()
             .w_full()
             .bg(rgb(0x17191e))
+            .can_drop(|value, _, _| {
+                value
+                    .downcast_ref::<super::super::contents::ContentsDrag>()
+                    .is_some_and(|drag| {
+                        crate::editor::instance_drop::definition_of(&drag.entry).is_some()
+                    })
+            })
+            .drag_over::<super::super::contents::ContentsDrag>(|style, _, _, _| {
+                style.border_2().border_color(rgb(0x2f4a3a))
+            })
+            .on_drop(
+                move |drag: &super::super::contents::ContentsDrag, window, cx| {
+                    let Some(definition) = crate::editor::instance_drop::definition_of(&drag.entry)
+                    else {
+                        return;
+                    };
+                    let (Some(scene_root), Some(camera)) =
+                        (scene_root.as_deref(), drop_camera.as_ref())
+                    else {
+                        return;
+                    };
+                    let mouse = window.mouse_position();
+                    // Already normalized to the image, letterbox excluded.
+                    let Some(normalized) =
+                        image_coordinates_for_size(drop_bounds.get(), mouse, drop_size)
+                    else {
+                        return;
+                    };
+                    let Some(point) = crate::editor::instance_drop::drop_point(
+                        camera, drop_size, normalized, drop_up,
+                    ) else {
+                        return;
+                    };
+                    let view = crate::editor::instance_drop::drop_view(camera, point);
+                    let edit =
+                        crate::editor::instance_drop::instance_edit(&definition, scene_root, view);
+                    drop_session.update(cx, |session, cx| {
+                        let project = session.project_value();
+                        session.send(
+                            Command::Apply {
+                                project,
+                                edits: vec![edit],
+                                follow: crate::backend::Follow::Reveal {
+                                    parent: scene_root.to_owned(),
+                                },
+                                form: None,
+                            },
+                            cx,
+                        );
+                    });
+                },
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
