@@ -417,6 +417,7 @@ impl CoreState {
                         mode,
                         asset_root,
                         staging_owner,
+                        mesh_bounds: Default::default(),
                     });
                     Ok(
                         json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report}),

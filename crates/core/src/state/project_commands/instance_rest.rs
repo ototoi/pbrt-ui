@@ -11,6 +11,67 @@ impl MeshBoundsCache {
     }
 }
 
+/// Lift each viewport drop of an object definition so its lowest point,
+/// not its origin, lands where the drop was aimed. The snapshot is only
+/// taken when a transaction holds such a drop: every gizmo step goes
+/// through apply.
+pub(super) fn rest_dropped_instances(
+    active: &mut super::ActiveProject,
+    edits: &[protocol::project::ProjectEdit],
+) -> Vec<protocol::project::ProjectEdit> {
+    use protocol::project::ProjectEdit;
+    let is_drop = |edit: &ProjectEdit| {
+        matches!(edit, ProjectEdit::CreatePreset { preset, definition: Some(_), view: Some(_), .. }
+            if *preset == project::presets::INSTANCE_OBJECT.id.0)
+    };
+    let mut edits = edits.to_vec();
+    if !edits.iter().any(is_drop) {
+        return edits;
+    }
+    let snapshot = active.session.snapshot();
+    let document = active.session.document();
+    let assets_root = active
+        .asset_root
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            active
+                .path
+                .as_deref()
+                .map(|path| std::path::Path::new(path).join("Assets"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let up = active
+        .session
+        .active_scene()
+        .and_then(|scene| document.scenes.get(&scene))
+        .map(|scene| scene.coordinate_system.up_vector())
+        .unwrap_or([0., 1., 0.]);
+    for edit in &mut edits {
+        if let ProjectEdit::CreatePreset {
+            preset,
+            definition: Some(definition),
+            view: Some(view),
+            ..
+        } = edit
+            && *preset == project::presets::INSTANCE_OBJECT.id.0
+            && let Some(lowest) = definition_lowest(
+                document,
+                &assets_root,
+                &snapshot,
+                ResourceId(*definition),
+                up,
+                &mut active.mesh_bounds,
+            )
+        {
+            for (coordinate, up_component) in view.look_at.iter_mut().zip(up) {
+                *coordinate -= up_component * lowest;
+            }
+        }
+    }
+    edits
+}
+
 pub(crate) fn definition_lowest(
     document: &ProjectDocument,
     assets_root: &std::path::Path,
