@@ -309,8 +309,9 @@ fn texture_point(i: Out) -> TexturePoint {
     // Glass and transmitting mixes are outside PreZ: no AO.
     out.color = shade_draw(i, point, 1.0);
     // Nothing here at all, as where a mix selects an invisible material: leave
-    // the pick and depth to what is behind.
-    if out.color.a <= 0.0 {
+    // the pick and depth to what is behind. Fully clear glass still adds its
+    // reflection (alpha 0, color not), so it stays.
+    if out.color.a <= 0.0 && all(out.color.rgb <= vec3<f32>(0.0)) {
         discard;
     }
     out.pick = i.pick;

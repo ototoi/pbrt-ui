@@ -533,3 +533,21 @@ fn gltf_a_faint_clearcoat_barely_changes_the_base() {
         "bare {bare}, faint coat {faint}"
     );
 }
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_full_transmission_keeps_its_highlight() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    // Nothing behind it: all that shows of clear glass is its reflection.
+    let material = gltf(
+        "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 0.3 \"float transmission\" 1",
+    );
+    let highlight = luminance(linear(
+        &render(&scene(HEAD_ON, &material, ""), LitDebug::Off),
+        CENTER,
+    ));
+    assert!(
+        highlight > 0.01,
+        "fully transmissive glass vanished: {highlight}"
+    );
+}
