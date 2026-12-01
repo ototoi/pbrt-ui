@@ -24,6 +24,7 @@ const KIND_MIX: u32 = 4u;
 const KIND_GLTF: u32 = 5u;
 const LOBE_REFLECTANCE_IS_F0: u32 = 1u;
 const LOBE_REMAP_ROUGHNESS: u32 = 2u;
+const LOBE_GLTF_BLEND: u32 = 4u;
 // pbrt's default material is diffuse with reflectance 0.5.
 const DEFAULT_ALBEDO: vec3<f32> = vec3<f32>(0.5);
 

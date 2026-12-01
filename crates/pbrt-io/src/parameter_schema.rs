@@ -1447,6 +1447,23 @@ const GLTF_MATERIAL: &[ParameterSpec] = &[
     },
     float_row("alpha_cutoff", &[0.5]),
     bool_row("double_sided", &[false]),
+    float_row("transmission", &[0.]),
+    float_row("ior", &[1.5]),
+    float_row("thickness", &[0.]),
+    float_row("attenuation_distance", &[0.]),
+    value(
+        "attenuation_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[1., 1., 1.])),
+    ),
+    float_row("clearcoat", &[0.]),
+    float_row("clearcoat_roughness", &[0.]),
+    float_row("specular", &[1.]),
+    value(
+        "specular_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[1., 1., 1.])),
+    ),
 ];
 
 const LIGHTS: &[ImplementationSchema] = &[

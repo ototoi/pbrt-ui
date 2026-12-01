@@ -91,6 +91,10 @@ pub enum Material {
         metallic: Operand,
         roughness: Operand,
         emissive: Operand,
+        dielectric_f0: Rgb,
+        transmission: f32,
+        clearcoat: f32,
+        clearcoat_roughness: f32,
     },
     /// pbrt's `interface`: no surface, only the medium boundary.
     Interface,
@@ -548,6 +552,10 @@ impl Material {
                 metallic,
                 roughness,
                 emissive,
+                dielectric_f0,
+                transmission,
+                clearcoat,
+                clearcoat_roughness,
             } => {
                 let base = base_color.evaluate(ctx);
                 let metal = metallic.scalar(ctx).clamp(0., 1.);
@@ -555,13 +563,22 @@ impl Material {
                 let r = roughness.scalar(ctx).clamp(0., 1.);
                 let alpha = (r * r).max(0.0001);
                 let (lobe, cos_h) = highlight(n, alpha);
-                let f0 = std::array::from_fn(|c| 0.04 * (1. - metal) + base[c] * metal);
-                let diffuse = scaled(irradiance(n) * (1. - metal), base);
+                let f0 = std::array::from_fn(|c| dielectric_f0[c] * (1. - metal) + base[c] * metal);
+                let transmit = transmission.clamp(0., 1.) * (1. - metal);
+                let diffuse = scaled(irradiance(n) * (1. - metal) * (1. - transmit), base);
                 let specular = add(
                     mul(f0, reflection(hit, alpha)),
                     scaled(lobe, f0.map(|v| v + (1. - v) * (1. - cos_h).powi(5))),
                 );
-                add(add(diffuse, specular), emissive.evaluate(ctx))
+                let coat_alpha = (clearcoat_roughness * clearcoat_roughness).max(0.0001);
+                let (coat_reflection, _) = coat(hit, 1.5, coat_alpha.sqrt());
+                add(
+                    add(
+                        add(diffuse, specular),
+                        scaled(clearcoat.clamp(0., 1.), coat_reflection),
+                    ),
+                    emissive.evaluate(ctx),
+                )
             }
             Material::Interface => environment(ctx.p, [0., 1., 0.]),
         }

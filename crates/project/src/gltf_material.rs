@@ -17,6 +17,15 @@ pub const EMISSIVE_STRENGTH: &str = "emissive_strength";
 pub const ALPHA_MODE: &str = "alpha_mode";
 pub const ALPHA_CUTOFF: &str = "alpha_cutoff";
 pub const DOUBLE_SIDED: &str = "double_sided";
+pub const TRANSMISSION: &str = "transmission";
+pub const IOR: &str = "ior";
+pub const THICKNESS: &str = "thickness";
+pub const ATTENUATION_DISTANCE: &str = "attenuation_distance";
+pub const ATTENUATION_COLOR: &str = "attenuation_color";
+pub const CLEARCOAT: &str = "clearcoat";
+pub const CLEARCOAT_ROUGHNESS: &str = "clearcoat_roughness";
+pub const SPECULAR: &str = "specular";
+pub const SPECULAR_COLOR: &str = "specular_color";
 
 #[derive(Clone, Copy)]
 enum Shape {
@@ -49,6 +58,15 @@ const FIELDS: &[(&str, &str, Shape)] = &[
     (ALPHA_MODE, "string", Shape::AlphaMode),
     (ALPHA_CUTOFF, "float", Shape::Float(1)),
     (DOUBLE_SIDED, "bool", Shape::Bool),
+    (TRANSMISSION, "float", Shape::Float(1)),
+    (IOR, "float", Shape::Float(1)),
+    (THICKNESS, "float", Shape::Float(1)),
+    (ATTENUATION_DISTANCE, "float", Shape::Float(1)),
+    (ATTENUATION_COLOR, "rgb", Shape::Rgb),
+    (CLEARCOAT, "float", Shape::Float(1)),
+    (CLEARCOAT_ROUGHNESS, "float", Shape::Float(1)),
+    (SPECULAR, "float", Shape::Float(1)),
+    (SPECULAR_COLOR, "rgb", Shape::Rgb),
 ];
 
 pub fn validate(parameters: &[Parameter]) -> Result<()> {

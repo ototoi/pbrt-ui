@@ -159,6 +159,76 @@ fn preview_keeps_the_gltf_material_as_values() {
 }
 
 #[test]
+fn preview_carries_the_extension_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview extensions");
+    let mut value = material("Extensions", 0.);
+    value.parameters.extend([
+        Parameter::floats("ior", [2.]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "specular_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.5].map(FloatValue::Finite).into()),
+        },
+        Parameter::floats("transmission", [0.6]),
+        Parameter::floats("clearcoat", [0.4]),
+        Parameter::floats("clearcoat_roughness", [0.2]),
+    ]);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    for (parameter, expected) in [
+        ("dielectric_f0", "0.1111111111111111"),
+        ("dielectric_f0", "0.05555555555555555"),
+        ("transmission", "0.6"),
+        ("clearcoat", "0.4"),
+        ("clearcoat_roughness", "0.2"),
+    ] {
+        assert!(
+            debug.contains(parameter) && debug.contains(expected),
+            "{debug}"
+        );
+    }
+}
+
+#[test]
+fn preview_without_extensions_has_the_default_f0() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview defaults");
+    let value = material("Defaults", 0.);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    assert!(
+        debug.contains("dielectric_f0") && debug.matches("0.04").count() >= 3,
+        "{debug}"
+    );
+    assert!(
+        debug.contains("transmission") && debug.contains("0.0"),
+        "{debug}"
+    );
+    assert!(
+        debug.contains("clearcoat") && debug.contains("0.0"),
+        "{debug}"
+    );
+}
+
+#[test]
 fn preview_declares_each_gltf_map_with_its_encoding() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF preview maps");
@@ -644,4 +714,182 @@ fn gltf_material_pbrt_expresses_fully_raises_no_warning() {
     document.resources.insert(value.id, value);
     let (_, snapshot) = output(document, &temp);
     assert!(export_warnings(&snapshot).unwrap().is_empty());
+}
+
+fn export_gltf_value(
+    value: Resource,
+    other_names: &[&str],
+) -> (String, Vec<pbrt_io::ExportWarning>) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF extensions");
+    let id = value.id;
+    document.resources.insert(id, value);
+    for (index, name) in other_names.iter().enumerate() {
+        let mut other = material(name, 0.);
+        other.location = format!("Materials/Other{index}.material");
+        document.resources.insert(other.id, other);
+    }
+    let (text, snapshot) = output(document, &temp);
+    (text, export_warnings(&snapshot).unwrap())
+}
+
+#[test]
+fn gltf_without_extensions_exports_as_before() {
+    for metallic in [0., 0.4, 1.] {
+        let (text, _) = export_gltf_value(material("N", metallic), &[]);
+        assert!(!text.contains("thindielectric"), "{text}");
+        assert!(!text.contains("\"dielectric\""), "{text}");
+        assert!(!text.contains("coatedconductor"), "{text}");
+        assert!(!text.contains(" eta "), "{text}");
+    }
+}
+
+#[test]
+fn gltf_transmission_mixes_in_thin_glass() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.8]));
+    set(&mut value, Parameter::floats("thickness", [0.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:glass\" \"string type\" [\"thindielectric\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("MakeNamedMaterial \"N\" \"string type\" [\"mix\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"string materials\" [ \"N:opaque\" \"N:glass\" ]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float amount\" [ 0.8 ]"), "{text}");
+}
+
+#[test]
+fn gltf_volume_thickness_makes_solid_glass() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.8]));
+    set(&mut value, Parameter::floats("thickness", [0.5]));
+    set(&mut value, Parameter::floats("ior", [1.33]));
+    set(&mut value, Parameter::floats("attenuation_distance", [2.]));
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "attenuation_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([0.5, 0.8, 1.].map(FloatValue::Finite).into()),
+        },
+    );
+    let (text, warnings) = export_gltf_value(value, &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:glass\" \"string type\" [\"dielectric\"]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float eta\" [ 1.33 ]"), "{text}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.code == "gltf_material_approximated" && w.message.contains("attenuation")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn gltf_metal_does_not_transmit() {
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("transmission", [1.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    assert!(!text.contains("glass"), "{text}");
+}
+
+#[test]
+fn gltf_ior_and_specular_set_the_coat_eta() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("ior", [2.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    let eta = text
+        .lines()
+        .find(|line| line.contains("float eta") && line.contains("coateddiffuse"))
+        .unwrap_or(&text);
+    assert!(eta.contains("[ 1.999") || eta.contains("[ 2 ]"), "{eta}");
+
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "specular_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 1.].map(FloatValue::Finite).into()),
+        },
+    );
+    let (_, warnings) = export_gltf_value(value, &[]);
+    assert!(warnings.iter().any(|w| w.code == "gltf_material_approximated" && w.message.contains("specular_color")), "{warnings:?}");
+}
+
+#[test]
+fn gltf_clearcoat_mixes_in_a_coated_variant() {
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("clearcoat", [0.5]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:clearcoat\" \"string type\" [\"coatedconductor\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"float interface.roughness\" [ 0.09 ]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"string materials\" [ \"N:base\" \"N:clearcoat\" ]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float amount\" [ 0.5 ]"), "{text}");
+}
+
+#[test]
+fn gltf_extension_helper_names_avoid_other_materials() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.5]));
+    let (text, _) = export_gltf_value(value, &["N:glass"]);
+    assert!(text.contains("\"N:glass_1\""), "{text}");
+    assert!(
+        text.contains("\"string materials\" [ \"N:opaque\" \"N:glass_1\" ]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn gltf_clearcoat_on_a_partial_metal_keeps_the_dielectric_parameters() {
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let (text, _) = export_gltf_value(value, &[]);
+    let line = text
+        .lines()
+        .skip_while(|line| !line.contains("MakeNamedMaterial \"N:clearcoat:dielectric\""))
+        .take_while(|line| {
+            !line.is_empty() && !line.starts_with("MakeNamedMaterial \"N:clearcoat:metal\"")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(line.contains("coateddiffuse"), "{text}");
+    assert!(
+        line.contains("reflectance"),
+        "the base color is kept: {line}"
+    );
+    assert!(
+        line.contains("\"float roughness\" [ 0.09 ]"),
+        "the coat roughness: {line}"
+    );
+}
+
+#[test]
+fn gltf_zero_dielectric_f0_sets_eta_one() {
+    // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("specular", [0.]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
 }

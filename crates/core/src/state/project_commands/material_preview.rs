@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 /// Bumped whenever the shading, the defaults it reads or the PNG change.
 /// glass-name etas and names that are not refractive
-/// indices now shade their own colours (4).
-const PREVIEW_VERSION: &str = "material-preview 5";
+/// indices now shade their own colours (4); glTF extension shading (6).
+const PREVIEW_VERSION: &str = "material-preview 6";
 
 /// r4's conductor defaults as the old per-channel operands kept them
 /// (the copper channel samples), fallbacks for a texture-connected side
@@ -420,6 +420,16 @@ impl Builder<'_> {
                     metallic,
                     roughness,
                     emissive,
+                    dielectric_f0: {
+                        let ior = p.float(gltf::IOR, 1.5).max(1.0001);
+                        let specular = p.float(gltf::SPECULAR, 1.).max(0.);
+                        let color = p.vector(gltf::SPECULAR_COLOR, [1.; 3]);
+                        let f = ((ior - 1.) / (ior + 1.)).powi(2) as f32;
+                        color.map(|channel| (f * channel * specular).clamp(0., 1.))
+                    },
+                    transmission: p.float(gltf::TRANSMISSION, 0.) as f32,
+                    clearcoat: p.float(gltf::CLEARCOAT, 0.) as f32,
+                    clearcoat_roughness: p.float(gltf::CLEARCOAT_ROUGHNESS, 0.) as f32,
                 }
             }
             "diffuse" => Material::Diffuse {
@@ -530,6 +540,7 @@ fn material_expanded(material: &Material, budget: &mut usize) -> bool {
             metallic,
             roughness,
             emissive,
+            ..
         } => {
             operand(base_color, budget)
                 && operand(alpha, budget)
@@ -668,6 +679,44 @@ mod tests {
         let tree = tree(&document, material, None).unwrap();
         assert!(matches!(&*tree, Material::Gltf { .. }));
         assert!(png(&tree, 16).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn gltf_thumbnail_reads_the_extension_values() {
+        let mut document = ProjectDocument::new("Materials");
+        let material = resource(
+            &mut document,
+            ResourceKind::Material,
+            "gltf",
+            vec![
+                parameter(gltf::IOR, "float", floats(&[2.])),
+                parameter(gltf::SPECULAR_COLOR, "rgb", floats(&[1., 0.5, 0.5])),
+                parameter(gltf::TRANSMISSION, "float", floats(&[0.6])),
+                parameter(gltf::THICKNESS, "float", floats(&[0.5])),
+                parameter(gltf::ATTENUATION_DISTANCE, "float", floats(&[4.])),
+                parameter(gltf::ATTENUATION_COLOR, "rgb", floats(&[0.2, 0.3, 0.4])),
+                parameter(gltf::CLEARCOAT, "float", floats(&[0.4])),
+                parameter(gltf::CLEARCOAT_ROUGHNESS, "float", floats(&[0.2])),
+            ],
+        );
+        let tree = tree(&document, material, None).unwrap();
+        let Material::Gltf {
+            dielectric_f0,
+            transmission,
+            clearcoat,
+            clearcoat_roughness,
+            ..
+        } = &*tree
+        else {
+            panic!("{tree:?}")
+        };
+        for (actual, expected) in dielectric_f0.iter().zip([1. / 9., 1. / 18., 1. / 18.]) {
+            assert!((*actual - expected).abs() < 1e-6);
+        }
+        assert_eq!(
+            (*transmission, *clearcoat, *clearcoat_roughness),
+            (0.6, 0.4, 0.2)
+        );
     }
 
     #[test]

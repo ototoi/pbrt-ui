@@ -181,9 +181,13 @@ addition to screen-space AO. Emissive (`emissive × emissive_strength ×
 emissive_map.rgb`) is added to the shaded color as the material's own color;
 it does not illuminate other surfaces. Mask materials discard fragments below
 the alpha cutoff. Blend materials use the transparent pipeline and do not cast
-shadows. Lit does not implement glTF extensions such as `KHR_materials_*` or
-texture-transform rotation. Render and Export still use the pbrt-v4 material
-approximation, so their results can differ from Lit.
+shadows. Lit supports the transmission, IOR, volume thickness, clearcoat and
+specular factors. Transmission blends the shaded surface with its transmission;
+IOR and specular color set dielectric F0; clearcoat uses the dielectric coat
+lobe. Lit does not refract glass, apply volume attenuation, or use extension
+textures. It also does not implement other `KHR_materials_*` extensions or
+texture-transform rotation. Render and Export approximate these factors with
+pbrt-v4 materials, so their results can differ from Lit.
 
 ## Notes (`lit_notes`)
 

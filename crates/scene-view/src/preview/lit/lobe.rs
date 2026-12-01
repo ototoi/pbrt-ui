@@ -26,6 +26,8 @@ pub(crate) struct GpuLobe {
 pub(crate) const LOBE_REFLECTANCE_IS_F0: u32 = 1;
 /// Roughness programs are remapped to alpha with `sqrt`.
 pub(crate) const LOBE_REMAP_ROUGHNESS: u32 = 2;
+/// A glTF alpha-mode blend, distinct from its transmission share.
+pub(crate) const LOBE_GLTF_BLEND: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LitNote {
@@ -450,15 +452,26 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
             out.diffuse = color("base_color", [1.; 3]).map(|x| x as f32);
             out.spec_alpha = float(p, "roughness").unwrap_or(1.) as f32;
             out.spec_f0 = color("emissive", [0.; 3]).map(|x| x as f32);
+            out.spec_f90 = color("dielectric_f0", [0.04; 3]).map(|x| x as f32);
+            out.texture = [
+                float(p, "transmission").unwrap_or(0.) as f32,
+                float(p, "clearcoat").unwrap_or(0.) as f32,
+                float(p, "clearcoat_roughness").unwrap_or(0.) as f32,
+                0.,
+            ];
             out.coat = [
                 float(p, "metallic").unwrap_or(1.) as f32,
                 float(p, "occlusion_strength").unwrap_or(1.) as f32,
                 float(p, "normal_scale").unwrap_or(1.) as f32,
                 float(p, "base_alpha").unwrap_or(1.) as f32,
             ];
-            out.transmission = find(p, "alpha_mode")
+            let blend = find(p, "alpha_mode")
                 .and_then(|v| v.texts.first())
-                .is_some_and(|v| v == "blend") as u8 as f32;
+                .is_some_and(|v| v == "blend");
+            if blend {
+                out.flags[0] |= LOBE_GLTF_BLEND;
+            }
+            out.transmission = float(p, "transmission").unwrap_or(0.) as f32;
         }
         "diffuse" => out.diffuse = color("reflectance", [0.5; 3]).map(|x| x as f32),
         // Lit has no transmission through diffusers: only the reflected part.
@@ -639,6 +652,31 @@ mod tests {
         assert_eq!(l.coat, [0.3, 1., 1., 1.]);
         assert_eq!(l.programs_a, [0; 4]);
         assert_eq!(l.programs_b, [0; 4]);
+    }
+
+    #[test]
+    fn gltf_lobe_carries_the_extension_values() {
+        let mut m = material("gltf", &[]);
+        for (name, value_type, floats, texts) in [
+            ("dielectric_f0", "rgb", vec![0.1, 0.05, 0.05], vec![]),
+            ("transmission", "float", vec![0.6], vec![]),
+            ("clearcoat", "float", vec![0.4], vec![]),
+            ("clearcoat_roughness", "float", vec![0.2], vec![]),
+            ("alpha_mode", "string", vec![], vec!["blend".into()]),
+        ] {
+            m.parameters.push(PreviewParameter {
+                name: name.into(),
+                value_type: value_type.into(),
+                floats,
+                texts,
+                truncated: false,
+            });
+        }
+        let (l, _) = convert(m);
+        assert_eq!(l.spec_f90, [0.1, 0.05, 0.05]);
+        assert_eq!(l.texture, [0.6, 0.4, 0.2, 0.]);
+        assert_ne!(l.flags[0] & super::LOBE_GLTF_BLEND, 0);
+        assert!((l.transmission - 0.6).abs() < 1e-6);
     }
     /// Lit's answers within `tolerance` of the named-metal tables (the
     /// 10 nm grid Lit's crate integration reads against the tables' 1 nm

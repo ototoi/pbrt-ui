@@ -509,7 +509,7 @@ fn other_material_extensions_are_kept_as_json() {
     let dir = std::env::temp_dir().join(format!("gltf-material-ext-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let (mut root, b) = base_model(
-        json!([{"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.7,"clearcoatTexture":{"index":0}}}}]),
+        json!([{"extensions":{"KHR_materials_sheen":{"sheenColorFactor":[0.1,0.2,0.3]}}}]),
     );
     let path = write_gltf(&dir, "E.gltf", root.take(), Some(b));
     let result = prepare_doc(&path, &dir, ImportOptions::default());
@@ -520,17 +520,120 @@ fn other_material_extensions_are_kept_as_json() {
         .values()
         .find(|r| r.implementation == "gltf")
         .unwrap();
-    let extension = param(mat, "extension.KHR_materials_clearcoat");
+    let extension = param(mat, "extension.KHR_materials_sheen");
     let value = match &extension.values {
         ParameterValues::Strings(v) => serde_json::from_str::<Value>(&v[0]).unwrap(),
         _ => panic!(),
     };
-    assert_eq!(value["clearcoatFactor"], 0.7);
+    assert_eq!(value["sheenColorFactor"], json!([0.1, 0.2, 0.3]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_specular_color_factor_meant_for_a_dropped_texture_is_ignored() {
+    // A factor scales its texture; with the texture dropped, a factor of 10
+    // would make the whole surface a mirror, so the color stays white.
+    let dir = std::env::temp_dir().join(format!("gltf-specular-tex-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (mut root, bytes) = base_model(json!([{"extensions":{
+        "KHR_materials_specular":{"specularFactor":1.0,"specularColorFactor":[10,10,10],"specularColorTexture":{"index":0}}
+    }}]));
+    root["textures"] = json!([{"source":0}]);
+    root["images"] = json!([{"uri":"missing.png"}]);
+    let path = write_gltf(&dir, "S.gltf", root, Some(bytes));
+    let document = prepare_doc(&path, &dir, ImportOptions::default());
+    let material = document
+        .prepared
+        .document()
+        .resources
+        .values()
+        .find(|r| r.implementation == "gltf")
+        .unwrap();
+    assert!(
+        matches!(&param(material, "specular_color").values, ParameterValues::Floats(actual)
+            if actual.iter().map(finite).all(|v| (v - 1.).abs() < 1e-9)),
+        "{:?}",
+        param(material, "specular_color")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn glass_and_coat_extensions_become_typed_parameters() {
+    let dir = std::env::temp_dir().join(format!("gltf-typed-ext-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (root, bytes) = base_model(json!([{"extensions":{
+        "KHR_materials_transmission":{"transmissionFactor":0.7},
+        "KHR_materials_ior":{"ior":1.33},
+        "KHR_materials_volume":{"thicknessFactor":0.4,"attenuationDistance":2.0,"attenuationColor":[0.8,0.7,0.6]},
+        "KHR_materials_clearcoat":{"clearcoatFactor":0.5,"clearcoatRoughnessFactor":0.25},
+        "KHR_materials_specular":{"specularFactor":0.6,"specularColorFactor":[0.9,0.8,0.7]},
+        "KHR_materials_sheen":{"sheenColorFactor":[0.1,0.2,0.3]}
+    }}]));
+    let path = write_gltf(&dir, "T.gltf", root, Some(bytes));
+    let document = prepare_doc(&path, &dir, ImportOptions::default());
+    let material = document
+        .prepared
+        .document()
+        .resources
+        .values()
+        .find(|r| r.implementation == "gltf")
+        .unwrap();
+    let expected = [
+        ("transmission", vec![0.7]),
+        ("ior", vec![1.33]),
+        ("thickness", vec![0.4]),
+        ("attenuation_distance", vec![2.0]),
+        ("attenuation_color", vec![0.8, 0.7, 0.6]),
+        ("clearcoat", vec![0.5]),
+        ("clearcoat_roughness", vec![0.25]),
+        ("specular", vec![0.6]),
+        ("specular_color", vec![0.9, 0.8, 0.7]),
+    ];
+    for (name, values) in expected {
+        assert!(
+            matches!(&param(material, name).values, ParameterValues::Floats(actual)
+            if actual.iter().map(finite).zip(values).all(|(a, b)| (a - b).abs() < 1e-6))
+        );
+    }
+    for name in [
+        "KHR_materials_transmission",
+        "KHR_materials_ior",
+        "KHR_materials_volume",
+        "KHR_materials_clearcoat",
+        "KHR_materials_specular",
+    ] {
+        assert!(
+            material
+                .parameters
+                .iter()
+                .all(|p| p.name != format!("extension.{name}"))
+        );
+    }
+    assert!(
+        param(material, "extension.KHR_materials_sheen").values != ParameterValues::Floats(vec![])
+    );
+    assert!(
+        matches!(&param(material, "extension.KHR_materials_sheen").values, ParameterValues::Strings(values) if values[0].contains("sheenColorFactor"))
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn extension_textures_are_dropped_with_the_extension_named() {
+    let dir = std::env::temp_dir().join(format!("gltf-ext-texture-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (root, bytes) = base_model(
+        json!([{"extensions":{"KHR_materials_clearcoat":{"clearcoatTexture":{"index":0}}}}]),
+    );
+    let path = write_gltf(&dir, "T.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, &dir, ImportOptions::default());
     assert!(
         result
             .diagnostics
             .iter()
-            .any(|d| d.code == "gltf_extension_texture_dropped")
+            .any(|d| d.code == "gltf_extension_texture_dropped"
+                && d.message.contains("KHR_materials_clearcoat"))
     );
     fs::remove_dir_all(dir).unwrap();
 }

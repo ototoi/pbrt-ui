@@ -78,6 +78,12 @@ python3 scripts/project-render-smoke.py /absolute/path/to/pbrt-r4
 python3 scripts/distribution-smoke.py target/dist
 ```
 
+To build an HTML import and preview report for the Khronos glTF Sample Assets, start
+`pbrt-ui-host --endpoint PATH`, then run
+`python3 scripts/gltf-sample-report.py --assets /path/to/glTF-Sample-Assets/Models --out /path/to/report --endpoint PATH`.
+Use `--render ModelA,ModelB` to render only selected model names. The report links to reference
+screenshots in place and writes Lit captures and requested renders under the output directory.
+
 Measure project import, preview, export and render timings with
 `python3 scripts/mesh-benchmark.py --host target/release/pbrt-ui-host --ctl target/release/pbrt-ui-ctl --scene bathroom=/path/to/scene.pbrt --out results.json`.
 Pass `--renderer /path/to/pbrt-r4` to select the renderer, `--temp-dir /path/to/scratch` to choose where run folders are created, and use `--self-test` to check the harness.

@@ -74,6 +74,7 @@ pub(crate) const KIND_EMISSIVE: u32 = 1;
 pub(crate) const KIND_INVISIBLE: u32 = 3;
 pub(crate) const KIND_MIX: u32 = 4;
 pub(crate) const KIND_GLTF: u32 = 5;
+pub(crate) const LOBE_GLTF_BLEND: u32 = lobe::LOBE_GLTF_BLEND;
 /// Lobes one `mix` tree may blend; the shader shades each one.
 pub(crate) const MAX_MIX_LEAVES: usize = 8;
 
@@ -398,7 +399,9 @@ pub(crate) fn evaluate_with_lit_environment(
     if environment.is_some() || analytic.iter().any(|l| l.kind[0] == LIGHT_INFINITE) {
         let draws: usize = (0..material_count)
             .filter(|id| {
-                appearances[*id].transmission > 0. && appearances[*id].kind != KIND_INVISIBLE
+                (appearances[*id].transmission > 0.
+                    || appearances[*id].flags[0] & LOBE_GLTF_BLEND != 0)
+                    && appearances[*id].kind != KIND_INVISIBLE
             })
             .map(|id| draws_of[id])
             .sum();
@@ -1016,6 +1019,9 @@ fn mix_transmission(
             }
         }
         KIND_INVISIBLE => 1.,
+        // A glTF blend may be fully clear at a pixel; only the blend pass
+        // draws it right.
+        _ if lobe.flags[0] & LOBE_GLTF_BLEND != 0 => 1.,
         _ => lobe.transmission,
     }
 }
@@ -2276,6 +2282,34 @@ mod tests {
 
     /// A child a literal amount never selects cannot make the mix transparent.
     #[test]
+    fn a_mix_with_a_gltf_blend_leaf_is_drawn_as_transparent() {
+        let lit = evaluate(
+            &scene_of(vec![
+                named_material(
+                    "outer",
+                    "mix",
+                    vec![
+                        parameter("materials", "string", &[], &["blend", "opaque"]),
+                        parameter("amount", "float", &[0.5], &[]),
+                    ],
+                ),
+                named_material(
+                    "blend",
+                    "gltf",
+                    vec![parameter("alpha_mode", "string", &[], &["blend"])],
+                ),
+                named_material("opaque", "diffuse", vec![]),
+            ]),
+            &BTreeMap::new(),
+        );
+        assert!(
+            lit.appearances[0].transmission > 0.,
+            "{:?}",
+            lit.appearances[0]
+        );
+    }
+
+    #[test]
     fn mix_transmission_skips_children_with_zero_weight() {
         let transmission = |amount: f64| {
             let lit = evaluate(
@@ -3454,6 +3488,7 @@ mod tests {
             ("MAP_POINT", texture_vm::MAP_POINT),
             ("LOBE_REFLECTANCE_IS_F0", lobe::LOBE_REFLECTANCE_IS_F0),
             ("LOBE_REMAP_ROUGHNESS", lobe::LOBE_REMAP_ROUGHNESS),
+            ("LOBE_GLTF_BLEND", LOBE_GLTF_BLEND),
             ("TEX_FLOAT", texture_vm::OP_FLOAT),
             ("TEX_SPECTRUM", texture_vm::OP_SPECTRUM),
             ("TEX_IMAGE", texture_vm::OP_IMAGE),
