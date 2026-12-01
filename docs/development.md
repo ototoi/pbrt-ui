@@ -88,6 +88,8 @@ Measure project import, preview, export and render timings with
 `python3 scripts/mesh-benchmark.py --host target/release/pbrt-ui-host --ctl target/release/pbrt-ui-ctl --scene bathroom=/path/to/scene.pbrt --out results.json`.
 Pass `--renderer /path/to/pbrt-r4` to select the renderer, `--temp-dir /path/to/scratch` to choose where run folders are created, and use `--self-test` to check the harness.
 
+Measure glTF import and save on a selected disk with `python3 scripts/import-save-benchmark.py --endpoint /path/to/control.sock --project-dir /path/on/the/disk/project --gltf /path/to/model.glb`. Start `pbrt-ui-host --endpoint /path/to/control.sock` first; the project folder must be new or empty, and the script prints the three step timings as JSON. Pass `--ctl` to select a different `pbrt-ui-ctl` binary.
+
 ## Packaging
 
 The same command builds the release folder on Linux, macOS and Windows:
