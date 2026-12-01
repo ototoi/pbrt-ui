@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Make everything written so far durable, once for a whole save phase:
-/// Linux syncs the filesystem holding `root` (`syncfs`); elsewhere each of
-/// `files` and then each of `directories` is synced.
+/// Linux syncs each filesystem holding `root`, `files` or `directories`
+/// (`syncfs`); elsewhere each of `files` and then each of `directories` is
+/// synced.
 pub(crate) fn barrier(
     root: &Path,
     files: &[PathBuf],
@@ -13,12 +14,15 @@ pub(crate) fn barrier(
     {
         use std::os::fd::AsRawFd;
 
-        let _ = (files, directories);
-        let root = std::fs::File::open(root)?;
-        // The open file remains alive and its fd is valid for this synchronous call.
-        let result = unsafe { libc::syncfs(root.as_raw_fd()) };
-        if result == -1 {
-            return Err(std::io::Error::last_os_error());
+        // One `syncfs` per filesystem the save touched: an asset folder may
+        // be a mount point on another disk than the project root.
+        for path in filesystems(root, files, directories)? {
+            let file = std::fs::File::open(path)?;
+            // The open file remains alive and its fd is valid for this synchronous call.
+            let result = unsafe { libc::syncfs(file.as_raw_fd()) };
+            if result == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
         }
     }
 
@@ -43,6 +47,28 @@ pub(crate) fn barrier(
     }
 
     Ok(())
+}
+
+/// One path per distinct filesystem among `root`, `files` and `directories`
+/// (by device id), `root` first.
+#[cfg(target_os = "linux")]
+fn filesystems(
+    root: &Path,
+    files: &[PathBuf],
+    directories: &BTreeSet<PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let paths = std::iter::once(root)
+        .chain(files.iter().map(PathBuf::as_path))
+        .chain(directories.iter().map(PathBuf::as_path));
+    for path in paths {
+        if seen.insert(std::fs::metadata(path)?.dev()) {
+            out.push(path.to_path_buf());
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -71,6 +97,33 @@ mod tests {
         let missing_root = temporary.path().join("missing");
 
         assert!(barrier(&missing_root, &[], &BTreeSet::new()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn barrier_covers_each_filesystem_a_save_touches() {
+        // /dev/shm is tmpfs, another filesystem than the temporary folder's.
+        let shm = std::path::Path::new("/dev/shm");
+        let temporary = tempfile::tempdir().unwrap();
+        let other = match tempfile::tempdir_in(shm) {
+            Ok(other) => other,
+            Err(_) => return, // no tmpfs here: nothing to tell apart
+        };
+        let same = temporary.path().join("same");
+        fs::write(&same, b"a").unwrap();
+        let elsewhere = other.path().join("elsewhere");
+        fs::write(&elsewhere, b"b").unwrap();
+        let mut directories = BTreeSet::new();
+        directories.insert(other.path().to_path_buf());
+        let one = super::filesystems(
+            temporary.path(),
+            std::slice::from_ref(&same),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(one.len(), 1);
+        let two = super::filesystems(temporary.path(), &[same, elsewhere], &directories).unwrap();
+        assert_eq!(two.len(), 2);
     }
 
     #[cfg(all(unix, not(target_os = "linux")))]
