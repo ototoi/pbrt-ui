@@ -1220,3 +1220,37 @@ fn gltf_clearcoat_variant_follows_the_metallic_map() {
         "{coated}"
     );
 }
+
+#[test]
+fn gltf_a_corrupted_derived_channel_image_is_rebuilt_on_export() {
+    // A damaged cache file with an intact sidecar must not make the project
+    // unexportable: the export derives the image again from the asset.
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF damaged derived image");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (_, snapshot, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let derived = temp.path().join("project/Library/Derived/1");
+    let pngs = std::fs::read_dir(&derived)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
+        .collect::<Vec<_>>();
+    assert_eq!(pngs.len(), 2, "{pngs:?}");
+    for png in &pngs {
+        std::fs::write(png, b"truncated").unwrap();
+    }
+    let store = ProjectStore::Folder(FolderStore::open(&temp.path().join("project")).unwrap());
+    let again = temp.path().join("again");
+    export_project(&snapshot, &store, &again, || false).unwrap();
+    let exported = std::fs::read_dir(again.join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.to_string_lossy().ends_with(".g.png"))
+        .map(|path| image::open(path).unwrap().to_luma8().into_raw())
+        .collect::<Vec<_>>();
+    assert_eq!(exported, vec![vec![20, 50]]);
+}

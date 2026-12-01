@@ -254,12 +254,18 @@ pub fn stage_snapshot_channels(
             .collect();
         for channel in [Channel::G, Channel::B] {
             check(cancelled)?;
-            let derived = store.derived_channel(asset, &source, channel)?;
             let name = format!("assets/{id}-{safe}.{}.png", channel.as_str());
             let destination = staged.join(&name);
-            let (size, sha256) = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            // A cached image that no longer matches its sidecar is rebuilt
+            // once from the asset, as the derived PLYs are.
+            let mut derived = store.derived_channel(asset, &source, channel)?;
+            let mut copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            if copied.1 != derived.sha256 {
+                derived = store.rebuild_derived_channel(asset, &source, channel)?;
+                copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            }
             let actual = fs::metadata(&derived.path)?.len();
-            if size != actual || sha256 != derived.sha256 {
+            if copied.0 != actual || copied.1 != derived.sha256 {
                 return Err(invalid("derived channel image changed during export"));
             }
             paths.insert((id, channel.as_str()), name);

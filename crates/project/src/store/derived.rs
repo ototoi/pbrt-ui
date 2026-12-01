@@ -112,6 +112,29 @@ impl ProjectStore {
         path.is_file().then_some(DerivedFile { path, sha256 })
     }
 
+    /// Throws away the derived channel image and its sidecar and makes them
+    /// again, for an image whose bytes no longer match its sidecar.
+    pub fn rebuild_derived_channel(
+        &self,
+        asset: &Asset,
+        source: &Path,
+        channel: Channel,
+    ) -> Result<DerivedFile> {
+        let name = format!("{}.{}.png", asset.sha256, channel.as_str());
+        for path in [
+            self.derived_root().join(format!("{name}.sha256")),
+            self.derived_root().join(&name),
+        ] {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        self.derived_channel(asset, source, channel)
+    }
+
     /// Extract one channel from an image asset as a grayscale PNG.
     pub fn derived_channel(
         &self,
