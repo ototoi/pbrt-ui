@@ -861,6 +861,31 @@ fn gltf_extension_helper_names_avoid_other_materials() {
 }
 
 #[test]
+fn gltf_clearcoat_on_a_partial_metal_keeps_the_dielectric_parameters() {
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let (text, _) = export_gltf_value(value, &[]);
+    let line = text
+        .lines()
+        .skip_while(|line| !line.contains("MakeNamedMaterial \"N:clearcoat:dielectric\""))
+        .take_while(|line| {
+            !line.is_empty() && !line.starts_with("MakeNamedMaterial \"N:clearcoat:metal\"")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(line.contains("coateddiffuse"), "{text}");
+    assert!(
+        line.contains("reflectance"),
+        "the base color is kept: {line}"
+    );
+    assert!(
+        line.contains("\"float roughness\" [ 0.09 ]"),
+        "the coat roughness: {line}"
+    );
+}
+
+#[test]
 fn gltf_zero_dielectric_f0_sets_eta_one() {
     // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
     let mut value = material("N", 0.);

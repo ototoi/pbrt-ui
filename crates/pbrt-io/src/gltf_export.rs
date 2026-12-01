@@ -648,7 +648,9 @@ pub(crate) fn declarations(
                 ));
             }
             params
-        } else if metallic == 0. {
+        } else {
+            // The dielectric share, with the coat's roughness (also for a
+            // partial metal, whose coated dielectric this becomes).
             let mut params = dielectric.clone();
             if let Some(roughness_parameter) = params
                 .iter_mut()
@@ -660,8 +662,6 @@ pub(crate) fn declarations(
                     )]);
             }
             params
-        } else {
-            Vec::new()
         };
         if metallic == 1. {
             declarations.push(Declaration {
