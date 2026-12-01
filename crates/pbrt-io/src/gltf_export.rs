@@ -745,14 +745,8 @@ pub(crate) fn declarations(
                 .iter_mut()
                 .find(|parameter| parameter.name == "roughness")
             {
-                if let Some(texture_name) = &roughness_texture {
-                    *roughness_parameter = texture("roughness", texture_name);
-                } else {
-                    roughness_parameter.values =
-                        ParameterValues::Floats(vec![project::FloatValue::Finite(
-                            clearcoat_roughness.powi(2),
-                        )]);
-                }
+                // The coat's own roughness, even when the base has a map.
+                *roughness_parameter = floats("roughness", [clearcoat_roughness.powi(2)]);
             }
             params
         };

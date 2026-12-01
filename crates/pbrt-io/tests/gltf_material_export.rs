@@ -1163,3 +1163,39 @@ fn gltf_zero_dielectric_f0_sets_eta_one() {
     let (text, _) = export_gltf_value(value, &[]);
     assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
 }
+
+/// The declaration block of `name` in the export text (up to the next directive).
+fn declaration_of<'a>(text: &'a str, name: &str) -> &'a str {
+    let start = text
+        .find(&format!("MakeNamedMaterial \"{name}\""))
+        .unwrap_or_else(|| panic!("no {name} in {text}"));
+    let rest = &text[start + 1..];
+    let end = [
+        "\nMakeNamedMaterial",
+        "\nTexture",
+        "\nAttributeBegin",
+        "\nWorldBegin",
+    ]
+    .iter()
+    .filter_map(|marker| rest.find(marker))
+    .min()
+    .unwrap_or(rest.len());
+    &text[start..start + 1 + end]
+}
+
+#[test]
+fn gltf_clearcoat_keeps_its_own_roughness_with_a_mr_map() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF clearcoat over a map");
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let coated = declaration_of(&text, "N:clearcoat:dielectric");
+    assert!(coated.contains("\"float roughness\" [ 0.09 ]"), "{coated}");
+    assert!(!coated.contains("\"texture roughness\""), "{coated}");
+}
