@@ -725,7 +725,7 @@ fn a_degenerate_view_is_refused_for_a_placed_body() {
 /// the group and object-instance presets still take no view —
 /// they create nothing placeable; the camera keeps its existing meaning.
 #[test]
-fn view_is_still_refused_for_the_group_and_instance_presets() {
+fn view_is_still_refused_for_the_group_preset() {
     let view = PresetView {
         position: [0., 1., 0.],
         look_at: [0., 0., 0.],
@@ -733,24 +733,182 @@ fn view_is_still_refused_for_the_group_and_instance_presets() {
     let document = ProjectDocument::new("View scope");
     let world = scene(&document).world;
     let mut session = ProjectSession::new(document).unwrap();
-    for preset in [presets::GROUP_EMPTY, presets::INSTANCE_OBJECT] {
-        let error = session
-            .apply(
-                &session.revision(),
-                &[Edit::CreatePreset {
-                    preset: preset.id,
-                    parent: world,
-                    after: None,
-                    definition: None,
-                    view: Some(view),
-                }],
-            )
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("view "),
-            "the refusal names the view: {error}"
-        );
+    let error = session
+        .apply(
+            &session.revision(),
+            &[Edit::CreatePreset {
+                preset: presets::GROUP_EMPTY.id,
+                parent: world,
+                after: None,
+                definition: None,
+                view: Some(view),
+            }],
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("view "),
+        "the refusal names the view: {error}"
+    );
+}
+
+fn instance_session(label: &str) -> (ProjectSession, ResourceId, NodeId) {
+    let mut document = ProjectDocument::new("Instance placement");
+    let (definition, _) = object_definition(&mut document);
+    document.resources.get_mut(&definition).unwrap().label = label.into();
+    let world = scene(&document).world;
+    (ProjectSession::new(document).unwrap(), definition, world)
+}
+
+fn create_instance(
+    session: &mut ProjectSession,
+    definition: ResourceId,
+    parent: NodeId,
+    view: Option<PresetView>,
+) -> ChangeSet {
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CreatePreset {
+                preset: presets::INSTANCE_OBJECT.id,
+                parent,
+                after: None,
+                definition: Some(definition),
+                view,
+            }],
+        )
+        .unwrap()
+}
+
+#[test]
+fn instance_preset_with_a_view_moves_to_the_look_at_point_without_scaling() {
+    let (mut session, definition, world) = instance_session("Duck");
+    let change = create_instance(
+        &mut session,
+        definition,
+        world,
+        Some(PresetView {
+            position: [0., 5., 5.],
+            look_at: [2., 0., -3.],
+        }),
+    );
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let matrix = evaluated.nodes[&change.created[1]].start;
+    let origin = matrix.transform_point([0., 0., 0.]);
+    assert_eq!(origin, [2., 0., -3.]);
+    for (index, expected) in [1., 1., 1.].into_iter().enumerate() {
+        assert!((matrix.0[index * 5] - expected).abs() < 1e-9);
     }
+}
+
+#[test]
+fn instance_preset_view_is_local_to_a_moved_parent() {
+    let mut document = ProjectDocument::new("Moved parent");
+    let (definition, _) = object_definition(&mut document);
+    document.resources.get_mut(&definition).unwrap().label = "Duck".into();
+    let world = scene(&document).world;
+    let parent = Node::new(
+        "Moved",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: Vec::new(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let parent_id = parent.id;
+    let translation = Node::new(
+        "Offset",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10., 0., 0.])),
+        },
+    );
+    let translation_id = translation.id;
+    if let NodeKind::Scope { children, .. } =
+        &mut scene_mut(&mut document).nodes.get_mut(&world).unwrap().data
+    {
+        children.push(parent_id);
+    }
+    scene_mut(&mut document).nodes.insert(parent_id, parent);
+    scene_mut(&mut document)
+        .nodes
+        .insert(translation_id, translation);
+    if let NodeKind::Scope { children, .. } = &mut scene_mut(&mut document)
+        .nodes
+        .get_mut(&parent_id)
+        .unwrap()
+        .data
+    {
+        children.push(translation_id);
+    }
+    let mut session = ProjectSession::new(document).unwrap();
+    let change = create_instance(
+        &mut session,
+        definition,
+        parent_id,
+        Some(PresetView {
+            position: [0., 5., 5.],
+            look_at: [2., 0., -3.],
+        }),
+    );
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    assert_eq!(
+        evaluated.nodes[&change.created[1]]
+            .start
+            .transform_point([0., 0., 0.]),
+        [2., 0., -3.]
+    );
+}
+
+#[test]
+fn instance_preset_takes_the_definition_label() {
+    let (mut session, definition, world) = instance_session("Duck");
+    let first = create_instance(&mut session, definition, world, None);
+    let second = create_instance(&mut session, definition, world, None);
+    assert_eq!(
+        scene(session.document()).nodes[&first.created[0]].label,
+        "Duck"
+    );
+    assert_eq!(
+        scene(session.document()).nodes[&second.created[0]].label,
+        "Duck (1)"
+    );
+}
+
+#[test]
+fn instance_preset_without_a_view_stays_at_the_origin() {
+    let (mut session, definition, world) = instance_session("Duck");
+    let change = create_instance(&mut session, definition, world, None);
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    assert_eq!(
+        evaluated.nodes[&change.created[1]]
+            .start
+            .transform_point([0., 0., 0.]),
+        [0., 0., 0.]
+    );
+}
+
+#[test]
+fn instance_drop_undoes_in_one_step() {
+    let (mut session, definition, world) = instance_session("Duck");
+    let before = match &scene(session.document()).nodes[&world].data {
+        NodeKind::Scope { children, .. } => children.clone(),
+        _ => unreachable!(),
+    };
+    create_instance(
+        &mut session,
+        definition,
+        world,
+        Some(PresetView {
+            position: [0., 5., 5.],
+            look_at: [2., 0., -3.],
+        }),
+    );
+    session.undo(&session.revision()).unwrap();
+    let after = match &scene(session.document()).nodes[&world].data {
+        NodeKind::Scope { children, .. } => children.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(after, before);
 }
 
 #[test]

@@ -1572,7 +1572,12 @@ impl ProjectSession {
                     // The group and instance presets create nothing placeable.
                     let view = match view {
                         None => None,
-                        Some(view) if matches!(preset.category, "shape" | "light" | "area") => {
+                        Some(view)
+                            if matches!(
+                                preset.category,
+                                "shape" | "light" | "area" | "instance"
+                            ) =>
+                        {
                             if !crate::presets::placeable(*view) {
                                 return Err(invalid("the requested placement is degenerate"));
                             }
@@ -1580,7 +1585,7 @@ impl ProjectSession {
                         }
                         Some(_) => {
                             return Err(invalid(
-                                "view is valid only for the camera, shape, light and area presets",
+                                "view is valid only for the camera, shape, light, area and object instance presets",
                             ));
                         }
                     };
@@ -1630,7 +1635,12 @@ impl ProjectSession {
                         &document,
                         parent_location,
                         parent,
-                        preset.label,
+                        if preset.name == "instance.object" {
+                            &document.resources[&definition.expect("instance definition checked")]
+                                .label
+                        } else {
+                            preset.label
+                        },
                     )?;
                     if matches!(
                         node(&document, parent_location, parent).map(|node| &node.data),
@@ -1720,7 +1730,11 @@ impl ProjectSession {
                     // No `Identity`: the preset inherits its parent's transform.
                     let mut members = Vec::new();
                     if preset.name == "instance.object" {
-                        members.push(crate::presets::make_instance(definition.unwrap()));
+                        members.extend(crate::presets::make_instance(
+                            definition.unwrap(),
+                            &label,
+                            view,
+                        ));
                     } else {
                         members.extend(crate::presets::make_body(
                             preset,
