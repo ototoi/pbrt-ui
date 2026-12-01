@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)] // Used by the save path in the next implementation step.
+/// Make everything written so far durable, once for a whole save phase:
+/// Linux syncs the filesystem holding `root` (`syncfs`); elsewhere each of
+/// `files` and then each of `directories` is synced.
 pub(crate) fn barrier(
     root: &Path,
     files: &[PathBuf],
