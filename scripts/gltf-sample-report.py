@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Build an HTML report of glTF Sample Assets imports and previews."""
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cli_path():
+    found = shutil.which("pbrt-ui-ctl")
+    if found:
+        return found
+    return str(ROOT / "target" / "debug" / "pbrt-ui-ctl")
+
+
+def invoke(endpoint, *args, timeout=180):
+    result = subprocess.run([cli_path(), "--endpoint", str(endpoint), "--json", *map(str, args)],
+                            capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip())
+    return json.loads(result.stdout)
+
+
+def models_under(assets):
+    for metadata in sorted(assets.rglob("metadata.json")):
+        directory = metadata.parent
+        models = sorted(p for p in directory.rglob("*")
+                        if p.is_file() and p.suffix.lower() in (".gltf", ".glb"))
+        if models:
+            try:
+                details = json.loads(metadata.read_text(encoding="utf-8"))
+                name = details.get("name") or directory.name
+                screenshot = details.get("previewImage") or details.get("screenshot")
+            except (OSError, ValueError):
+                name, screenshot = directory.name, None
+            yield name, models[0], (directory / screenshot if screenshot else None)
+
+
+def diagnostics(result):
+    entries = result.get("diagnostics", [])
+    counts = {}
+    for item in entries:
+        code = item.get("code", "unknown")
+        counts[code] = counts.get(code, 0) + 1
+    return counts
+
+
+def image_job(endpoint, command, destination):
+    job = invoke(endpoint, "project", command, "--wait", "--timeout-ms", "3600000",
+                 timeout=3605)
+    if job.get("state") != "succeeded":
+        raise RuntimeError(job.get("error", {}).get("message", f"{command} failed"))
+    artifact_ids = job.get("artifacts", [])
+    if not artifact_ids:
+        raise RuntimeError(f"{command} produced no image artifact")
+    invoke(endpoint, "export", artifact_ids[0], destination)
+
+
+def run_model(endpoint, output, name, source, render):
+    row = {"name": name, "source": source, "ok": False, "warnings": {},
+           "lit": None, "render": None, "error": None}
+    with tempfile.TemporaryDirectory(prefix="pbrt-ui-gltf-report-") as temporary:
+        project = Path(temporary) / "project"
+        try:
+            invoke(endpoint, "project", "new", project, "--title", name, "--wait", timeout=180)
+            imported = invoke(endpoint, "project", "import-gltf", source, "--axes", "project",
+                              "--wait", "--timeout-ms", "600000", timeout=605)
+            if imported.get("state") != "succeeded":
+                raise RuntimeError(imported.get("error", {}).get("message", "import failed"))
+            result = imported.get("result", {})
+            row["warnings"] = diagnostics(result)
+            objects = [item for item in result.get("created", [])
+                       if str(item.get("location", "")).endswith(".object")]
+            if not objects:
+                raise RuntimeError("import produced no object definition")
+            invoke(endpoint, "project", "create", "instance.object", "--definition",
+                   objects[0]["id"])
+            image_dir = output / "images"
+            image_dir.mkdir(parents=True, exist_ok=True)
+            lit = image_dir / f"{safe_name(name)}-lit.png"
+            image_job(endpoint, "capture", lit)
+            row["lit"] = lit.relative_to(output).as_posix()
+            if render:
+                rendered = image_dir / f"{safe_name(name)}-render.png"
+                image_job(endpoint, "render", rendered)
+                row["render"] = rendered.relative_to(output).as_posix()
+            row["ok"] = True
+        except Exception as error:  # Continue so one bad model does not hide later results.
+            row["error"] = str(error)
+        finally:
+            try:
+                invoke(endpoint, "project", "close", "--discard-unsaved", timeout=60)
+            except Exception:
+                pass
+    return row
+
+
+def safe_name(name):
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in name).strip("_") or "model"
+
+
+def render_html(rows, output, assets):
+    def image_cell(path, alt):
+        if not path:
+            return "—"
+        return f'<a href="{html.escape(path, quote=True)}"><img loading="lazy" src="{html.escape(path, quote=True)}" alt="{html.escape(alt, quote=True)}"></a>'
+
+    body = []
+    for row in rows:
+        source = row["source"]
+        reference = os.path.relpath(source, output)
+        screenshot = row.get("screenshot")
+        screenshot_link = os.path.relpath(screenshot, output) if screenshot else None
+        warning_text = "<br>".join(f"{html.escape(k)}: {v}" for k, v in sorted(row["warnings"].items())) or "—"
+        status = "succeeded" if row["ok"] else "failed"
+        if row["error"]:
+            status += f'<br><small>{html.escape(row["error"])}</small>'
+        body.append("<tr>" + "".join([
+            f"<td>{html.escape(row['name'])}</td>", f'<td><a href="{html.escape(reference, quote=True)}">{html.escape(source.name)}</a></td>',
+            f"<td>{status}</td>", f"<td>{warning_text}</td>",
+            f"<td>{image_cell(row['lit'], 'Lit capture')}</td>",
+            f"<td>{image_cell(row['render'], 'PBRT render')}</td>",
+            f"<td>{image_cell(screenshot_link, 'Sample screenshot')}</td>",
+        ]) + "</tr>")
+    document = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>glTF sample report</title><style>body{font:14px system-ui;margin:2rem}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:.5rem;text-align:left;vertical-align:top}img{max-width:240px;max-height:180px;object-fit:contain}small{color:#a00}</style><h1>glTF Sample Assets report</h1><p>Assets: """ + html.escape(str(assets)) + "</p><table><thead><tr><th>Model</th><th>Input</th><th>Import</th><th>Warnings by code</th><th>Lit</th><th>Render</th><th>Reference</th></tr></thead><tbody>" + "".join(body) + "</tbody></table></html>"
+    (output / "index.html").write_text(document, encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assets", type=Path, help="glTF-Sample-Assets/Models directory")
+    parser.add_argument("--out", type=Path, help="report output directory")
+    parser.add_argument("--endpoint", type=Path, help="running pbrt-ui-host control socket")
+    parser.add_argument("--render", default="", help="comma-separated model names to render")
+    args = parser.parse_args()
+    if args.assets is None:
+        parser.print_help()
+        return 0
+    if args.out is None or args.endpoint is None:
+        parser.error("--out and --endpoint are required with --assets")
+    assets = args.assets.resolve()
+    output = args.out.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    selected = {item.strip() for item in args.render.split(",") if item.strip()}
+    rows = []
+    for name, source, screenshot in models_under(assets):
+        row = run_model(args.endpoint, output, name, source, name in selected)
+        row["screenshot"] = screenshot if screenshot and screenshot.is_file() else None
+        rows.append(row)
+        print(f"{name}: {'ok' if row['ok'] else 'failed'}", flush=True)
+    render_html(rows, output, assets)
+    print(f"Wrote {output / 'index.html'} ({len(rows)} models)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
