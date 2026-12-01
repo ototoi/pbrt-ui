@@ -27,11 +27,15 @@ pub(crate) fn barrier(
         std::fs::read_dir(root)?;
         for path in files {
             // Windows flushes only through a handle with write access
-            // (`FlushFileBuffers`); opening for write does not truncate.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(path)?
-                .sync_all()?;
+            // (`FlushFileBuffers`; opening for write does not truncate).
+            // Unix syncs through a read-only one, so a read-only file (and
+            // its hard-linked backup) still saves.
+            let file = if cfg!(windows) {
+                std::fs::OpenOptions::new().write(true).open(path)?
+            } else {
+                std::fs::File::open(path)?
+            };
+            file.sync_all()?;
         }
         for directory in directories {
             crate::sync_path(directory)?;
@@ -67,6 +71,19 @@ mod tests {
         let missing_root = temporary.path().join("missing");
 
         assert!(barrier(&missing_root, &[], &BTreeSet::new()).is_err());
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn barrier_syncs_a_read_only_file() {
+        // A hard-linked backup keeps a read-only original's permissions.
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("read-only");
+        fs::write(&path, b"kept").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        barrier(temporary.path(), &[path], &BTreeSet::new()).unwrap();
     }
 
     #[cfg(not(target_os = "linux"))]
