@@ -163,6 +163,12 @@ pub(crate) fn preview_declarations(
     }
     let emissive = floats_for(resource, gltf::EMISSIVE).unwrap_or_else(|| vec![0.; 3]);
     let strength = scalar(resource, gltf::EMISSIVE_STRENGTH, 1.);
+    let specular_color = floats_for(resource, gltf::SPECULAR_COLOR).unwrap_or_else(|| vec![1.; 3]);
+    let dielectric_f0 = dielectric_f0(
+        scalar(resource, gltf::IOR, 1.5),
+        scalar(resource, gltf::SPECULAR, 1.),
+        &specular_color,
+    );
     let mut parameters = vec![
         param(
             "base_color",
@@ -186,6 +192,22 @@ pub(crate) fn preview_declarations(
                     .map(|value| project::FloatValue::Finite(value * strength))
                     .collect(),
             ),
+        ),
+        param(
+            "dielectric_f0",
+            "rgb",
+            ParameterValues::Floats(
+                dielectric_f0
+                    .into_iter()
+                    .map(project::FloatValue::Finite)
+                    .collect(),
+            ),
+        ),
+        floats("transmission", [scalar(resource, gltf::TRANSMISSION, 0.)]),
+        floats("clearcoat", [scalar(resource, gltf::CLEARCOAT, 0.)]),
+        floats(
+            "clearcoat_roughness",
+            [scalar(resource, gltf::CLEARCOAT_ROUGHNESS, 0.)],
         ),
         strings("alpha_mode", [mode]),
     ];

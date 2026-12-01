@@ -159,6 +159,76 @@ fn preview_keeps_the_gltf_material_as_values() {
 }
 
 #[test]
+fn preview_carries_the_extension_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview extensions");
+    let mut value = material("Extensions", 0.);
+    value.parameters.extend([
+        Parameter::floats("ior", [2.]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "specular_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.5].map(FloatValue::Finite).into()),
+        },
+        Parameter::floats("transmission", [0.6]),
+        Parameter::floats("clearcoat", [0.4]),
+        Parameter::floats("clearcoat_roughness", [0.2]),
+    ]);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    for (parameter, expected) in [
+        ("dielectric_f0", "0.1111111111111111"),
+        ("dielectric_f0", "0.05555555555555555"),
+        ("transmission", "0.6"),
+        ("clearcoat", "0.4"),
+        ("clearcoat_roughness", "0.2"),
+    ] {
+        assert!(
+            debug.contains(parameter) && debug.contains(expected),
+            "{debug}"
+        );
+    }
+}
+
+#[test]
+fn preview_without_extensions_has_the_default_f0() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview defaults");
+    let value = material("Defaults", 0.);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    assert!(
+        debug.contains("dielectric_f0") && debug.matches("0.04").count() >= 3,
+        "{debug}"
+    );
+    assert!(
+        debug.contains("transmission") && debug.contains("0.0"),
+        "{debug}"
+    );
+    assert!(
+        debug.contains("clearcoat") && debug.contains("0.0"),
+        "{debug}"
+    );
+}
+
+#[test]
 fn preview_declares_each_gltf_map_with_its_encoding() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF preview maps");
