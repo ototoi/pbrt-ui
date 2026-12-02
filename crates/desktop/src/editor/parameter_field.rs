@@ -1039,14 +1039,11 @@ impl Render for ParameterField {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .w(px(92.))
-                            .flex_shrink_0()
-                            .truncate()
-                            .text_color(label)
-                            .child(self.row.name.clone()),
-                    )
+                    .child(parameter_label(
+                        format!("{}-parameter-label", self.form),
+                        self.row.name.clone(),
+                        label,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1131,12 +1128,27 @@ impl Render for ParameterField {
     }
 }
 
+fn parameter_label(id: String, name: String, color: Rgba) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .w(px(92.))
+        .flex_shrink_0()
+        .text_color(color)
+        // A zero-width space lets wrapped labels break after the underscore.
+        .child(name.replace('_', "_\u{200b}"))
+        .tooltip(super::components::text_tooltip(name))
+}
+
 /// Read-only rows (the Viewer): the same typed rows as text, undeclared
 /// table rows greyed with their default or hint. `keep` filters by name.
 /// The read-only page rows, each with the parameter name it renders
 /// under, so an Inspector page can weave an extra element between
 /// them.
-pub fn read_only_rows(page: &Value, keep: &dyn Fn(&str) -> bool) -> Vec<(String, AnyElement)> {
+pub fn read_only_rows(
+    target_id: &str,
+    page: &Value,
+    keep: &dyn Fn(&str) -> bool,
+) -> Vec<(String, AnyElement)> {
     parameter_rows::rows(page)
         .into_iter()
         .filter(|row| keep(&row.name))
@@ -1172,13 +1184,11 @@ pub fn read_only_rows(page: &Value, keep: &dyn Fn(&str) -> bool) -> Vec<(String,
                 .flex()
                 .gap_2()
                 .py(px(2.))
-                .child(
-                    div()
-                        .w(px(92.))
-                        .flex_shrink_0()
-                        .text_color(rgb(0x9098a6))
-                        .child(row.name),
-                )
+                .child(parameter_label(
+                    format!("{target_id}-{}-read-only-parameter-label", row.name),
+                    row.name,
+                    rgb(0x9098a6),
+                ))
                 .child(
                     div()
                         .flex_1()
