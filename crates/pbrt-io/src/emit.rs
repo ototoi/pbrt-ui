@@ -434,8 +434,12 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if !tangents {
             return Ok(None);
         }
-        let decoded =
-            mesh::decode(&std::fs::read(path)?).map_err(|error| invalid(error.to_string()))?;
+        // Staging skips tangent meshes, so their bytes are checked here.
+        let bytes = std::fs::read(path)?;
+        if format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes)) != record.sha256 {
+            return Err(invalid("asset changed during export"));
+        }
+        let decoded = mesh::decode(&bytes).map_err(|error| invalid(error.to_string()))?;
         let extras = parameters
             .iter()
             .filter(|p| !matches!(p.name.as_str(), "filename" | "displacement" | "edgelength"))
