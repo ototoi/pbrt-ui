@@ -78,13 +78,18 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     );
     // Extended lights integrate over the lobe, which crosses the rough coat
     // twice (in and out). A delta light evaluates one direction, where one
-    // crossing is the better approximation.
-    let delta_lobe = ltc_lobe(
-        sqrt(base_alpha * base_alpha + 0.5 * coat_weight * coat_alpha * coat_alpha),
-        n, v);
-    let extended_lobe = ltc_lobe(
-        sqrt(base_alpha * base_alpha + 2.0 * coat_weight * coat_alpha * coat_alpha),
-        n, v);
+    // crossing is the better approximation. Keep the old single lobe when
+    // the smooth-base blend is off.
+    var delta_lobe = specular_lobe;
+    var extended_lobe = specular_lobe;
+    if (coat_weight > 0.0) {
+        delta_lobe = ltc_lobe(
+            sqrt(base_alpha * base_alpha + 0.5 * coat_weight * coat_alpha * coat_alpha),
+            n, v);
+        extended_lobe = ltc_lobe(
+            sqrt(base_alpha * base_alpha + 2.0 * coat_weight * coat_alpha * coat_alpha),
+            n, v);
+    }
     let coat_f0 = vec3<f32>(lobe.coat.x);
     var irradiance = vec3<f32>(0.0);
     var specular = vec3<f32>(0.0);
