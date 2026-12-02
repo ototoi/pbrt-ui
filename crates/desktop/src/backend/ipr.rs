@@ -44,16 +44,11 @@ impl Display {
         ) else {
             return;
         };
-        let mode = match self.mode {
-            PreviewMode::Solid => "solid",
-            PreviewMode::Normal => "normal",
-            PreviewMode::Wireframe => "wireframe",
-            PreviewMode::Lit => "lit",
-        };
         let camera = match serde_json::to_value(self.camera.to_protocol()) {
             Ok(camera) => camera,
             Err(_) => return,
         };
+        let mode_changed = self.adopt_external_mode(&current);
         if self.adopt_external_camera(&current, &camera) {
             return;
         }
@@ -64,8 +59,11 @@ impl Display {
                 Method::ProjectSetCamera,
                 json!({"project":project,"expected_view_revision":current["view_revision"],"camera":camera}),
             );
-            if written.is_ok() {
+            if let Ok(written) = written {
                 self.synced_camera = Some(camera);
+                // The first camera write seeds a Solid view. Treat that
+                // mode as our own write so the GUI can publish its choice.
+                self.synced_mode = shared_preview_mode(&written);
             }
             // On a stale revision another client raced us; the next tick
             // refetches and adopts its camera.
@@ -73,22 +71,33 @@ impl Display {
             return;
         }
         self.synced_camera = Some(camera);
-        if (current["view"]["size"] != json!(self.render_size())
+        if mode_changed {
+            return;
+        }
+        let mode = match self.mode {
+            PreviewMode::Solid => "solid",
+            PreviewMode::Normal => "normal",
+            PreviewMode::Wireframe => "wireframe",
+            PreviewMode::Lit => "lit",
+        };
+        if current["view"]["size"] != json!(self.render_size())
             || current["view"]["mode"] != json!(mode)
-            || current["view"]["time"] != json!(self.project_time))
-            && request(
+            || current["view"]["time"] != json!(self.project_time)
+        {
+            match request(
                 &self.core,
                 Method::ProjectConfigureView,
                 json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode,"time":self.project_time}),
-            )
-            .is_err()
-            {
-                self.view_due = Some(Instant::now());
+            ) {
+                Ok(_) => self.synced_mode = Some(self.mode),
+                Err(_) => self.view_due = Some(Instant::now()),
             }
+        }
     }
+
     /// Read-only look at the shared view while nothing here moved: the app
-    /// state carries no view revision, so poll for a camera another client
-    /// set. It never writes, so a size, mode or time set by that client stays.
+    /// state carries no view revision, so poll for camera or mode changes
+    /// from other clients without pushing the desktop's view back.
     fn watch_shared_view(&mut self) {
         let now = Instant::now();
         match self.view_watch_due {
@@ -114,6 +123,20 @@ impl Display {
             return;
         };
         self.adopt_external_camera(&current, &camera);
+        self.adopt_external_mode(&current);
+    }
+
+    fn adopt_external_mode(&mut self, current: &Value) -> bool {
+        let Some(mode) = shared_preview_mode(current) else {
+            return false;
+        };
+        if self.synced_mode.replace(mode) == Some(mode) || self.mode == mode {
+            return false;
+        }
+        self.mode = mode;
+        self.dirty = true;
+        let _ = self.tx.send(Update::Mode(mode));
+        true
     }
 
     /// Take the shared camera when another client set it: it differs from the
@@ -167,5 +190,15 @@ impl Display {
                 .tx
                 .send(Update::Status(format!("IPR preview: {error}")));
         }
+    }
+}
+
+fn shared_preview_mode(response: &Value) -> Option<PreviewMode> {
+    match response["view"]["mode"].as_str()? {
+        "solid" => Some(PreviewMode::Solid),
+        "normal" => Some(PreviewMode::Normal),
+        "wireframe" => Some(PreviewMode::Wireframe),
+        "lit" => Some(PreviewMode::Lit),
+        _ => None,
     }
 }
