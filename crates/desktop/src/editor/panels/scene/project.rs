@@ -1,6 +1,6 @@
 //! Native project viewport and controls.
 use super::Space;
-use super::coordinates::image_coordinates_for_size;
+use super::coordinates::{image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use scene_view::PreviewMode;
-use scene_view::preview::gizmo::Tool;
+use scene_view::preview::gizmo::{Projector, Tool};
 use scene_view::preview::light_gizmo::LightKind;
 use std::time::Instant;
 
@@ -326,6 +326,12 @@ impl EditorPanel {
             .active_up
             .map(|up| up.vector())
             .unwrap_or([0., 1., 0.]);
+        let drop_point = move |camera: &scene_view::ViewerCamera, bounds, mouse| {
+            let normalized = image_coordinates_for_size(bounds, mouse, drop_size)?;
+            crate::editor::instance_drop::drop_point(camera, drop_size, normalized, drop_up)
+        };
+        let object_definition_drag = self.object_definition_drag.clone();
+        let track_definition_drag = object_definition_drag.clone();
         let mut viewport = div()
             .id("project-scene-viewport")
             .relative()
@@ -340,8 +346,10 @@ impl EditorPanel {
                         crate::editor::instance_drop::definition_of(&drag.entry).is_some()
                     })
             })
-            .drag_over::<super::super::contents::ContentsDrag>(|style, _, _, _| {
-                style.border_2().border_color(rgb(0x2f4a3a))
+            .on_drag_move::<super::super::contents::ContentsDrag>(move |event, _, cx| {
+                let drag = event.drag(cx);
+                track_definition_drag
+                    .set(crate::editor::instance_drop::definition_of(&drag.entry).is_some());
             })
             .on_drop(
                 move |drag: &super::super::contents::ContentsDrag, window, cx| {
@@ -354,16 +362,9 @@ impl EditorPanel {
                     else {
                         return;
                     };
-                    let mouse = window.mouse_position();
-                    // Already normalized to the image, letterbox excluded.
-                    let Some(normalized) =
-                        image_coordinates_for_size(drop_bounds.get(), mouse, drop_size)
+                    let Some(point) =
+                        drop_point(camera, drop_bounds.get(), window.mouse_position())
                     else {
-                        return;
-                    };
-                    let Some(point) = crate::editor::instance_drop::drop_point(
-                        camera, drop_size, normalized, drop_up,
-                    ) else {
                         return;
                     };
                     let view = crate::editor::instance_drop::drop_view(camera, point);
@@ -607,12 +608,25 @@ impl EditorPanel {
                         window.request_animation_frame();
                     }
                 },
-                move |rect, _, window, _| {
+                move |rect, _, window, cx| {
                     // Gizmo paths paint after the same layer's text
                     // and quads, so handle lines that run past the
                     // viewport would still land on the hint bar (and the
                     // toolbar) — clip them to the viewport while painting.
                     window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
+                        // Drag movement schedules a window redraw in GPUI. Use
+                        // the current pointer so crossing the image edge clears
+                        // the marker even while the drag is still active.
+                        if !cx.has_active_drag() {
+                            object_definition_drag.set(false);
+                        }
+                        if object_definition_drag.get()
+                            && let Some(camera) = drop_camera.as_ref()
+                            && let Some(world_point) =
+                                drop_point(camera, rect, window.mouse_position())
+                        {
+                            paint_drop_marker(window, rect, camera, drop_size, world_point);
+                        }
                         // The light's thin wire-frame goes first: it sits
                         // under the transform gizmo's own handles.
                         super::gizmo::paint(&light_shapes, window, px(super::gizmo::LIGHT_WIDTH));
@@ -760,6 +774,34 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
         (Some(LightKind::Spot), true) => Some(" · drag the cone to edit"),
         (Some(LightKind::Distant), true) => Some(" · drag the arrow to aim"),
         _ => None,
+    }
+}
+
+fn paint_drop_marker(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    camera: &scene_view::ViewerCamera,
+    image_size: [u32; 2],
+    world_point: [f64; 3],
+) {
+    let Some((origin, scale)) = image_placement(bounds, image_size) else {
+        return;
+    };
+    let Some([x, y]) = Projector::new(camera, image_size[0], image_size[1])
+        .and_then(|projector| projector.project(world_point))
+    else {
+        return;
+    };
+    let center = origin + point(px((x * scale) as f32), px((y * scale) as f32));
+    let radius = px(8.);
+    let mut diamond = PathBuilder::fill();
+    diamond.move_to(center - point(px(0.), radius));
+    diamond.line_to(center + point(radius, px(0.)));
+    diamond.line_to(center + point(px(0.), radius));
+    diamond.line_to(center - point(radius, px(0.)));
+    diamond.close();
+    if let Ok(path) = diamond.build() {
+        window.paint_path(path, rgb(0x79e0a0));
     }
 }
 

@@ -107,6 +107,7 @@ impl EditorPanel {
             focus: cx.focus_handle(),
             viewport: Rc::new(Cell::new(Bounds::default())),
             viewport_requested: Cell::new([0, 0]),
+            object_definition_drag: Rc::default(),
             last_mouse: None,
             navigation_drag: None,
             fly_keys: scene::FlyKeys::default(),
