@@ -4,6 +4,7 @@ mod export;
 mod gltf_export;
 pub mod implementation_change;
 mod import;
+mod mesh_uv;
 pub mod parameter_schema;
 mod schema;
 mod source;
