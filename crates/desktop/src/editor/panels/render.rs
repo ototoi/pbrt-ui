@@ -1,7 +1,7 @@
 //! Render controls and artifact display.
 use super::super::EditorPanel;
 use crate::backend::Command;
-use crate::editor::jobs::{JobRow, elapsed_label, job_rows, state_color, track_elapsed};
+use crate::editor::jobs::{JobRow, elapsed_label, project_job_rows, state_color, track_elapsed};
 use crate::editor::menu::OpenRenderSettings;
 use gpui_kit::component::{
     Disableable, Sizable,
@@ -138,7 +138,7 @@ impl EditorPanel {
                 .child(format!("Camera: {camera_label}")),
         );
         let image = session.render_image.clone();
-        let rows = job_rows(&session.jobs);
+        let rows = project_job_rows(&session.jobs, &session.project_value());
         // The revision of the result shown above (null before the first
         // render); the stale note marks edits that postdate it.
         let revision = session.render_project.is_object().then(|| {
@@ -469,6 +469,27 @@ mod tests {
             {"job_id":"z","kind":"capture","state":"running","phase":"export"}
         ]});
         assert!(latest_render_job(&job_rows(&other_jobs)).is_none());
+    }
+
+    #[test]
+    fn render_status_uses_the_current_activation_across_edits() {
+        use crate::editor::jobs::project_job_rows;
+
+        let project = json!({"project_id":"current","activation":"2","revision":"4"});
+        let jobs = json!({"jobs":[
+            {"job_id":"current","kind":"render","state":"succeeded",
+             "project":{"project_id":"current","activation":"2","revision":"1"}},
+            {"job_id":"old-activation","kind":"render","state":"succeeded",
+             "project":{"project_id":"current","activation":"1","revision":"4"}},
+            {"job_id":"other-project","kind":"render","state":"succeeded",
+             "project":{"project_id":"other","activation":"2","revision":"4"}}
+        ]});
+        let rows = project_job_rows(&jobs, &project);
+        assert_eq!(latest_render_job(&rows).unwrap().job_id, "current");
+
+        let new_project = json!({"project_id":"new","activation":"3","revision":"0"});
+        assert!(latest_render_job(&project_job_rows(&jobs, &new_project)).is_none());
+        assert!(latest_render_job(&project_job_rows(&jobs, &json!(null))).is_none());
     }
 
     #[test]

@@ -19,11 +19,31 @@ pub struct JobRow {
 
 /// Newest first, at most [`MAX_ROWS`].
 pub fn job_rows(jobs: &serde_json::Value) -> Vec<JobRow> {
+    job_rows_matching(jobs, |_| true)
+}
+
+/// Match the display activation so edits can retain the previous render's
+/// status while opening another project or scene clears it.
+pub fn project_job_rows(jobs: &serde_json::Value, project: &serde_json::Value) -> Vec<JobRow> {
+    if !project.is_object() {
+        return Vec::new();
+    }
+    job_rows_matching(jobs, |job| {
+        job["project"]["project_id"] == project["project_id"]
+            && job["project"]["activation"] == project["activation"]
+    })
+}
+
+fn job_rows_matching(
+    jobs: &serde_json::Value,
+    matches: impl Fn(&serde_json::Value) -> bool,
+) -> Vec<JobRow> {
     jobs["jobs"]
         .as_array()
         .into_iter()
         .flatten()
         .rev()
+        .filter(|job| matches(job))
         .filter(|job| !HIDDEN_KINDS.contains(&job["kind"].as_str().unwrap_or("")))
         .filter_map(|job| {
             let state = job["state"].as_str()?.to_owned();
