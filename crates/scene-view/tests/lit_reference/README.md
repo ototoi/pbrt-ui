@@ -19,7 +19,8 @@ a convex sphere or a speck, since Lit has no occlusion for image-based lights.
 `coatedconductor_quad` is a smooth Au conductor under a rough coat, lit from
 behind by a quad. It covers the smooth-base transmission blend, where the
 critical-cone factor used for rough bases would otherwise remove most of the
-direct light.
+direct light. `coatedconductor_point` uses the same material under a point
+light, and `coatedconductor_transition` uses a rougher base in the blend band.
 
 Renderer: `../pbrt-r4/target/release/pbrt-r4`
 
