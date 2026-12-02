@@ -287,6 +287,52 @@ fn gltf_normal_map_tilts_toward_u_and_v() {
     }
 }
 
+/// A mirroring transform (negative scale, as a left-handed project's glTF
+/// import has) flips the shading normal; the normal map's tangent space stays
+/// on the mesh's own normal, so the map still tilts along +u and +v.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gltf_normal_map_follows_a_mirrored_mesh() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    // Scale -1 1 1: +u is world −x, +v stays +y.
+    let shade = |pixel: [u8; 4], light_from: &str| {
+        png(dir.path(), "normal.png", &[pixel]);
+        let material = format!(
+            "Texture \"n\" \"spectrum\" \"imagemap\" \"string filename\" \"normal.png\" \"string encoding\" \"linear\"\n{}",
+            gltf(
+                "\"rgb base_color\" [1 1 1] \"float metallic\" 0 \"float roughness\" 1 \"texture normal_map\" \"n\""
+            )
+        );
+        let lights = format!(
+            "LightSource \"distant\" \"point3 from\" [{light_from}] \"point3 to\" [0 0 0] \"rgb L\" [2 2 2]"
+        );
+        let source = scene(&lights, &material, "").replace(
+            "NamedMaterial \"m\"\n",
+            "NamedMaterial \"m\"\nScale -1 1 1\n",
+        );
+        luminance(linear(
+            &render_in(dir.path(), &source, LitDebug::Off),
+            CENTER,
+        ))
+    };
+    let flat = [128, 128, 255, 255];
+    for (toward, away, light) in [
+        ([191, 128, 238, 255], [64, 128, 238, 255], "-1 0 1"),
+        ([128, 191, 238, 255], [128, 64, 238, 255], "0 1 1"),
+    ] {
+        let (level, lit, unlit) = (shade(flat, light), shade(toward, light), shade(away, light));
+        assert!(
+            lit > level * 1.1,
+            "light from {light}: toward {lit} vs flat {level}"
+        );
+        assert!(
+            unlit < level * 0.9,
+            "light from {light}: away {unlit} vs flat {level}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gltf_mask_cuts_below_the_cutoff_and_blend_lets_the_background_through() {

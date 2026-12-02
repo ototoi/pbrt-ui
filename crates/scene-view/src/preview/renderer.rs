@@ -4015,12 +4015,17 @@ fn instance(
         .fold(0f64, f64::max)
         .max(f64::MIN_POSITIVE);
     let sign = if draw.reverse_orientation { -1. } else { 1. };
+    // Row 0's w carries how the shading normal was flipped from the mesh's
+    // own (negative scale, ReverseOrientation): a normal map's tangent space
+    // is built on the mesh's normal, not on the flipped one.
+    let det: f64 = (0..3).map(|i| cols[0][i] * cofactors[0][i]).sum();
+    let flipped = if det < 0. { -sign } else { sign };
     Ok(Instance {
         world: relative.map(|r| r.map(|v| v as f32)),
         normal: std::array::from_fn(|r| {
             std::array::from_fn(|c| {
                 if c == 3 {
-                    0.
+                    if r == 0 { flipped as f32 } else { 0. }
                 } else {
                     (sign * cofactors[c][r] / factor) as f32
                 }
