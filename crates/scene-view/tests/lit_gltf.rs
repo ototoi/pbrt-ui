@@ -585,16 +585,19 @@ fn gltf_a_faint_clearcoat_barely_changes_the_base() {
 fn gltf_faint_clearcoat_on_a_smooth_base_barely_changes_it() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let shade = |coat: f64| {
-        luminance(linear(&render(
-            &scene(
-                HEAD_ON,
-                &gltf(&format!(
-                    "\"rgb base_color\" [0.3 0.3 0.3] \"float metallic\" 0 \"float roughness\" 0.05 \"float clearcoat\" {coat} \"float clearcoat_roughness\" 0.5"
-                )),
-                "",
+        luminance(linear(
+            &render(
+                &scene(
+                    HEAD_ON,
+                    &gltf(&format!(
+                        "\"rgb base_color\" [0.3 0.3 0.3] \"float metallic\" 0 \"float roughness\" 0.05 \"float clearcoat\" {coat} \"float clearcoat_roughness\" 0.5"
+                    )),
+                    "",
+                ),
+                LitDebug::Off,
             ),
-            LitDebug::Off,
-        ), CENTER))
+            CENTER,
+        ))
     };
     let (bare, faint) = (shade(0.), shade(0.02));
     assert!(
