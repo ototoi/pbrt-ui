@@ -130,6 +130,7 @@ impl Display {
                     self.scene_camera = None;
                 }
                 if activation_changed {
+                    self.synced_mode = None;
                     // Retire the previous activation's completed slot now.
                     // An in-flight publisher is left for PreviewCleanup,
                     // which removes both paths only after its terminal state.
