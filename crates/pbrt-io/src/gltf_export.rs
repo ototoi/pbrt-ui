@@ -350,7 +350,7 @@ pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
-    channels: &std::collections::BTreeMap<(project::AssetId, &'static str), String>,
+    channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
 ) -> (Vec<Declaration>, Vec<String>) {
     let mut used = occupied.clone();
     let base_color = color(resource);
@@ -426,12 +426,6 @@ pub(crate) fn declarations(
     if color_map.is_some() && (base_color[0] != base_color[1] || base_color[1] != base_color[2]) {
         lost.insert("base_color with base_color_map".into());
     }
-    if asset(resource, gltf::BASE_COLOR_MAP).is_some()
-        && words(resource, gltf::ALPHA_MODE)
-            .is_some_and(|v| v.first().is_some_and(|s| s != "opaque"))
-    {
-        lost.insert("image alpha".into());
-    }
 
     let reflectance = if let Some(image) = color_map {
         let texture_name = unique(format!("{name}:base_color"), &mut used);
@@ -501,7 +495,10 @@ pub(crate) fn declarations(
     if let Some(image) = mr_map {
         if roughness != 0. {
             let image_name = unique(format!("{name}:rough_g"), &mut used);
-            let filename = channels.get(&(image, "g")).cloned().unwrap_or_default();
+            let filename = channels
+                .get(&(image, "g".into()))
+                .cloned()
+                .unwrap_or_default();
             let mut parameters = vec![
                 strings("filename", [filename]),
                 strings("encoding", ["linear".into()]),
@@ -523,7 +520,16 @@ pub(crate) fn declarations(
             if roughness == 1. {
                 roughness_texture = Some(squared_name);
             } else {
-                let alpha_name = unique(format!("{name}:alpha"), &mut used);
+                let alpha_suffix = if asset(resource, gltf::BASE_COLOR_MAP).is_some()
+                    && words(resource, gltf::ALPHA_MODE).is_some_and(|v| {
+                        v.first()
+                            .is_some_and(|mode| mode == "mask" || mode == "blend")
+                    }) {
+                    "roughness_alpha"
+                } else {
+                    "alpha"
+                };
+                let alpha_name = unique(format!("{name}:{alpha_suffix}"), &mut used);
                 declarations.push(Declaration {
                     name: alpha_name.clone(),
                     kind: DeclarationKind::FloatTexture,
@@ -538,7 +544,10 @@ pub(crate) fn declarations(
         }
         if metallic > 0. {
             let image_name = unique(format!("{name}:metal_b"), &mut used);
-            let filename = channels.get(&(image, "b")).cloned().unwrap_or_default();
+            let filename = channels
+                .get(&(image, "b".into()))
+                .cloned()
+                .unwrap_or_default();
             let mut parameters = vec![
                 strings("filename", [filename]),
                 strings("encoding", ["linear".into()]),
@@ -562,6 +571,41 @@ pub(crate) fn declarations(
                 });
                 metallic_texture = Some(scaled_name);
             }
+        }
+    }
+
+    if let Some(image) = color_map {
+        let mode = words(resource, gltf::ALPHA_MODE)
+            .and_then(|v| v.first().cloned())
+            .unwrap_or_else(|| "opaque".into());
+        let factor = scalar(resource, gltf::ALPHA, 1.);
+        let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
+        let channel_key = match mode.as_str() {
+            "blend" if factor < 1. => Some("a".to_owned()),
+            "mask" if factor > 0. && cutoff > 0. => {
+                let threshold = (cutoff / factor).clamp(0., 1.);
+                Some(format!("mask-{}", (threshold * 10_000.).round() as u32))
+            }
+            _ => None,
+        };
+        if let Some(key) = channel_key
+            && let Some(filename) = channels.get(&(image, key)).cloned()
+        {
+            let texture_name = unique(format!("{name}:alpha"), &mut used);
+            let mut parameters = vec![
+                strings("filename", [filename]),
+                strings("encoding", ["linear".into()]),
+            ];
+            if mode == "blend" && factor != 1. {
+                parameters.push(floats("scale", [factor]));
+            }
+            parameters.extend(map_placement(resource, gltf::BASE_COLOR_MAP));
+            declarations.push(Declaration {
+                name: texture_name,
+                kind: DeclarationKind::FloatTexture,
+                implementation: "imagemap".into(),
+                parameters,
+            });
         }
     }
 
@@ -825,6 +869,43 @@ pub(crate) fn declarations(
         });
     }
     (declarations, lost.into_iter().collect())
+}
+
+pub(crate) fn shape_alpha(
+    resource: &Resource,
+    name: &str,
+    channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
+) -> Option<project::Parameter> {
+    let mode = words(resource, gltf::ALPHA_MODE)
+        .and_then(|v| v.first().cloned())
+        .unwrap_or_else(|| "opaque".into());
+    let factor = scalar(resource, gltf::ALPHA, 1.);
+    if let Some(image) = asset(resource, gltf::BASE_COLOR_MAP) {
+        match mode.as_str() {
+            "blend" if factor < 1. && channels.contains_key(&(image, "a".into())) => {
+                return Some(param(
+                    "alpha",
+                    "texture",
+                    ParameterValues::Strings(vec![format!("{name}:alpha")]),
+                ));
+            }
+            "mask" if factor == 0. => return Some(floats("alpha", [0.])),
+            "mask" if scalar(resource, gltf::ALPHA_CUTOFF, 0.5) <= 0. => return None,
+            "mask" => {
+                let threshold = (scalar(resource, gltf::ALPHA_CUTOFF, 0.5) / factor).clamp(0., 1.);
+                let key = format!("mask-{}", (threshold * 10_000.).round() as u32);
+                if channels.contains_key(&(image, key)) {
+                    return Some(param(
+                        "alpha",
+                        "texture",
+                        ParameterValues::Strings(vec![format!("{name}:alpha")]),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    alpha(resource).map(|value| floats("alpha", [value]))
 }
 
 pub(crate) fn alpha(resource: &Resource) -> Option<f64> {
