@@ -469,7 +469,14 @@ impl EditorPanel {
             ContentsDrag {
                 entry: entry.clone(),
             },
-            move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())),
+            move |drag, cursor_offset, _, cx| {
+                let offset = crate::editor::instance_drop::definition_of(&drag.entry)
+                    .map(|_| cursor_offset + point(px(12.), px(12.)));
+                cx.new(|_| DragLabel {
+                    name: name.clone(),
+                    offset,
+                })
+            },
         )
     }
 
@@ -1322,18 +1329,26 @@ pub(crate) struct ContentsDrag {
 }
 
 /// The label that follows the pointer during a drag.
-struct DragLabel(String);
+struct DragLabel {
+    name: String,
+    offset: Option<Point<Pixels>>,
+}
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let label = div()
             .px_2()
             .py_1()
             .rounded_sm()
             .bg(rgb(0x3a3d45))
             .text_sm()
             .text_color(rgb(0xd4d7dd))
-            .child(self.0.clone())
+            .child(self.name.clone());
+        div()
+            .when_some(self.offset, |wrapper, offset| {
+                wrapper.pl(offset.x).pt(offset.y)
+            })
+            .child(label)
     }
 }
 

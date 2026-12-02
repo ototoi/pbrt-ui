@@ -311,6 +311,7 @@ struct EditorPanel {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     /// The Scene preview size last sent to the backend.
     viewport_requested: Cell<[u32; 2]>,
+    object_definition_drag: Rc<Cell<bool>>,
     last_mouse: Option<Point<Pixels>>,
     navigation_drag: Option<panels::scene::CameraDrag>,
     fly_keys: panels::scene::FlyKeys,
