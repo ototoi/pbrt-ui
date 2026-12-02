@@ -15,6 +15,7 @@ use parameters::N;
 use std::{path::PathBuf, time::Instant};
 
 #[derive(Parser)]
+#[command(version)]
 struct Options {
     #[arg(long, default_value = "ggx")]
     brdf: String,

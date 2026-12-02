@@ -7,6 +7,7 @@ authors.workspace = true
 description = "pbrt-ui-ctl: CLI client over the Unix socket protocol. Implemented in P1."
 
 [dependencies]
+clap.workspace = true
 protocol = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

@@ -6,6 +6,7 @@
 //! `--bundle-r4` builds the pinned pbrt-r4 from crates.io with its own
 //! lockfile (its exact pins conflict with this workspace) and installs it,
 //! with its license, beside them. RENDERER bundles an existing binary instead.
+use clap::{Parser, Subcommand};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -22,8 +23,27 @@ const BINARIES: [&str; 5] = [
     "pbrt-ui-capture",
 ];
 
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    #[command(subcommand)]
+    command: Task,
+}
+
+#[derive(Subcommand)]
+enum Task {
+    Dist {
+        #[arg(long)]
+        dev: bool,
+        #[arg(long, conflicts_with = "renderer")]
+        bundle_r4: bool,
+        out: Option<PathBuf>,
+        renderer: Option<PathBuf>,
+    },
+}
+
 fn main() -> ExitCode {
-    match run(env::args().skip(1).collect()) {
+    match run(Args::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("xtask: {error}");
@@ -32,34 +52,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: Vec<String>) -> Result<(), String> {
-    let mut args = args.into_iter();
-    if args.next().as_deref() != Some("dist") {
-        return Err("usage: cargo xtask dist [--dev] [--bundle-r4] [OUT [RENDERER]]".into());
-    }
-    let (mut dev, mut bundle_r4, mut paths) = (false, false, Vec::new());
-    for arg in args {
-        match arg.as_str() {
-            "--dev" => dev = true,
-            "--bundle-r4" => bundle_r4 = true,
-            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
-            _ => paths.push(PathBuf::from(arg)),
-        }
-    }
+fn run(
+    Task::Dist {
+        dev,
+        bundle_r4,
+        out,
+        mut renderer,
+    }: Task,
+) -> Result<(), String> {
     // tools/xtask → the workspace root; not canonicalized (Windows would get `\\?\` paths).
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .ok_or("no workspace root")?
         .to_path_buf();
-    let output = paths
-        .first()
-        .cloned()
-        .unwrap_or_else(|| root.join("target/dist"));
-    let mut renderer = paths.get(1).cloned();
-    if paths.len() > 2 || (bundle_r4 && renderer.is_some()) {
-        return Err("--bundle-r4 and RENDERER are exclusive; at most OUT and RENDERER".into());
-    }
+    let output = out.unwrap_or_else(|| root.join("target/dist"));
 
     let mut build = cargo();
     build.current_dir(&root).args(["build", "--locked"]);

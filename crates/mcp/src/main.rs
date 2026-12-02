@@ -1,23 +1,17 @@
+use clap::Parser;
 use std::{
     io::{self, BufReader, Write},
     path::PathBuf,
 };
+#[derive(Parser)]
+#[command(name = "pbrt-ui-mcp", version)]
+struct Args {
+    #[arg(long)]
+    endpoint: PathBuf,
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let mut endpoint = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--endpoint") => {
-                endpoint = Some(PathBuf::from(args.next().ok_or("missing endpoint")?))
-            }
-            Some("--help") => {
-                eprintln!("pbrt-ui-mcp --endpoint /path/control.sock");
-                return Ok(());
-            }
-            _ => return Err("unknown argument".into()),
-        }
-    }
-    let client = cli::Client::connect(&endpoint.ok_or("--endpoint is required")?)?;
+    let client = cli::Client::connect(&Args::parse().endpoint)?;
     let mut bridge = mcp::Bridge::new(client);
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();

@@ -1,41 +1,31 @@
 //! Executable options, core/socket lifetime and desktop startup.
 use crate::backend::Backend;
+use clap::Parser;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[derive(Parser)]
+#[command(name = "pbrt-ui", version)]
+struct Args {
+    #[arg(long)]
+    renderer_path: Option<PathBuf>,
+    #[arg(long)]
+    endpoint: Option<PathBuf>,
+    #[arg(long, conflicts_with = "project")]
+    scene: Option<PathBuf>,
+    #[arg(long)]
+    project: Option<PathBuf>,
+}
+
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut renderer = None;
-    let mut endpoint = None;
-    let mut startup = None;
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--renderer-path") => {
-                renderer = Some(PathBuf::from(args.next().ok_or("missing renderer path")?))
-            }
-            Some("--endpoint") => {
-                endpoint = Some(PathBuf::from(args.next().ok_or("missing endpoint")?))
-            }
-            Some("--scene") => {
-                startup = Some(crate::backend::Startup::Scene(PathBuf::from(
-                    args.next().ok_or("missing scene path")?,
-                )))
-            }
-            Some("--project") => {
-                startup = Some(crate::backend::Startup::Project(PathBuf::from(
-                    args.next().ok_or("missing project path")?,
-                )))
-            }
-            Some("--help") => {
-                println!(
-                    "pbrt-ui [--scene FILE.pbrt | --project DIR] [--renderer-path RENDERER] [--endpoint /private/control.sock]"
-                );
-                return Ok(());
-            }
-            _ => return Err("unknown desktop argument".into()),
-        }
-    }
+    let args = Args::parse();
+    let startup = args
+        .scene
+        .map(crate::backend::Startup::Scene)
+        .or_else(|| args.project.map(crate::backend::Startup::Project));
+    let renderer = args.renderer_path;
+    let endpoint = args.endpoint;
     let mut services = app_core::services::ServiceConfig::discover(renderer)
         .map_err(|e| std::io::Error::other(e.message))?;
     services.gui = true;

@@ -31,80 +31,112 @@ fn resolve_preset(
         _ => Err(invalid(format!("ambiguous preset name: {preset}"))),
     }
 }
+const QUERY_OPTIONS: &[&str] = &[
+    "kind",
+    "parent",
+    "cursor",
+    "limit",
+    "folder",
+    "scene",
+    "view",
+    "after",
+    "definition",
+    "camera",
+    "title",
+    "up",
+    "handedness",
+    "role",
+    "mode",
+    "size",
+    "axes",
+    "time",
+];
+
+fn arguments() -> clap::Command {
+    use clap::{Arg, ArgAction, Command, value_parser};
+
+    let mut command = Command::new("pbrt-ui-ctl")
+        .version(env!("CARGO_PKG_VERSION"))
+        .args_override_self(true)
+        .arg(
+            Arg::new("endpoint")
+                .long("endpoint")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("timeout-ms")
+                .long("timeout-ms")
+                .value_parser(value_parser!(u64)),
+        )
+        .arg(Arg::new("request-id").long("request-id"))
+        .arg(
+            Arg::new("positional")
+                .num_args(0..)
+                .allow_negative_numbers(true)
+                .value_parser(value_parser!(std::ffi::OsString)),
+        );
+    for flag in [
+        "json",
+        "wait",
+        "discard-unsaved",
+        "capture",
+        "debug-albedo",
+        "debug-ao",
+    ] {
+        command = command.arg(Arg::new(flag).long(flag).action(ArgAction::SetTrue));
+    }
+    for &option in QUERY_OPTIONS {
+        command = command.arg(
+            Arg::new(option)
+                .long(option)
+                .allow_hyphen_values(option == "up")
+                .allow_negative_numbers(option == "time"),
+        );
+    }
+    command
+}
+
+fn help() -> Value {
+    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]})
+}
+
 fn run() -> Result<Value, ClientError> {
-    let mut endpoint = None;
-    let mut wait = false;
-    let mut discard_unsaved = false;
-    let mut capture_after = false;
-    let mut debug_albedo = false;
-    let mut debug_ao = false;
-    let mut timeout = None;
-    let mut request_id = None;
-    let mut positional = Vec::new();
+    let mut args = match arguments().try_get_matches() {
+        Ok(args) => args,
+        Err(error) => match error.kind() {
+            clap::error::ErrorKind::DisplayHelp => return Ok(help()),
+            clap::error::ErrorKind::DisplayVersion => {
+                return Ok(json!({"version":env!("CARGO_PKG_VERSION")}));
+            }
+            _ => return Err(invalid(error.to_string())),
+        },
+    };
+    let endpoint = args.remove_one::<PathBuf>("endpoint");
+    let timeout = args
+        .remove_one::<u64>("timeout-ms")
+        .map(Duration::from_millis);
+    let request_id = args.remove_one::<String>("request-id");
+    let wait = args.get_flag("wait");
+    let discard_unsaved = args.get_flag("discard-unsaved");
+    let capture_after = args.get_flag("capture");
+    let debug_albedo = args.get_flag("debug-albedo");
+    let debug_ao = args.get_flag("debug-ao");
+    let positional = args
+        .remove_many::<std::ffi::OsString>("positional")
+        .map_or_else(Vec::new, Iterator::collect);
     let mut query_options = serde_json::Map::new();
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--endpoint") => {
-                endpoint = Some(PathBuf::from(
-                    args.next().ok_or_else(|| invalid("missing endpoint"))?,
-                ))
-            }
-            Some("--json") => {}
-            Some("--wait") => wait = true,
-            Some("--discard-unsaved") => discard_unsaved = true,
-            Some("--capture") => capture_after = true,
-            Some("--debug-albedo") => debug_albedo = true,
-            Some("--debug-ao") => debug_ao = true,
-            Some("--timeout-ms") => {
-                let value = args.next().ok_or_else(|| invalid("missing timeout"))?;
-                timeout = Some(Duration::from_millis(
+    for &key in QUERY_OPTIONS {
+        if let Some(value) = args.remove_one::<String>(key) {
+            let value = if key == "limit" {
+                json!(
                     value
-                        .to_str()
-                        .ok_or_else(|| invalid("timeout is not UTF-8"))?
-                        .parse()
-                        .map_err(|_| invalid("invalid timeout"))?,
-                ));
-            }
-            Some("--request-id") => {
-                request_id = Some(
-                    args.next()
-                        .and_then(|s| s.into_string().ok())
-                        .ok_or_else(|| invalid("missing UTF-8 request id"))?,
+                        .parse::<usize>()
+                        .map_err(|_| invalid("invalid limit"))?
                 )
-            }
-            Some("--kind") | Some("--parent") | Some("--cursor") | Some("--limit")
-            | Some("--folder") | Some("--scene") | Some("--view") | Some("--after")
-            | Some("--definition") | Some("--camera") | Some("--title") | Some("--up")
-            | Some("--handedness") | Some("--role") | Some("--mode") | Some("--size")
-            | Some("--axes") | Some("--time") => {
-                let key = arg.to_str().unwrap().trim_start_matches("--");
-                let value = args
-                    .next()
-                    .and_then(|value| value.into_string().ok())
-                    .ok_or_else(|| invalid("missing UTF-8 query option"))?;
-                query_options.insert(
-                    key.into(),
-                    if key == "limit" {
-                        json!(
-                            value
-                                .parse::<usize>()
-                                .map_err(|_| invalid("invalid limit"))?
-                        )
-                    } else {
-                        json!(value)
-                    },
-                );
-            }
-            Some("--help") => {
-                return Ok(
-                    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]}),
-                );
-            }
-            Some(value) if value.starts_with("--") => {
-                return Err(invalid(format!("unknown flag: {value}")));
-            }
-            _ => positional.push(arg),
+            } else {
+                json!(value)
+            };
+            query_options.insert(key.into(), value);
         }
     }
     let command = positional

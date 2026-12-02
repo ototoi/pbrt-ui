@@ -7,6 +7,7 @@ authors.workspace = true
 description = "wgpu offscreen scene view: camera, solid/normal/wireframe, pick, capture. P0 verifies headless offscreen render + RGBA readback."
 
 [dependencies]
+clap.workspace = true
 protocol = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
