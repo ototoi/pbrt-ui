@@ -1285,22 +1285,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Import one image or PLY as a resource from the Contents panel. A
+    /// Import one model, image or spectrum from the Contents panel. A
     /// folder row aims the placement, a resource/asset row aims its folder,
     /// and a scene row aims nothing - the import places at the Assets root.
     fn import_resource_picker(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.session.read(cx).contents.selected().cloned();
-        // Always explicit: a single resource import has no default folder,
-        // so the Assets root is sent as such.
-        let folder = Some(super::contents_tree::resource_import_folder(
-            selected.as_ref(),
-        ));
+        // Always explicit: the Assets root is sent as an empty folder.
+        let folder = super::contents_tree::resource_import_folder(selected.as_ref());
         let picker = super::path_picker::pick_paths(
             PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import image, PLY or SPD".into()),
+                prompt: Some("Import glTF, GLB, image, PLY or SPD".into()),
             },
             home_directory(),
             cx,
@@ -1308,18 +1305,25 @@ impl Workspace {
         cx.spawn(async move |this, cx| match picker.await {
             Ok(Some(paths)) => {
                 if let Some(path) = paths.into_iter().next() {
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        if is_resource_import_path(&path) {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if is_gltf_import_path(&path) {
+                            this.confirm_gltf_import(
+                                path,
+                                folder.clone(),
+                                window,
+                                cx,
+                            );
+                        } else if is_resource_import_path(&path) {
                             this.import_into_project(
                                 Method::ProjectImportResource,
                                 &path,
-                                folder.clone(),
+                                Some(folder.clone()),
                                 None,
                                 cx,
                             );
                         } else {
                             this.set_status(
-                                "Choose a PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
+                                "Choose a glTF, GLB, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
                                 cx,
                             );
                         }

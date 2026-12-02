@@ -313,8 +313,8 @@ impl EditorPanel {
                             Button::new("contents-import-resource")
                                 .icon(assets::IconName::Download)
                                 .small()
-                                .tooltip("Import image, PLY or SPD")
-                                .accessibility_label("Import an image, PLY or SPD file")
+                                .tooltip("Import glTF, GLB, image, PLY or SPD")
+                                .accessibility_label("Import a glTF, GLB, image, PLY or SPD file")
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(ContentsImportResource), cx)
                                 }),
