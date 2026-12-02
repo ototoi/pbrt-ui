@@ -924,7 +924,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "protocol",
@@ -1072,12 +1072,14 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "gltf-io",
  "image 0.24.9",
  "libc",
+ "mesh",
  "pbrt-io",
  "project",
  "protocol",
@@ -1354,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "base64 0.22.1",
@@ -1364,6 +1366,7 @@ dependencies = [
  "futures-channel",
  "gpui-kit",
  "image 0.25.10",
+ "mesh",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -1755,7 +1758,7 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "fit-ltc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "glam",
@@ -2181,6 +2184,56 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-io"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "gltf",
+ "mesh",
+ "project",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
 ]
 
 [[package]]
@@ -3327,6 +3380,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
+
+[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3846,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "cli",
@@ -3886,6 +3945,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mesh"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4745,9 +4812,11 @@ dependencies = [
 
 [[package]]
 name = "pbrt-io"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
+ "image 0.24.9",
+ "mesh",
  "project",
  "protocol",
  "rustix",
@@ -5040,9 +5109,11 @@ dependencies = [
 
 [[package]]
 name = "project"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "image 0.24.9",
  "libc",
+ "mesh",
  "protocol",
  "serde",
  "serde_json",
@@ -5054,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5802,7 +5873,7 @@ dependencies = [
 
 [[package]]
 name = "scene-parse"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "image 0.24.9",
@@ -5817,7 +5888,7 @@ dependencies = [
 
 [[package]]
 name = "scene-view"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -6251,7 +6322,7 @@ dependencies = [
 
 [[package]]
 name = "spectrum"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "spin"
@@ -8523,7 +8594,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "y4m"

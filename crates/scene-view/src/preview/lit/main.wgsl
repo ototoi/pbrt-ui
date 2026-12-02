@@ -4,6 +4,8 @@ struct Fragment {
     @location(0) color: vec4<f32>,
     @location(1) pick: u32,
 };
+struct GltfExtra { emission: vec3<f32>, occlusion: f32, coverage: f32, normal: vec4<f32> };
+var<private> gltf_extra: GltfExtra;
 
 fn emitted(appearance: Lobe, i: Out) -> vec3<f32> {
     let two_sided = appearance.texture.y > 0.5;
@@ -47,6 +49,10 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     // pbrt's diffuse reflection works on whichever side is seen: face the
     // shading normal toward the eye (points are eye-relative).
     var n = normalize(i.normal);
+    // A glTF normal map's normal, resolved by `resolved_lobe` (w = 1).
+    if lobe.kind == KIND_GLTF {
+        if gltf_extra.normal.w > 0.5 { n = gltf_extra.normal.xyz; }
+    }
     let v = normalize(-i.world);
     if dot(n, v) < 0.0 {
         n = -n;
@@ -113,14 +119,68 @@ fn program_alpha(u: vec3<f32>, v: vec3<f32>, remap: bool) -> f32 {
     return max((rough.x + rough.y) * 0.5, 1e-5);
 }
 
+// The glTF metallic-roughness model at this pixel. Factors ride in the lobe
+// (diffuse = base color, spec_alpha = roughness, spec_f0 = dielectric F0,
+// coat = metallic, occlusion strength, normal scale, base alpha); the
+// programs are base color, roughness (G), metallic (B), occlusion (R),
+// emissive, normal map and blend coverage (A). The result is a plain
+// diffuse + GGX lobe; auxiliary values ride in gltf_extra.
+fn gltf_lobe(base: Lobe, point: TexturePoint, programs: array<u32, 7>, values: array<vec3<f32>, 7>) -> Lobe {
+    var lobe = base;
+    let base_color = base.diffuse * select(vec3<f32>(1.0), values[0], programs[0] != 0u);
+    let roughness = clamp(base.spec_alpha * select(1.0, values[1].x, programs[1] != 0u), 0.0, 1.0);
+    let metallic = clamp(base.coat.x * select(1.0, values[2].x, programs[2] != 0u), 0.0, 1.0);
+    let coverage = clamp(base.coat.w * select(1.0, values[6].x, programs[6] != 0u), 0.0, 1.0);
+    let transmission = clamp(base.texture.x, 0.0, 1.0) * (1.0 - metallic);
+    gltf_extra.emission = base.spec_f0 * select(vec3<f32>(1.0), values[4], programs[4] != 0u);
+    gltf_extra.occlusion = 1.0 + base.coat.y * (select(1.0, values[3].x, programs[3] != 0u) - 1.0);
+    gltf_extra.coverage = select(1.0, coverage, (base.flags.x & LOBE_GLTF_BLEND) != 0u);
+    gltf_extra.normal = vec4<f32>(0.0);
+    lobe.diffuse = clamp(base_color * (1.0 - metallic) * (1.0 - transmission), vec3<f32>(0.0), vec3<f32>(1.0));
+    lobe.spec_f0 = mix(base.spec_f90, base_color, metallic);
+    lobe.spec_alpha = max(roughness * roughness, 1e-4);
+    // Clearcoat through `surface`'s coat: its index grows with the factor
+    // (1 → 1.5), so a faint coat neither reflects nor dims the layer below
+    // much; at 1 it is glTF's 1.5 coat (F0 0.04).
+    let coat_eta = 1.0 + 0.5 * clamp(base.texture.y, 0.0, 1.0);
+    let coat_f0 = ((coat_eta - 1.0) / (coat_eta + 1.0)) * ((coat_eta - 1.0) / (coat_eta + 1.0));
+    lobe.coat = vec4<f32>(coat_f0, max(base.texture.z * base.texture.z, 1e-4), coat_eta, 1.0 - 1.0 / (coat_eta * coat_eta));
+    lobe.transmission = transmission;
+    lobe.texture = vec4<f32>(0.0);
+    if programs[5] != 0u {
+        // Tangent frame from the screen derivatives: solve for ∂p/∂u and
+        // ∂p/∂v. Stored v is pbrt's (1 − glTF v), so glTF's green (+Y, up
+        // the image) runs along ∂p/∂v. `point.normal` is the mesh's own
+        // normal; `surface` then faces the result toward the eye.
+        let det = point.uv_dx.x * point.uv_dy.y - point.uv_dx.y * point.uv_dy.x;
+        let n = normalize(point.normal);
+        if abs(det) > 1e-12 {
+            let dpdu = (point.position_dx * point.uv_dy.y - point.position_dy * point.uv_dx.y) / det;
+            let dpdv = (point.position_dy * point.uv_dx.x - point.position_dx * point.uv_dy.x) / det;
+            let t = dpdu - n * dot(n, dpdu);
+            let b = dpdv - n * dot(n, dpdv);
+            if dot(t, t) > 1e-20 && dot(b, b) > 1e-20 {
+                let m = (values[5] * 2.0 - vec3<f32>(1.0)) * vec3<f32>(base.coat.z, base.coat.z, 1.0);
+                let mapped = normalize(normalize(t) * m.x + normalize(b) * m.y + n * m.z);
+                lobe.texture = vec4<f32>(mapped, 1.0);
+                gltf_extra.normal = lobe.texture;
+            }
+        }
+    }
+    return lobe;
+}
+
 // The lobe with its texture inputs evaluated at this pixel. One program call
 // site: drivers inline every call, and each one multiplies the compile time.
 fn resolved_lobe(base: Lobe, point: TexturePoint) -> Lobe {
-    var programs = array<u32, 5>(
-        base.programs_a.x, base.programs_a.y, base.programs_a.z, base.programs_a.w, base.programs_b.x,
+    // Slots 5 and 6 are glTF's normal map and blend coverage; other leaves
+    // leave them 0 (a mix's own `programs_b` never reaches here).
+    var programs = array<u32, 7>(
+        base.programs_a.x, base.programs_a.y, base.programs_a.z, base.programs_a.w,
+        base.programs_b.x, base.programs_b.y, base.programs_b.z,
     );
-    var values: array<vec3<f32>, 5>;
-    for (var k = 0u; k < 5u; k = k + 1u) {
+    var values: array<vec3<f32>, 7>;
+    for (var k = 0u; k < 7u; k = k + 1u) {
         if programs[k] != 0u {
             values[k] = program_value(programs[k], point);
         }
@@ -143,6 +203,9 @@ fn resolved_lobe(base: Lobe, point: TexturePoint) -> Lobe {
     if programs[3] != 0u {
         lobe.coat.y = program_alpha(values[3], values[4], remap);
     }
+    if base.kind == KIND_GLTF {
+        lobe = gltf_lobe(base, point, programs, values);
+    }
     return lobe;
 }
 
@@ -156,9 +219,19 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
     }
     let lobe = resolved_lobe(base, point);
     if view.mode.w == 1u {
-        return vec4<f32>(lobe.diffuse, 1.0 - lobe.transmission);
+        let coverage = select(1.0, gltf_extra.coverage, base.kind == KIND_GLTF);
+        return vec4<f32>(lobe.diffuse * coverage, coverage * (1.0 - lobe.transmission));
     }
-    return vec4<f32>(surface(lobe, i, ao), 1.0 - lobe.transmission);
+    // glTF: occlusion darkens indirect light only (the environment's AO),
+    // emission adds, and blend coverage comes out premultiplied. One
+    // `surface` call site for every leaf.
+    let gltf = base.kind == KIND_GLTF;
+    let coverage = select(1.0, gltf_extra.coverage, gltf);
+    var color = surface(lobe, i, select(ao, ao * gltf_extra.occlusion, gltf));
+    if gltf {
+        color = (color + gltf_extra.emission) * coverage;
+    }
+    return vec4<f32>(color, coverage * (1.0 - lobe.transmission));
 }
 
 // pbrt's mix picks a child with probability `amount` per ray, so its expected
@@ -214,7 +287,8 @@ fn shade_draw(i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
 
 fn texture_point(i: Out) -> TexturePoint {
     return TexturePoint(
-        i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal),
+        // The mesh's own normal: a normal map's tangent frame sits on it.
+        i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal) * i.mesh_side,
         i.world, dpdx(i.world), dpdy(i.world),
     );
 }
@@ -237,8 +311,9 @@ fn texture_point(i: Out) -> TexturePoint {
     // Glass and transmitting mixes are outside PreZ: no AO.
     out.color = shade_draw(i, point, 1.0);
     // Nothing here at all, as where a mix selects an invisible material: leave
-    // the pick and depth to what is behind.
-    if out.color.a <= 0.0 {
+    // the pick and depth to what is behind. Fully clear glass still adds its
+    // reflection (alpha 0, color not), so it stays.
+    if out.color.a <= 0.0 && all(out.color.rgb <= vec3<f32>(0.0)) {
         discard;
     }
     out.pick = i.pick;

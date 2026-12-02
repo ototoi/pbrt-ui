@@ -97,7 +97,7 @@ pub(super) fn run(
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = display.tx.send(Update::Status(error));
+                let _ = display.tx.send(Update::OpenFailed(error));
             }
         }
     }

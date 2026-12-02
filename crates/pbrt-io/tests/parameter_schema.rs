@@ -598,6 +598,71 @@ fn the_area_light_accepts_its_r4_implementation_aliases() {
     );
 }
 
+#[test]
+fn gltf_material_table_matches_the_project_fields() {
+    let table = schema::schema("MakeNamedMaterial").unwrap();
+    let implementation = schema::implementation(table, "gltf").unwrap();
+    let rows = implementation.parameters(None).unwrap();
+    let names = rows
+        .iter()
+        .map(|row| row.name)
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = [
+        "base_color",
+        "alpha",
+        "metallic",
+        "roughness",
+        "normal_scale",
+        "occlusion_strength",
+        "emissive",
+        "emissive_strength",
+        "alpha_mode",
+        "alpha_cutoff",
+        "double_sided",
+        "transmission",
+        "ior",
+        "thickness",
+        "attenuation_distance",
+        "attenuation_color",
+        "clearcoat",
+        "clearcoat_roughness",
+        "specular",
+        "specular_color",
+        "base_color_map",
+        "metallic_roughness_map",
+        "normal_map",
+        "occlusion_map",
+        "emissive_map",
+    ]
+    .into_iter()
+    .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, expected);
+    let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap();
+    assert_eq!(
+        row("base_color").default,
+        Some(schema::DefaultValue::Floats(&[1., 1., 1.]))
+    );
+    assert_eq!(
+        row("roughness").default,
+        Some(schema::DefaultValue::Floats(&[1.]))
+    );
+    assert_eq!(
+        row("alpha_cutoff").default,
+        Some(schema::DefaultValue::Floats(&[0.5]))
+    );
+    assert_eq!(row("alpha_mode").choices, ["opaque", "mask", "blend"]);
+    for name in [
+        "base_color_map",
+        "metallic_roughness_map",
+        "normal_map",
+        "occlusion_map",
+        "emissive_map",
+    ] {
+        assert_eq!(row(name).role, schema::Role::File);
+        assert_eq!(row(name).value_types, ["string"]);
+    }
+}
+
 /// The 2D mapping rows form their own group, and each names the mapping
 /// modes that read it (r4's UV / planar mappings; spherical and
 /// cylindrical read none). Checkerboard's rows apply only in 2D.

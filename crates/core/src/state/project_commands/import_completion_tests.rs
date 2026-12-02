@@ -83,6 +83,27 @@ fn ply_source(name: &str) -> std::path::PathBuf {
     path
 }
 
+fn gltf_source(name: &str) -> std::path::PathBuf {
+    use base64::Engine;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.keep().join(name);
+    let mut bytes = Vec::new();
+    for value in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let uri = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let json = serde_json::json!({
+        "asset":{"version":"2.0"},
+        "buffers":[{"byteLength":bytes.len(),"uri":format!("data:application/octet-stream;base64,{uri}")}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "meshes":[{"name":"Mesh","primitives":[{"attributes":{"POSITION":0}}]}],
+        "nodes":[{"name":"Root","mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
+    });
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    path
+}
+
 fn start_import(
     core: &mut CoreState,
     method: Method,
@@ -238,6 +259,155 @@ fn image_imports_create_only_the_image_asset_in_the_requested_folder() {
     let document = &core.projects.active.as_ref().unwrap().session.document();
     assert!(document.resources.is_empty(), "no texture is created");
     assert_eq!(document.assets.len(), 1);
+}
+
+#[test]
+fn gltf_import_places_the_model_as_one_undoable_nested_batch() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let revision = core.projects.reference().unwrap().revision;
+    core.projects
+        .active
+        .as_mut()
+        .unwrap()
+        .session
+        .apply(
+            &revision,
+            &[project::Edit::CreateFolder {
+                path: "Models".into(),
+            }],
+        )
+        .unwrap();
+    let source = gltf_source("Tri.gltf");
+    let reference = core.projects.reference().unwrap();
+    let response = core.handle(request(
+        Method::ProjectImportGltf,
+        json!({
+            "project":reference,"source_path":source.display().to_string(),"folder":"Models"
+        }),
+    ));
+    assert!(response.error.is_none(), "{:?}", response.error);
+    let job: JobId = serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let imported = gltf_io::prepare(
+        &source,
+        &gltf_io::ImportOptions::default(),
+        staging.path(),
+        || false,
+    )
+    .unwrap();
+    core.project_io_finished(
+        job,
+        Ok(IoOutput::ImportPrepared {
+            batch: imported.prepared,
+            diagnostics: imported.diagnostics,
+        }),
+    );
+    let result = core.job(job).unwrap().result.as_ref().unwrap();
+    assert!(
+        result["created"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["location"] == "Models/Tri/Tri.object"),
+        "{result}"
+    );
+    let document = core.projects.active.as_ref().unwrap().session.document();
+    assert!(
+        document
+            .assets
+            .values()
+            .any(|asset| asset.location.starts_with("Models/Tri/Meshes/"))
+    );
+}
+
+fn import_gltf(core: &mut CoreState, source: &std::path::Path, folder: &str) -> serde_json::Value {
+    let reference = core.projects.reference().unwrap();
+    let response = core.handle(request(
+        Method::ProjectImportGltf,
+        json!({"project":reference,"source_path":source.display().to_string(),"folder":folder}),
+    ));
+    assert!(response.error.is_none(), "{:?}", response.error);
+    let job: JobId = serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let imported = gltf_io::prepare(
+        source,
+        &gltf_io::ImportOptions::default(),
+        staging.path(),
+        || false,
+    )
+    .unwrap();
+    core.project_io_finished(
+        job,
+        Ok(IoOutput::ImportPrepared {
+            batch: imported.prepared,
+            diagnostics: imported.diagnostics,
+        }),
+    );
+    let job = core.job(job).unwrap();
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    job.result.clone().unwrap()
+}
+
+#[test]
+fn gltf_import_twice_uses_a_new_folder_and_undo_removes_only_it() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let source = gltf_source("Tri.gltf");
+    import_gltf(&mut core, &source, "");
+    let second = import_gltf(&mut core, &source, "");
+    assert!(
+        second["created"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["location"] == "Tri_1/Tri.object"),
+        "{second}"
+    );
+    let session = &mut core.projects.active.as_mut().unwrap().session;
+    session.undo(&session.revision()).unwrap();
+    let document = session.document();
+    let locations = document
+        .resources
+        .values()
+        .map(|resource| resource.location.clone())
+        .chain(document.assets.values().map(|asset| asset.location.clone()))
+        .collect::<Vec<_>>();
+    assert!(
+        locations
+            .iter()
+            .any(|location| location == "Tri/Tri.object")
+    );
+    assert!(
+        !locations
+            .iter()
+            .any(|location| location.starts_with("Tri_1/")),
+        "{locations:?}"
+    );
+    assert!(
+        !document
+            .folders
+            .iter()
+            .any(|folder| folder.starts_with("Tri_1"))
+    );
+}
+
+#[test]
+fn gltf_import_refuses_a_missing_folder_before_a_job() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let source = gltf_source("Tri.gltf");
+    let reference = core.projects.reference().unwrap();
+    let response = core.handle(request(
+        Method::ProjectImportGltf,
+        json!({"project":reference,"source_path":source.display().to_string(),"folder":"Missing"}),
+    ));
+    let error = response.error.expect("a missing folder is refused");
+    assert!(
+        error.message.contains("folder does not exist"),
+        "{}",
+        error.message
+    );
 }
 
 /// Folders have no fixed role, so a single resource import names its
@@ -409,7 +579,7 @@ fn imports_are_stale_after_save_as_relocates_the_store() {
         serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap()
     };
     let snapshot = core.projects.active.as_ref().unwrap().session.snapshot();
-    let mut folder = project::FolderStore::create_v3(
+    let mut folder = project::FolderStore::create_v4(
         &destination,
         snapshot.document().id,
         &snapshot.document().title,
@@ -483,7 +653,7 @@ fn a_save_snapshot_taken_before_publication_stays_dirty_about_the_import() {
     let _ = directory;
     let snapdir = tempfile::tempdir().unwrap();
     let root = snapdir.path().join("saved");
-    let mut folder = project::FolderStore::create_v3(
+    let mut folder = project::FolderStore::create_v4(
         &root,
         pre_import.document().id,
         &pre_import.document().title,
@@ -542,7 +712,7 @@ fn an_import_published_between_save_as_acceptance_and_completion_moves_with_the_
     let batch = crate::import_prepare::resource_in(&source, staging.path(), || false).unwrap();
     complete_import(&mut core, import, batch);
     assert_eq!(core.job(import).unwrap().state, JobState::Succeeded);
-    let mut store = project::FolderStore::create_v3(
+    let mut store = project::FolderStore::create_v4(
         &destination,
         pre_import.document().id,
         &pre_import.document().title,

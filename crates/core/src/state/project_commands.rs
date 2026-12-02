@@ -5,6 +5,7 @@ mod asset_preview;
 mod commands;
 mod completion;
 mod edits;
+mod instance_rest;
 mod material_preview;
 pub(crate) mod preview_task;
 mod preview_transforms;
@@ -22,6 +23,7 @@ pub(crate) fn queues_project_io(method: &Method) -> bool {
         Method::ProjectImport
             | Method::ProjectImportScene
             | Method::ProjectImportResource
+            | Method::ProjectImportGltf
             | Method::ProjectSetParameterValues
             | Method::ProjectOpen
             | Method::ProjectCreate
@@ -55,7 +57,7 @@ pub(crate) enum Work {
     },
     AddImport {
         source: String,
-        scene: bool,
+        kind: AddImportKind,
         staging_base: std::path::PathBuf,
     },
     Import {
@@ -98,6 +100,13 @@ pub(crate) enum Work {
         stage_assets: bool,
     },
 }
+pub(crate) enum AddImportKind {
+    Scene,
+    Resource,
+    Gltf {
+        target: Option<project::CoordinateSystem>,
+    },
+}
 pub(crate) struct IoTask {
     pub control: LoadTask,
     pub work: Work,
@@ -134,7 +143,7 @@ pub(crate) enum IoOutput {
         asset_root: Option<String>,
         /// Keeps Viewer import staging alive after the I/O store is released
         /// while immutable preview work still reads its assets.
-        staging_owner: Option<Arc<tempfile::TempDir>>,
+        staging_owner: Option<Arc<project::Stage>>,
     },
     Saved {
         receipt: SaveReceipt,
@@ -168,7 +177,9 @@ struct ActiveProject {
     unregistered: Vec<String>,
     mode: dto::ProjectMode,
     asset_root: Option<String>,
-    staging_owner: Option<Arc<tempfile::TempDir>>,
+    staging_owner: Option<Arc<project::Stage>>,
+    /// Mesh bounds by content hash, so repeated drops decode a mesh once.
+    mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
 }
 enum Pending {
     ArrayEdit {
@@ -182,6 +193,7 @@ enum Pending {
         reference: dto::ProjectRef,
         store_id: Uuid,
         folder: Option<String>,
+        nested: bool,
     },
     Switch {
         expected: dto::ProjectContext,

@@ -1,0 +1,1256 @@
+use pbrt_io::{export_project, export_warnings};
+use project::*;
+
+fn mr_png() -> Vec<u8> {
+    let image = image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn add_mr_map(document: &mut ProjectDocument, value: &mut Resource, bytes: &[u8]) -> AssetId {
+    use sha2::Digest as _;
+    let id = AssetId::new();
+    document.assets.insert(
+        id,
+        Asset {
+            id,
+            location: "Textures/mr.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        },
+    );
+    set(value, map("metallic_roughness_map", id));
+    id
+}
+
+fn export_directory(temp: &tempfile::TempDir) -> std::path::PathBuf {
+    temp.path().join("export")
+}
+
+fn material(label: &str, metallic: f64) -> Resource {
+    Resource {
+        id: ResourceId::new(),
+        label: label.into(),
+        location: format!("Materials/{label}.material"),
+        edition: Revision::initial(),
+        kind: ResourceKind::Material,
+        texture_value_type: None,
+        implementation: "gltf".into(),
+        parameters: vec![
+            Parameter {
+                value_type: "rgb".into(),
+                name: "base_color".into(),
+                color_space: ColorSpaceBinding::Inherit,
+                values: ParameterValues::Floats([0.8, 0.2, 0.1].map(FloatValue::Finite).into()),
+            },
+            Parameter::floats("metallic", [metallic]),
+            Parameter::floats("roughness", [0.5]),
+        ],
+        definition_scope: None,
+        declared_in: None,
+        origin: None,
+    }
+}
+
+fn output(document: ProjectDocument, temp: &tempfile::TempDir) -> (String, ProjectSnapshot) {
+    let (text, snapshot, _) = output_with(document, temp, &[]);
+    (text, snapshot)
+}
+
+/// Export `document` with `files` (an asset's bytes) in its store; also
+/// returns the program the render and preview path builds.
+fn output_with(
+    document: ProjectDocument,
+    temp: &tempfile::TempDir,
+    files: &[(AssetId, &[u8])],
+) -> (String, ProjectSnapshot, scene_parse::PreviewProgram) {
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    for (id, bytes) in files {
+        folder
+            .import_asset(&document.assets[id], *bytes, || false)
+            .unwrap();
+    }
+    let store = ProjectStore::Folder(folder);
+    let session = ProjectSession::new(document).unwrap();
+    let snapshot = session.snapshot();
+    let path = export_project(&snapshot, &store, &temp.path().join("export"), || false).unwrap();
+    let bundle = temp.path().join("direct");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let assets = pbrt_io::stage_assets(snapshot.document(), &store, &bundle, &|| false).unwrap();
+    let program = pbrt_io::program_from_project(&snapshot, &store, &assets, || false).unwrap();
+    (std::fs::read_to_string(path).unwrap(), snapshot, program)
+}
+
+const PNG: &[u8] = b"not decoded by the export";
+
+fn image(document: &mut ProjectDocument, location: &str) -> AssetId {
+    use sha2::Digest as _;
+    let id = AssetId::new();
+    document.assets.insert(
+        id,
+        Asset {
+            id,
+            location: location.into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(PNG)),
+            size: PNG.len() as u64,
+            origin: None,
+        },
+    );
+    id
+}
+
+fn set(resource: &mut Resource, parameter: Parameter) {
+    resource.parameters.retain(|p| p.name != parameter.name);
+    resource.parameters.push(parameter);
+}
+
+fn map(name: &str, asset: AssetId) -> Parameter {
+    Parameter {
+        value_type: "string".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Assets(vec![asset]),
+    }
+}
+
+fn word(name: &str, value: &str) -> Parameter {
+    Parameter {
+        value_type: "string".into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values: ParameterValues::Strings(vec![value.into()]),
+    }
+}
+
+fn program_directives(program: &scene_parse::PreviewProgram) -> Vec<(String, Vec<String>)> {
+    program
+        .directives
+        .iter()
+        .map(|directive| {
+            (
+                directive.name.clone(),
+                directive
+                    .positional_tokens
+                    .iter()
+                    .cloned()
+                    .chain(
+                        directive
+                            .parameters
+                            .iter()
+                            .map(|parameter| format!("{} {:?}", parameter.name, parameter.values)),
+                    )
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn preview_keeps_the_gltf_material_as_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview values");
+    let mut value = material("Preview", 0.3);
+    set(&mut value, Parameter::floats("roughness", [0.6]));
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "base_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([0.2, 0.4, 0.6].map(FloatValue::Finite).into()),
+        },
+    );
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives.iter().find(|(name, tokens)| {
+        name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+    });
+    assert!(material.is_some(), "{directives:?}");
+    let debug = format!("{directives:?}");
+    assert!(debug.contains("0.3"), "{debug}");
+    assert!(debug.contains("0.6"), "{debug}");
+    assert!(debug.contains("0.2") && debug.contains("0.4"), "{debug}");
+    assert!(
+        !debug.contains("conductor") && !debug.contains("mix"),
+        "{debug}"
+    );
+}
+
+#[test]
+fn preview_carries_the_extension_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview extensions");
+    let mut value = material("Extensions", 0.);
+    value.parameters.extend([
+        Parameter::floats("ior", [2.]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "specular_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.5].map(FloatValue::Finite).into()),
+        },
+        Parameter::floats("transmission", [0.6]),
+        Parameter::floats("clearcoat", [0.4]),
+        Parameter::floats("clearcoat_roughness", [0.2]),
+    ]);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    for (parameter, expected) in [
+        ("dielectric_f0", "0.1111111111111111"),
+        ("dielectric_f0", "0.05555555555555555"),
+        ("transmission", "0.6"),
+        ("clearcoat", "0.4"),
+        ("clearcoat_roughness", "0.2"),
+    ] {
+        assert!(
+            debug.contains(parameter) && debug.contains(expected),
+            "{debug}"
+        );
+    }
+}
+
+#[test]
+fn preview_without_extensions_has_the_default_f0() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview defaults");
+    let value = material("Defaults", 0.);
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let material = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|token| token.contains("gltf"))
+        })
+        .expect("glTF preview material");
+    let debug = format!("{material:?}");
+    assert!(
+        debug.contains("dielectric_f0") && debug.matches("0.04").count() >= 3,
+        "{debug}"
+    );
+    assert!(
+        debug.contains("transmission") && debug.contains("0.0"),
+        "{debug}"
+    );
+    assert!(
+        debug.contains("clearcoat") && debug.contains("0.0"),
+        "{debug}"
+    );
+}
+
+#[test]
+fn preview_declares_each_gltf_map_with_its_encoding() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview maps");
+    let maps = [
+        "base_color_map",
+        "metallic_roughness_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
+    ];
+    let real_png = mr_png();
+    let mut files = Vec::new();
+    let mut value = material("Maps", 0.4);
+    for parameter in maps {
+        let (asset, bytes) = if parameter == "metallic_roughness_map" {
+            (
+                add_mr_map(&mut document, &mut value, &real_png),
+                real_png.as_slice(),
+            )
+        } else {
+            let asset = image(&mut document, &format!("Textures/{parameter}.png"));
+            (asset, PNG)
+        };
+        set(&mut value, map(parameter, asset));
+        files.push((asset, bytes));
+    }
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &files);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    // (texture, value type, encoding, channel); metallic-roughness splits in two.
+    for (texture, value_type, encoding, channel) in [
+        ("Maps:base_color", "spectrum", "sRGB", None),
+        ("Maps:roughness", "float", "linear", Some("g")),
+        ("Maps:metallic", "float", "linear", Some("b")),
+        ("Maps:occlusion", "float", "linear", Some("r")),
+        ("Maps:emissive", "spectrum", "sRGB", None),
+        ("Maps:normal", "spectrum", "linear", None),
+    ] {
+        let (_, tokens) = directives
+            .iter()
+            .find(|(name, tokens)| {
+                name == "Texture"
+                    && tokens
+                        .first()
+                        .is_some_and(|t| *t == format!("\"{texture}\""))
+            })
+            .unwrap_or_else(|| panic!("{texture} missing: {debug}"));
+        assert_eq!(tokens[1], format!("\"{value_type}\""), "{tokens:?}");
+        let text = tokens.join(" ");
+        assert!(text.contains(encoding), "{text}");
+        match channel {
+            Some(channel) => assert!(
+                text.contains(&format!("channel [Text(\"{channel}\")]")),
+                "{text}"
+            ),
+            None => assert!(!text.contains("channel"), "{text}"),
+        }
+    }
+    let (_, material) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|t| t.contains("gltf"))
+        })
+        .expect("gltf material");
+    let text = material.join(" ");
+    for slot in [
+        "base_color_map",
+        "roughness_map",
+        "metallic_map",
+        "occlusion_map",
+        "emissive_map",
+        "normal_map",
+    ] {
+        assert!(text.contains(slot), "{slot}: {text}");
+    }
+}
+
+#[test]
+fn preview_alpha_textures_share_the_base_color_encoding() {
+    for mode in ["blend", "mask"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut document = ProjectDocument::new("glTF alpha encoding");
+        let asset = image(&mut document, "Textures/base.png");
+        let mut value = material("Alpha", 0.4);
+        set(&mut value, map("base_color_map", asset));
+        value.parameters.push(word("alpha_mode", mode));
+        document.resources.insert(value.id, value);
+        let (_, _, program) = output_with(document, &temp, &[(asset, PNG)]);
+        let directives = program_directives(&program);
+        let suffix = if mode == "blend" { "coverage" } else { "mask" };
+        let texture = format!("Alpha:{suffix}");
+        let (_, tokens) = directives
+            .iter()
+            .find(|(name, tokens)| {
+                name == "Texture"
+                    && tokens
+                        .first()
+                        .is_some_and(|token| *token == format!("\"{texture}\""))
+            })
+            .unwrap_or_else(|| panic!("{texture} missing: {directives:?}"));
+        assert!(tokens.join(" ").contains("sRGB"), "{tokens:?}");
+    }
+}
+
+#[test]
+fn preview_cuts_a_gltf_mask_through_the_shape_alpha_without_wrapping_emission() {
+    let mut value = material("MaskedGlow", 0.);
+    value.parameters.extend([
+        word("alpha_mode", "mask"),
+        Parameter::floats("alpha_cutoff", [0.25]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
+        },
+    ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(!debug.contains("AreaLightSource"), "{debug}");
+    // The cutout at 0.5 falls at the cutoff: alpha 1 × 0.5 / 0.25.
+    let alpha = shape
+        .iter()
+        .find(|parameter| parameter.starts_with("alpha "))
+        .expect("shape alpha");
+    assert!(
+        alpha.contains("2.0") || alpha.contains("Finite(2"),
+        "{alpha}"
+    );
+}
+
+#[test]
+fn preview_mask_with_a_zero_cutoff_cuts_nothing() {
+    // Only alpha below the cutoff is cut: at 0, even alpha 0 stays.
+    let mut value = material("ZeroCutoff", 0.);
+    value.parameters.extend([
+        word("alpha_mode", "mask"),
+        Parameter::floats("alpha_cutoff", [0.]),
+        Parameter::floats("alpha", [0.]),
+    ]);
+    let (shape, debug) = preview_shape(value);
+    assert!(
+        !shape
+            .iter()
+            .any(|parameter| parameter.starts_with("alpha ")),
+        "{debug}"
+    );
+}
+
+/// The preview program's Shape directive for a sphere bound to `value`, and
+/// the whole program's directives for context.
+fn preview_shape(value: Resource) -> (Vec<String>, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF preview shape");
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (_, _, program) = output_with(document, &temp, &[]);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    let shape = directives
+        .iter()
+        .find(|(name, _)| name == "Shape")
+        .expect("shape directive");
+    (shape.1.clone(), debug)
+}
+
+#[test]
+fn export_still_approximates_gltf_materials() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF export parity");
+    let mut value = material("Export", 0.4);
+    value.parameters.extend([
+        word("alpha_mode", "blend"),
+        Parameter::floats("alpha", [0.4]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
+        },
+    ]);
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (text, _, _) = output_with(document, &temp, &[]);
+    assert!(
+        text.contains("\"coateddiffuse\"") || text.contains("\"mix\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"conductor\"") || text.contains("\"mix\""),
+        "{text}"
+    );
+    assert!(text.contains("AreaLightSource"), "{text}");
+    assert!(text.contains("\"float alpha\" [ 0.4 ]"), "{text}");
+}
+
+#[test]
+fn gltf_dielectric_exports_as_coateddiffuse() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF material");
+    let value = material("Dielectric", 0.);
+    document.resources.insert(value.id, value);
+    let (text, _) = output(document, &temp);
+    assert!(text.contains("\"coateddiffuse\""));
+    assert!(text.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"));
+    assert!(text.contains("\"float roughness\" [ 0.25 ]"));
+    assert!(text.contains("\"bool remaproughness\" [ false ]"));
+}
+
+#[test]
+fn gltf_partial_metal_exports_as_ordered_mix() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF mix");
+    let value = material("Partial", 0.3);
+    document.resources.insert(value.id, value);
+    let (text, _) = output(document, &temp);
+    let dielectric = text.find("\"Partial:dielectric\"").unwrap();
+    let metal = text.find("\"Partial:metal\"").unwrap();
+    let mix = text.find("\"mix\"").unwrap();
+    assert!(dielectric < mix && metal < mix);
+    assert!(text.contains("\"string materials\" [ \"Partial:dielectric\" \"Partial:metal\" ]"));
+    assert!(text.contains("\"float amount\" [ 0.3 ]"));
+}
+
+#[test]
+fn gltf_materials_report_approximation_warnings() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF warning");
+    let mut value = material("Approx", 0.4);
+    set(&mut value, Parameter::floats("normal_scale", [0.5]));
+    let id = value.id;
+    document.resources.insert(id, value);
+    let (_, snapshot) = output(document, &temp);
+    let warnings = export_warnings(&snapshot).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.code == "gltf_material_approximated" && warning.resource == id)
+    );
+}
+
+#[test]
+fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF shape");
+    let mut value = material("Glow", 0.);
+    value.parameters.extend([
+        Parameter {
+            value_type: "string".into(),
+            name: "alpha_mode".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Strings(vec!["blend".into()]),
+        },
+        Parameter::floats("alpha", [0.4]),
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 0.].map(FloatValue::Finite).into()),
+        },
+        Parameter::floats("emissive_strength", [2.]),
+    ]);
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (text, _) = output(document, &temp);
+    assert!(text.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"));
+    assert!(text.contains("\"float alpha\" [ 0.4 ]"));
+}
+
+#[test]
+fn gltf_base_color_map_becomes_an_srgb_imagemap() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF map");
+    let asset = image(&mut document, "Textures/Wood.png");
+    let mut value = material("Tex", 0.);
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "base_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([0.5; 3].map(FloatValue::Finite).into()),
+        },
+    );
+    set(&mut value, map("base_color_map", asset));
+    set(
+        &mut value,
+        Parameter::floats("base_color_map.transform", [0.1, 0.2, 0., 2., 3.]),
+    );
+    document.resources.insert(value.id, value);
+    let (text, _, program) = output_with(document, &temp, &[(asset, PNG)]);
+    assert!(text.contains("Texture \"Tex:base_color\" \"spectrum\" \"imagemap\""));
+    assert!(text.contains("\"string encoding\" [ \"sRGB\" ]"), "{text}");
+    assert!(text.contains("\"float scale\" [ 0.5 ]"));
+    assert!(text.contains("\"float uscale\" [ 2 ]"));
+    assert!(text.contains("\"float udelta\" [ 0.1 ]"));
+    assert!(text.contains("\"float vscale\" [ 3 ]"));
+    assert!(text.contains("\"float vdelta\" [ -2.2 ]"));
+    assert!(text.contains("\"texture reflectance\" [ \"Tex:base_color\" ]"));
+    let staged = format!("assets/{asset}-Wood.png");
+    assert!(text.contains(&staged), "{text}");
+    assert!(temp.path().join("export").join(&staged).is_file());
+    assert!(
+        program
+            .directives
+            .iter()
+            .any(|directive| directive.name == "Texture")
+    );
+}
+
+#[test]
+fn gltf_normal_map_is_written_on_every_exported_material() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF normal");
+    let asset = image(&mut document, "Textures/Normal.png");
+    let mut value = material("Bumpy", 0.5);
+    set(&mut value, map("normal_map", asset));
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, PNG)]);
+    assert_eq!(text.matches("\"string normalmap\"").count(), 2, "{text}");
+}
+
+#[test]
+fn gltf_metal_exports_as_conductor_with_reflectance() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF metal");
+    let value = material("Metal", 1.);
+    document.resources.insert(value.id, value);
+    let (text, _) = output(document, &temp);
+    assert!(text.contains("MakeNamedMaterial \"Metal\""));
+    assert!(text.contains("\"conductor\""));
+    assert!(text.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"));
+    assert!(!text.contains("\"mix\""));
+}
+
+#[test]
+fn gltf_helper_names_do_not_collide_with_other_materials() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF names");
+    let asset = image(&mut document, "Textures/Wood.png");
+    let mut value = material("Tex", 0.);
+    set(&mut value, map("base_color_map", asset));
+    document.resources.insert(value.id, value);
+    let mut other = material("Tex:base_color", 0.);
+    other.location = "Materials/Other.material".into();
+    document.resources.insert(other.id, other);
+    let (text, _, _) = output_with(document, &temp, &[(asset, PNG)]);
+    assert!(text.contains("Texture \"Tex:base_color_1\""), "{text}");
+    assert!(text.contains("\"texture reflectance\" [ \"Tex:base_color_1\" ]"));
+}
+
+#[test]
+fn gltf_unapproximated_parts_are_warned_once_per_material() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF lost");
+    let occlusion = image(&mut document, "Textures/Occlusion.png");
+    let color = image(&mut document, "Textures/Color.png");
+    let mut value = material("Lost", 0.);
+    set(&mut value, map("occlusion_map", occlusion));
+    set(&mut value, map("base_color_map", color));
+    set(
+        &mut value,
+        Parameter::floats("base_color_map.transform", [0., 0., 0.5, 1., 1.]),
+    );
+    set(
+        &mut value,
+        Parameter {
+            value_type: "string".into(),
+            name: "base_color_map.wrap".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Strings(vec!["mirror".into(), "mirror".into()]),
+        },
+    );
+    let id = value.id;
+    document.resources.insert(id, value);
+    let (_, snapshot, _) = output_with(document, &temp, &[(occlusion, PNG), (color, PNG)]);
+    let warnings = export_warnings(&snapshot).unwrap();
+    let lost = warnings
+        .iter()
+        .filter(|warning| warning.code == "gltf_material_approximated" && warning.resource == id)
+        .collect::<Vec<_>>();
+    assert_eq!(lost.len(), 1);
+    for part in ["occlusion_map", "rotation", "mirror"] {
+        assert!(lost[0].message.contains(part), "{}", lost[0].message);
+    }
+}
+
+#[test]
+fn gltf_alpha_mask_below_cutoff_hides_the_shape() {
+    for (mode, alpha, shape_alpha, expected) in [
+        ("mask", 0.3, None, Some("\"float alpha\" [ 0 ]")),
+        ("mask", 0.7, None, None),
+        ("opaque", 0.3, None, None),
+        // The shape's own alpha and the material's coverage multiply into one parameter.
+        ("mask", 0.3, Some(1.), Some("\"float alpha\" [ 0 ]")),
+        ("blend", 0.5, Some(0.5), Some("\"float alpha\" [ 0.25 ]")),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut document = ProjectDocument::new("glTF mask");
+        let mut value = material("Cut", 0.);
+        set(&mut value, word("alpha_mode", mode));
+        set(&mut value, Parameter::floats("alpha", [alpha]));
+        let material_id = value.id;
+        document.resources.insert(material_id, value);
+        let binding = Node::new(
+            "Material",
+            NodeKind::State {
+                operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+            },
+        );
+        let shape = Node::new(
+            "Shape",
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: std::iter::once(Parameter::floats("radius", [1.]))
+                    .chain(shape_alpha.map(|a| Parameter::floats("alpha", [a])))
+                    .collect(),
+                pose: None,
+            },
+        );
+        let scene_id = document.default_scene.unwrap();
+        let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+        let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+        else {
+            unreachable!()
+        };
+        children.extend([binding.id, shape.id]);
+        scene.nodes.insert(binding.id, binding);
+        scene.nodes.insert(shape.id, shape);
+        let (text, _) = output(document, &temp);
+        match expected {
+            Some(line) => {
+                assert!(text.contains(line), "{mode} {alpha}: {text}");
+                assert_eq!(text.matches("\"float alpha\"").count(), 1, "{text}");
+            }
+            None => assert!(!text.contains("\"float alpha\""), "{mode} {alpha}: {text}"),
+        }
+    }
+}
+
+#[test]
+fn gltf_material_pbrt_expresses_fully_raises_no_warning() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF plain");
+    let value = material("Plain", 0.4);
+    document.resources.insert(value.id, value);
+    let (_, snapshot) = output(document, &temp);
+    assert!(export_warnings(&snapshot).unwrap().is_empty());
+}
+
+fn export_gltf_value(
+    value: Resource,
+    other_names: &[&str],
+) -> (String, Vec<pbrt_io::ExportWarning>) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF extensions");
+    let id = value.id;
+    document.resources.insert(id, value);
+    for (index, name) in other_names.iter().enumerate() {
+        let mut other = material(name, 0.);
+        other.location = format!("Materials/Other{index}.material");
+        document.resources.insert(other.id, other);
+    }
+    let (text, snapshot) = output(document, &temp);
+    (text, export_warnings(&snapshot).unwrap())
+}
+
+#[test]
+fn gltf_without_extensions_exports_as_before() {
+    for metallic in [0., 0.4, 1.] {
+        let (text, _) = export_gltf_value(material("N", metallic), &[]);
+        assert!(!text.contains("thindielectric"), "{text}");
+        assert!(!text.contains("\"dielectric\""), "{text}");
+        assert!(!text.contains("coatedconductor"), "{text}");
+        assert!(!text.contains(" eta "), "{text}");
+    }
+}
+
+#[test]
+fn gltf_metallic_roughness_map_exports_channel_textures() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness map");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+
+    for expected in [
+        "Texture \"N:rough_g\" \"float\" \"imagemap\"",
+        "Texture \"N:metal_b\" \"float\" \"imagemap\"",
+        "Texture \"N:roughness\" \"float\" \"scale\"",
+        "\"texture amount\" [ \"N:metal_b\" ]",
+        "\"texture roughness\"",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+    let files = std::fs::read_dir(export_directory(&temp).join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry.path().file_name().is_some_and(|name| {
+                name.to_string_lossy().ends_with(".g.png")
+                    || name.to_string_lossy().ends_with(".b.png")
+            })
+        })
+        .map(|entry| image::open(entry.path()).unwrap().to_luma8().into_raw())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&vec![20, 50]), "{files:?}");
+    assert!(files.contains(&vec![30, 60]), "{files:?}");
+}
+
+#[test]
+fn gltf_mr_factors_scale_the_channel_textures() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness factors");
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [0.8]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"N:metallic\" \"float\" \"scale\""),
+        "{text}"
+    );
+    assert!(text.contains("\"float scale\" [ 0.5 ]"), "{text}");
+    assert!(
+        text.contains("Texture \"N:alpha\" \"float\" \"scale\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"float scale\" [ 0.6400000000000001 ]")
+            || text.contains("\"float scale\" [ 0.64 ]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn gltf_mr_map_shared_by_two_materials_derives_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("shared glTF metallic roughness map");
+    let mut first = material("First", 1.);
+    let asset = add_mr_map(&mut document, &mut first, &bytes);
+    let mut second = material("Second", 1.);
+    set(&mut second, map("metallic_roughness_map", asset));
+    document
+        .resources
+        .extend([(first.id, first), (second.id, second)]);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("First:rough_g") && text.contains("Second:rough_g"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_dir(temp.path().join("project/Library/Derived/1"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn gltf_without_a_mr_map_exports_as_before() {
+    for (metallic, declaration) in [
+        (
+            0.,
+            "MakeNamedMaterial \"N\" \"string type\" [\"coateddiffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+        ),
+        (
+            0.4,
+            "MakeNamedMaterial \"N\" \"string type\" [\"mix\"] \"string materials\" [ \"N:dielectric\" \"N:metal\" ] \"float amount\" [ 0.4 ]",
+        ),
+        (
+            1.,
+            "MakeNamedMaterial \"N\" \"string type\" [\"conductor\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+        ),
+    ] {
+        let (text, _) = export_gltf_value(material("N", metallic), &[]);
+        assert!(text.contains(declaration), "{text}");
+        assert!(
+            !text.contains("rough_g") && !text.contains("metal_b"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn gltf_mr_map_is_no_longer_reported_as_dropped() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF metallic roughness warning");
+    let mut value = material("N", 1.);
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    let id = value.id;
+    document.resources.insert(id, value);
+    let (_, snapshot, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    assert!(
+        export_warnings(&snapshot)
+            .unwrap()
+            .iter()
+            .all(|warning| warning.resource != id
+                || warning.code != "gltf_material_approximated"
+                || !warning.message.contains("metallic_roughness_map"))
+    );
+}
+
+#[test]
+fn render_program_points_at_the_derived_channels() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("render glTF channels");
+    let mut value = material("N", 1.);
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], bytes.as_slice(), || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let paths = pbrt_io::asset_store_channel_paths(&snapshot, &store).unwrap();
+    for (channel, expected) in [(Channel::G, vec![20, 50]), (Channel::B, vec![30, 60])] {
+        let source = paths
+            .get(&(asset, channel.as_str()))
+            .expect("render channel path");
+        assert!(source.contains("Library/Derived"), "{source}");
+        assert_eq!(image::open(source).unwrap().to_luma8().into_raw(), expected);
+    }
+}
+
+#[test]
+fn gltf_mr_map_with_an_unreadable_image_fails_export() {
+    use sha2::Digest as _;
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = b"not a decodable image";
+    let mut document = ProjectDocument::new("unreadable glTF map");
+    let mut value = material("N", 1.);
+    let asset = AssetId::new();
+    document.assets.insert(
+        asset,
+        Asset {
+            id: asset,
+            location: "Textures/broken.png".into(),
+            media_type: "image/png".into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        },
+    );
+    set(&mut value, map("metallic_roughness_map", asset));
+    document.resources.insert(value.id, value);
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], bytes.as_slice(), || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let error = export_project(&snapshot, &store, &temp.path().join("export"), || false)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Textures/broken.png"), "{error}");
+}
+
+#[test]
+fn gltf_transmission_mixes_in_thin_glass() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.8]));
+    set(&mut value, Parameter::floats("thickness", [0.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:glass\" \"string type\" [\"thindielectric\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("MakeNamedMaterial \"N\" \"string type\" [\"mix\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"string materials\" [ \"N:opaque\" \"N:glass\" ]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float amount\" [ 0.8 ]"), "{text}");
+}
+
+#[test]
+fn gltf_volume_thickness_makes_solid_glass() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.8]));
+    set(&mut value, Parameter::floats("thickness", [0.5]));
+    set(&mut value, Parameter::floats("ior", [1.33]));
+    set(&mut value, Parameter::floats("attenuation_distance", [2.]));
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "attenuation_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([0.5, 0.8, 1.].map(FloatValue::Finite).into()),
+        },
+    );
+    let (text, warnings) = export_gltf_value(value, &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:glass\" \"string type\" [\"dielectric\"]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float eta\" [ 1.33 ]"), "{text}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.code == "gltf_material_approximated" && w.message.contains("attenuation")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn gltf_metal_does_not_transmit() {
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("transmission", [1.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    assert!(!text.contains("glass"), "{text}");
+}
+
+#[test]
+fn gltf_ior_and_specular_set_the_coat_eta() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("ior", [2.]));
+    let (text, _) = export_gltf_value(value.clone(), &[]);
+    let eta = text
+        .lines()
+        .find(|line| line.contains("float eta") && line.contains("coateddiffuse"))
+        .unwrap_or(&text);
+    assert!(eta.contains("[ 1.999") || eta.contains("[ 2 ]"), "{eta}");
+
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "specular_color".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0.5, 1.].map(FloatValue::Finite).into()),
+        },
+    );
+    let (_, warnings) = export_gltf_value(value, &[]);
+    assert!(warnings.iter().any(|w| w.code == "gltf_material_approximated" && w.message.contains("specular_color")), "{warnings:?}");
+}
+
+#[test]
+fn gltf_clearcoat_mixes_in_a_coated_variant() {
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("clearcoat", [0.5]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(
+        text.contains("MakeNamedMaterial \"N:clearcoat\" \"string type\" [\"coatedconductor\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"float interface.roughness\" [ 0.09 ]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"string materials\" [ \"N:base\" \"N:clearcoat\" ]"),
+        "{text}"
+    );
+    assert!(text.contains("\"float amount\" [ 0.5 ]"), "{text}");
+}
+
+#[test]
+fn gltf_extension_helper_names_avoid_other_materials() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("transmission", [0.5]));
+    let (text, _) = export_gltf_value(value, &["N:glass"]);
+    assert!(text.contains("\"N:glass_1\""), "{text}");
+    assert!(
+        text.contains("\"string materials\" [ \"N:opaque\" \"N:glass_1\" ]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn gltf_clearcoat_on_a_partial_metal_keeps_the_dielectric_parameters() {
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let (text, _) = export_gltf_value(value, &[]);
+    let line = text
+        .lines()
+        .skip_while(|line| !line.contains("MakeNamedMaterial \"N:clearcoat:dielectric\""))
+        .take_while(|line| {
+            !line.is_empty() && !line.starts_with("MakeNamedMaterial \"N:clearcoat:metal\"")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(line.contains("coateddiffuse"), "{text}");
+    assert!(
+        line.contains("reflectance"),
+        "the base color is kept: {line}"
+    );
+    assert!(
+        line.contains("\"float roughness\" [ 0.09 ]"),
+        "the coat roughness: {line}"
+    );
+}
+
+#[test]
+fn gltf_zero_dielectric_f0_sets_eta_one() {
+    // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("specular", [0.]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
+}
+
+/// The declaration block of `name` in the export text (up to the next directive).
+fn declaration_of<'a>(text: &'a str, name: &str) -> &'a str {
+    let start = text
+        .find(&format!("MakeNamedMaterial \"{name}\""))
+        .unwrap_or_else(|| panic!("no {name} in {text}"));
+    let rest = &text[start + 1..];
+    let end = [
+        "\nMakeNamedMaterial",
+        "\nTexture",
+        "\nAttributeBegin",
+        "\nWorldBegin",
+    ]
+    .iter()
+    .filter_map(|marker| rest.find(marker))
+    .min()
+    .unwrap_or(rest.len());
+    &text[start..start + 1 + end]
+}
+
+#[test]
+fn gltf_clearcoat_keeps_its_own_roughness_with_a_mr_map() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF clearcoat over a map");
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let coated = declaration_of(&text, "N:clearcoat:dielectric");
+    assert!(coated.contains("\"float roughness\" [ 0.09 ]"), "{coated}");
+    assert!(!coated.contains("\"texture roughness\""), "{coated}");
+}
+
+#[test]
+fn gltf_clearcoat_variant_follows_the_metallic_map() {
+    // At metallic 1 the map still decides where the coated material is metal.
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF clearcoat metal map");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [1.]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let coated = declaration_of(&text, "N:clearcoat");
+    assert!(coated.contains("\"mix\""), "{coated}");
+    assert!(
+        coated.contains("\"texture amount\" [ \"N:metal_b\" ]"),
+        "{coated}"
+    );
+}
+
+#[test]
+fn gltf_a_corrupted_derived_channel_image_is_rebuilt_on_export() {
+    // A damaged cache file with an intact sidecar must not make the project
+    // unexportable: the export derives the image again from the asset.
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF damaged derived image");
+    let mut value = material("N", 1.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (_, snapshot, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let derived = temp.path().join("project/Library/Derived/1");
+    let pngs = std::fs::read_dir(&derived)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
+        .collect::<Vec<_>>();
+    assert_eq!(pngs.len(), 2, "{pngs:?}");
+    for png in &pngs {
+        std::fs::write(png, b"truncated").unwrap();
+    }
+    let store = ProjectStore::Folder(FolderStore::open(&temp.path().join("project")).unwrap());
+    let again = temp.path().join("again");
+    export_project(&snapshot, &store, &again, || false).unwrap();
+    let exported = std::fs::read_dir(again.join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.to_string_lossy().ends_with(".g.png"))
+        .map(|path| image::open(path).unwrap().to_luma8().into_raw())
+        .collect::<Vec<_>>();
+    assert_eq!(exported, vec![vec![20, 50]]);
+}

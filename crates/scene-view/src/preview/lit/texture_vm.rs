@@ -88,6 +88,26 @@ pub(crate) const NOISE_PERM: [u32; 256] = [
 
 /// A program's place in the instruction buffer, as `program_value` reads it.
 /// Zero means none: a program always has an instruction.
+/// Replace an image instruction with a constant: the image's mean `rgb`, read
+/// through the instruction's channel selector as the shader would (`alpha` is
+/// asked for only when the selector reads alpha), times the image's scale.
+pub(crate) fn demote_image(
+    instruction: &mut TextureInstruction,
+    rgb: [f32; 3],
+    alpha: impl FnOnce() -> f32,
+) {
+    let scale = f32::from_bits(instruction.c);
+    let value = match (instruction.b >> 9) & 0x7 {
+        1 => [rgb[0]; 3],
+        2 => [rgb[1]; 3],
+        3 => [rgb[2]; 3],
+        4 => [alpha(); 3],
+        _ => rgb,
+    };
+    instruction.op = OP_SPECTRUM;
+    instruction.value = [value[0] * scale, value[1] * scale, value[2] * scale, 1.0];
+}
+
 pub(crate) fn pack(start: usize, count: usize) -> u32 {
     debug_assert!((1..=MAX_INSTRUCTIONS_PER_ROOT).contains(&count));
     (start as u32) << 9 | count as u32
@@ -200,9 +220,29 @@ impl Compiler<'_> {
                 {
                     self.fallback(expected, format!("imagemap {name} has no filename"));
                 } else {
-                    // Typed identity is required because pbrt float imagemaps
-                    // read a scalar while spectrum imagemaps read RGB.
-                    let image_key = format!("texture/{expected_name}/{name}");
+                    let channel =
+                        text_parameter(&record.parameters, "channel").and_then(|channel| {
+                            match channel.to_ascii_lowercase().as_str() {
+                                "r" => Some(1),
+                                "g" => Some(2),
+                                "b" => Some(3),
+                                "a" => Some(4),
+                                _ => {
+                                    self.diagnostics.push(format!(
+                                    "imagemap {name} has unsupported channel {channel}; ignoring it"
+                                ));
+                                    None
+                                }
+                            }
+                        });
+                    // A selected channel reads a spectrum image even when the
+                    // resulting texture program is scalar.
+                    let image_type = if channel.is_some() {
+                        "spectrum"
+                    } else {
+                        expected_name
+                    };
+                    let image_key = format!("texture/{image_type}/{name}");
                     let slot = self
                         .images
                         .iter()
@@ -221,7 +261,8 @@ impl Compiler<'_> {
                     // them as one channel and the shader widens R to RGB
                     // (r4's `node.kind == 0u` rule); bit 8 of `b` carries
                     // that, the wrap keeps the low byte.
-                    let wrap = wrap | ((expected == ValueType::Float) as u32) << 8;
+                    let scalar_image = expected == ValueType::Float && channel.is_none();
+                    let wrap = wrap | (scalar_image as u32) << 8 | channel.unwrap_or(0) << 9;
                     let scale = parameter(&record.parameters, "scale")
                         .and_then(|p| p.floats.first())
                         .copied()
@@ -1013,6 +1054,36 @@ mod tests {
     }
 
     #[test]
+    fn demoted_images_keep_their_channel_selection() {
+        let image = |channel: u32| TextureInstruction {
+            op: OP_IMAGE,
+            a: 0,
+            b: channel << 9,
+            c: 2.0f32.to_bits(),
+            value: [0.; 4],
+        };
+        let rgb = [0.1, 0.2, 0.3];
+        for (channel, expected) in [
+            (0, [0.2, 0.4, 0.6]),
+            (1, [0.2; 3]),
+            (2, [0.4; 3]),
+            (3, [0.6; 3]),
+            (4, [1.6; 3]),
+        ] {
+            let mut instruction = image(channel);
+            demote_image(&mut instruction, rgb, || 0.8);
+            assert_eq!(instruction.op, OP_SPECTRUM);
+            for c in 0..3 {
+                assert!(
+                    (instruction.value[c] - expected[c]).abs() < 1e-6,
+                    "channel {channel}: {:?}",
+                    instruction.value
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compiles_typed_constant_and_same_name_namespaces() {
         let records = vec![
             record(
@@ -1316,6 +1387,59 @@ mod tests {
         assert_eq!(instruction.b, 2);
         assert_eq!(f32::from_bits(instruction.c), 0.25);
         assert_eq!(instruction.value, [2.0, 3.0, -0.5, 0.125]);
+    }
+
+    #[test]
+    fn imagemap_channel_reads_the_spectrum_image_and_sets_the_select_bits() {
+        let image = record(
+            "channelled",
+            "float",
+            "imagemap",
+            vec![
+                param("filename", "string", &[], &["rgba.png"]),
+                param("channel", "string", &[], &["g"]),
+            ],
+        );
+        let program = compile("channelled", ValueType::Float, &[image]);
+        assert_eq!(program.images, ["texture/spectrum/channelled"]);
+        let instruction = program.instructions[0];
+        assert_eq!(instruction.b & 0x100, 0);
+        assert_eq!((instruction.b >> 9) & 0x7, 2);
+
+        let image = record(
+            "default",
+            "float",
+            "imagemap",
+            vec![param("filename", "string", &[], &["rgba.png"])],
+        );
+        let program = compile("default", ValueType::Float, &[image]);
+        assert_eq!(program.images, ["texture/float/default"]);
+        assert_eq!(program.instructions[0].b & 0x100, 0x100);
+    }
+
+    #[test]
+    fn imagemap_channel_rejects_unknown_names() {
+        let image = record(
+            "unknown_channel",
+            "spectrum",
+            "imagemap",
+            vec![
+                param("filename", "string", &[], &["rgba.png"]),
+                param("channel", "string", &[], &["x"]),
+            ],
+        );
+        let program = compile("unknown_channel", ValueType::Spectrum, &[image]);
+        assert!(
+            program
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("channel x"))
+        );
+        assert_eq!(program.images, ["texture/spectrum/unknown_channel"]);
+        assert_eq!(program.instructions.len(), 1);
+        assert_eq!(program.instructions[0].op, OP_IMAGE);
+        assert_eq!(program.instructions[0].b & 0x100, 0);
+        assert_eq!((program.instructions[0].b >> 9) & 0x7, 0);
     }
 
     #[test]

@@ -54,7 +54,7 @@ fn rewrite_saved_scene(
 fn saved_closed(path: &std::path::Path, document: ProjectDocument) {
     let session = ProjectSession::new(document.clone()).unwrap();
     let mut store =
-        FolderStore::create_v3(path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(path, document.id, &document.title, Revision::initial()).unwrap();
     store.save(&session.snapshot()).unwrap();
     drop(store);
 }

@@ -1,7 +1,8 @@
 use super::*;
+use std::collections::BTreeSet;
 mod meta_codec;
 
-const FOLDER_FORMAT_V3: &str = "pbrt-ui.project/3";
+const FOLDER_FORMAT_V4: &str = "pbrt-ui.project/4";
 const FOLDER_FORMAT: &str = "pbrt-ui.project/2";
 const FOLDER_MANIFEST: &str = "project.pbrtui.json";
 const FOLDER_META_FORMAT: &str = "pbrt-ui.meta/1";
@@ -182,6 +183,23 @@ mod import_metrics {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_SAVE_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn save_barrier(
+    root: &Path,
+    files: &[PathBuf],
+    directories: &BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SAVE_BARRIER.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected save barrier failure"));
+    }
+    crate::durability::barrier(root, files, directories)
+}
+
 impl FolderStore {
     pub fn create(
         path: &Path,
@@ -227,23 +245,23 @@ impl FolderStore {
         })
     }
 
-    /// Create a format-3 folder. The lower-level create API remains format 2
+    /// Create a format-4 folder. The lower-level create API remains format 2
     /// for the legacy import adapter and compatibility fixtures.
-    pub fn create_v3(
+    pub fn create_v4(
         path: &Path,
         project_id: ProjectId,
         title: &str,
         revision: Revision,
     ) -> Result<Self> {
         let mut store = Self::create(path, project_id, title, revision)?;
-        store.manifest.format = FOLDER_FORMAT_V3.into();
+        store.manifest.format = FOLDER_FORMAT_V4.into();
         write_json_atomic(&store.directory.join(FOLDER_MANIFEST), &store.manifest)?;
         store.baseline = collect_file_stamps(&store.directory)?;
         Ok(store)
     }
 
-    pub fn is_v3(&self) -> bool {
-        self.manifest.format == FOLDER_FORMAT_V3
+    pub fn is_v4(&self) -> bool {
+        self.manifest.format == FOLDER_FORMAT_V4
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -259,7 +277,7 @@ impl FolderStore {
         recover_journal(&directory)?;
         let bytes = read_bounded(&directory.join(FOLDER_MANIFEST), MAX_RECORD_BYTES)?;
         let manifest: FolderManifest = serde_json::from_slice(&bytes)?;
-        if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V3 {
+        if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V4 {
             let version = manifest
                 .format
                 .strip_prefix("pbrt-ui.project/")
@@ -307,7 +325,7 @@ impl FolderStore {
 
     pub fn read_document(&self) -> Result<ProjectDocument> {
         let scan = self.scan_assets()?;
-        if self.is_v3() && !scan.duplicate_ids.is_empty() {
+        if self.is_v4() && !scan.duplicate_ids.is_empty() {
             return Err(invalid("duplicate format-3 sidecar identity"));
         }
         let mut declared_ids = std::collections::BTreeSet::new();
@@ -320,7 +338,7 @@ impl FolderStore {
             let path = self.directory.join("Assets").join(relative);
             if path.is_file() {
                 let meta: AssetMeta = serde_json::from_slice(&read_bounded(&path, 1024 * 1024)?)?;
-                let expected = if self.is_v3() {
+                let expected = if self.is_v4() {
                     "pbrt-ui.meta/2"
                 } else {
                     FOLDER_META_FORMAT
@@ -328,7 +346,7 @@ impl FolderStore {
                 if meta.format != expected {
                     return Err(invalid("project and sidecar versions do not match"));
                 }
-                if self.is_v3() && !declared_ids.insert(meta.id) {
+                if self.is_v4() && !declared_ids.insert(meta.id) {
                     return Err(invalid("duplicate format-3 sidecar identity"));
                 }
             }
@@ -635,6 +653,10 @@ impl FolderStore {
         // missing record (§5), so its references still resolve and the
         // project opens; a save writes nothing for it.
         for (id, size) in crate::ReferenceIndex::build(&document).unknown_assets(&document) {
+            if let Some(builtin) = crate::builtin_assets::builtin_asset(id) {
+                document.assets.insert(id, builtin.record());
+                continue;
+            }
             document.assets.insert(
                 id,
                 Asset {
@@ -854,7 +876,7 @@ impl FolderStore {
         if !target_meta.exists() {
             batch.written.push(metadata.clone());
         }
-        if self.is_v3() {
+        if self.is_v4() {
             write_json_atomic(&target_meta, &meta.into_v2()?)?;
         } else {
             write_json_atomic(&target_meta, &meta)?;
@@ -1033,6 +1055,9 @@ impl FolderStore {
             snapshot.revision().clone(),
         )?;
         for asset in document.assets.values() {
+            if crate::builtin_assets::builtin_asset(asset.id).is_some() {
+                continue;
+            }
             if cancelled() {
                 return Err(ProjectError::Cancelled);
             }
@@ -1165,6 +1190,7 @@ impl FolderStore {
         let published = self.read_document()?;
         finish_journal(&self.directory)?;
         self.baseline = baseline;
+        super::derived::prune(&self.directory, snapshot.document());
         Ok(SaveReceipt {
             project_id: self.manifest.project_id,
             revision: self.manifest.saved_revision.clone(),
@@ -1217,15 +1243,27 @@ impl FolderStore {
                 .map_err(|_| invalid("save parent escaped project"))?;
             create_directory_chain(&self.directory, parent_relative, &mut created_dirs)?;
             let temp = sibling_name(&path, "tmp");
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+            let staged = (|| -> std::io::Result<()> {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)?;
+                file.write_all(&bytes)
+            })();
+            if let Err(error) = staged {
+                let _ = fs::remove_file(&temp);
+                cleanup_plan(&self.directory, &plan);
+                cleanup_created_dirs(&created_dirs);
+                return Err(error.into());
+            }
             let backup = if current.is_some() {
                 let backup = sibling_name(&path, "bak");
-                copy_file_synced(&path, &backup)?;
+                if let Err(error) = copy_file_synced(&path, &backup) {
+                    let _ = fs::remove_file(&temp);
+                    cleanup_plan(&self.directory, &plan);
+                    cleanup_created_dirs(&created_dirs);
+                    return Err(error);
+                }
                 Some(
                     backup
                         .strip_prefix(&self.directory)
@@ -1246,7 +1284,6 @@ impl FolderStore {
                 delete: false,
                 sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
             });
-            crate::sync_path(parent)?;
         }
         for relative in deletes {
             validate_project_relative(&relative)?;
@@ -1268,7 +1305,11 @@ impl FolderStore {
                 return Err(error);
             }
             let backup = sibling_name(&path, "bak");
-            copy_file_synced(&path, &backup)?;
+            if let Err(error) = copy_file_synced(&path, &backup) {
+                cleanup_plan(&self.directory, &plan);
+                cleanup_created_dirs(&created_dirs);
+                return Err(error);
+            }
             plan.push(JournalFile {
                 path: relative,
                 temp: None,
@@ -1281,10 +1322,6 @@ impl FolderStore {
                 delete: true,
                 sha256: None,
             });
-            crate::sync_path(
-                path.parent()
-                    .ok_or_else(|| invalid("delete path has no parent"))?,
-            )?;
         }
         if cancelled() {
             cleanup_plan(&self.directory, &plan);
@@ -1292,6 +1329,28 @@ impl FolderStore {
             return Err(ProjectError::Cancelled);
         }
         plan.sort_by_key(|entry| (entry.path == Path::new(FOLDER_MANIFEST), entry.path.clone()));
+        let mut staged_files = Vec::new();
+        let mut staged_directories = BTreeSet::new();
+        for entry in &plan {
+            for relative in [entry.temp.as_ref(), entry.backup.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                staged_files.push(self.directory.join(relative));
+                let parent = self
+                    .directory
+                    .join(relative)
+                    .parent()
+                    .unwrap()
+                    .to_path_buf();
+                staged_directories.insert(parent);
+            }
+        }
+        if let Err(error) = save_barrier(&self.directory, &staged_files, &staged_directories) {
+            cleanup_plan(&self.directory, &plan);
+            cleanup_created_dirs(&created_dirs);
+            return Err(error.into());
+        }
         let journal = SaveJournal {
             files: plan,
             asset_folders: Some(asset_folders),
@@ -1332,7 +1391,7 @@ impl FolderStore {
     fn snapshot_plan(&self, snapshot: &ProjectSnapshot) -> Result<SavePlan> {
         let document = snapshot.document();
         document.validate()?;
-        if document.scenes.is_empty() && !self.is_v3() {
+        if document.scenes.is_empty() && !self.is_v4() {
             return Err(invalid(
                 "saving a project without scenes requires project format 3",
             ));
@@ -1344,7 +1403,7 @@ impl FolderStore {
         let mut expected = std::collections::BTreeSet::new();
         let mut directories = std::collections::BTreeSet::new();
         let scan = self.scan_assets()?;
-        if self.is_v3() && !scan.duplicate_ids.is_empty() {
+        if self.is_v4() && !scan.duplicate_ids.is_empty() {
             return Err(invalid("duplicate format-3 sidecar identity"));
         }
         let mut current_by_id = BTreeMap::new();
@@ -1459,6 +1518,9 @@ impl FolderStore {
             );
         }
         for asset in document.assets.values() {
+            if crate::builtin_assets::builtin_asset(asset.id).is_some() {
+                continue;
+            }
             let relative = safe_asset_location(&asset.location)?;
             let target = PathBuf::from("Assets").join(&relative);
             let current = current_by_id
@@ -1668,7 +1730,7 @@ impl FolderStore {
                 deletes.insert(record);
             }
         }
-        if self.is_v3() {
+        if self.is_v4() {
             for (path, bytes) in &mut writes {
                 if path.extension().and_then(|v| v.to_str()) == Some("meta") {
                     let meta: AssetMeta = serde_json::from_slice(bytes)?;
@@ -1993,7 +2055,6 @@ fn copy_file_synced(source: &Path, destination: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(_) => {
             fs::copy(source, destination)?;
-            crate::sync_path(destination)?;
             Ok(())
         }
     }
@@ -2105,6 +2166,7 @@ pub(crate) fn hash_file(path: &Path) -> Result<(String, u64)> {
 }
 
 fn apply_journal(root: &Path, journal: &SaveJournal) -> Result<()> {
+    let mut affected_directories = BTreeSet::new();
     for entry in &journal.files {
         validate_project_relative(&entry.path)?;
         validate_existing_parent_chain(root, &entry.path)?;
@@ -2129,24 +2191,18 @@ fn apply_journal(root: &Path, journal: &SaveJournal) -> Result<()> {
                 return Err(invalid("save journal is missing a staged file"));
             }
         }
-        if let Some(mut parent) = destination.parent() {
-            loop {
-                match crate::sync_path(parent) {
-                    Ok(()) => break,
-                    Err(error)
-                        if entry.delete
-                            && error.kind() == std::io::ErrorKind::NotFound
-                            && parent != root =>
-                    {
-                        parent = parent
-                            .parent()
-                            .ok_or_else(|| invalid("journal parent escaped project"))?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
+        if let Some(parent) = destination.parent() {
+            let mut parent = parent.to_path_buf();
+            while !parent.exists() && entry.delete && parent != root {
+                parent = parent
+                    .parent()
+                    .ok_or_else(|| invalid("journal parent escaped project"))?
+                    .to_path_buf();
             }
+            affected_directories.insert(parent);
         }
     }
+    save_barrier(root, &[], &affected_directories)?;
     // Retain the recovery record until the caller has validated readback.
     // Published files are sufficient for roll-forward after backups are removed.
     cleanup_plan(root, &journal.files);
@@ -3034,9 +3090,143 @@ mod tests {
         assert_eq!(file_stamp(&scene_file).unwrap(), stamp_before);
         drop(store);
 
-        let (_, reopened) = ProjectStore::open(&path).unwrap();
+        let (_, reopened) = FolderStore::open_project(&path).unwrap();
         assert_eq!(reopened.document().title, "Stable");
         assert_eq!(reopened.document().scenes.len(), 1);
+    }
+
+    #[test]
+    fn save_of_many_assets_publishes_them_all() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("Many");
+        let mut store =
+            FolderStore::create_v4(&path, ProjectId::new(), "Many", Revision::initial()).unwrap();
+        let mut writes = BTreeMap::new();
+        let mut expected = Vec::new();
+        for index in 0..200 {
+            let relative = PathBuf::from(format!("Assets/Images/asset-{index}.bin"));
+            let bytes = format!("asset-{index}").into_bytes();
+            let meta = PathBuf::from(format!("{}.meta", relative.display()));
+            writes.insert(relative.clone(), bytes.clone());
+            writes.insert(meta, format!("meta-{index}").into_bytes());
+            expected.push((relative, bytes));
+        }
+        writes.insert(PathBuf::from(FOLDER_MANIFEST), b"manifest".to_vec());
+        store
+            .commit_plan(
+                writes,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                &|| false,
+            )
+            .unwrap();
+        for (relative, bytes) in expected {
+            assert_eq!(fs::read(path.join(relative)).unwrap(), bytes);
+        }
+        for index in 0..200 {
+            assert!(
+                path.join(format!("Assets/Images/asset-{index}.bin.meta"))
+                    .is_file()
+            );
+        }
+        assert!(fs::read(path.join(FOLDER_MANIFEST)).is_ok());
+        finish_journal(&path).unwrap();
+        assert!(!path.join(".pbrtui/save-journal.json").exists());
+        assert_no_save_artifacts(&path);
+    }
+
+    #[test]
+    fn save_that_fails_its_barrier_leaves_nothing_behind() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("Barrier");
+        let document = ProjectDocument::new("Barrier");
+        let mut store =
+            FolderStore::create_v4(&path, document.id, "Barrier", Revision::initial()).unwrap();
+        let session = ProjectSession::loaded(document, 1).unwrap();
+        let manifest_before = fs::read(path.join(FOLDER_MANIFEST)).unwrap();
+        FAIL_SAVE_BARRIER.with(|flag| flag.set(true));
+        let result = store.save(&session.snapshot());
+        FAIL_SAVE_BARRIER.with(|flag| flag.set(false));
+        assert!(result.is_err());
+        assert!(!path.join(".pbrtui/save-journal.json").exists());
+        assert_eq!(
+            fs::read(path.join(FOLDER_MANIFEST)).unwrap(),
+            manifest_before
+        );
+        assert_no_save_artifacts(&path);
+    }
+
+    fn assert_no_save_artifacts(root: &Path) {
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.contains(".pbrtui-tmp") && !name.contains(".pbrtui-bak"),
+                "unexpected save artifact: {}",
+                entry.path().display()
+            );
+            if entry.file_type().unwrap().is_dir() {
+                assert_no_save_artifacts(&entry.path());
+            }
+        }
+    }
+
+    #[test]
+    fn journal_applied_after_a_crash_publishes_the_same_files() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".pbrtui")).unwrap();
+        fs::create_dir_all(root.join("Assets")).unwrap();
+        let files = (0..200)
+            .map(|index| {
+                let path = PathBuf::from(format!("Assets/file-{index}.bin"));
+                let temp = PathBuf::from(format!("Assets/.file-{index}.tmp"));
+                let bytes = format!("payload-{index}").into_bytes();
+                fs::write(root.join(&temp), &bytes).unwrap();
+                JournalFile {
+                    path,
+                    temp: Some(temp),
+                    backup: None,
+                    delete: false,
+                    sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+                }
+            })
+            .collect::<Vec<_>>();
+        let journal = SaveJournal {
+            files,
+            asset_folders: None,
+        };
+        write_json_atomic(&root.join(".pbrtui/save-journal.json"), &journal).unwrap();
+        recover_journal(root).unwrap();
+        for index in 0..200 {
+            assert_eq!(
+                fs::read(root.join(format!("Assets/file-{index}.bin"))).unwrap(),
+                format!("payload-{index}").as_bytes()
+            );
+        }
+        assert!(!root.join(".pbrtui/save-journal.json").exists());
+    }
+
+    #[test]
+    fn deleting_the_last_file_of_a_folder_still_syncs_its_parent_chain() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".pbrtui")).unwrap();
+        fs::create_dir_all(root.join("Assets/old/nested")).unwrap();
+        fs::write(root.join("Assets/old/nested/data.bin"), b"old").unwrap();
+        let journal = SaveJournal {
+            files: vec![JournalFile {
+                path: PathBuf::from("Assets/old/nested/data.bin"),
+                temp: None,
+                backup: None,
+                delete: true,
+                sha256: None,
+            }],
+            asset_folders: Some(Default::default()),
+        };
+        apply_journal(root, &journal).unwrap();
+        assert!(!root.join("Assets/old").exists());
     }
 
     #[test]
@@ -3361,7 +3551,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let model = batch_model(200, "fresh");
         import_metrics::reset();
         store
@@ -3387,7 +3577,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let seeded = batch_model(10, "seed");
         for asset in &seeded {
             store.import_asset(asset, BATCH_PAYLOAD, || false).unwrap();
@@ -3417,7 +3607,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let existing = batch_model(1, "kept");
         store
             .import_asset(&existing[0], BATCH_PAYLOAD, || false)
@@ -3445,7 +3635,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let first = batch_model(1, "first");
         let mut second = batch_model(1, "second");
         second[0].id = first[0].id;
@@ -3470,7 +3660,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let mut model = batch_model(3, "flaky");
         model[1].sha256 = "0".repeat(64);
         let error = store
@@ -3513,7 +3703,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("batch");
         let mut store =
-            FolderStore::create_v3(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
+            FolderStore::create_v4(&path, ProjectId::new(), "batch", Revision::initial()).unwrap();
         let model = batch_model(3, "stopped");
         let first_body = path.join("Assets/Images/stopped000.png");
         let load = |_: &Asset| Ok(std::io::Cursor::new(BATCH_PAYLOAD));

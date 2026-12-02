@@ -1,6 +1,6 @@
 //! The binding path reads image headers before decoding
-//! — storage caps at 2048 on the longest edge, the byte budget grew to
-//! 256 MiB, and an image the header rejects is never decoded.
+//! — storage caps at 2048 on the longest edge, the byte budget is 1 GiB,
+//! and an image the header rejects is never decoded.
 use scene_view::{LitDebug, PreviewMode, PreviewRenderer, ViewerCamera};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -139,12 +139,12 @@ fn oversized_images_are_stored_downscaled_to_the_cap() {
 }
 
 /// `count` distinct 16-bit 2048² images, one quad each: every stored image
-/// costs its full RGBA16Float mip chain, so six fit the 256 MiB budget and
-/// the seventh's header rejects it.
+/// costs its full RGBA16Float mip chain, so 24 fit the 1 GiB budget and
+/// the 25th's header rejects it.
 fn budget_overflow_scene(dir: &Path, count: u8) -> scene_parse::PreviewGeometry {
     for index in 0..count {
         let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_pixel(2048, 2048, {
-            let value = 65535 - index as u16 * 4000;
+            let value = 65535 - index as u16 * 2500;
             image::Luma([value])
         });
         image.save(dir.join(format!("gray{index}.png"))).unwrap();
@@ -170,24 +170,24 @@ fn budget_overflow_scene(dir: &Path, count: u8) -> scene_parse::PreviewGeometry 
 fn an_image_its_header_rejects_is_never_decoded() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new().unwrap();
-    let geometry = budget_overflow_scene(dir.path(), 7);
+    let geometry = budget_overflow_scene(dir.path(), 25);
     let mut renderer = PreviewRenderer::new_with_texture_arrays(true).unwrap();
     renderer
         .update_scene(&geometry.manifest, &geometry.blobs, &EDITIONS)
         .unwrap();
-    // The stage defers; render lit once to run it. Six decode and
-    // upload; the seventh's header rejects it against the byte budget
+    // The stage defers; render lit once to run it. 24 decode and
+    // upload; the 25th's header rejects it against the byte budget
     // before any pixel decode.
     lit_albedo(&mut renderer, &geometry);
     assert_eq!(
         renderer.stats().image_decodes,
-        6,
+        24,
         "the rejected image never decodes"
     );
     assert_eq!(
         renderer.stats().lit_image_bytes,
-        storage_bytes(2048, 2048, 8) * 6,
-        "the six accepted images' whole RGBA16Float mip chains"
+        storage_bytes(2048, 2048, 8) * 24,
+        "the 24 accepted images' whole RGBA16Float mip chains"
     );
     assert!(
         renderer
@@ -204,7 +204,7 @@ fn an_image_its_header_rejects_is_never_decoded() {
     lit_albedo(&mut renderer, &geometry);
     assert_eq!(
         renderer.stats().image_decodes,
-        6,
+        24,
         "the memoised reject stays undecoded"
     );
 }

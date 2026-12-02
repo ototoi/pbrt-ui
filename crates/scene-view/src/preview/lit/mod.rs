@@ -39,16 +39,18 @@ use lobe::material_lobe;
 pub(crate) const MAX_LIGHTS: usize = 64;
 pub(crate) const SHADOW_SIZE: u32 = shadow::SHADOW_SIZE;
 pub(crate) const MAX_APPEARANCES: usize = 128;
-pub(crate) const MAX_TEXTURES: usize = 64;
+pub(crate) const MAX_TEXTURES: usize = 1024;
 pub(crate) const TEXTURE_SIZE: u32 = 1024;
 /// Images longer than this on their longest edge are
 /// stored downscaled to it, so their budget and resolution decisions can
 /// come from the header alone. The portable array path still resizes every
 /// layer to `TEXTURE_SIZE`.
 pub(crate) const TEXTURE_MAX_EDGE: u32 = 2048;
-/// The binding path's byte budget over its live texture set. 256 MiB holds
-/// a full villa (11 images, the largest three at the 2048-edge cap).
-pub(crate) const TEXTURE_MEMORY_BUDGET: u64 = 256 * 1024 * 1024;
+/// The byte budget over the live texture set. A cap, not a reservation: both
+/// paths allocate only for the images a scene uses. 1 GiB holds about 48
+/// 2048² 8-bit maps with their mips; the fallback array stops at
+/// about 96 fallback layers first.
+pub(crate) const TEXTURE_MEMORY_BUDGET: u64 = 1024 * 1024 * 1024;
 pub(crate) const MAX_TEXTURE_INSTRUCTIONS: usize = 65_536;
 pub(crate) const LIGHT_POINT: u32 = 0;
 pub(crate) const LIGHT_SPOT: u32 = 1;
@@ -71,6 +73,8 @@ pub(crate) const KIND_LAMBERT: u32 = 0;
 pub(crate) const KIND_EMISSIVE: u32 = 1;
 pub(crate) const KIND_INVISIBLE: u32 = 3;
 pub(crate) const KIND_MIX: u32 = 4;
+pub(crate) const KIND_GLTF: u32 = 5;
+pub(crate) const LOBE_GLTF_BLEND: u32 = lobe::LOBE_GLTF_BLEND;
 /// Lobes one `mix` tree may blend; the shader shades each one.
 pub(crate) const MAX_MIX_LEAVES: usize = 8;
 
@@ -395,7 +399,9 @@ pub(crate) fn evaluate_with_lit_environment(
     if environment.is_some() || analytic.iter().any(|l| l.kind[0] == LIGHT_INFINITE) {
         let draws: usize = (0..material_count)
             .filter(|id| {
-                appearances[*id].transmission > 0. && appearances[*id].kind != KIND_INVISIBLE
+                (appearances[*id].transmission > 0.
+                    || appearances[*id].flags[0] & LOBE_GLTF_BLEND != 0)
+                    && appearances[*id].kind != KIND_INVISIBLE
             })
             .map(|id| draws_of[id])
             .sum();
@@ -674,12 +680,32 @@ impl<'a> ProgramLinker<'a> {
         packed
     }
 
+    /// An RGBA image already linked from the same file and encoding: glTF
+    /// reads metallic and roughness from one file through two textures.
+    fn shared_image_key(&self, key: String) -> String {
+        let identity = |key: &str| {
+            key.starts_with("texture/spectrum/")
+                .then(|| texture_from_key(key, self.textures))
+                .flatten()
+                .and_then(shared_image_identity)
+        };
+        let Some(mine) = identity(&key) else {
+            return key;
+        };
+        self.slot_by_key
+            .keys()
+            .find(|linked| identity(linked).as_ref() == Some(&mine))
+            .cloned()
+            .unwrap_or(key)
+    }
+
     fn link_image(
         &mut self,
         instruction: &mut texture_vm::TextureInstruction,
         key: String,
         diagnostics: &mut Vec<String>,
     ) {
+        let key = self.shared_image_key(key);
         if let Some(slot) = self.slot_by_key.get(&key) {
             instruction.a = *slot;
         } else if self.slot_by_key.len() < self.image_capacity {
@@ -688,18 +714,12 @@ impl<'a> ProgramLinker<'a> {
             self.image_slots.push((slot, key));
             instruction.a = slot;
         } else {
-            let scale = f32::from_bits(instruction.c);
             let color = self
                 .memos
-                .average_of(&key, self.manifest, self.textures, self.blobs)
-                .map(|v| v * scale);
-            *instruction = texture_vm::TextureInstruction {
-                op: texture_vm::OP_SPECTRUM,
-                a: 0,
-                b: 0,
-                c: 0,
-                value: [color[0], color[1], color[2], 1.0],
-            };
+                .average_of(&key, self.manifest, self.textures, self.blobs);
+            texture_vm::demote_image(instruction, color, || {
+                average_alpha(&key, self.textures, self.blobs)
+            });
             diagnostics.push(format!(
                 "image layer budget exceeded: {key} replaced by its average"
             ));
@@ -781,6 +801,7 @@ fn link_material_inputs(
         "coateddiffuse" | "subsurface" => (true, None, Some("")),
         "coatedconductor" => (true, Some("conductor."), Some("interface.")),
         // Everything else shows as diffuse with its reflectance, if it has one.
+        "gltf" => (false, None, None),
         _ => (true, None, None),
     };
     if has_reflectance {
@@ -799,6 +820,34 @@ fn link_material_inputs(
             match linker.root(root, texture_vm::ValueType::Spectrum, material, draws) {
                 Some(program) => lobe.programs_a[0] = program,
                 None => lobe.diffuse = [0.5; 3],
+            }
+        }
+    }
+    if implementation == "gltf" {
+        // The slots `resolved_lobe` reads for KIND_GLTF; the preview declares
+        // single-channel reads as float textures.
+        use texture_vm::ValueType::{Float, Spectrum};
+        for (name, slot, value_type) in [
+            ("base_color_map", 0, Spectrum),
+            ("roughness_map", 1, Float),
+            ("metallic_map", 2, Float),
+            ("occlusion_map", 3, Float),
+            ("emissive_map", 4, Spectrum),
+            ("normal_map", 5, Spectrum),
+            ("coverage_map", 6, Float),
+        ] {
+            let Some(program) = p
+                .iter()
+                .find(|v| v.matches(name))
+                .and_then(texture_root)
+                .and_then(|root| linker.root(root, value_type, material, draws))
+            else {
+                continue;
+            };
+            if slot < 4 {
+                lobe.programs_a[slot] = program;
+            } else {
+                lobe.programs_b[slot - 4] = program;
             }
         }
     }
@@ -970,6 +1019,9 @@ fn mix_transmission(
             }
         }
         KIND_INVISIBLE => 1.,
+        // A glTF blend may be fully clear at a pixel; only the blend pass
+        // draws it right.
+        _ if lobe.flags[0] & LOBE_GLTF_BLEND != 0 => 1.,
         _ => lobe.transmission,
     }
 }
@@ -990,6 +1042,34 @@ pub(crate) const CONTROL_SETTINGS: &str = "light";
 /// The decode settings that affect a texture blob: value type, filename
 /// extension, encoding and gamma. The renderer reused to build identities out
 /// of the byte copies themselves.
+/// What two image reads must agree on to share one slot: the file and every
+/// setting that changes its decode (`texture_settings`: type, encoding, gamma).
+pub(crate) fn shared_image_identity(record: &TextureRecord) -> Option<(String, String)> {
+    let filename = record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.matches("filename"))
+        .and_then(|parameter| parameter.texts.first())?;
+    let has_channel = record
+        .parameters
+        .iter()
+        .find(|parameter| parameter.matches("channel"))
+        .and_then(|parameter| parameter.texts.first())
+        .is_some_and(|channel| {
+            matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+        });
+    let value_type = if record.value_type == "float" && has_channel {
+        "spectrum"
+    } else {
+        record.value_type.as_str()
+    };
+    let mut settings = texture_settings(record);
+    if value_type != record.value_type {
+        settings = settings.replacen(&record.value_type, value_type, 1);
+    }
+    Some((filename.clone(), settings))
+}
+
 pub(crate) fn texture_settings(record: &TextureRecord) -> String {
     format!(
         "{}:{:?}:{:?}",
@@ -1015,8 +1095,12 @@ fn blob_file<'a>(
     manifest: &'a GeometryManifest,
 ) -> Option<&'a protocol::package::PackageFile> {
     manifest.blobs.get(key).or_else(|| {
-        key.strip_prefix("texture/spectrum/")
-            .and_then(|name| manifest.blobs.get(&format!("texture/{name}")))
+        key.strip_prefix("texture/spectrum/").and_then(|name| {
+            manifest.blobs.get(&format!("texture/{name}")).or_else(|| {
+                channelled_float_texture(name, &manifest.textures)
+                    .and_then(|_| manifest.blobs.get(&format!("texture/float/{name}")))
+            })
+        })
     })
 }
 
@@ -1033,7 +1117,16 @@ pub(crate) fn resolved_blob(
         key.to_owned()
     } else {
         key.strip_prefix("texture/spectrum/")
-            .map(|stripped| format!("texture/{stripped}"))
+            .map(|stripped| {
+                let typed = format!("texture/float/{stripped}");
+                if manifest.blobs.contains_key(&typed)
+                    && channelled_float_texture(stripped, &manifest.textures).is_some()
+                {
+                    typed
+                } else {
+                    format!("texture/{stripped}")
+                }
+            })
             .unwrap_or_else(|| key.to_owned())
     };
     Some((name, file.clone()))
@@ -1260,6 +1353,25 @@ pub(super) fn average_texture(
     mean_rgb(&image)
 }
 
+/// The mean alpha of an image a coverage reads (`channel a`), 1 when it
+/// cannot be decoded. Only images demoted past a budget ask for it.
+pub(crate) fn average_alpha(
+    key: &str,
+    records: &[TextureRecord],
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> f32 {
+    let decoded = texture_from_key(key, records)
+        .zip(texture_bytes(key, blobs))
+        .and_then(|(record, bytes)| decode_texture(record, bytes).ok());
+    match decoded {
+        Some(image) if !image.is_empty() => {
+            let sum: f64 = image.pixels().map(|pixel| pixel[3] as f64).sum();
+            (sum / (image.width() as f64 * image.height() as f64)) as f32
+        }
+        _ => 1.0,
+    }
+}
+
 pub(crate) fn mean_rgb(image: &image::Rgba32FImage) -> [f32; 3] {
     if image.is_empty() {
         return [0.5; 3];
@@ -1279,8 +1391,11 @@ pub(super) fn texture_bytes<'a>(
     blobs: &'a BTreeMap<String, Vec<u8>>,
 ) -> Option<&'a Vec<u8>> {
     blobs.get(key).or_else(|| {
-        key.strip_prefix("texture/spectrum/")
-            .and_then(|name| blobs.get(&format!("texture/{name}")))
+        key.strip_prefix("texture/spectrum/").and_then(|name| {
+            blobs
+                .get(&format!("texture/{name}"))
+                .or_else(|| blobs.get(&format!("texture/float/{name}")))
+        })
     })
 }
 
@@ -1312,12 +1427,40 @@ pub(super) fn texture_from_key<'a>(
     records
         .iter()
         .find(|record| record.name == *name && record.value_type.eq_ignore_ascii_case(value_type))
+        .or_else(|| {
+            (value_type == "spectrum")
+                .then(|| channelled_float_texture(name, records))
+                .flatten()
+        })
+}
+
+fn channelled_float_texture<'a>(
+    name: &str,
+    records: &'a [TextureRecord],
+) -> Option<&'a TextureRecord> {
+    records.iter().find(|record| {
+        record.name == name
+            && record.value_type.eq_ignore_ascii_case("float")
+            && record.implementation.eq_ignore_ascii_case("imagemap")
+            && record.parameters.iter().any(|parameter| {
+                parameter.matches("channel")
+                    && parameter.texts.first().is_some_and(|channel| {
+                        matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+                    })
+            })
+    })
 }
 
 /// The texture_vm's scalar reading rule: float uses collapse each texel to
 /// one scalar, everything else keeps RGB (decode_texture's own check).
 pub(crate) fn scalar_use(record: &TextureRecord) -> bool {
     record.value_type.eq_ignore_ascii_case("float")
+        && !record.parameters.iter().any(|parameter| {
+            parameter.matches("channel")
+                && parameter.texts.first().is_some_and(|channel| {
+                    matches!(channel.to_ascii_lowercase().as_str(), "r" | "g" | "b" | "a")
+                })
+        })
 }
 
 /// The decode step every path shares: Radiance HDR through scene-parse,
@@ -2156,6 +2299,34 @@ mod tests {
 
     /// A child a literal amount never selects cannot make the mix transparent.
     #[test]
+    fn a_mix_with_a_gltf_blend_leaf_is_drawn_as_transparent() {
+        let lit = evaluate(
+            &scene_of(vec![
+                named_material(
+                    "outer",
+                    "mix",
+                    vec![
+                        parameter("materials", "string", &[], &["blend", "opaque"]),
+                        parameter("amount", "float", &[0.5], &[]),
+                    ],
+                ),
+                named_material(
+                    "blend",
+                    "gltf",
+                    vec![parameter("alpha_mode", "string", &[], &["blend"])],
+                ),
+                named_material("opaque", "diffuse", vec![]),
+            ]),
+            &BTreeMap::new(),
+        );
+        assert!(
+            lit.appearances[0].transmission > 0.,
+            "{:?}",
+            lit.appearances[0]
+        );
+    }
+
+    #[test]
     fn mix_transmission_skips_children_with_zero_weight() {
         let transmission = |amount: f64| {
             let lit = evaluate(
@@ -2229,6 +2400,95 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn images_share_a_slot_only_when_they_decode_alike() {
+        let with = |name: &str, extra: Vec<protocol::geometry::PreviewParameter>| {
+            let mut record = test_texture("linear");
+            record.name = name.into();
+            record.parameters.retain(|p| !p.matches("encoding"));
+            record
+                .parameters
+                .push(protocol::geometry::PreviewParameter {
+                    name: "filename".into(),
+                    value_type: "string".into(),
+                    floats: vec![],
+                    texts: vec!["shared.png".into()],
+                    truncated: false,
+                });
+            record.parameters.extend(extra);
+            record
+        };
+        let gamma = |value: f64| protocol::geometry::PreviewParameter {
+            name: "gamma".into(),
+            value_type: "float".into(),
+            floats: vec![value],
+            texts: vec![],
+            truncated: false,
+        };
+        let a = with("a", vec![gamma(2.2)]);
+        let b = with("b", vec![gamma(1.0)]);
+        let c = with("c", vec![gamma(2.2)]);
+        assert_ne!(shared_image_identity(&a), shared_image_identity(&b));
+        assert_eq!(shared_image_identity(&a), shared_image_identity(&c));
+        assert!(shared_image_identity(&a).is_some());
+    }
+
+    #[test]
+    fn a_float_texture_without_a_channel_keeps_its_own_image() {
+        let mut float = test_texture("sRGB");
+        float.name = "alpha_read".into();
+        float.value_type = "float".into();
+        float.implementation = "imagemap".into();
+        float
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut spectrum = float.clone();
+        spectrum.name = "color_read".into();
+        spectrum.value_type = "spectrum".into();
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![spectrum, float];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 2);
+    }
+
+    #[test]
+    fn a_gltf_alpha_read_shares_the_base_color_image() {
+        let mut color = test_texture("sRGB");
+        color.name = "color_read".into();
+        color.implementation = "imagemap".into();
+        color
+            .parameters
+            .push(parameter("filename", "string", &[], &["shared.png"]));
+        let mut alpha = color.clone();
+        alpha.name = "alpha_read".into();
+        alpha.value_type = "float".into();
+        alpha
+            .parameters
+            .push(parameter("channel", "string", &[], &["a"]));
+        let mut manifest = scene_of(vec![named_material(
+            "surface",
+            "gltf",
+            vec![
+                parameter("base_color_map", "texture", &[], &["color_read"]),
+                parameter("coverage_map", "texture", &[], &["alpha_read"]),
+                parameter("alpha_mode", "string", &[], &["blend"]),
+            ],
+        )]);
+        manifest.textures = vec![color, alpha];
+        manifest.draws.push(test_draw(0));
+        let lit = evaluate(&manifest, &BTreeMap::new());
+        assert_eq!(lit.image_slots.len(), 1);
+    }
 
     fn test_texture(encoding: &str) -> TextureRecord {
         TextureRecord {
@@ -2481,11 +2741,11 @@ mod tests {
             / 3;
         let memory_layers = (TEXTURE_MEMORY_BUDGET / bytes_per_layer) as usize;
         assert!(memory_layers > 8);
-        // The shared texture budget is 256 MiB: the array
-        // path fits 24 of its fixed 1024² RGBA16Float layers now, still
-        // under MAX_TEXTURES.
-        assert_eq!(memory_layers, 24);
-        assert_eq!(MAX_TEXTURES, 64);
+        // The shared texture budget is 1 GiB: it fits 96 of the array
+        // path's fixed 1024² RGBA16Float layers, before MAX_TEXTURES.
+        assert_eq!(memory_layers, 96);
+        assert_eq!(MAX_TEXTURES, 1024);
+        assert!(memory_layers < MAX_TEXTURES);
     }
 
     /// A draw of mesh `index` bound to material `index`.
@@ -3289,6 +3549,7 @@ mod tests {
             ("KIND_EMISSIVE", KIND_EMISSIVE),
             ("KIND_INVISIBLE", KIND_INVISIBLE),
             ("KIND_MIX", KIND_MIX),
+            ("KIND_GLTF", KIND_GLTF),
             ("TEX_MAP", texture_vm::OP_MAP),
             ("TEX_CHECKERBOARD3D", texture_vm::OP_CHECKERBOARD3D),
             ("TEX_FBM", texture_vm::OP_FBM),
@@ -3301,6 +3562,7 @@ mod tests {
             ("MAP_POINT", texture_vm::MAP_POINT),
             ("LOBE_REFLECTANCE_IS_F0", lobe::LOBE_REFLECTANCE_IS_F0),
             ("LOBE_REMAP_ROUGHNESS", lobe::LOBE_REMAP_ROUGHNESS),
+            ("LOBE_GLTF_BLEND", LOBE_GLTF_BLEND),
             ("TEX_FLOAT", texture_vm::OP_FLOAT),
             ("TEX_SPECTRUM", texture_vm::OP_SPECTRUM),
             ("TEX_IMAGE", texture_vm::OP_IMAGE),

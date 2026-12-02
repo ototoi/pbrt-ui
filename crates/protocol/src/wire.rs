@@ -33,6 +33,8 @@ pub enum Method {
     ProjectImportScene,
     #[serde(rename = "project.import_resource")]
     ProjectImportResource,
+    #[serde(rename = "project.import_gltf")]
+    ProjectImportGltf,
     #[serde(rename = "project.open")]
     ProjectOpen,
     #[serde(rename = "project.create")]

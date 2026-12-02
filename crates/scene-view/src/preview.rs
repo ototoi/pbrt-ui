@@ -320,6 +320,14 @@ pub mod light_gizmo;
 mod lit;
 pub use lit::LitNote;
 pub use lit::blackbody_rgb;
+#[doc(hidden)]
+pub const LIT_MAX_TEXTURES: usize = lit::MAX_TEXTURES;
+#[doc(hidden)]
+pub const LIT_MAX_APPEARANCES: usize = lit::MAX_APPEARANCES;
+#[doc(hidden)]
+pub const LIT_TEXTURE_SIZE: u32 = lit::TEXTURE_SIZE;
+#[doc(hidden)]
+pub const LIT_TEXTURE_MEMORY_BUDGET: u64 = lit::TEXTURE_MEMORY_BUDGET;
 mod mesh;
 mod renderer;
 mod targets;

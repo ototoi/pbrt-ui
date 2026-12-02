@@ -30,6 +30,7 @@ pub fn export_project(
     let staged = temporary.path().join("bundle");
     fs::create_dir(&staged)?;
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
+    let channels = stage_snapshot_channels(snapshot, store, &staged, &cancelled)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
@@ -47,10 +48,12 @@ pub fn export_project(
         };
         {
             let emitter = Emitter {
+                preview: false,
                 snapshot: Some(snapshot),
                 view,
                 store,
                 assets: &assets,
+                channels: &channels,
                 names: &names,
                 spectra: &spectra,
                 cancelled: &cancelled,
@@ -125,7 +128,9 @@ pub fn stage_assets(
     staged: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<AssetId, String>> {
-    stage_assets_resolved(document, staged, cancelled, |id| store.asset_path(id))
+    stage_assets_resolved(document, store, staged, cancelled, |id| {
+        store.asset_path(id)
+    })
 }
 
 /// Snapshot-aware staging also resolves bytes restored from Undo history.
@@ -135,7 +140,7 @@ pub fn stage_snapshot_assets(
     staged: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<AssetId, String>> {
-    stage_assets_resolved(snapshot.document(), staged, cancelled, |id| {
+    stage_assets_resolved(snapshot.document(), store, staged, cancelled, |id| {
         snapshot.asset_path(store, id)
     })
 }
@@ -167,9 +172,162 @@ pub fn asset_store_paths(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        let path = if asset.media_type == mesh::MEDIA_TYPE {
+            // The program never names an unused mesh: an unreadable one
+            // must not stop preview or render.
+            if !referenced(*id) {
+                continue;
+            }
+            // A mesh with tangents is written inline as trianglemesh.
+            if mesh::info(File::open(&path)?).is_ok_and(|info| info.tangents) {
+                continue;
+            }
+            store.derived_ply(asset, &path)?.path
+        } else {
+            path
+        };
         assets.insert(*id, path.to_string_lossy().into_owned());
     }
     Ok(assets)
+}
+
+/// Paths for the G and B grayscale images used by glTF metallic-roughness
+/// materials. They remain in the project derived cache for direct render use.
+pub fn asset_store_channel_paths(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+    let mut paths = BTreeMap::new();
+    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+        let source = snapshot
+            .asset_path(store, id)
+            .map_err(|error| match error {
+                ProjectError::AssetFileMissing(_) => Error::AssetMissing {
+                    asset: id,
+                    location: asset.location.clone(),
+                },
+                error => error.into(),
+            })?;
+        for channel in [Channel::G, Channel::B] {
+            let derived = store.derived_channel(asset, &source, channel)?;
+            paths.insert(
+                (id, channel.as_str()),
+                derived.path.to_string_lossy().into_owned(),
+            );
+        }
+    }
+    Ok(paths)
+}
+
+/// Stage channel images next to the source images in a self-contained bundle.
+pub fn stage_snapshot_channels(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    staged: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+    let mut paths = BTreeMap::new();
+    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+        check(cancelled)?;
+        let source = snapshot
+            .asset_path(store, id)
+            .map_err(|error| match error {
+                ProjectError::AssetFileMissing(_) => Error::AssetMissing {
+                    asset: id,
+                    location: asset.location.clone(),
+                },
+                error => error.into(),
+            })?;
+        let basename = Path::new(&asset.location)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("asset");
+        let safe: String = basename
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        for channel in [Channel::G, Channel::B] {
+            check(cancelled)?;
+            let name = format!("assets/{id}-{safe}.{}.png", channel.as_str());
+            let destination = staged.join(&name);
+            // A cached image that no longer matches its sidecar is rebuilt
+            // once from the asset, as the derived PLYs are.
+            let mut derived = store.derived_channel(asset, &source, channel)?;
+            let mut copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            if copied.1 != derived.sha256 {
+                derived = store.rebuild_derived_channel(asset, &source, channel)?;
+                copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
+            }
+            let actual = fs::metadata(&derived.path)?.len();
+            if copied.0 != actual || copied.1 != derived.sha256 {
+                return Err(invalid("derived channel image changed during export"));
+            }
+            paths.insert((id, channel.as_str()), name);
+        }
+    }
+    Ok(paths)
+}
+
+fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &Asset> {
+    document
+        .resources
+        .values()
+        .filter(|resource| {
+            resource.kind == ResourceKind::Material
+                && resource.implementation == project::gltf_material::IMPLEMENTATION
+        })
+        .filter_map(|resource| {
+            resource
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name == project::gltf_material::METALLIC_ROUGHNESS_MAP)
+        })
+        .filter_map(|parameter| match &parameter.values {
+            ParameterValues::Assets(ids) => ids.first().copied(),
+            _ => None,
+        })
+        .filter_map(|id| document.assets.get(&id).map(|asset| (id, asset)))
+        .collect()
+}
+
+/// Program filename → the sha256 of that file's bytes, which keys the
+/// preview geometry cache and is checked when the file is read. A mesh
+/// asset's program file is its derived PLY, so it gets the PLY's sha256.
+/// `assets` is the table from [`asset_store_paths`] or
+/// [`stage_snapshot_assets`].
+pub fn program_asset_sha256(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut table = BTreeMap::new();
+    for (id, filename) in assets {
+        let Some(asset) = snapshot.document().assets.get(id) else {
+            continue;
+        };
+        let sha256 = if asset.media_type == mesh::MEDIA_TYPE {
+            // The table was just made, so the sidecar is there; resolving
+            // the source again would rescan the Assets folder per mesh.
+            match store.existing_derived_ply(asset) {
+                Some(derived) => derived.sha256,
+                None => {
+                    store
+                        .derived_ply(asset, &snapshot.asset_path(store, *id)?)?
+                        .sha256
+                }
+            }
+        } else {
+            asset.sha256.clone()
+        };
+        table.insert(filename.clone(), sha256);
+    }
+    Ok(table)
 }
 
 /// Whether anything in the project refers to an asset. A file deleted outside
@@ -181,6 +339,7 @@ fn referenced_assets(document: &ProjectDocument) -> impl Fn(AssetId) -> bool {
 
 fn stage_assets_resolved(
     document: &ProjectDocument,
+    store: &ProjectStore,
     staged: &Path,
     cancelled: &impl Fn() -> bool,
     resolve: impl Fn(AssetId) -> project::Result<PathBuf>,
@@ -205,7 +364,18 @@ fn stage_assets_resolved(
                 }
             })
             .collect();
-        let name = format!("assets/{id}-{safe}");
+        let is_mesh = asset.media_type == mesh::MEDIA_TYPE;
+        // As in `asset_store_paths`: the program never names an unused mesh,
+        // so an unreadable one must not stop preview, render or Export.
+        if is_mesh && !referenced(*id) {
+            continue;
+        }
+        // pbrt reads a mesh asset as its derived PLY.
+        let name = match safe.strip_suffix(".mesh") {
+            Some(stem) if is_mesh => format!("assets/{id}-{stem}.ply"),
+            _ if is_mesh => format!("assets/{id}-{safe}.ply"),
+            _ => format!("assets/{id}-{safe}"),
+        };
         // Folder projects expose assets by stable AssetId location. Legacy
         // format-1 projects resolve the same API to their read-only object.
         let missing = || Error::AssetMissing {
@@ -218,8 +388,22 @@ fn stage_assets_resolved(
             Err(ProjectError::AssetFileMissing(_)) => return Err(missing()),
             Err(error) => return Err(error.into()),
         };
+        if is_mesh && mesh::info(File::open(&source)?).is_ok_and(|info| info.tangents) {
+            continue;
+        }
+        let (path, mut expected) = if is_mesh {
+            // A cached derived PLY says nothing about the `.mesh` now on
+            // disk: Export refuses one rewritten outside, as for any asset.
+            if file_sha256(&source, cancelled)? != asset.sha256 {
+                return Err(invalid("asset changed during export"));
+            }
+            let derived = store.derived_ply(asset, &source)?;
+            (derived.path, (None, derived.sha256))
+        } else {
+            (source.clone(), (Some(asset.size), asset.sha256.clone()))
+        };
         let destination = staged.join(&name);
-        let mut input = match File::open(&source) {
+        let input = match File::open(&path) {
             Ok(input) => input,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !referenced(*id) {
@@ -229,27 +413,58 @@ fn stage_assets_resolved(
             }
             Err(error) => return Err(error.into()),
         };
-        let mut output = File::create(&destination)?;
-        let mut buffer = [0; 65536];
-        let mut hash = Sha256::new();
-        let mut size = 0u64;
-        loop {
-            check(cancelled)?;
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            output.write_all(&buffer[..count])?;
-            hash.update(&buffer[..count]);
-            size += count as u64;
+        let (mut size, mut sha256) = copy_hashed(input, &destination, cancelled)?;
+        if is_mesh && sha256 != expected.1 {
+            // A derived PLY broken on disk keeps its sidecar: make it again
+            // once from the `.mesh` verified above.
+            let derived = store.rebuild_derived_ply(asset, &source)?;
+            expected.1 = derived.sha256;
+            (size, sha256) = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
         }
-        if size != asset.size || format!("{:x}", hash.finalize()) != asset.sha256 {
+        if expected.0.is_some_and(|expected| expected != size) || sha256 != expected.1 {
             return Err(invalid("asset changed during export"));
         }
-        output.sync_all()?;
         assets.insert(*id, name);
     }
     Ok(assets)
+}
+
+/// Copies `input` to `destination` (synced) and returns its size and sha256.
+fn copy_hashed(
+    mut input: File,
+    destination: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(u64, String)> {
+    let mut output = File::create(destination)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+        size += count as u64;
+    }
+    output.sync_all()?;
+    Ok((size, format!("{:x}", hash.finalize())))
+}
+
+fn file_sha256(path: &Path, cancelled: &impl Fn() -> bool) -> Result<String> {
+    let mut input = File::open(path)?;
+    let mut buffer = [0; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        check(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(format!("{:x}", hash.finalize()));
+        }
+        hash.update(&buffer[..count]);
+    }
 }
 
 /// Write one `spds/<name>.spd` per SpectrumData resource into the bundle
@@ -342,12 +557,15 @@ pub fn program_from_project(
     // lands, no staged files exist and the emitter keeps its resource-name
     // fallback for the parameter's text.
     let spectra = BTreeMap::new();
+    let channels = BTreeMap::new();
     let emitter = Emitter {
+        preview: true,
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
         store,
         assets,
+        channels: &channels,
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,
@@ -373,17 +591,94 @@ pub struct ExportWarning {
 /// one of them is written or referred to.
 pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>> {
     let view = snapshot.scene_view()?;
-    Ok(
-        crate::emit::unset_imagemaps(&view, &snapshot.reference_index())?
-            .into_iter()
-            .map(|resource| ExportWarning {
-                code: "imagemap_without_image_skipped",
+    let mut warnings = crate::emit::unset_imagemaps(&view, &snapshot.reference_index())?
+        .into_iter()
+        .map(|resource| ExportWarning {
+            code: "imagemap_without_image_skipped",
+            resource: resource.id,
+            message: format!(
+                "imagemap texture \"{}\" has no image and was left out",
+                resource.label
+            ),
+        })
+        .collect::<Vec<_>>();
+    let occupied = snapshot
+        .document()
+        .resources
+        .values()
+        .map(|resource| resource.label.to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    for resource in snapshot.document().resources.values().filter(|resource| {
+        resource.kind == ResourceKind::Material
+            && resource.implementation == project::gltf_material::IMPLEMENTATION
+    }) {
+        let (_, lost) = crate::gltf_export::declarations(
+            resource,
+            &resource.label,
+            &occupied,
+            &BTreeMap::new(),
+        );
+        // The approximation itself is expected; only what it drops is news.
+        if !lost.is_empty() {
+            warnings.push(ExportWarning {
+                code: "gltf_material_approximated",
                 resource: resource.id,
                 message: format!(
-                    "imagemap texture \"{}\" has no image and was left out",
-                    resource.label
+                    "glTF material \"{}\": features approximated or omitted: {}",
+                    resource.label,
+                    lost.join(", ")
                 ),
-            })
-            .collect(),
-    )
+            });
+        }
+    }
+    for resource in snapshot
+        .document()
+        .resources
+        .values()
+        .filter(|resource| resource.kind == ResourceKind::ObjectDefinition)
+    {
+        let Some(root) = resource.definition_scope else {
+            continue;
+        };
+        let mut stack = vec![root];
+        let mut skipped = std::collections::BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            let Some(node) = snapshot.document().definition_nodes.get(&id) else {
+                continue;
+            };
+            match &node.data {
+                NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+                NodeKind::Entity {
+                    entity: EntityKind::Light,
+                    ..
+                } => {
+                    skipped.insert("light");
+                }
+                NodeKind::Entity {
+                    entity: EntityKind::AreaLight,
+                    ..
+                } => {
+                    skipped.insert("area light");
+                }
+                NodeKind::Entity {
+                    entity: EntityKind::Camera,
+                    ..
+                } => {
+                    skipped.insert("camera");
+                }
+                _ => {}
+            }
+        }
+        if !skipped.is_empty() {
+            warnings.push(ExportWarning {
+                code: "object_definition_nodes_skipped",
+                resource: resource.id,
+                message: format!(
+                    "Object definition nodes were skipped: {}",
+                    skipped.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            });
+        }
+    }
+    Ok(warnings)
 }

@@ -56,7 +56,7 @@ fn an_image_and_the_textures_sharing_it_save_as_separate_items() {
     let second_id = second.id;
     document.resources.insert(second.id, second);
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -94,7 +94,7 @@ fn zero_scenes_and_null_default_roundtrip_in_format_three() {
     let document = ProjectDocument::new_empty("Empty");
     let session = ProjectSession::new(document.clone()).unwrap();
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store.save(&session.snapshot()).unwrap();
     drop(store);
     let (_, reopened) = ProjectStore::open(&path).unwrap();
@@ -147,7 +147,7 @@ fn missing_image_keeps_its_identity_and_its_textures_on_save() {
     let path = temporary.path().join("missing");
     let (document, asset, resource) = image_document();
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -175,7 +175,7 @@ fn format_three_save_as_keeps_image_references_and_source_unchanged() {
     let destination = temporary.path().join("copy");
     let (document, asset, resource) = image_document();
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -213,7 +213,7 @@ fn image_bytes_edited_outside_keep_the_id_and_take_the_new_hash() {
     let (document, asset, _) = image_document();
     let original = document.assets[&asset].sha256.clone();
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -265,7 +265,7 @@ fn deleting_saving_and_undoing_an_image_restores_bytes_even_after_redo_is_cleare
     let (mut document, asset, resource) = image_document();
     document.resources.remove(&resource);
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -312,7 +312,7 @@ fn undo_after_save_as_restores_a_deleted_image_once_the_old_folder_is_gone() {
     let (mut document, asset, resource) = image_document();
     document.resources.remove(&resource);
     let mut store =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     store
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -378,7 +378,7 @@ fn io_snapshot_taken_before_deletion_keeps_its_image_bytes_after_save_and_close(
     let path = temporary.path().join("running-job");
     let (document, asset, resource) = image_document();
     let mut folder =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     folder
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();
@@ -417,7 +417,7 @@ fn io_snapshots_reuse_one_staged_copy_of_an_unchanged_asset() {
     let path = temporary.path().join("reuse");
     let (document, asset, _) = image_document();
     let mut folder =
-        FolderStore::create_v3(&path, document.id, &document.title, Revision::initial()).unwrap();
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
     folder
         .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
         .unwrap();

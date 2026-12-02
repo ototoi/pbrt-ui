@@ -4,10 +4,12 @@ members = [
     "crates/protocol",
     "crates/project",
     "crates/pbrt-io",
+    "crates/gltf-io",
     "crates/core",
     "crates/scene-parse",
     "crates/scene-view",
     "crates/spectrum",
+    "crates/mesh",
     "crates/desktop",
     "crates/cli",
     "crates/mcp",
@@ -16,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Toru Matsuoka <tx.matsuoka@gmail.com>"]
@@ -26,8 +28,10 @@ authors = ["Toru Matsuoka <tx.matsuoka@gmail.com>"]
 protocol = { path = "crates/protocol" }
 project = { path = "crates/project" }
 pbrt-io = { path = "crates/pbrt-io" }
+gltf-io = { path = "crates/gltf-io" }
 scene-parse = { path = "crates/scene-parse" }
 spectrum = { path = "crates/spectrum" }
+mesh = { path = "crates/mesh" }
 
 # Shared, wire-safe dependencies: no serde-only new features leak into the
 # wire spec.
@@ -36,6 +40,8 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 sha2 = "0.10"
+base64 = "0.22"
+gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_texture", "utils", "names", "extensions", "KHR_lights_punctual", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
 
 # Dependencies used by verification tools and preview compatibility checks.
 # wgpu matches the version used by pbrt-r4.

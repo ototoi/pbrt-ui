@@ -1165,7 +1165,11 @@ impl Render for ColourEdit {
                     // keep the array editor they had before the dialog.
                     parameter_rows::Field::Json => {
                         if let Some(table) = super::parameter_values::table(&self.row) {
-                            let (target, name) = (self.target.clone(), self.row.name.clone());
+                            let (target, name, implementation) = (
+                                self.target.clone(),
+                                self.row.name.clone(),
+                                self.row.implementation.clone(),
+                            );
                             let read_only = self.session.read(cx).document().is_read_only();
                             body =
                                 body.child(
@@ -1193,6 +1197,7 @@ impl Render for ColourEdit {
                                                     Box::new(super::menu::OpenArrayEditor {
                                                         target: target.clone(),
                                                         name: name.clone(),
+                                                        implementation: implementation.clone(),
                                                         table: table.clone(),
                                                     }),
                                                     cx,

@@ -36,7 +36,7 @@ Path(sys.argv[sys.argv.index('--outfile') + 1]).write_bytes(bytes([0x76,0x2f,0x3
             gui: false,
             capture: None,
             renderer: Some(renderer),
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -167,6 +167,72 @@ fn project_render_uses_the_scene_camera_unless_a_view_is_asked_for() {
     assert!(
         !argv.contains("--spp") && argv.contains("--nthreads 4"),
         "{argv}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_job_artifacts_remain_readable_after_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = render_host(temp.path());
+    let core = host.handle();
+    fs::write(temp.path().join("renderer.release"), "").unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(
+        &source,
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\"\n\
+         Film \"rgb\" \"integer xresolution\" [16] \"integer yresolution\" [16]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    )
+    .unwrap();
+    let project_dir = temp.path().join("project");
+    import(&core, &source, &project_dir);
+    let project = state(&core)["context"]["project"].clone();
+    let settings = call(&core, Method::RenderGetSettings, json!({}));
+    let rendered = wait(
+        &core,
+        call(
+            &core,
+            Method::ProjectRender,
+            json!({"project":project,"expected_settings_revision":settings["settings_revision"]}),
+        ),
+    );
+    assert_eq!(rendered["state"], "succeeded", "{rendered}");
+    let artifact_id = rendered["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|id| {
+            call(&core, Method::ArtifactGet, json!({"artifact_id":id}))["metadata"]["kind"]
+                == "renderer_log"
+        })
+        .unwrap()
+        .clone();
+    let artifact_path = call(
+        &core,
+        Method::ArtifactGet,
+        json!({"artifact_id":artifact_id}),
+    )["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+
+    let artifact = call(
+        &core,
+        Method::ArtifactGet,
+        json!({"artifact_id":artifact_id}),
+    );
+    assert_eq!(artifact["path"], artifact_path);
+    assert!(
+        fs::read_to_string(artifact_path)
+            .unwrap()
+            .contains("WorldBegin")
     );
 }
 
@@ -489,6 +555,149 @@ fn import_viewer(core: &CoreHandle, path: &std::path::Path) -> Value {
     assert_eq!(result["result"]["path"], Value::Null);
     assert_eq!(result["result"]["mode"], "viewer");
     result
+}
+
+fn copy_builtin_mesh(core: &CoreHandle) {
+    let project = state(core)["context"]["project"].clone();
+    let copied = call(
+        core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"copy_builtin_asset","asset":project::builtin_assets::CUBE_MESH.id.0}]}),
+    );
+    assert!(
+        copied["created"]
+            .as_array()
+            .is_some_and(|created| !created.is_empty())
+    );
+}
+
+fn staging_owner_path(project: &std::path::Path) -> std::path::PathBuf {
+    let staging = project.join("Library/Staging");
+    fs::read_dir(staging)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("pbrt-ui-stage-") && name.ends_with(".owner"))
+        })
+        .unwrap_or_else(|| project.join("Library/Staging/pbrt-ui-stage-missing.owner"))
+}
+
+fn wait_for_owner_state(path: &std::path::Path, exists: bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while path.exists() != exists {
+        assert!(
+            Instant::now() < deadline,
+            "owner state did not become exists={exists}: {path:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn owner_is_locked(path: &std::path::Path) -> bool {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    file.try_lock().is_err()
+}
+
+#[test]
+fn closing_a_project_releases_its_staging_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let project_dir = temp.path().join("project");
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &project_dir);
+    copy_builtin_mesh(&core);
+    let owner = staging_owner_path(&project_dir);
+    assert!(owner_is_locked(&owner));
+
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+    wait_for_owner_state(&owner, false);
+
+    #[cfg(target_os = "linux")]
+    {
+        let owner_string = owner.to_string_lossy().into_owned();
+        let open_owner = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| fs::read_link(entry.path()).ok())
+            .any(|path| path.to_string_lossy() == owner_string);
+        assert!(!open_owner, "owner descriptor remains open: {owner:?}");
+    }
+}
+
+#[test]
+fn reopening_a_closed_project_stages_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let project_dir = temp.path().join("project");
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &project_dir);
+    copy_builtin_mesh(&core);
+    let owner = staging_owner_path(&project_dir);
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":true}),
+    );
+    wait_for_owner_state(&owner, false);
+
+    let opened = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":project_dir,"expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, opened)["state"], "succeeded");
+    copy_builtin_mesh(&core);
+
+    assert!(owner.exists());
+    assert!(owner_is_locked(&owner));
+}
+
+#[test]
+fn save_as_keeps_the_new_projects_stage() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    let old_project = temp.path().join("old-project");
+    let new_project = temp.path().join("new-project");
+    fs::create_dir(&new_project).unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    import(&core, &source, &old_project);
+    copy_builtin_mesh(&core);
+    let old_owner = staging_owner_path(&old_project);
+    let saved = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":state(&core)["context"]["project"],"destination":new_project}),
+    );
+    assert_eq!(wait(&core, saved)["state"], "succeeded");
+    wait_for_owner_state(&old_owner, false);
+
+    let new_owner = staging_owner_path(&new_project);
+    assert!(new_owner.exists());
+    assert!(owner_is_locked(&new_owner));
+    let saved_asset = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":state(&core)["context"]["project"]}),
+    );
+    assert_eq!(wait(&core, saved_asset)["state"], "succeeded");
+    assert!(new_project.join("Assets/Meshes/Cube.mesh").is_file());
 }
 
 #[test]
@@ -822,52 +1031,26 @@ fn viewer_save_rejects_invalid_destinations_and_accepts_only_a_folder() {
 }
 
 #[test]
-fn legacy_format_one_opens_as_viewer_and_saves_as_folder() {
+fn legacy_format_one_is_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
-    // Core reports canonical paths; macOS temp dirs sit behind the /var symlink.
-    let root = protocol::path::canonicalize(temp.path()).unwrap();
-    let legacy = root.join("legacy");
+    let legacy = temp.path().join("legacy");
     write_minimal_legacy_project(&legacy);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    let open = call(
+    let opened = call(
         &core,
         Method::ProjectOpen,
         json!({"path":legacy,"expected_current":state(&core)["context"]}),
     );
-    let open = wait(&core, open);
-    assert_eq!(open["state"], "succeeded", "{open}");
-    let before = state(&core);
-    let reference = before["context"]["project"].clone();
-    assert_eq!(before["mode"], "viewer");
-    assert_eq!(before["read_only"], true);
-    assert_eq!(before["path"], Value::Null);
-    assert_eq!(
-        before["source_path"],
-        legacy.join("project.pbrtui.json").to_str().unwrap()
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["error"]["code"], "unsupported");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
-    assert_eq!(before["dirty"], false);
-    let node = call(
-        &core,
-        Method::ProjectListNodes,
-        json!({"project":reference}),
-    )["nodes"][0]["node_id"]
-        .clone();
-    let denied = core.request(request(
-        Method::ProjectApply,
-        json!({"project":reference,"edits":[{"kind":"rename_node","node_id":node,"label":"No"}]}),
-    ));
-    assert_eq!(denied.error.unwrap().code, ErrorCode::ReadOnly);
-
-    let destination = root.join("migrated");
-    let save = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":reference,"destination":destination}),
-    );
-    assert_eq!(wait(&core, save)["state"], "succeeded");
-    assert_eq!(state(&core)["mode"], "project");
-    assert_eq!(state(&core)["path"], destination.to_str().unwrap());
 }
 
 fn write_minimal_legacy_project(path: &std::path::Path) {
@@ -1004,7 +1187,7 @@ open(sys.argv[3], 'wb').write(json.dumps({'draws': len(geometry['draws'])}).enco
     )
     .unwrap();
     fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
-    let directory = Arc::new(tempfile::tempdir().unwrap());
+    let directory = Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
     let host = CoreHost::start_with_services(
         Limits::default(),
         Some(core::services::ServiceConfig {
@@ -1097,7 +1280,7 @@ fn connecting_an_image_reuses_or_creates_an_imagemap_of_the_row_lineage() {
             .unwrap()["id"]
             .clone()
     };
-    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.ply"));
+    let (image, mesh) = (asset_named("checker.png"), asset_named("mesh.mesh"));
     let rgbcheck = entries
         .iter()
         .find(|entry| entry["name"] == "rgbcheck")
@@ -1665,7 +1848,7 @@ open(sys.argv[3], 'wb').write(json.dumps({'draws': len(geometry['draws']), 'size
     )
     .unwrap();
     fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
-    let services = Arc::new(tempfile::tempdir().unwrap());
+    let services = Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
     let project_folder = temp.path().join("project");
     let host = CoreHost::start_with_services(
         Limits::default(),
@@ -1847,7 +2030,7 @@ fn capture_sizes_the_scene_camera_at_the_films_aspect_ratio() {
             gui: false,
             capture: Some(recording_capture_adapter(temp.path())),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -1926,7 +2109,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
             gui: false,
             capture: Some(recording_capture_adapter(temp.path())),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2065,7 +2248,7 @@ open(sys.argv[3].rsplit('.', 1)[0] + '.pick', 'wb').write(struct.pack('<I', pick
             gui: false,
             capture: Some(capture),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2119,7 +2302,7 @@ fn project_apply_with_capture_captures_the_edited_revision() {
                 gui: false,
                 capture,
                 renderer: None,
-                directory: Arc::new(tempfile::tempdir().unwrap()),
+                directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
                 geometry_cache: Default::default(),
                 capture_daemon: Default::default(),
                 project_directories: Default::default(),
@@ -2203,6 +2386,118 @@ fn project_list_contents_without_a_folder_lists_the_assets_root() {
             .iter()
             .any(|entry| entry["kind"] == "folder" && entry["location"] == "Materials"),
         "{root}"
+    );
+}
+
+#[test]
+fn builtin_contents_list_cube_get_asset_and_copy_over_the_wire() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let destination = temp.path().join("project");
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":destination,"title":"Project","expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    let project = state(&core)["context"]["project"].clone();
+    let cube_id = project::builtin_assets::CUBE_MESH.id.0;
+    let listed = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":"@builtin"}),
+    );
+    let cube = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+        .unwrap();
+    assert_eq!(cube["name"], "Cube.mesh");
+    assert_eq!(cube["location"], "@builtin/Cube.mesh");
+    assert_eq!(cube["media_type"], "application/x-pbrt-ui-mesh");
+    assert_eq!(cube["reference_count"], 0);
+    let details = call(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":project,"asset_id":cube_id}),
+    );
+    assert_eq!(details["mesh"]["vertices"], 8);
+    assert_eq!(details["mesh"]["faces"], 12);
+    assert_eq!(
+        fs::read(details["path"].as_str().unwrap()).unwrap(),
+        project::builtin_assets::CUBE_MESH.bytes
+    );
+    let nodes = call(&core, Method::ProjectListNodes, json!({"project":project}));
+    let world = nodes["nodes"].as_array().unwrap().last().unwrap()["node_id"].clone();
+    call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"create_preset","preset":"7ad28556-48d6-42d7-8bd9-2823cace6ad1","parent":world}]}),
+    );
+    let project = state(&core)["context"]["project"].clone();
+    let listed = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":"@builtin"}),
+    );
+    let referenced = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "asset")
+        .unwrap();
+    assert_eq!(referenced["reference_count"], 1);
+    let root = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":project,"folder":""}),
+    );
+    assert!(
+        !root["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+    );
+    let search = call(
+        &core,
+        Method::ProjectSearchContents,
+        json!({"project":project,"query":"Cube.mesh"}),
+    );
+    assert_eq!(
+        search["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "asset" && row["id"] == json!(cube_id))
+            .count(),
+        1
+    );
+    let copied = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{"kind":"copy_builtin_asset","asset":cube_id}]}),
+    );
+    assert!(
+        copied["created"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "asset")
+    );
+    let meshes = call(
+        &core,
+        Method::ProjectListContents,
+        json!({"project":state(&core)["context"]["project"],"folder":"Meshes"}),
+    );
+    assert!(
+        meshes["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["location"] == "Meshes/Cube.mesh")
     );
 }
 
@@ -2400,7 +2695,7 @@ for line in sys.stdin:
             gui: false,
             capture: Some(capture.clone()),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2453,7 +2748,7 @@ for line in sys.stdin:
             gui: false,
             capture: Some(capture.clone()),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -2528,7 +2823,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
             gui: false,
             capture: Some(capture),
             renderer: None,
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -3250,7 +3545,9 @@ fn second_in_place_preview_opens_no_ply() {
             gui: false,
             capture: None,
             renderer: None,
-            directory: std::sync::Arc::new(tempfile::tempdir().unwrap()),
+            directory: std::sync::Arc::new(
+                project::jobs_tempdir_in(&std::env::temp_dir()).unwrap(),
+            ),
             geometry_cache: geometry_cache.clone(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),
@@ -3359,17 +3656,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
-    // 1700 points (5100 floats, a data asset) and 40 points (120, inline).
-    let points = |count: usize| {
-        (0..count * 3)
+    // 5100 float values (a data asset) and 120 values (inline).
+    let values = |count: usize| {
+        (0..count)
             .map(|i| format!("{}", i as f64 * 0.5))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let indices = |count: usize| {
-        (0..count - 2)
-            .flat_map(|i| [0, i + 1, i + 2])
-            .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -3377,12 +3667,10 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     fs::write(
         &source,
         format!(
-            "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n\
-             Shape \"trianglemesh\" \"point3 P\" [{}] \"integer indices\" [{}]\n",
-            points(1700),
-            indices(1700),
-            points(40),
-            indices(40)
+            "WorldBegin\nShape \"sphere\" \"float alpha\" [{}]\n\
+             Shape \"sphere\" \"float alpha\" [{}]\n",
+            values(5100),
+            values(120)
         ),
     )
     .unwrap();
@@ -3393,7 +3681,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         Method::ProjectSearchNodes,
         json!({"project":project,"query":"Shape"}),
     );
-    // Told apart by their P counts; search order is not part of the test.
+    // Told apart by their alpha counts; search order is not part of the test.
     let mut shapes = hits["nodes"]
         .as_array()
         .unwrap()
@@ -3410,7 +3698,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["name"] == "P")
+            .find(|p| p["name"] == "alpha")
             .unwrap()["value_count"]
             .as_str()
             .unwrap()
@@ -3430,8 +3718,8 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let finite = |value: f64| json!({"kind":"finite","value":value});
 
-    let page = values(&large, "P", 5000, 200);
-    assert_eq!(page["value_type"], "point3");
+    let page = values(&large, "alpha", 5000, 200);
+    assert_eq!(page["value_type"], "float");
     assert_eq!(page["total"], "5100");
     assert_eq!(page["values"]["kind"], "floats");
     let window = page["values"]["value"].as_array().unwrap();
@@ -3439,18 +3727,13 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     assert_eq!(window[0], finite(2500.0));
     assert_eq!(window[99], finite(2549.5));
     assert_eq!(page["next_offset"], Value::Null);
-    let first = values(&large, "P", 0, 3);
+    let first = values(&large, "alpha", 0, 3);
     assert_eq!(
         first["values"]["value"],
         json!([finite(0.0), finite(0.5), finite(1.0)])
     );
     assert_eq!(first["next_offset"], 3);
-    let tail = values(&large, "indices", 5091, 10);
-    assert_eq!(tail["total"], "5094");
-    assert_eq!(tail["values"]["kind"], "integers");
-    assert_eq!(tail["values"]["value"], json!(["0", "1698", "1699"]));
-
-    let inline = values(&small, "P", 30, 10);
+    let inline = values(&small, "alpha", 30, 10);
     assert_eq!(inline["total"], "120");
     assert_eq!(inline["values"]["value"][0], finite(15.0));
     assert_eq!(inline["next_offset"], 40);
@@ -3464,11 +3747,11 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     };
     let edited = apply(
         &project,
-        json!([{"kind":"set_parameter_values","target":small,"name":"P","offset":30,
+        json!([{"kind":"set_parameter_values","target":small,"name":"alpha","offset":30,
             "values":{"kind":"floats","value":[99.0,98.0,97.0]}}]),
     );
     assert_eq!(edited["project"]["revision"], "1");
-    let after = values_at(&edited["project"], &small, "P", 30, 3);
+    let after = values_at(&edited["project"], &small, "alpha", 30, 3);
     assert_eq!(
         after["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
@@ -3479,7 +3762,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":edited["project"]}),
     );
     assert_eq!(
-        values_at(&undone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&undone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(15.0), finite(15.5), finite(16.0)])
     );
     let redone = call(
@@ -3488,7 +3771,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
         json!({"project":undone["project"]}),
     );
     assert_eq!(
-        values_at(&redone["project"], &small, "P", 30, 3)["values"]["value"],
+        values_at(&redone["project"], &small, "alpha", 30, 3)["values"]["value"],
         json!([finite(99.0), finite(98.0), finite(97.0)])
     );
 
@@ -3500,7 +3783,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
     ] {
         let refused = core.request(request(
             Method::ProjectSetParameterValues,
-            json!({"project":redone["project"],"target":small,"name":"P","windows":windows}),
+            json!({"project":redone["project"],"target":small,"name":"alpha","windows":windows}),
         ));
         assert_eq!(
             refused.error.expect("refused at submission").code,
@@ -3516,7 +3799,7 @@ fn parameter_values_read_any_window_inline_or_from_a_data_asset() {
             .code
     };
     assert_eq!(
-        refuse(json!({"project":redone["project"],"target":small,"name":"P","offset":121})),
+        refuse(json!({"project":redone["project"],"target":small,"name":"alpha","offset":121})),
         ErrorCode::InvalidRequest
     );
     assert_eq!(
@@ -6565,7 +6848,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["media_type"] == "application/x-ply")
+        .find(|entry| entry["media_type"] == mesh::MEDIA_TYPE)
         .unwrap_or_else(|| panic!("{contents}"))["id"]
         .clone();
     let asset = call(
@@ -6575,7 +6858,7 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
     );
     assert_eq!(
         asset["mesh"],
-        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"ascii"})
+        json!({"vertices":3,"faces":1,"normals":true,"uvs":false,"format":"mesh"})
     );
     // The Inspector's Shape box: the topology from the PLY header.
     let roots = call(
@@ -6617,6 +6900,80 @@ fn ply_assets_report_their_mesh_and_shapes_their_topology() {
     assert_eq!(body["statistics"]["vertices"], 3);
     assert_eq!(body["statistics"]["faces"], 1);
     assert_eq!(body["statistics"]["normals"], true);
+}
+
+#[test]
+fn mesh_assets_report_their_mesh_statistics() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let mesh = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+        ]),
+        triangles: vec![[0, 1, 2]],
+        quads: vec![[0, 1, 2, 3]],
+        normals: Some(vec![[0., 0., 1.]; 4]),
+        uvs: Some(vec![[0., 0.]; 4]),
+        ..mesh::Mesh::default()
+    };
+    let mut bytes = Vec::new();
+    mesh::encode(&mesh, &mut bytes).unwrap();
+    let source = temp.path().join("quad.mesh");
+    fs::write(&source, &bytes).unwrap();
+    let project = temp.path().join("project");
+    let mut session =
+        project::ProjectSession::new(project::ProjectDocument::new_empty("P")).unwrap();
+    // Saved, then closed so the host can open it.
+    let id = {
+        let mut store = project::FolderStore::create_v4(
+            &project,
+            session.document().id,
+            "P",
+            project::Revision::initial(),
+        )
+        .unwrap();
+        let asset = project::Asset {
+            id: project::AssetId::new(),
+            location: "Meshes/quad.mesh".into(),
+            media_type: mesh::MEDIA_TYPE.into(),
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        let id = asset.id;
+        let mut staging = project::ImportStaging::new().unwrap();
+        let lease = staging.stage_file(&asset, &source).unwrap();
+        let mut detached = project::ProjectDocument::new_empty("Detached");
+        detached.folders.insert("Meshes".into());
+        detached.assets.insert(asset.id, asset);
+        let batch = project::PreparedImport::new(detached, vec![lease]).unwrap();
+        session
+            .apply(&session.revision(), &[project::Edit::ImportBatch { batch }])
+            .unwrap();
+        store.save(&session.snapshot()).unwrap();
+        id
+    };
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let open = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":project,"expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, open)["state"], "succeeded");
+    let asset = call(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":state(&core)["context"]["project"],"asset_id":id}),
+    );
+    assert_eq!(
+        asset["mesh"],
+        json!({"vertices":4,"faces":2,"normals":true,"uvs":true,"format":"mesh"}),
+        "{asset}"
+    );
 }
 
 #[test]
@@ -6774,7 +7131,7 @@ fn asset_previews_fit_images_into_a_transparent_square() {
         asset_named("viewer-ldr.png"),
         asset_named("viewer-hdr.exr"),
         asset_named("viewer-huge.png"),
-        asset_named("tri.ply"),
+        asset_named("tri.mesh"),
     );
     let preview = |id: &Value, size: Value| {
         call(
@@ -7138,12 +7495,11 @@ fn list_references_reports_where_items_are_used() {
 }
 
 #[test]
-fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
+fn format_two_projects_are_refused_with_a_reopen_hint() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("old");
     let pbrt = temp.path().join("old.pbrt");
-    fs::write(temp.path().join("image.png"), b"image bytes").unwrap();
-    fs::write(&pbrt, "WorldBegin\nTexture \"first\" \"float\" \"imagemap\" \"string filename\" \"image.png\"\nTexture \"second\" \"spectrum\" \"imagemap\" \"string filename\" \"image.png\"\nShape \"sphere\"\n").unwrap();
+    fs::write(&pbrt, "WorldBegin\nShape \"sphere\"\n").unwrap();
     let mut old = project::FolderStore::create(
         &source,
         project::ProjectId::new(),
@@ -7151,15 +7507,7 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         project::Revision::initial(),
     )
     .unwrap();
-    let (session, _) =
-        pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
-    let public_ids = session
-        .document()
-        .resources
-        .keys()
-        .map(ToString::to_string)
-        .collect::<std::collections::BTreeSet<_>>();
-    let original_manifest = fs::read(source.join("project.pbrtui.json")).unwrap();
+    pbrt_io::import_into(&pbrt, &mut old, &Default::default(), || false).unwrap();
     drop(old);
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
@@ -7168,43 +7516,13 @@ fn format_two_opens_in_compatibility_mode_and_save_as_keeps_shared_images() {
         Method::ProjectOpen,
         json!({"path":source,"expected_current":state(&core)["context"]}),
     );
-    assert_eq!(wait(&core, opened)["state"], "succeeded");
-    let before = state(&core);
-    assert_eq!(before["read_only"], true);
-    let saved = call(
-        &core,
-        Method::ProjectSave,
-        json!({"project":before["context"]["project"],"destination":temp.path().join("converted")}),
-    );
-    let result = wait(&core, saved);
-    assert_eq!(result["state"], "succeeded", "{result}");
-    let after = state(&core);
-    assert_eq!(after["read_only"], false);
-    assert_eq!(after["dirty"], false);
-    let entries = all_contents(&core, &after["context"]["project"]);
-    let textures = entries
-        .iter()
-        .filter(|entry| entry["resource_kind"] == "texture")
-        .collect::<Vec<_>>();
-    assert_eq!(textures.len(), 2);
-    assert_eq!(
-        textures
-            .iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_owned())
-            .collect::<std::collections::BTreeSet<_>>(),
-        public_ids
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| entry["kind"] == "asset")
-            .count(),
-        1,
-        "both textures share the one image"
-    );
-    assert_eq!(
-        fs::read(source.join("project.pbrtui.json")).unwrap(),
-        original_manifest
+    let result = wait(&core, opened);
+    assert_eq!(result["state"], "failed");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("open the original .pbrt file again")
     );
 }
 

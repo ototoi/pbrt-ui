@@ -152,6 +152,7 @@ pub(super) fn plan_inline_values(
     let dto::ProjectEdit::SetParameterValues { target, name, .. } = wire else {
         return Err(invalid("expected set_parameter_values edit"));
     };
+    reject_mesh_array_edit(document, target, name)?;
     if matches!(
         array_parameter(document, active_scene, target, name)?.values,
         V::Array { .. }
@@ -176,6 +177,13 @@ pub(super) fn plan_array_edit(
         return Err(invalid("give between 1 and 4096 value windows"));
     }
     let parameter = array_parameter(document, active_scene, &p.target, &p.name)?;
+    let wire_target = match p.target {
+        dto::ParameterTarget::Node(id) => Some(id),
+        _ => None,
+    };
+    if let Some(id) = wire_target {
+        reject_mesh_array_edit(document, &dto::ParameterTarget::Node(id), &p.name)?;
+    }
     let mut windows = p
         .windows
         .iter()
@@ -287,6 +295,39 @@ pub(super) fn plan_array_edit(
             .count(project::ItemId::Asset(*old_id))
             > 1,
     })
+}
+
+pub(super) fn reject_mesh_array_edit(
+    document: &project::ProjectDocument,
+    target: &dto::ParameterTarget,
+    name: &str,
+) -> Result<(), ErrorPayload> {
+    let dto::ParameterTarget::Node(id) = target else {
+        return Ok(());
+    };
+    let node_id = project::NodeId(*id);
+    let node = document
+        .scenes
+        .values()
+        .find_map(|scene| scene.nodes.get(&node_id))
+        .or_else(|| document.definition_nodes.get(&node_id));
+    if let Some(project::Node {
+        data:
+            project::NodeKind::Entity {
+                entity: project::EntityKind::Shape,
+                implementation,
+                ..
+            },
+        ..
+    }) = node
+        && project::mesh_arrays::is_mesh_array(implementation, name)
+    {
+        return Err(
+            invalid("mesh arrays are read-only; replace the mesh asset instead")
+                .with_details(json!({"reason":"mesh_array_read_only"})),
+        );
+    }
+    Ok(())
 }
 
 /// A node target is found in the active scene when the job publishes, so a
@@ -488,6 +529,9 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 }
                 dto::ProjectItemId::Asset(id) => project::ItemId::Asset(project::AssetId(id)),
             },
+        },
+        dto::ProjectEdit::CopyBuiltinAsset { asset } => Edit::CopyBuiltinAsset {
+            asset: project::AssetId(asset),
         },
         dto::ProjectEdit::CreateFolder { path } => Edit::CreateFolder { path },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },

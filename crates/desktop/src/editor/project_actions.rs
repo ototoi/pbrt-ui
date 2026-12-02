@@ -37,6 +37,14 @@ pub(crate) fn definition_instances_for_node(inspector: &Value) -> Option<u64> {
 }
 
 impl Workspace {
+    pub(super) fn copy_builtin_mesh_asset(&mut self, asset: uuid::Uuid, cx: &mut Context<Self>) {
+        self.apply(
+            vec![json!({"kind":"copy_builtin_asset","asset":asset})],
+            Follow::Nothing,
+            cx,
+        );
+    }
+
     pub(super) fn align_camera_to_view(&mut self, cx: &mut Context<Self>) {
         let command = {
             let session = self.session.read(cx);

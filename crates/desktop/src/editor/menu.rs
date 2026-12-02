@@ -47,6 +47,7 @@ actions!(
         ContentsOpen,
         ContentsNewFolder,
         ContentsImportResource,
+        ContentsImportGltf,
         ContentsRename,
         ContentsMove,
         ContentsDelete,
@@ -97,6 +98,12 @@ pub struct OpenSceneId {
 #[action(namespace = pbrt_editor, no_json)]
 pub struct CreatePreset {
     pub preset: uuid::Uuid,
+}
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = pbrt_editor, no_json)]
+pub struct CopyBuiltinMeshAsset {
+    pub asset: uuid::Uuid,
 }
 
 /// Hierarchy ▸ Object Definitions: create directly in one definition scope.
@@ -166,6 +173,7 @@ pub struct OpenInEditor {
 pub struct OpenArrayEditor {
     pub target: serde_json::Value,
     pub name: String,
+    pub implementation: String,
     pub table: super::parameter_values::Table,
 }
 

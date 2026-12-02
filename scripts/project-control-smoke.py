@@ -3,6 +3,7 @@
 import json
 import os
 import base64
+import hashlib
 from pathlib import Path
 import re
 import select
@@ -74,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert state['context']['project']['revision'] != saved
 
         manifest = json.loads((project / 'project.pbrtui.json').read_text())
-        assert manifest['format'] == 'pbrt-ui.project/3'
+        assert manifest['format'] == 'pbrt-ui.project/4'
         source.rename(directory / 'moved-source.pbrt')
         exported = call('project', 'export', str(bundle), '--wait')
         assert exported['state'] == 'succeeded'
@@ -93,21 +94,44 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
 
         presets = call('project', 'presets')['presets']
         assert len(presets) == 15 and all(preset['builtin'] for preset in presets)
+        builtin_cube = next(entry for entry in call('project', 'contents', '@builtin')['entries']
+                            if entry['kind'] == 'asset' and entry['name'] == 'Cube.mesh')
+        assert builtin_cube['location'] == '@builtin/Cube.mesh'
         created = call('project', 'create', 'shape.cube')['created']
         assert len(created) == 2 and all(item['kind'] == 'node' for item in created)
-        # A parameter's values page past the parameter preview's 32.
+        floor_created = call('project', 'create', 'shape.floor')['created']
+        floor = next(item['id'] for item in floor_created
+                     if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'bilinearmesh')
+        # Bilinear Floor points remain editable; Cube references the built-in mesh.
         cube = next(item['id'] for item in created
-                    if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'trianglemesh')
-        points = call('project', 'values', 'node', cube, 'P', '3', '--limit', '6')
-        assert points['value_type'] == 'point3' and points['offset'] == 3, points
+                    if call('project', 'node', item['id']).get('data', {}).get('implementation') == 'plymesh')
+        filename = next(p for p in call('project', 'parameters', 'node', cube)['parameters']
+                        if p['name'] == 'filename')
+        assert filename['values']['kind'] == 'assets'
+        assert filename['values']['value'] == [builtin_cube['id']]
+        builtin_entries = call('project', 'contents', '@builtin')['entries']
+        assert next(row for row in builtin_entries if row['id'] == builtin_cube['id'])['reference_count'] == 1
+        saved_cube = call('project', 'save', '--wait')
+        assert saved_cube['state'] == 'succeeded', saved_cube
+        assets = project / 'Assets'
+        assert not (assets / 'Cube.mesh').exists()
+        assert not (assets / '@builtin').exists()
+        copied = call('project', 'apply', json.dumps([
+            {'kind': 'copy_builtin_asset', 'asset': builtin_cube['id']}]))
+        assert any(item['kind'] == 'asset' for item in copied['created']), copied
+        copied_save = call('project', 'save', '--wait')
+        assert copied_save['state'] == 'succeeded', copied_save
+        copy_bytes = (assets / 'Meshes' / 'Cube.mesh').read_bytes()
+        assert hashlib.sha256(copy_bytes).hexdigest() == call('project', 'asset', copied['created'][0]['id'])['sha256']
+        points = call('project', 'values', 'node', floor, 'P', '0', '--limit', '6')
+        assert points['value_type'] == 'point3' and points['offset'] == 0, points
         assert points['values']['kind'] == 'floats' and len(points['values']['value']) == 6, points
-        assert int(points['total']) >= 9 and points['next_offset'] == 9, points
-        # Windows of values change as one job (undoable), length unchanged.
-        changed = call('project', 'set-values', 'node', cube, 'P',
+        assert int(points['total']) == 12, points
+        changed = call('project', 'set-values', 'node', floor, 'P',
                        json.dumps([{'offset': 0, 'values': {'kind': 'floats', 'value': [0.25]}},
                                    {'offset': 4, 'values': {'kind': 'floats', 'value': [0.5, 0.75]}}]), '--wait')
         assert changed['state'] == 'succeeded', changed
-        after = call('project', 'values', 'node', cube, 'P', '0', '--limit', '6')['values']['value']
+        after = call('project', 'values', 'node', floor, 'P', '0', '--limit', '6')['values']['value']
         assert [v['value'] for v in after[:1] + after[4:6]] == [0.25, 0.5, 0.75], after
         call('project', 'undo')
         scene_root = call('project', 'nodes', '--view', 'scene_graph')['nodes']
@@ -115,14 +139,15 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         # The world's objects sit directly under the scene: the imported
         # Translate resolved into a leading group, then the created cube.
         world_objects = call('project', 'nodes', scene_root[0]['node_id'], '--view', 'scene_graph')['nodes']
-        assert [node['object'] for node in world_objects] == ['group', 'shape'], world_objects
+        assert [node['object'] for node in world_objects] == ['group', 'shape', 'shape'], world_objects
         imported = call('project', 'nodes', world_objects[0]['node_id'], '--view', 'scene_graph')['nodes']
         assert [node['node_id'] for node in imported] == [shape], imported
         assert imported[0]['components'][:2] == ['transform', 'shape']
         assert world_objects[1]['node_id'] == cube, world_objects
         cube = call('project', 'node', created[1]['id'])
         assert cube['components'][0]['shared_with'] == 0
-        assert cube['components'][1]['statistics'] == {'vertices': 8, 'faces': 12}
+        assert cube['components'][1]['statistics']['vertices'] == 8
+        assert cube['components'][1]['statistics']['faces'] == 12
         hit = call('project', 'search', 'Cube', '--view', 'scene_graph')['nodes'][0]
         assert hit['path'][-1] == scene_root[0]['node_id']
         call('project', 'undo')
@@ -431,8 +456,8 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         bridge.wait(timeout=5)
         assert bridge.returncode == 0, bridge.stderr.read()
 
-        # A PLY asset reports its header statistics, and the
-        # plymesh Shape its topology, through the CLI.
+        # An imported PLY is stored as a mesh asset and reports its
+        # topology through the CLI.
         (directory / 'tri.ply').write_text(
             'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\n'
             'property float z\nproperty float u\nproperty float v\nelement face 1\n'
@@ -442,10 +467,10 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         meshed.write_text('WorldBegin\nShape "plymesh" "string filename" "tri.ply"\n')
         job = call('project', 'import', str(meshed), str(directory / 'meshed'), '--wait', '--discard-unsaved')
         assert job['state'] == 'succeeded', job
-        ply = next(entry for entry in call('project', 'contents', 'Meshes')['entries']
-                   if entry['media_type'] == 'application/x-ply')
-        assert call('project', 'asset', ply['id'])['mesh'] == {
-            'vertices': 3, 'faces': 1, 'normals': False, 'uvs': True, 'format': 'ascii'}
+        mesh_asset = next(entry for entry in call('project', 'contents', 'Meshes')['entries']
+                          if entry['media_type'] == 'application/x-pbrt-ui-mesh')
+        assert call('project', 'asset', mesh_asset['id'])['mesh'] == {
+            'vertices': 3, 'faces': 1, 'normals': False, 'uvs': True, 'format': 'mesh'}
         world = next(node['node_id'] for node in call('project', 'nodes')['nodes'] if node['label'] == 'World')
         mesh_shape = next(node['node_id'] for node in call('project', 'nodes', world)['nodes']
                           if node['kind'] == 'entity')
@@ -458,7 +483,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert closed['active_scene'] is None and closed['scene_count'] == 1, closed
         assert closed['context']['project']['revision'] == before['context']['project']['revision']
         assert call('project', 'contents', 'Meshes')['entries']
-        assert call('project', 'asset', ply['id'])['mesh']['vertices'] == 3
+        assert call('project', 'asset', mesh_asset['id'])['mesh']['vertices'] == 3
         rejected = call('project', 'nodes', success=False)
         assert rejected['error']['details']['reason'] == 'no_active_scene', rejected
         reopened = call('project', 'open-scene', current_scene)
@@ -486,7 +511,9 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
             [str(ROOT / 'target/debug/pbrt-ui-ctl'), '--help'],
             capture_output=True, text=True).stdout)
         assert 'import-scene SOURCE [--folder FOLDER]' in usage['usage'], usage['usage']
+        assert 'import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]' in usage['usage'], usage['usage']
         assert '--folder FOLDER' in usage['query_options'], usage
+        assert '--axes project|gltf' in usage['query_options'], usage
         assert 'capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]' in usage['usage'], usage
         # Capture accepts --camera like render; pick does not.
         rejected = call('project', 'capture', '--camera', 'bogus', success=False)
@@ -581,16 +608,36 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         mesh = call('project', 'import-resource', str(toy), '--folder', 'Meshes', '--wait')
         assert mesh['state'] == 'succeeded', mesh
         asset = next(item for item in mesh['result']['created'] if item['kind'] == 'asset')
-        assert asset['location'] == 'Meshes/toy.ply', mesh
+        assert asset['location'] == 'Meshes/toy.mesh', mesh
         state = call('project', 'state')
         assert state['scene_count'] == 2 and state['dirty'] is True, state
-        # One import is one history entry: undo removes the PLY batch whole,
+        # One import is one history entry: undo removes the mesh batch whole,
         # redo brings it back; the two scene imports stay untouched.
         call('project', 'undo')
         meshes = call('project', 'contents', 'Meshes')['entries']
         assert all(entry['id'] != asset['id'] for entry in meshes)
         assert call('project', 'state')['scene_count'] == 2
         call('project', 'redo')
+        call('project', 'apply', json.dumps([{'kind':'create_folder','path':'Models'}]))
+        gltf_bytes = __import__('struct').pack('<9f', 0,0,0, 1,0,0, 0,1,0)
+        gltf = directory / 'Tri.gltf'
+        gltf.write_text(json.dumps({
+            'asset': {'version':'2.0'},
+            'buffers': [{'byteLength':len(gltf_bytes), 'uri':'data:application/octet-stream;base64,' + base64.b64encode(gltf_bytes).decode()}],
+            'bufferViews': [{'buffer':0,'byteLength':len(gltf_bytes)}],
+            'accessors': [{'bufferView':0,'componentType':5126,'count':3,'type':'VEC3','min':[0,0,0],'max':[1,1,0]}],
+            'meshes': [{'name':'Mesh','primitives':[{'attributes':{'POSITION':0}}]}],
+            'nodes': [{'name':'Root','mesh':0}], 'scenes':[{'nodes':[0]}], 'scene':0,
+        }))
+        imported_gltf = call('project', 'import-gltf', str(gltf), '--folder', 'Models', '--wait')
+        assert imported_gltf['state'] == 'succeeded', imported_gltf
+        assert any(item['location'] == 'Models/Tri/Tri.object' for item in imported_gltf['result']['created']), imported_gltf
+        assert call('project', 'import-gltf', str(gltf), '--axes', 'bad', success=False)['error']['code'] == 'client_error'
+        call('project', 'open-scene', imported_scene['id'])
+        gltf_export = call('project', 'export', str(directory / 'gltf-bundle'), '--wait')
+        assert gltf_export['state'] == 'succeeded', gltf_export
+        assert isinstance(gltf_export['result']['warnings'], list), gltf_export
+        call('project', 'close-scene')
         assert any(entry['id'] == asset['id'] for entry in call('project', 'contents', 'Meshes')['entries'])
         # Saving persists the imported items; reopening shows them again.
         saved = call('project', 'save', '--wait')

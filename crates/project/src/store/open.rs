@@ -76,29 +76,23 @@ impl ProjectStore {
         };
         let header: serde_json::Value = serde_json::from_slice(&manifest_bytes)?;
         match header.get("format").and_then(serde_json::Value::as_str) {
-            Some("pbrt-ui.project/2" | "pbrt-ui.project/3") => {
+            Some("pbrt-ui.project/4") => {
                 let (store, session) = FolderStore::open_project(path)?;
-                return Ok((Self::Folder(store), session));
+                Ok((Self::Folder(store), session))
             }
-            Some("pbrt-ui-project") => {}
+            Some("pbrt-ui.project/2") => Err(ProjectError::OutdatedFormat(2)),
+            Some("pbrt-ui.project/3") => Err(ProjectError::OutdatedFormat(3)),
+            Some("pbrt-ui-project") => Err(ProjectError::OutdatedFormat(1)),
             Some(format) if format.starts_with("pbrt-ui.project/") => {
                 let version = format
                     .rsplit('/')
                     .next()
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(0);
-                return Err(ProjectError::UnsupportedVersion(version));
+                Err(ProjectError::UnsupportedVersion(version))
             }
-            _ => return Err(invalid("unrecognized project format")),
+            _ => Err(invalid("unrecognized project format")),
         }
-        let (objects, session) = ObjectStore::open_legacy(path)?;
-        let assets = session
-            .document()
-            .assets
-            .iter()
-            .map(|(id, asset)| (*id, asset.object()))
-            .collect();
-        Ok((Self::Legacy(LegacyStore { objects, assets }), session))
     }
 }
 
@@ -235,7 +229,7 @@ mod tests {
         };
         fs::write(path.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
 
-        let (_legacy, session) = ProjectStore::open(&path).unwrap();
+        let (_legacy, session) = ObjectStore::open_legacy(&path).unwrap();
         let converted = session
             .document()
             .assets
@@ -247,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_project_opens_read_only_and_can_be_saved_as_folder() {
+    fn legacy_project_is_refused_by_project_store_but_remains_readable_by_legacy_adapter() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("legacy");
         let id = ProjectId::new();
@@ -322,16 +316,11 @@ mod tests {
         };
         fs::write(path.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
 
-        let (mut legacy, session) = ProjectStore::open(&path).unwrap();
-        assert!(legacy.is_read_only());
         assert!(matches!(
-            legacy.save_as(&temporary.path().join("folder"), &session.snapshot()),
-            Ok(ProjectStore::Folder(_))
+            ProjectStore::open(&path),
+            Err(ProjectError::OutdatedFormat(1))
         ));
-        assert!(matches!(
-            legacy.save(&session.snapshot()),
-            Err(ProjectError::SaveUnavailable)
-        ));
+        assert!(ObjectStore::open_legacy(&path).is_ok());
     }
 
     fn object_ref(bytes: &[u8]) -> ObjectRef {

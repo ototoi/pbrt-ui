@@ -38,7 +38,7 @@ outfile.write_bytes(bytes([0x76,0x2f,0x31,0x01]))
             gui: false,
             capture: None,
             renderer: Some(renderer),
-            directory: Arc::new(tempfile::tempdir().unwrap()),
+            directory: Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
             geometry_cache: Default::default(),
             capture_daemon: Default::default(),
             project_directories: Default::default(),

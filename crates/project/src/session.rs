@@ -68,6 +68,9 @@ impl ProjectSnapshot {
         if let Some(lease) = self.payload_by(asset) {
             return Ok(lease.path().to_path_buf());
         }
+        if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+            return builtin.materialize();
+        }
         store.asset_path(asset)
     }
 
@@ -83,6 +86,9 @@ impl ProjectSnapshot {
         }
         if let Some(lease) = self.payload_by(asset) {
             return Ok(lease.path().to_path_buf());
+        }
+        if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+            return builtin.materialize();
         }
         crate::store::asset_file_by_id(assets_root, asset)?
             .map(|(path, _)| path)
@@ -179,6 +185,9 @@ pub enum Edit {
     },
     DeleteItem {
         item: ItemId,
+    },
+    CopyBuiltinAsset {
+        asset: AssetId,
     },
     SetAssetReference {
         target: ParameterTarget,
@@ -438,7 +447,7 @@ impl SourceStamp {
 }
 
 /// A payload stage in `<project>/Library/Staging`, beside the project's `Assets/`.
-fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
+fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<crate::Stage> {
     let project_root = assets_root.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -454,7 +463,7 @@ fn project_payload_stage(assets_root: &std::path::Path) -> std::io::Result<tempf
 /// Retained payloads linked (or copied) into a new project's stage, made
 /// on the Save As worker so the copy never blocks the session's thread.
 pub struct RelocatedPayloads {
-    owner: Arc<tempfile::TempDir>,
+    owner: Arc<crate::Stage>,
     assets_root: std::path::PathBuf,
     /// Old staged file → its lease in the new stage.
     moved: BTreeMap<std::path::PathBuf, Arc<PayloadLease>>,
@@ -486,7 +495,7 @@ impl RelocatedPayloads {
 struct PayloadStaging {
     staging: std::path::PathBuf,
     assets_root: std::path::PathBuf,
-    owner: Option<Arc<tempfile::TempDir>>,
+    owner: Option<Arc<crate::Stage>>,
 }
 impl ProjectSession {
     pub fn new(document: ProjectDocument) -> Result<Self> {
@@ -767,11 +776,11 @@ impl ProjectSession {
                     .as_ref()
                     .is_none_or(|stamp| stamp.unchanged() || !stamp.path.exists())
             });
-            let unpinned = self
-                .document
-                .assets
-                .keys()
-                .any(|id| !held.contains(id) && !cache.contains_key(id));
+            let unpinned = self.document.assets.keys().any(|id| {
+                crate::builtin_assets::builtin_asset(*id).is_none()
+                    && !held.contains(id)
+                    && !cache.contains_key(id)
+            });
             // Scanning `Assets/` costs as much as the copies; skip it when warm.
             let mut files = match &self.payloads {
                 Some(grounds) if unpinned || !held.is_empty() => {
@@ -785,7 +794,11 @@ impl ProjectSession {
                 .document
                 .assets
                 .keys()
-                .filter(|id| !held.contains(id) && !cache.contains_key(id))
+                .filter(|id| {
+                    crate::builtin_assets::builtin_asset(**id).is_none()
+                        && !held.contains(id)
+                        && !cache.contains_key(id)
+                })
                 .copied()
                 .collect::<Vec<_>>();
             for id in missing {
@@ -1353,6 +1366,12 @@ impl ProjectSession {
                         resource_ids.insert(*id);
                     }
                     ItemId::Asset(id) => {
+                        if crate::builtin_assets::builtin_asset(*id).is_some() {
+                            return Err(invalid("built-in assets are read-only"));
+                        }
+                        if crate::builtin_assets::is_builtin_location(location) {
+                            return Err(invalid("built-in asset locations are reserved"));
+                        }
                         let asset = document
                             .assets
                             .get_mut(id)
@@ -1362,12 +1381,20 @@ impl ProjectSession {
                     }
                 },
                 Edit::CreateFolder { path } => {
+                    if crate::builtin_assets::is_builtin_location(path) {
+                        return Err(invalid("built-in asset locations are reserved"));
+                    }
                     if !document.folders.insert(path.clone()) {
                         return Err(invalid("folder already exists"));
                     }
                     folder_records = true;
                 }
                 Edit::MoveFolder { from, to } => {
+                    if crate::builtin_assets::is_builtin_location(from)
+                        || crate::builtin_assets::is_builtin_location(to)
+                    {
+                        return Err(invalid("built-in assets are read-only"));
+                    }
                     move_folder(&mut document, from, to)?;
                     folder_records = true;
                     scene_records.extend(document.scenes.keys().copied());
@@ -1379,6 +1406,10 @@ impl ProjectSession {
                     folder_records = true;
                 }
                 Edit::DeleteItem { item } => {
+                    if matches!(item, ItemId::Asset(id) if crate::builtin_assets::builtin_asset(*id).is_some())
+                    {
+                        return Err(invalid("built-in assets are read-only"));
+                    }
                     if document.reference_index().count(*item) > 0 {
                         return Err(invalid("cannot delete a referenced project item"));
                     }
@@ -1420,6 +1451,52 @@ impl ProjectSession {
                             asset_records.insert(*id);
                         }
                     }
+                }
+                Edit::CopyBuiltinAsset { asset } => {
+                    let builtin = crate::builtin_assets::builtin_asset(*asset)
+                        .ok_or_else(|| invalid("asset is not built-in"))?;
+                    let grounds = self.payloads.as_ref().ok_or_else(|| {
+                        invalid("copying a built-in asset needs a project folder")
+                    })?;
+                    let mut namer = crate::layout::LocationNamer::new();
+                    for scene in document.scenes.values() {
+                        namer.reserve(&scene.location);
+                    }
+                    for resource in document.resources.values() {
+                        namer.reserve(&resource.location);
+                    }
+                    for existing in document.assets.values() {
+                        namer.reserve(&existing.location);
+                    }
+                    let location = namer.take("Meshes", builtin.label, "mesh");
+                    let copied = Asset {
+                        id: AssetId::new(),
+                        location,
+                        media_type: builtin.media_type.into(),
+                        sha256: builtin.sha256.into(),
+                        size: builtin.bytes.len() as u64,
+                        origin: None,
+                    };
+                    let source = builtin.materialize()?;
+                    let lease = PayloadLease::stage_cancellable(
+                        &grounds.staging,
+                        copied.id,
+                        &copied.sha256,
+                        copied.size,
+                        &source,
+                        None,
+                        grounds.owner.clone(),
+                        false,
+                        || false,
+                    )?;
+                    // A new folder joins the history delta, so Undo removes it.
+                    if document.folders.insert("Meshes".into()) {
+                        folder_records = true;
+                    }
+                    asset_records.insert(copied.id);
+                    created_items.push(ItemId::Asset(copied.id));
+                    document.assets.insert(copied.id, copied);
+                    staged_payloads.push(lease);
                 }
                 Edit::SetAssetReference {
                     target,
@@ -1495,7 +1572,12 @@ impl ProjectSession {
                     // The group and instance presets create nothing placeable.
                     let view = match view {
                         None => None,
-                        Some(view) if matches!(preset.category, "shape" | "light" | "area") => {
+                        Some(view)
+                            if matches!(
+                                preset.category,
+                                "shape" | "light" | "area" | "instance"
+                            ) =>
+                        {
                             if !crate::presets::placeable(*view) {
                                 return Err(invalid("the requested placement is degenerate"));
                             }
@@ -1503,7 +1585,7 @@ impl ProjectSession {
                         }
                         Some(_) => {
                             return Err(invalid(
-                                "view is valid only for the camera, shape, light and area presets",
+                                "view is valid only for the camera, shape, light, area and object instance presets",
                             ));
                         }
                     };
@@ -1553,7 +1635,12 @@ impl ProjectSession {
                         &document,
                         parent_location,
                         parent,
-                        preset.label,
+                        if preset.name == "instance.object" {
+                            &document.resources[&definition.expect("instance definition checked")]
+                                .label
+                        } else {
+                            preset.label
+                        },
                     )?;
                     if matches!(
                         node(&document, parent_location, parent).map(|node| &node.data),
@@ -1630,11 +1717,6 @@ impl ProjectSession {
                         }
                         view => view,
                     };
-                    let (parent_node, location) = node_mut(&mut document, active, parent)?;
-                    let NodeKind::Scope { children, .. } = &mut parent_node.data else {
-                        return Err(invalid("preset parent is not a group"));
-                    };
-                    let insert_at = insertion_index(children, after)?;
                     let group = Node::new(
                         label.clone(),
                         NodeKind::Scope {
@@ -1648,7 +1730,11 @@ impl ProjectSession {
                     // No `Identity`: the preset inherits its parent's transform.
                     let mut members = Vec::new();
                     if preset.name == "instance.object" {
-                        members.push(crate::presets::make_instance(definition.unwrap()));
+                        members.extend(crate::presets::make_instance(
+                            definition.unwrap(),
+                            &label,
+                            view,
+                        ));
                     } else {
                         members.extend(crate::presets::make_body(
                             preset,
@@ -1656,6 +1742,18 @@ impl ProjectSession {
                             view,
                         ));
                     }
+                    if preset.name == "shape.cube" {
+                        document
+                            .assets
+                            .entry(crate::builtin_assets::CUBE_MESH.id)
+                            .or_insert_with(|| crate::builtin_assets::CUBE_MESH.record());
+                        asset_records.insert(crate::builtin_assets::CUBE_MESH.id);
+                    }
+                    let (parent_node, location) = node_mut(&mut document, active, parent)?;
+                    let NodeKind::Scope { children, .. } = &mut parent_node.data else {
+                        return Err(invalid("preset parent is not a group"));
+                    };
+                    let insert_at = insertion_index(children, after)?;
                     let member_ids = members.iter().map(|node| node.id).collect::<Vec<_>>();
                     let object_children = members
                         .iter()
@@ -2198,6 +2296,16 @@ impl ProjectSession {
                     let mut copies = Vec::new();
                     let mut copied_roots = Vec::new();
                     for child in body {
+                        // World cameras belong to Options: a definition camera stays behind.
+                        if matches!(
+                            node(&document, NodeLocation::Definition, child).map(|node| &node.data),
+                            Some(NodeKind::Entity {
+                                entity: EntityKind::Camera,
+                                ..
+                            })
+                        ) {
+                            continue;
+                        }
                         let source_ids =
                             subtree_ids_at(&document, NodeLocation::Definition, child)?;
                         let mut subtree =
@@ -2268,6 +2376,27 @@ impl ProjectSession {
                             };
                             *operation =
                                 StateOperation::Transform(TransformOperation::Concat(rebased.0));
+                        }
+                        let cameras = source_ids
+                            .iter()
+                            .zip(&subtree)
+                            .filter(|(source_id, _)| {
+                                matches!(
+                                    node(&document, NodeLocation::Definition, **source_id)
+                                        .map(|node| &node.data),
+                                    Some(NodeKind::Entity {
+                                        entity: EntityKind::Camera,
+                                        ..
+                                    })
+                                )
+                            })
+                            .map(|(_, copy)| copy.id)
+                            .collect::<BTreeSet<_>>();
+                        subtree.retain(|copy| !cameras.contains(&copy.id));
+                        for copy in &mut subtree {
+                            if let NodeKind::Scope { children, .. } = &mut copy.data {
+                                children.retain(|id| !cameras.contains(id));
+                            }
                         }
                         copied_roots.push(subtree[0].id);
                         copies.extend(subtree);

@@ -1,9 +1,11 @@
 //! Native editable project data, independent of PBRT syntax and GPU/UI types.
 //! Model validation, editing and storage use the same public interface in
 //! headless tests and the future core-owned ProjectSession.
+pub mod builtin_assets;
 mod cache_dir;
 mod content_id;
 pub mod coordinate;
+mod durability;
 mod evaluator;
 mod history;
 mod import_batch;
@@ -13,6 +15,7 @@ pub mod layout;
 /// Import-time folding of a light's `from` parameter into its transform.
 pub mod light_from_transforms;
 pub mod math;
+pub mod mesh_arrays;
 mod model;
 mod payload;
 pub mod presets;
@@ -21,7 +24,7 @@ mod session;
 mod spectrum_data;
 mod store;
 mod temp_stage;
-pub use temp_stage::{jobs_tempdir_in, viewer_tempdir_in};
+pub use temp_stage::{Stage, jobs_tempdir_in, viewer_tempdir_in};
 pub mod transform_parents;
 pub mod transform_trs;
 pub use store::meta_v2;
@@ -53,7 +56,8 @@ pub use session::{
 };
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
-    AssetMeta, CacheHit, DEFAULT_CACHE_LIMIT, FolderScan, FolderStore, FormatThreePlan,
+    AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,
+    DERIVED_PLY_VERSION, DerivedFile, DerivedPly, FolderScan, FolderStore, FormatThreePlan,
     LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore, SaveReceipt, cache_get,
     cache_put, ensure_cache,
 };
@@ -73,6 +77,10 @@ pub enum ProjectError {
     Locked,
     #[error("unsupported project format version {0}")]
     UnsupportedVersion(u64),
+    #[error(
+        "this project was saved in an older pbrt-ui format ({0}); open the original .pbrt file again"
+    )]
+    OutdatedFormat(u64),
     #[error("project operation cancelled before publication")]
     Cancelled,
     #[error("project file changed outside the application: {0}")]
@@ -101,3 +109,4 @@ pub type Result<T> = std::result::Result<T, ProjectError>;
 pub(crate) fn invalid(message: impl Into<String>) -> ProjectError {
     ProjectError::Invalid(message.into())
 }
+pub mod gltf_material;

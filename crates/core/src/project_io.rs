@@ -24,7 +24,7 @@ pub(crate) enum Completion {
 }
 pub(crate) fn run(commands: Receiver<IoCommand>, done: Sender<Completion>) {
     let mut stores = HashMap::<Uuid, ProjectStore>::new();
-    let mut staging = HashMap::<Uuid, std::sync::Arc<tempfile::TempDir>>::new();
+    let mut staging = HashMap::<Uuid, std::sync::Arc<project::Stage>>::new();
     while let Ok(command) = commands.recv() {
         let task = match command {
             IoCommand::Release(id) => {
@@ -88,7 +88,7 @@ fn asset_root(store: &ProjectStore) -> Option<String> {
 fn execute(
     task: IoTask,
     stores: &mut HashMap<Uuid, ProjectStore>,
-    staging: &mut HashMap<Uuid, std::sync::Arc<tempfile::TempDir>>,
+    staging: &mut HashMap<Uuid, std::sync::Arc<project::Stage>>,
 ) -> Result<IoOutput, ErrorPayload> {
     let cancelled = || task.control.is_cancelled();
     if cancelled() {
@@ -151,21 +151,40 @@ fn execute(
         }
         Work::AddImport {
             source,
-            scene,
+            kind,
             staging_base,
         } => {
-            let (batch, diagnostics) = if scene {
-                let (batch, report) = pbrt_io::prepare_scene_in(
-                    Path::new(&source),
-                    &Default::default(),
-                    cancelled,
-                    &staging_base,
-                )
-                .map_err(interchange_error)?;
-                crate::import_prepare::validate_batch(&batch, cancelled).map_err(project_error)?;
-                (batch, report.diagnostics)
-            } else {
-                (
+            let (batch, diagnostics) = match kind {
+                crate::state::project_commands::AddImportKind::Gltf { target } => {
+                    let imported = gltf_io::prepare(
+                        Path::new(&source),
+                        &gltf_io::ImportOptions { target },
+                        &staging_base,
+                        cancelled,
+                    )
+                    .map_err(|error| match error {
+                        gltf_io::GltfError::Cancelled => {
+                            project_error(project::ProjectError::Cancelled)
+                        }
+                        error => crate::state::invalid(error.to_string()),
+                    })?;
+                    crate::import_prepare::validate_batch(&imported.prepared, cancelled)
+                        .map_err(project_error)?;
+                    (imported.prepared, imported.diagnostics)
+                }
+                crate::state::project_commands::AddImportKind::Scene => {
+                    let (batch, report) = pbrt_io::prepare_scene_in(
+                        Path::new(&source),
+                        &Default::default(),
+                        cancelled,
+                        &staging_base,
+                    )
+                    .map_err(interchange_error)?;
+                    crate::import_prepare::validate_batch(&batch, cancelled)
+                        .map_err(project_error)?;
+                    (batch, report.diagnostics)
+                }
+                crate::state::project_commands::AddImportKind::Resource => (
                     crate::import_prepare::resource_in(
                         Path::new(&source),
                         &staging_base,
@@ -173,7 +192,7 @@ fn execute(
                     )
                     .map_err(project_error)?,
                     Vec::new(),
-                )
+                ),
             };
             Ok(IoOutput::ImportPrepared { batch, diagnostics })
         }
@@ -342,7 +361,7 @@ fn execute(
             let document = project::presets::initial_document(&title, coordinate_system)
                 .map_err(project_error)?;
             let mut session = ProjectSession::new(document).map_err(project_error)?;
-            let mut store = project::FolderStore::create_v3(
+            let mut store = project::FolderStore::create_v4(
                 destination,
                 session.document().id,
                 &title,
@@ -517,18 +536,12 @@ fn execute(
             } else {
                 pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?
             };
-            // The model's recorded SHA-256 per program filename keys the tessellation cache without reading the file and
-            // answers the imagemap / image-light blob records. A staged
+            // The SHA-256 per program filename keys the tessellation cache
+            // without reading the file and answers the imagemap / image-light
+            // blob records (a mesh asset's file is its derived PLY). A staged
             // copy was hash-verified during the copy itself.
-            let asset_sha256 = document
-                .assets
-                .iter()
-                .filter_map(|(id, asset)| {
-                    assets
-                        .get(id)
-                        .map(|filename| (filename.clone(), asset.sha256.clone()))
-                })
-                .collect();
+            let asset_sha256 = pbrt_io::program_asset_sha256(&snapshot, store, &assets)
+                .map_err(interchange_error)?;
             preview_timing::record("stage_assets", started, job_id);
             let started = Instant::now();
             let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
@@ -666,7 +679,9 @@ pub(crate) fn project_error(error: project::ProjectError) -> ErrorPayload {
     let code = match &error {
         E::RevisionConflict { .. } => ErrorCode::RevisionConflict,
         E::Locked => ErrorCode::ProjectLocked,
-        E::UnsupportedVersion(_) | E::SaveUnavailable => ErrorCode::Unsupported,
+        E::UnsupportedVersion(_) | E::OutdatedFormat(_) | E::SaveUnavailable => {
+            ErrorCode::Unsupported
+        }
         E::Cancelled => ErrorCode::Cancelled,
         E::SourceChanged(_) => ErrorCode::SourceChanged,
         E::ResourceLimit(_) => ErrorCode::ResourceExhausted,

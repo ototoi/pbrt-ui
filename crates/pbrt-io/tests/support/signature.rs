@@ -7,6 +7,7 @@
 //! during export does not change the signature.
 use project::*;
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::{collections::BTreeMap, io::Read};
 
 pub fn signature(document: &ProjectDocument, store: &ProjectStore) -> Value {
@@ -210,6 +211,13 @@ impl Builder<'_> {
         else {
             unreachable!()
         };
+        // A trianglemesh is now stored as a mesh asset and exported as
+        // plymesh. Compare the common renderer shape and its float PLY form.
+        let implementation = if implementation == "trianglemesh" {
+            "plymesh"
+        } else {
+            implementation
+        };
         let state = self.evaluated.nodes[&id].clone();
         let area_light = state.area_light.map(|light| {
             let NodeKind::Entity {
@@ -318,7 +326,7 @@ impl Builder<'_> {
             ParameterValues::BuiltinSpectra(values) => json!({"builtin": values}),
             ParameterValues::Assets(ids) => Value::Array(
                 ids.iter()
-                    .map(|id| json!({"asset": self.document.assets[id].sha256}))
+                    .map(|id| json!({"asset": self.asset_sha256(*id)}))
                     .collect(),
             ),
             ParameterValues::Resources { ids, .. } => {
@@ -354,6 +362,18 @@ impl Builder<'_> {
                 Value::Array(values)
             }
         }
+    }
+
+    fn asset_sha256(&self, id: AssetId) -> String {
+        let asset = &self.document.assets[&id];
+        if asset.media_type != mesh::MEDIA_TYPE {
+            return asset.sha256.clone();
+        }
+        let bytes = std::fs::read(self.store.asset_path(id).unwrap()).unwrap();
+        let mesh = mesh::decode(&bytes).unwrap();
+        let mut ply = Vec::new();
+        mesh::to_ply(&mesh, &mut ply).unwrap();
+        format!("{:x}", sha2::Sha256::digest(&ply))
     }
 }
 

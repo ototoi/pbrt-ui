@@ -5,6 +5,105 @@ fn batch() -> (PreparedImport, AssetId) {
     named_batch("image.png")
 }
 
+fn nested_batch() -> PreparedImport {
+    let directory = tempfile::tempdir().unwrap();
+    let mut staging = ImportStaging::new().unwrap();
+    let mut document = ProjectDocument::new_empty("Batch");
+    document.folders.extend([
+        "AAA".into(),
+        "AAA/Meshes".into(),
+        "AAA/Materials".into(),
+        "AAA/Textures".into(),
+    ]);
+    let mut leases = vec![];
+    for location in [
+        "AAA/AAA.object",
+        "AAA/Meshes/M.mesh",
+        "AAA/Materials/Mat.material",
+        "AAA/Textures/T.png",
+    ] {
+        let bytes = location.as_bytes();
+        let path = directory.path().join(location.rsplit('/').next().unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        let media_type = if location.ends_with(".png") {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        };
+        let asset = Asset {
+            id: AssetId::new(),
+            location: location.into(),
+            media_type: media_type.into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+        };
+        leases.push(staging.stage_file(&asset, &path).unwrap());
+        document.assets.insert(asset.id, asset);
+    }
+    PreparedImport::new(document, leases).unwrap()
+}
+
+fn target_with_folder() -> ProjectDocument {
+    let mut target = ProjectDocument::new_empty("Project");
+    target.folders.insert("BBB".into());
+    target
+}
+
+#[test]
+fn placed_under_keeps_the_batch_layout_under_the_folder() {
+    let placed = nested_batch()
+        .placed_under(&target_with_folder(), "BBB")
+        .unwrap();
+    let locations = placed
+        .document()
+        .assets
+        .values()
+        .map(|a| a.location.as_str())
+        .collect::<Vec<_>>();
+    assert!(locations.contains(&"BBB/AAA/Meshes/M.mesh"));
+    assert!(locations.contains(&"BBB/AAA/Materials/Mat.material"));
+    assert!(locations.contains(&"BBB/AAA/Textures/T.png"));
+    assert!(placed.document().folders.contains("BBB/AAA"));
+}
+
+#[test]
+fn placed_under_renames_the_top_folder_when_taken() {
+    let mut target = target_with_folder();
+    target.folders.insert("BBB/AAA".into());
+    let placed = nested_batch().placed_under(&target, "BBB").unwrap();
+    assert!(
+        placed
+            .document()
+            .assets
+            .values()
+            .all(|a| a.location.starts_with("BBB/AAA_1/"))
+    );
+}
+
+#[test]
+fn placed_under_at_the_assets_root() {
+    let placed = nested_batch()
+        .placed_under(&ProjectDocument::new_empty("Project"), "")
+        .unwrap();
+    assert!(
+        placed
+            .document()
+            .assets
+            .values()
+            .any(|a| a.location == "AAA/Textures/T.png")
+    );
+}
+
+#[test]
+fn placed_under_refuses_a_missing_folder() {
+    assert!(
+        nested_batch()
+            .placed_under(&ProjectDocument::new_empty("Project"), "Missing")
+            .is_err()
+    );
+}
+
 /// A single image import: the image Asset alone, no Texture.
 fn named_batch(file: &str) -> (PreparedImport, AssetId) {
     let directory = tempfile::tempdir().unwrap();
@@ -59,7 +158,7 @@ fn imported_bytes_survive_save_undo_save_and_redo() {
     let temporary = tempfile::tempdir().unwrap();
     let (batch, asset) = batch();
     let mut session = ProjectSession::new(ProjectDocument::new_empty("Project")).unwrap();
-    let mut store = FolderStore::create_v3(
+    let mut store = FolderStore::create_v4(
         &temporary.path().join("project"),
         session.document().id,
         "Project",

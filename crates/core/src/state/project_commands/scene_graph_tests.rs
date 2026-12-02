@@ -1803,6 +1803,145 @@ fn presets_inherit_their_parents_transform() {
     assert_eq!(transform["local"]["matrix"], json!(Mat4::identity().0));
 }
 
+fn floor_definition(empty: bool) -> (ProjectDocument, project::ResourceId) {
+    let mut doc = ProjectDocument::new("Floor");
+    let shape = entity("Body", EntityKind::Shape, "sphere");
+    let mut shape = shape;
+    if let NodeKind::Entity { parameters, .. } = &mut shape.data {
+        parameters.push(Parameter {
+            name: "radius".into(),
+            value_type: "float".into(),
+            color_space: project::ColorSpaceBinding::Inherit,
+            values: project::ParameterValues::Floats(vec![project::FloatValue::Finite(1.)]),
+        });
+    }
+    let scope = Node::new(
+        "Definition",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: if empty { vec![] } else { vec![shape.id] },
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let id = project::ResourceId::new();
+    doc.definition_nodes.insert(scope.id, scope.clone());
+    if !empty {
+        doc.definition_nodes.insert(shape.id, shape);
+    }
+    doc.resources.insert(
+        id,
+        project::Resource {
+            id,
+            label: "Definition".into(),
+            location: "Objects/Floor.object".into(),
+            edition: project::Revision::initial(),
+            kind: project::ResourceKind::ObjectDefinition,
+            texture_value_type: None,
+            implementation: String::new(),
+            parameters: vec![],
+            definition_scope: Some(scope.id),
+            declared_in: None,
+            origin: None,
+        },
+    );
+    (doc, id)
+}
+
+fn drop_definition(
+    empty: bool,
+    up: &str,
+    with_view: bool,
+) -> ([f64; 3], CoreState, project::ResourceId) {
+    let (mut doc, definition) = floor_definition(empty);
+    let world = doc.scenes[&doc.default_scene.unwrap()].world;
+    if up == "z" {
+        let scene =
+            std::sync::Arc::make_mut(doc.scenes.get_mut(&doc.default_scene.unwrap()).unwrap());
+        scene.coordinate_system.up = project::Axis::PosZ;
+    }
+    let mut core = loaded(doc);
+    let mut edit = json!({"kind":"create_preset", "preset":project::presets::INSTANCE_OBJECT.id.0,
+        "parent":world.0,
+        "definition":definition.0});
+    if with_view {
+        edit["view"] = json!({"position":[0,5,5], "look_at":[1,0,2]});
+    }
+    let result = ok(&mut core, Method::ProjectApply, json!({"edits":[edit]}));
+    let group_id = result["created"][0]["id"].clone();
+    let node = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":group_id}),
+    );
+    let transform = component(&node, "transform");
+    let translation = transform["world"]["start"].as_array().unwrap();
+    let position = [
+        translation[3].as_f64().unwrap(),
+        translation[7].as_f64().unwrap(),
+        translation[11].as_f64().unwrap(),
+    ];
+    (position, core, definition)
+}
+
+#[test]
+fn dropping_a_centred_definition_rests_it_on_the_floor() {
+    let (position, _, _) = drop_definition(false, "y", true);
+    assert_eq!(position, [1., 1., 2.]);
+}
+
+#[test]
+fn dropping_in_a_z_up_project_lifts_along_z() {
+    let (position, _, _) = drop_definition(false, "z", true);
+    assert_eq!(position, [1., 0., 3.]);
+}
+
+#[test]
+fn create_menu_instance_without_a_view_stays_at_the_origin() {
+    let (position, _, _) = drop_definition(false, "y", false);
+    assert_eq!(position, [0., 0., 0.]);
+}
+
+#[test]
+fn an_empty_definition_drops_where_it_is_aimed() {
+    let (position, _, _) = drop_definition(true, "y", true);
+    assert_eq!(position, [1., 0., 2.]);
+}
+
+#[test]
+fn undo_removes_a_floor_placed_instance() {
+    let (position, mut core, _) = drop_definition(false, "y", true);
+    assert_eq!(position, [1., 1., 2.]);
+    ok(&mut core, Method::ProjectUndo, json!({}));
+    let scene = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .active_scene()
+        .unwrap();
+    assert!(
+        !core
+            .projects
+            .active
+            .as_ref()
+            .unwrap()
+            .session
+            .document()
+            .scenes[&scene]
+            .nodes
+            .values()
+            .any(|node| matches!(
+                node.data,
+                NodeKind::Scope {
+                    owned_object: Some(_),
+                    ..
+                }
+            ) && node.label == "Object Instance")
+    );
+}
+
 /// `set_local_trs` / `set_local_matrix` over the wire; Camera edits
 /// expose camera-to-world pose and write the inverse view matrix to Options.
 #[test]
@@ -2059,4 +2198,111 @@ fn get_node_names_the_object_definition_that_holds_a_definition_node() {
         json!({"node_id":world_shape.id}),
     );
     assert!(detail["definition"].is_null());
+}
+
+#[test]
+fn builtin_mesh_statistics_do_not_need_an_assets_file() {
+    // The built-in Cube is never written under Assets/; its statistics come
+    // from the cached copy whatever was asked before.
+    let temp = tempfile::tempdir().unwrap();
+    let info = super::scene_graph::ply_info_of(
+        &project::builtin_assets::CUBE_MESH.record(),
+        temp.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (info["vertices"].as_u64(), info["faces"].as_u64()),
+        (Some(8), Some(12))
+    );
+}
+
+/// Applies `edits` (the drop last) to a Y-up unit-sphere definition whose
+/// World starts with `world`; returns the dropped group's world origin.
+fn drop_after(
+    world: Vec<Node>,
+    edits: impl FnOnce(&ProjectDocument, &project::ResourceId, project::NodeId) -> Vec<Value>,
+) -> [f64; 3] {
+    let (mut doc, definition) = floor_definition(false);
+    let scene_id = doc.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(doc.scenes.get_mut(&scene_id).unwrap());
+    let world_id = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world_id).unwrap().data else {
+        unreachable!()
+    };
+    children.extend(world.iter().map(|node| node.id));
+    for node in world {
+        scene.nodes.insert(node.id, node);
+    }
+    let edits = edits(&doc, &definition, world_id);
+    let mut core = loaded(doc);
+    let result = ok(&mut core, Method::ProjectApply, json!({ "edits": edits }));
+    let created = result["created"].as_array().unwrap();
+    let node = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":created.last().unwrap()["id"]}),
+    );
+    let world = component(&node, "transform")["world"]["start"].clone();
+    [3, 7, 11].map(|i| world[i].as_f64().unwrap())
+}
+
+fn drop_edit(
+    definition: &project::ResourceId,
+    world: project::NodeId,
+    position: [f64; 3],
+) -> Value {
+    json!({"kind":"create_preset", "preset":project::presets::INSTANCE_OBJECT.id.0,
+        "parent":world.0, "definition":definition.0,
+        "view":{"position":position, "look_at":[1,0,2]}})
+}
+
+/// The viewport drops onto the scene id, which stands for its World.
+#[test]
+fn a_drop_onto_the_scene_itself_rests_on_the_floor() {
+    let position = drop_after(vec![], |doc, definition, _| {
+        let scene = project::NodeId(doc.default_scene.unwrap().0);
+        vec![drop_edit(definition, scene, [0., 5., 5.])]
+    });
+    assert_eq!(position, [1., 1., 2.]);
+}
+
+/// The inherited scale doubles the sphere, so its origin rises by 2.
+#[test]
+fn a_drop_under_an_inherited_scale_rests_its_scaled_bottom() {
+    let scale = state(
+        "Scale",
+        StateOperation::Transform(TransformOperation::Scale([2., 2., 2.])),
+    );
+    let position = drop_after(vec![scale], |_, definition, world| {
+        vec![drop_edit(definition, world, [0., 5., 5.])]
+    });
+    assert_eq!(position, [1., 2., 2.]);
+}
+
+/// An edit earlier in the same transaction is measured: hiding the only
+/// shape leaves nothing to rest, so the drop lands where it was aimed.
+#[test]
+fn a_drop_is_measured_after_the_transactions_earlier_edits() {
+    let position = drop_after(vec![], |doc, definition, world| {
+        let shape = doc
+            .definition_nodes
+            .values()
+            .find(|node| matches!(node.data, NodeKind::Entity { .. }))
+            .unwrap()
+            .id;
+        vec![
+            json!({"kind":"set_node_active","node_id":shape.0,"active":false}),
+            drop_edit(definition, world, [0., 5., 5.]),
+        ]
+    });
+    assert_eq!(position, [1., 0., 2.]);
+}
+
+/// Lifting the target alone would put it on the eye and reject the drop.
+#[test]
+fn a_drop_whose_lift_reaches_the_eye_is_still_placed() {
+    let position = drop_after(vec![], |_, definition, world| {
+        vec![drop_edit(definition, world, [1., 1., 2.])]
+    });
+    assert_eq!(position, [1., 1., 2.]);
 }

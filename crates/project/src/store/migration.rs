@@ -78,7 +78,7 @@ impl ProjectStore {
         let temporary = tempfile::tempdir_in(&parent)?;
         let staged = temporary.path().join("project");
         let snapshot = &plan.snapshot;
-        let mut output = FolderStore::create_v3(
+        let mut output = FolderStore::create_v4(
             &staged,
             snapshot.document().id,
             &snapshot.document().title,

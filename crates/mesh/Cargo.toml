@@ -1,0 +1,11 @@
+[package]
+name = "mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The project's mesh asset format (.mesh), PLY reading, and the derived PLY that pbrt renders (no pbrt-r4, no GPUI)."
+
+[dependencies]
+thiserror = { workspace = true }
+flate2 = "1"

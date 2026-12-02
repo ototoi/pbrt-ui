@@ -7,6 +7,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+#[cfg(test)]
+mod tests {
+    use super::binding_array_capacity;
+
+    #[test]
+    fn binding_array_capacity_is_the_smaller_of_the_adapter_and_ours() {
+        assert_eq!(binding_array_capacity(1_000_000), 1024);
+        assert_eq!(binding_array_capacity(500), 500);
+        assert_eq!(binding_array_capacity(64), 64);
+    }
+}
+
 use super::mesh::{MAX_UPLOAD_BYTES, Mesh, PreparedMesh, Vertex, validate_draws};
 use super::targets::Targets;
 
@@ -40,6 +52,11 @@ const SHADOW_LAYERS: u32 = (lit::shadow::MAX_SHADOWED * 6) as u32;
 const SHADOW_PASS_BYTES: u64 = std::mem::size_of::<lit::shadow::ShadowPassGpu>() as u64;
 /// Dynamic uniform offsets must be 256-byte aligned.
 const SHADOW_PASS_STRIDE: u64 = SHADOW_PASS_BYTES.next_multiple_of(256);
+
+pub(crate) fn binding_array_capacity(adapter_limit: u32) -> u32 {
+    adapter_limit.min(lit::MAX_TEXTURES as u32)
+}
+
 impl Default for View {
     fn default() -> Self {
         Self {
@@ -388,11 +405,9 @@ impl PreviewRenderer {
         let binding_array_capacity = (prefer_binding_arrays
             && adapter.features().contains(array_features)
             && adapter_limits.max_binding_array_elements_per_shader_stage > 0)
-            .then_some(
-                adapter_limits
-                    .max_binding_array_elements_per_shader_stage
-                    .min(lit::MAX_TEXTURES as u32),
-            );
+            .then_some(binding_array_capacity(
+                adapter_limits.max_binding_array_elements_per_shader_stage,
+            ));
         if adapter_limits.max_storage_buffers_per_shader_stage < 7 {
             return Err(format!(
                 "Lit texture VM needs 7 fragment storage buffers; adapter exposes {}",
@@ -1967,14 +1982,14 @@ impl PreviewRenderer {
                 .map(|(_, key)| key.clone());
             let scale = f32::from_bits(instruction.c);
             let (color, reason) = if instruction.a as usize >= capacity {
-                let Some(key) = key else {
+                let Some(key) = key.as_deref() else {
                     instruction.op = lit::texture_vm::OP_SPECTRUM;
                     instruction.value = [0.5 * scale; 4];
                     continue;
                 };
                 let color = self
                     .image_memos
-                    .average_of(&key, manifest, &manifest.textures, blobs);
+                    .average_of(key, manifest, &manifest.textures, blobs);
                 let reason = if self.device.limits().max_texture_array_layers as usize <= capacity {
                     "image array layer limit exceeded: replaced by its average"
                 } else {
@@ -1991,8 +2006,12 @@ impl PreviewRenderer {
                 }
                 ([0.5f32; 3], "missing or invalid imagemap: replaced by 0.5")
             };
-            instruction.op = lit::texture_vm::OP_SPECTRUM;
-            instruction.value = [color[0] * scale, color[1] * scale, color[2] * scale, 1.0];
+            // A missing or invalid image reads 0.5 through every channel.
+            let exceeded = instruction.a as usize >= capacity;
+            lit::texture_vm::demote_image(instruction, color, || match key.as_deref() {
+                Some(key) if exceeded => lit::average_alpha(key, &manifest.textures, blobs),
+                _ => 0.5,
+            });
             lit.notes.push(lit::LitNote {
                 reason: reason.into(),
                 material: None,
@@ -2806,9 +2825,15 @@ impl PreviewRenderer {
                 instruction.a = *mapped;
             } else {
                 let color = fallbacks.get(&instruction.a).copied().unwrap_or([0.5; 3]);
-                let scale = f32::from_bits(instruction.c);
-                instruction.op = lit::texture_vm::OP_SPECTRUM;
-                instruction.value = [color[0] * scale, color[1] * scale, color[2] * scale, 1.];
+                let slot = instruction.a;
+                lit::texture_vm::demote_image(instruction, color, || {
+                    lit.image_slots
+                        .iter()
+                        .find(|(at, _)| *at == slot)
+                        .map_or(1.0, |(_, key)| {
+                            lit::average_alpha(key, &manifest.textures, blobs)
+                        })
+                });
             }
         }
         for (slot, reason) in &rejected_light_slots {
@@ -3848,8 +3873,10 @@ fn is_glass(scene: &Scene, draw: usize) -> bool {
         .appearance_of
         .get(draw)
         .is_some_and(|index| (*index as usize) < lit::MAX_APPEARANCES)
-        && lobe_of(scene, draw)
-            .is_some_and(|lobe| lobe.transmission > 0.0 && lobe.kind != lit::KIND_INVISIBLE)
+        && lobe_of(scene, draw).is_some_and(|lobe| {
+            (lobe.transmission > 0.0 || lobe.flags[0] & lit::LOBE_GLTF_BLEND != 0)
+                && lobe.kind != lit::KIND_INVISIBLE
+        })
 }
 
 fn is_mix(scene: &Scene, draw: usize) -> bool {
@@ -3988,12 +4015,17 @@ fn instance(
         .fold(0f64, f64::max)
         .max(f64::MIN_POSITIVE);
     let sign = if draw.reverse_orientation { -1. } else { 1. };
+    // Row 0's w carries how the shading normal was flipped from the mesh's
+    // own (negative scale, ReverseOrientation): a normal map's tangent space
+    // is built on the mesh's normal, not on the flipped one.
+    let det: f64 = (0..3).map(|i| cols[0][i] * cofactors[0][i]).sum();
+    let flipped = if det < 0. { -sign } else { sign };
     Ok(Instance {
         world: relative.map(|r| r.map(|v| v as f32)),
         normal: std::array::from_fn(|r| {
             std::array::from_fn(|c| {
                 if c == 3 {
-                    0.
+                    if r == 0 { flipped as f32 } else { 0. }
                 } else {
                     (sign * cofactors[c][r] / factor) as f32
                 }

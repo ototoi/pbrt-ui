@@ -42,8 +42,8 @@ fn an_unreferenced_missing_asset_does_not_block_staging_or_export() {
             .cloned()
             .unwrap()
     };
-    let (used, unused) = (asset("/used.ply"), asset("/unused.ply"));
-    // Delete the shape that refers to unused.ply, then its file.
+    let (used, unused) = (asset("/used.mesh"), asset("/unused.mesh"));
+    // Delete the shape that refers to unused.mesh, then its file.
     let shape = session
         .snapshot()
         .document()

@@ -691,6 +691,9 @@ pub enum ProjectEdit {
     DeleteItem {
         item: ProjectItemId,
     },
+    CopyBuiltinAsset {
+        asset: Uuid,
+    },
     CreateFolder {
         path: String,
     },
@@ -747,8 +750,9 @@ pub enum ProjectEdit {
     /// position and a look-at point) the new object is created for: the camera
     /// preset takes its pose from it; a shape, light or area preset is placed
     /// at the view's look-at point, shapes in addition scaled by a tenth of
-    /// the view's distance. The group and object instance presets take no
-    /// `view`; omitted, every body is created at the origin, unit sized, and
+    /// the view's distance. The object instance preset also takes a `view`:
+    /// it moves to `look_at` without scaling. The group preset takes no `view`;
+    /// omitted, every body is created at the origin, unit sized, and
     /// the camera takes the scene's default placement.
     CreatePreset {
         preset: Uuid,
@@ -990,6 +994,21 @@ pub struct AddImportParams {
     pub source_path: String,
     #[serde(default)]
     pub folder: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GltfImportParams {
+    pub project: ProjectRef,
+    pub source_path: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default = "default_true")]
+    pub match_axes: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[cfg(test)]

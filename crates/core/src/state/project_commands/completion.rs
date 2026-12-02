@@ -261,6 +261,7 @@ impl CoreState {
                         reference,
                         store_id,
                         folder,
+                        nested,
                     },
                     IoOutput::ImportPrepared { batch, diagnostics },
                 ) => {
@@ -308,9 +309,15 @@ impl CoreState {
                         )
                         .with_details(json!({"current":current})));
                     }
-                    let batch = batch
-                        .placed_for(active.session.document(), folder.as_deref())
-                        .map_err(crate::project_io::project_error)?;
+                    let batch = if nested {
+                        batch.placed_under(
+                            active.session.document(),
+                            folder.as_deref().unwrap_or_default(),
+                        )
+                    } else {
+                        batch.placed_for(active.session.document(), folder.as_deref())
+                    }
+                    .map_err(crate::project_io::project_error)?;
                     let edit = project::Edit::ImportBatch { batch };
                     let mut validation =
                         project::ProjectSession::new(active.session.document().clone())
@@ -410,6 +417,7 @@ impl CoreState {
                         mode,
                         asset_root,
                         staging_owner,
+                        mesh_bounds: Default::default(),
                     });
                     Ok(
                         json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report}),

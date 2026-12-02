@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+mesh = { workspace = true }
 project = { workspace = true }
 protocol = { workspace = true }
 scene-parse = { workspace = true }
@@ -17,6 +18,7 @@ flate2 = "1"
 tempfile = "3"
 
 [dev-dependencies]
+image = { workspace = true }
 sha2 = { workspace = true }
 tempfile = "3"
 

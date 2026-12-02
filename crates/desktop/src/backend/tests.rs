@@ -205,6 +205,40 @@ fn activation_change_retires_the_previous_preview_slot_and_store() {
 }
 
 #[test]
+fn closing_a_project_releases_its_preview_base_lock() {
+    let (temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let core = host.handle();
+    let (mut display, _updates) = bare_display(core.clone());
+    display.sync_state();
+    let job = display.project_preview_job.as_ref().unwrap().0.clone();
+    assert_eq!(wait_job(&core, json!({"job_id":job}))["state"], "succeeded");
+    display.poll_project_preview();
+
+    let base = temp.path().join("project/Library/Preview");
+    let owner = base.join(format!("pbrt-ui-preview-{}.owner", std::process::id()));
+    assert!(owner.is_file());
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&owner)
+        .unwrap();
+    let state = request(&core, Method::ProjectGetState, json!({})).unwrap();
+    request(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state["context"],"discard_unsaved":true}),
+    )
+    .unwrap();
+    display.sync_state();
+
+    assert!(
+        !owner.exists(),
+        "closing the project removes its owner file"
+    );
+    assert!(probe.try_lock().is_ok(), "the project lock is released");
+}
+
+#[test]
 fn a_parked_refresh_on_the_same_slot_keeps_the_store() {
     let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
     let core = host.handle();
@@ -2668,11 +2702,13 @@ fn parallel_imports_each_deliver_their_reports() {
     );
     let mut statuses = Vec::new();
     let mut logs = Vec::new();
+    let mut failures = Vec::new();
     let mut warnings = 0usize;
     for update in rx.try_iter() {
         match update {
             Update::Status(status) => statuses.push(status),
             Update::Log(line) => logs.push(line),
+            Update::OpenFailed(message) => failures.push(message),
             Update::ImportWarnings(count) => warnings += count,
             _ => {}
         }
@@ -2681,17 +2717,14 @@ fn parallel_imports_each_deliver_their_reports() {
         statuses.iter().any(|status| status == "Imported 1 item"),
         "the first import's summary must reach the status line: {statuses:?}"
     );
-    // A failed import reports the cause and names the file.
-    // says the open project is unchanged - in the status line AND the
-    // Console, because a later poll overwrites the status quickly.
+    // A failed import reports the cause, names the file and says the open
+    // project is unchanged - once, as the failure the editor keeps (status
+    // line, Console and Start screen), not again as a plain status or log.
     let failed = format!("Import failed: b.pbrt: {stale_reason}. The open project is unchanged.");
+    assert_eq!(failures, vec![failed.clone()]);
     assert!(
-        statuses.contains(&failed),
-        "the failure text must reach the status line: {statuses:?}"
-    );
-    assert!(
-        logs.contains(&failed),
-        "the failure text must reach the Console: {logs:?}"
+        !statuses.contains(&failed) && !logs.contains(&failed),
+        "the failure must not be sent twice: {statuses:?} {logs:?}"
     );
     assert_eq!(warnings, 0);
 }
@@ -2708,6 +2741,19 @@ fn import_failure_messages_name_the_file_and_keep_the_project() {
         commands::import_failure_message(&failed),
         "Import failed: bathroom.scene.pbrt: more than 250000 directives \
          (import limit). The open project is unchanged."
+    );
+    let refused = json!({
+        "kind": "project.open",
+        "state": "failed",
+        "root_path": "/projects/navqa2",
+        "error": {"code": "unsupported",
+                  "message": "this project was saved in an older pbrt-ui format (3); \
+                              open the original .pbrt file again"},
+    });
+    assert_eq!(
+        commands::import_failure_message(&refused),
+        "Open failed: navqa2: this project was saved in an older pbrt-ui format (3); \
+         open the original .pbrt file again. The open project is unchanged."
     );
     let cancelled = json!({"state": "cancelled", "root_path": "/x.pbrt", "error": null});
     assert_eq!(

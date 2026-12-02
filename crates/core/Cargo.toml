@@ -9,7 +9,9 @@ description = "Application core: project, render, job and IPR state, command pro
 [dependencies]
 protocol = { workspace = true }
 project = { workspace = true }
+mesh = { workspace = true }
 pbrt-io = { workspace = true }
+gltf-io = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

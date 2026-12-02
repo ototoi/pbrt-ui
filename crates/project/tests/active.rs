@@ -41,7 +41,7 @@ fn inactive_flag_survives_folder_save_and_reopen() {
         )
         .unwrap();
     let snapshot = session.snapshot();
-    let mut store = FolderStore::create(
+    let mut store = FolderStore::create_v4(
         &path,
         snapshot.document().id,
         &snapshot.document().title,

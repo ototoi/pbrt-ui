@@ -421,15 +421,14 @@ fn format_two_legacy_projects_convert_the_same_way() {
     assert_eq!(manifest["format"], "pbrt-ui.project/2");
 
     // Same contract on the older format: one shared resource per distinct
-    // file, the converted assets gone from the document. A v2 folder is
-    // read-only wrapped in ProjectStore, so saving publishes as v3 —
+    // file, the converted assets gone from the document. Open the low-level
+    // folder adapter directly because ProjectStore::open refuses v2. Saving
+    // publishes as v4 —
     // the migration's own work persists through that, pruning the spd
     // files, and the reopened result is stable.
-    let (store, session) = ProjectStore::open(&project_path).unwrap();
-    assert!(
-        store.is_read_only(),
-        "a format-2 folder stays read-only until published as v3"
-    );
+    let (folder, session) = FolderStore::open_project(&project_path).unwrap();
+    let store = ProjectStore::Folder(folder);
+    assert!(store.is_read_only(), "a format-2 folder stays read-only");
     let document = session.document();
     let spectra: Vec<&Resource> = document
         .resources
@@ -451,7 +450,7 @@ fn format_two_legacy_projects_convert_the_same_way() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(destination.join("project.pbrtui.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["format"], "pbrt-ui.project/3");
+    assert_eq!(manifest["format"], "pbrt-ui.project/4");
     let (_, reopened) = ProjectStore::open(&destination).unwrap();
     assert_eq!(
         reopened
@@ -467,27 +466,13 @@ fn format_two_legacy_projects_convert_the_same_way() {
 
 #[test]
 fn spd_bytes_edited_outside_are_what_the_migration_reads() {
-    // Bytes unlike the sidecar are the asset's content now (project folder
-    // §5), in format 3 as in format 2, so the migration reads them.
-    let home = tempfile::tempdir().unwrap();
-    let project_path = legacy_project_in_format(&home, &[("Au.k.spd", AU_K)], Format::Three);
-    fs::write(project_path.join("Assets/Spectra/Au.k.spd"), "999 4.5\n").unwrap();
-    let (_, session) = ProjectStore::open(&project_path).unwrap();
-    let spectrum = session
-        .document()
-        .resources
-        .values()
-        .find(|resource| resource.kind == ResourceKind::SpectrumData)
-        .unwrap();
-    assert_eq!(samples(spectrum), (vec![999.0], vec![4.5]));
-    drop(session);
-
     // Publishing a format-2 project as format 3 records the bytes found
     // under the hash just computed.
     let home = tempfile::tempdir().unwrap();
     let project_path = legacy_project_in_format(&home, &[("Au.k.spd", AU_K)], Format::Two);
     fs::write(project_path.join("Assets/Spectra/Au.k.spd"), "999 4.5\n").unwrap();
-    let (store, session) = ProjectStore::open(&project_path).unwrap();
+    let (folder, session) = FolderStore::open_project(&project_path).unwrap();
+    let store = ProjectStore::Folder(folder);
     let spectrum = session
         .document()
         .resources

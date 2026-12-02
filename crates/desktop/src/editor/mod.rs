@@ -19,6 +19,7 @@ mod graph_selection;
 mod hierarchy;
 mod image_display;
 mod implementation_menu;
+mod instance_drop;
 mod jobs;
 mod layout;
 /// The selected light's wire-frame target, from the same Inspector
@@ -106,6 +107,9 @@ struct Session {
     scene_key: String,
     messages: Vec<String>,
     status: String,
+    /// Why the last open or import failed; the Start screen shows it until
+    /// a document opens.
+    open_failure: Option<String>,
     image: Option<Arc<RenderImage>>,
     frame_id: u64,
     image_size: [u32; 2],

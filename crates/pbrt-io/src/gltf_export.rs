@@ -1,0 +1,851 @@
+use project::{ColorSpaceBinding, Parameter, ParameterValues, Resource, gltf_material as gltf};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Declaration {
+    pub name: String,
+    pub kind: DeclarationKind,
+    pub implementation: String,
+    pub parameters: Vec<Parameter>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeclarationKind {
+    Texture,
+    /// A float texture: the preview's single-channel reads.
+    FloatTexture,
+    Material,
+}
+
+/// The preview's glTF material for Lit: values and maps as they are, not the
+/// pbrt-v4 approximation. Each map becomes an imagemap; a map Lit reads one
+/// channel of gets a float imagemap with the preview-only `channel`. Returns
+/// the shape `alpha` a mask cuts with, which the shape emits itself.
+pub(crate) fn preview_declarations(
+    resource: &Resource,
+    name: &str,
+    occupied: &BTreeSet<String>,
+) -> (Vec<Declaration>, Option<Parameter>) {
+    let mut used = occupied.clone();
+    let mut declarations = Vec::new();
+    let mut maps = Vec::new();
+    let base_alpha = scalar(resource, gltf::ALPHA, 1.);
+    let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
+    // Only alpha below the cutoff is cut: a cutoff of 0 keeps everything, so
+    // the mask is opaque.
+    let mode = words(resource, gltf::ALPHA_MODE)
+        .and_then(|values| values.first().cloned())
+        .filter(|mode| !(mode == "mask" && cutoff <= 0.))
+        .unwrap_or_else(|| "opaque".into());
+    // The shape's cutout is at 0.5: scale so that it falls at the cutoff.
+    let mask_scale = base_alpha * 0.5 / cutoff;
+    // (glTF map, texture suffix, material slot, type, encoding, channel, scale)
+    let mut reads = vec![
+        (
+            gltf::BASE_COLOR_MAP,
+            "base_color",
+            "base_color_map",
+            "spectrum",
+            "sRGB",
+            None,
+            1.,
+        ),
+        (
+            gltf::METALLIC_ROUGHNESS_MAP,
+            "roughness",
+            "roughness_map",
+            "float",
+            "linear",
+            Some("g"),
+            1.,
+        ),
+        (
+            gltf::METALLIC_ROUGHNESS_MAP,
+            "metallic",
+            "metallic_map",
+            "float",
+            "linear",
+            Some("b"),
+            1.,
+        ),
+        (
+            gltf::OCCLUSION_MAP,
+            "occlusion",
+            "occlusion_map",
+            "float",
+            "linear",
+            Some("r"),
+            1.,
+        ),
+        (
+            gltf::EMISSIVE_MAP,
+            "emissive",
+            "emissive_map",
+            "spectrum",
+            "sRGB",
+            None,
+            1.,
+        ),
+        (
+            gltf::NORMAL_MAP,
+            "normal",
+            "normal_map",
+            "spectrum",
+            "linear",
+            None,
+            1.,
+        ),
+    ];
+    match mode.as_str() {
+        "blend" => reads.push((
+            gltf::BASE_COLOR_MAP,
+            "coverage",
+            "coverage_map",
+            "float",
+            "sRGB",
+            Some("a"),
+            1.,
+        )),
+        "mask" => reads.push((
+            gltf::BASE_COLOR_MAP,
+            "mask",
+            "",
+            "float",
+            "sRGB",
+            Some("a"),
+            mask_scale,
+        )),
+        _ => {}
+    }
+    let mut mask = None;
+    for (key, suffix, slot, value_type, encoding, channel, scale) in reads {
+        let Some(image) = asset(resource, key) else {
+            continue;
+        };
+        let texture_name = unique(format!("{name}:{suffix}"), &mut used);
+        let mut parameters = vec![
+            param("filename", "string", ParameterValues::Assets(vec![image])),
+            strings("encoding", [encoding.into()]),
+        ];
+        parameters.extend(map_placement(resource, key));
+        if let Some(channel) = channel {
+            parameters.push(strings("channel", [channel.into()]));
+        }
+        if scale != 1. {
+            parameters.push(floats("scale", [scale]));
+        }
+        declarations.push(Declaration {
+            name: texture_name.clone(),
+            kind: if value_type == "float" {
+                DeclarationKind::FloatTexture
+            } else {
+                DeclarationKind::Texture
+            },
+            implementation: "imagemap".into(),
+            parameters,
+        });
+        if slot.is_empty() {
+            mask = Some(param(
+                "alpha",
+                "texture",
+                ParameterValues::Strings(vec![texture_name]),
+            ));
+        } else {
+            maps.push(param(
+                slot,
+                "texture",
+                ParameterValues::Strings(vec![texture_name]),
+            ));
+        }
+    }
+    if mode == "mask" && mask.is_none() {
+        mask = Some(floats("alpha", [mask_scale]));
+    }
+    let emissive = floats_for(resource, gltf::EMISSIVE).unwrap_or_else(|| vec![0.; 3]);
+    let strength = scalar(resource, gltf::EMISSIVE_STRENGTH, 1.);
+    let specular_color = floats_for(resource, gltf::SPECULAR_COLOR).unwrap_or_else(|| vec![1.; 3]);
+    let dielectric_f0 = dielectric_f0(
+        scalar(resource, gltf::IOR, 1.5),
+        scalar(resource, gltf::SPECULAR, 1.),
+        &specular_color,
+    );
+    let mut parameters = vec![
+        param(
+            "base_color",
+            "rgb",
+            ParameterValues::Floats(color(resource).map(project::FloatValue::Finite).into()),
+        ),
+        floats("base_alpha", [base_alpha]),
+        floats("metallic", [scalar(resource, gltf::METALLIC, 1.)]),
+        floats("roughness", [scalar(resource, gltf::ROUGHNESS, 1.)]),
+        floats(
+            "occlusion_strength",
+            [scalar(resource, gltf::OCCLUSION_STRENGTH, 1.)],
+        ),
+        floats("normal_scale", [scalar(resource, gltf::NORMAL_SCALE, 1.)]),
+        param(
+            "emissive",
+            "rgb",
+            ParameterValues::Floats(
+                emissive
+                    .iter()
+                    .map(|value| project::FloatValue::Finite(value * strength))
+                    .collect(),
+            ),
+        ),
+        param(
+            "dielectric_f0",
+            "rgb",
+            ParameterValues::Floats(
+                dielectric_f0
+                    .into_iter()
+                    .map(project::FloatValue::Finite)
+                    .collect(),
+            ),
+        ),
+        floats("transmission", [scalar(resource, gltf::TRANSMISSION, 0.)]),
+        floats("clearcoat", [scalar(resource, gltf::CLEARCOAT, 0.)]),
+        floats(
+            "clearcoat_roughness",
+            [scalar(resource, gltf::CLEARCOAT_ROUGHNESS, 0.)],
+        ),
+        strings("alpha_mode", [mode]),
+    ];
+    parameters.extend(maps);
+    declarations.push(Declaration {
+        name: name.into(),
+        kind: DeclarationKind::Material,
+        implementation: "gltf".into(),
+        parameters,
+    });
+    (declarations, mask)
+}
+
+/// A map's `KHR_texture_transform` scale and offset and its wrap, as the
+/// imagemap's uv placement (rotation is not expressible and is left out).
+fn map_placement(resource: &Resource, key: &str) -> Vec<Parameter> {
+    let mut out = Vec::new();
+    let transform = floats_for(resource, &format!("{key}.transform"))
+        .unwrap_or_else(|| vec![0., 0., 0., 1., 1.]);
+    for (parameter, value, default) in [
+        ("uscale", transform[3], 1.),
+        ("udelta", transform[0], 0.),
+        ("vscale", transform[4], 1.),
+        ("vdelta", 1. - transform[4] - transform[1], 0.),
+    ] {
+        if value != default {
+            out.push(floats(parameter, [value]));
+        }
+    }
+    let wrap = words(resource, &format!("{key}.wrap"))
+        .unwrap_or_else(|| vec!["repeat".into(), "repeat".into()]);
+    if wrap.len() == 2 && wrap[0] == wrap[1] && wrap[0] == "clamp" {
+        out.push(strings("wrap", ["clamp".into()]));
+    }
+    out
+}
+
+fn param(name: &str, value_type: &str, values: ParameterValues) -> Parameter {
+    Parameter {
+        value_type: value_type.into(),
+        name: name.into(),
+        color_space: ColorSpaceBinding::Inherit,
+        values,
+    }
+}
+fn floats(name: &str, values: impl IntoIterator<Item = f64>) -> Parameter {
+    Parameter::floats(name, values)
+}
+fn strings(name: &str, values: impl IntoIterator<Item = String>) -> Parameter {
+    param(
+        name,
+        "string",
+        ParameterValues::Strings(values.into_iter().collect()),
+    )
+}
+fn texture(name: &str, value: &str) -> Parameter {
+    param(
+        name,
+        "texture",
+        ParameterValues::Strings(vec![value.into()]),
+    )
+}
+fn color(resource: &Resource) -> [f64; 3] {
+    match resource
+        .parameters
+        .iter()
+        .find(|p| p.name == gltf::BASE_COLOR)
+        .map(|p| &p.values)
+    {
+        Some(ParameterValues::Floats(values)) => {
+            [number(&values[0]), number(&values[1]), number(&values[2])]
+        }
+        _ => [1.; 3],
+    }
+}
+fn number(value: &project::FloatValue) -> f64 {
+    match value {
+        project::FloatValue::Finite(value) => *value,
+        _ => 0.,
+    }
+}
+fn scalar(resource: &Resource, key: &str, default: f64) -> f64 {
+    resource
+        .parameters
+        .iter()
+        .find(|p| p.name == key)
+        .and_then(|p| match &p.values {
+            ParameterValues::Floats(values) => values.first().map(number),
+            _ => None,
+        })
+        .unwrap_or(default)
+}
+fn asset(resource: &Resource, key: &str) -> Option<project::AssetId> {
+    resource
+        .parameters
+        .iter()
+        .find(|p| p.name == key)
+        .and_then(|p| match &p.values {
+            ParameterValues::Assets(values) => values.first().copied(),
+            _ => None,
+        })
+}
+fn floats_for(resource: &Resource, key: &str) -> Option<Vec<f64>> {
+    resource
+        .parameters
+        .iter()
+        .find(|p| p.name == key)
+        .and_then(|p| match &p.values {
+            ParameterValues::Floats(values) => Some(values.iter().map(number).collect()),
+            _ => None,
+        })
+}
+fn words(resource: &Resource, key: &str) -> Option<Vec<String>> {
+    resource
+        .parameters
+        .iter()
+        .find(|p| p.name == key)
+        .and_then(|p| match &p.values {
+            ParameterValues::Strings(values) => Some(values.clone()),
+            _ => None,
+        })
+}
+
+fn unique(base: String, used: &mut BTreeSet<String>) -> String {
+    let mut candidate = base.clone();
+    let mut suffix = 1;
+    while !used.insert(candidate.to_lowercase()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+fn dielectric_f0(ior: f64, specular: f64, color: &[f64]) -> [f64; 3] {
+    let base = ((ior - 1.) / (ior + 1.)).powi(2) * specular;
+    [0, 1, 2].map(|index| (base * color[index]).min(1.))
+}
+
+pub(crate) fn declarations(
+    resource: &Resource,
+    name: &str,
+    occupied: &BTreeSet<String>,
+    channels: &std::collections::BTreeMap<(project::AssetId, &'static str), String>,
+) -> (Vec<Declaration>, Vec<String>) {
+    let mut used = occupied.clone();
+    let base_color = color(resource);
+    let roughness = scalar(resource, gltf::ROUGHNESS, 1.);
+    let metallic = scalar(resource, gltf::METALLIC, 1.);
+    let transmission = scalar(resource, gltf::TRANSMISSION, 0.);
+    let ior = scalar(resource, gltf::IOR, 1.5);
+    let thickness = scalar(resource, gltf::THICKNESS, 0.);
+    let attenuation_distance = scalar(resource, gltf::ATTENUATION_DISTANCE, 0.);
+    let attenuation_color =
+        floats_for(resource, gltf::ATTENUATION_COLOR).unwrap_or_else(|| vec![1.; 3]);
+    let clearcoat = scalar(resource, gltf::CLEARCOAT, 0.);
+    let clearcoat_roughness = scalar(resource, gltf::CLEARCOAT_ROUGHNESS, 0.);
+    let specular = scalar(resource, gltf::SPECULAR, 1.);
+    let specular_color = floats_for(resource, gltf::SPECULAR_COLOR).unwrap_or_else(|| vec![1.; 3]);
+    let color_map = asset(resource, gltf::BASE_COLOR_MAP);
+    let mut declarations = Vec::new();
+    let mut lost = BTreeSet::new();
+    for key in [gltf::OCCLUSION_MAP, gltf::EMISSIVE_MAP] {
+        if asset(resource, key).is_some() {
+            lost.insert(key.to_owned());
+        }
+    }
+    for map in [
+        gltf::BASE_COLOR_MAP,
+        gltf::METALLIC_ROUGHNESS_MAP,
+        gltf::NORMAL_MAP,
+        gltf::OCCLUSION_MAP,
+        gltf::EMISSIVE_MAP,
+    ] {
+        if floats_for(resource, &format!("{map}.transform")).is_some_and(|value| value[2] != 0.) {
+            lost.insert("rotation".into());
+        }
+        if words(resource, &format!("{map}.wrap"))
+            .is_some_and(|value| value.len() == 2 && (value[0] != value[1] || value[0] == "mirror"))
+        {
+            lost.insert("mirror or differing wrap modes".into());
+        }
+    }
+    if scalar(resource, gltf::NORMAL_SCALE, 1.) != 1. {
+        lost.insert("normal_scale".into());
+    }
+    if resource
+        .parameters
+        .iter()
+        .any(|p| p.name.starts_with("extension."))
+    {
+        lost.insert("extension.*".into());
+    }
+    if attenuation_distance > 0.
+        && attenuation_color
+            .iter()
+            .any(|value| (*value - 1.).abs() > 1e-6)
+    {
+        lost.insert("attenuation".into());
+    }
+    if (specular_color[0] - specular_color[1]).abs() > 1e-6
+        || (specular_color[1] - specular_color[2]).abs() > 1e-6
+    {
+        lost.insert("specular_color".into());
+    }
+    for texture in [
+        "transmission",
+        "clearcoat",
+        "clearcoat_roughness",
+        "specular",
+        "specular_color",
+    ] {
+        if asset(resource, &format!("{texture}_map")).is_some() {
+            lost.insert(format!("{texture}_texture"));
+        }
+    }
+    if color_map.is_some() && (base_color[0] != base_color[1] || base_color[1] != base_color[2]) {
+        lost.insert("base_color with base_color_map".into());
+    }
+    if asset(resource, gltf::BASE_COLOR_MAP).is_some()
+        && words(resource, gltf::ALPHA_MODE)
+            .is_some_and(|v| v.first().is_some_and(|s| s != "opaque"))
+    {
+        lost.insert("image alpha".into());
+    }
+
+    let reflectance = if let Some(image) = color_map {
+        let texture_name = unique(format!("{name}:base_color"), &mut used);
+        let mut params = vec![
+            param("filename", "string", ParameterValues::Assets(vec![image])),
+            strings("encoding", ["sRGB".into()]),
+        ];
+        let scale = if base_color[0] == base_color[1] && base_color[1] == base_color[2] {
+            base_color[0]
+        } else {
+            (base_color[0] + base_color[1] + base_color[2]) / 3.
+        };
+        if scale != 1. {
+            params.push(floats("scale", [scale]));
+        }
+        let transform = floats_for(resource, "base_color_map.transform")
+            .unwrap_or_else(|| vec![0., 0., 0., 1., 1.]);
+        let (offset_u, offset_v, _, scale_u, scale_v) = (
+            transform[0],
+            transform[1],
+            transform[2],
+            transform[3],
+            transform[4],
+        );
+        for (key, value, default) in [
+            ("uscale", scale_u, 1.),
+            ("udelta", offset_u, 0.),
+            ("vscale", scale_v, 1.),
+            ("vdelta", 1. - scale_v - offset_v, 0.),
+        ] {
+            if value != default {
+                params.push(floats(key, [value]));
+            }
+        }
+        let wrap = words(resource, "base_color_map.wrap")
+            .unwrap_or_else(|| vec!["repeat".into(), "repeat".into()]);
+        if wrap.len() == 2 && wrap[0] == wrap[1] && wrap[0] == "clamp" {
+            params.push(strings("wrap", ["clamp".into()]));
+        }
+        declarations.push(Declaration {
+            name: texture_name.clone(),
+            kind: DeclarationKind::Texture,
+            implementation: "imagemap".into(),
+            parameters: params,
+        });
+        param(
+            "reflectance",
+            "texture",
+            ParameterValues::Strings(vec![texture_name]),
+        )
+    } else {
+        param(
+            "reflectance",
+            "rgb",
+            ParameterValues::Floats(
+                base_color
+                    .into_iter()
+                    .map(project::FloatValue::Finite)
+                    .collect(),
+            ),
+        )
+    };
+
+    let mr_map = asset(resource, gltf::METALLIC_ROUGHNESS_MAP);
+    let mut roughness_texture = None;
+    let mut metallic_texture = None;
+    if let Some(image) = mr_map {
+        if roughness != 0. {
+            let image_name = unique(format!("{name}:rough_g"), &mut used);
+            let filename = channels.get(&(image, "g")).cloned().unwrap_or_default();
+            let mut parameters = vec![
+                strings("filename", [filename]),
+                strings("encoding", ["linear".into()]),
+            ];
+            parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
+            declarations.push(Declaration {
+                name: image_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "imagemap".into(),
+                parameters,
+            });
+            let squared_name = unique(format!("{name}:roughness"), &mut used);
+            declarations.push(Declaration {
+                name: squared_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "scale".into(),
+                parameters: vec![texture("tex", &image_name), texture("scale", &image_name)],
+            });
+            if roughness == 1. {
+                roughness_texture = Some(squared_name);
+            } else {
+                let alpha_name = unique(format!("{name}:alpha"), &mut used);
+                declarations.push(Declaration {
+                    name: alpha_name.clone(),
+                    kind: DeclarationKind::FloatTexture,
+                    implementation: "scale".into(),
+                    parameters: vec![
+                        texture("tex", &squared_name),
+                        floats("scale", [roughness * roughness]),
+                    ],
+                });
+                roughness_texture = Some(alpha_name);
+            }
+        }
+        if metallic > 0. {
+            let image_name = unique(format!("{name}:metal_b"), &mut used);
+            let filename = channels.get(&(image, "b")).cloned().unwrap_or_default();
+            let mut parameters = vec![
+                strings("filename", [filename]),
+                strings("encoding", ["linear".into()]),
+            ];
+            parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
+            declarations.push(Declaration {
+                name: image_name.clone(),
+                kind: DeclarationKind::FloatTexture,
+                implementation: "imagemap".into(),
+                parameters,
+            });
+            if metallic == 1. {
+                metallic_texture = Some(image_name);
+            } else {
+                let scaled_name = unique(format!("{name}:metallic"), &mut used);
+                declarations.push(Declaration {
+                    name: scaled_name.clone(),
+                    kind: DeclarationKind::FloatTexture,
+                    implementation: "scale".into(),
+                    parameters: vec![texture("tex", &image_name), floats("scale", [metallic])],
+                });
+                metallic_texture = Some(scaled_name);
+            }
+        }
+    }
+
+    let mut rough_params = vec![
+        roughness_texture.as_ref().map_or_else(
+            || floats("roughness", [roughness * roughness]),
+            |texture_name| texture("roughness", texture_name),
+        ),
+        param(
+            "remaproughness",
+            "bool",
+            ParameterValues::Booleans(vec![false]),
+        ),
+    ];
+    if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+        rough_params.push(param(
+            "normalmap",
+            "string",
+            ParameterValues::Assets(vec![normal]),
+        ));
+    }
+    let mut dielectric = rough_params.clone();
+    dielectric.insert(0, reflectance.clone());
+    let f0 = dielectric_f0(ior, specular, &specular_color);
+    let f0_luminance = (0.2126 * f0[0] + 0.7152 * f0[1] + 0.0722 * f0[2]).min(0.99);
+    // eta from the F0's luminance; 0 (no dielectric reflection) is eta 1,
+    // not coateddiffuse's default 1.5.
+    if (f0_luminance.sqrt() - 0.2).abs() > 1e-6 {
+        let root = f0_luminance.sqrt();
+        dielectric.push(floats("eta", [(1. + root) / (1. - root)]));
+    }
+    let mut metal = vec![
+        reflectance.clone(),
+        roughness_texture.as_ref().map_or_else(
+            || floats("roughness", [roughness * roughness]),
+            |texture_name| texture("roughness", texture_name),
+        ),
+        param(
+            "remaproughness",
+            "bool",
+            ParameterValues::Booleans(vec![false]),
+        ),
+    ];
+    if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+        metal.push(param(
+            "normalmap",
+            "string",
+            ParameterValues::Assets(vec![normal]),
+        ));
+    }
+    let clearcoat_enabled = clearcoat > 0.;
+    let transmission_enabled = transmission > 0. && metallic < 1.;
+    let final_name = name.to_owned();
+    let body_name = if clearcoat_enabled {
+        unique(format!("{name}:base"), &mut used)
+    } else {
+        name.to_owned()
+    };
+    let opaque_name = if transmission_enabled {
+        unique(format!("{name}:opaque"), &mut used)
+    } else {
+        body_name.clone()
+    };
+    if metallic == 0. {
+        declarations.push(Declaration {
+            name: opaque_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "coateddiffuse".into(),
+            parameters: dielectric.clone(),
+        });
+    } else if metallic < 1. || metallic_texture.is_some() {
+        let dname = unique(format!("{name}:dielectric"), &mut used);
+        let mname = unique(format!("{name}:metal"), &mut used);
+        declarations.push(Declaration {
+            name: dname.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "coateddiffuse".into(),
+            parameters: dielectric.clone(),
+        });
+        declarations.push(Declaration {
+            name: mname.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "conductor".into(),
+            parameters: metal,
+        });
+        declarations.push(Declaration {
+            name: opaque_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "mix".into(),
+            parameters: vec![
+                strings("materials", [dname, mname]),
+                metallic_texture.as_ref().map_or_else(
+                    || floats("amount", [metallic]),
+                    |texture_name| texture("amount", texture_name),
+                ),
+            ],
+        });
+    } else {
+        declarations.push(Declaration {
+            name: opaque_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "conductor".into(),
+            parameters: metal,
+        });
+    }
+    if transmission_enabled {
+        let glass_name = unique(format!("{name}:glass"), &mut used);
+        let eta = floats("eta", [ior]);
+        declarations.push(Declaration {
+            name: glass_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: if thickness == 0. {
+                "thindielectric"
+            } else {
+                "dielectric"
+            }
+            .into(),
+            parameters: vec![
+                eta,
+                roughness_texture.as_ref().map_or_else(
+                    || floats("roughness", [roughness * roughness]),
+                    |texture_name| texture("roughness", texture_name),
+                ),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ]
+            .into_iter()
+            .chain(
+                (thickness > 0.)
+                    .then(|| {
+                        asset(resource, gltf::NORMAL_MAP).map(|normal| {
+                            param("normalmap", "string", ParameterValues::Assets(vec![normal]))
+                        })
+                    })
+                    .flatten(),
+            )
+            .collect(),
+        });
+        declarations.push(Declaration {
+            name: body_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "mix".into(),
+            parameters: vec![
+                strings("materials", [opaque_name, glass_name]),
+                floats("amount", [transmission * (1. - metallic)]),
+            ],
+        });
+    }
+    if clearcoat_enabled {
+        let coated_name = unique(format!("{name}:clearcoat"), &mut used);
+        // With a metallic map the coated variant is a mix too, like the body.
+        let pure_metal = metallic == 1. && metallic_texture.is_none();
+        let mut coated = if pure_metal {
+            let mut params = vec![
+                reflectance.clone(),
+                floats("interface.roughness", [clearcoat_roughness.powi(2)]),
+                roughness_texture.as_ref().map_or_else(
+                    || floats("conductor.roughness", [roughness.powi(2)]),
+                    |texture_name| texture("conductor.roughness", texture_name),
+                ),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ];
+            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+                params.push(param(
+                    "normalmap",
+                    "string",
+                    ParameterValues::Assets(vec![normal]),
+                ));
+            }
+            params
+        } else {
+            // The dielectric share, with the coat's roughness (also for a
+            // partial metal, whose coated dielectric this becomes).
+            let mut params = dielectric.clone();
+            if let Some(roughness_parameter) = params
+                .iter_mut()
+                .find(|parameter| parameter.name == "roughness")
+            {
+                // The coat's own roughness, even when the base has a map.
+                *roughness_parameter = floats("roughness", [clearcoat_roughness.powi(2)]);
+            }
+            params
+        };
+        if pure_metal {
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coatedconductor".into(),
+                parameters: std::mem::take(&mut coated),
+            });
+        } else if metallic == 0. {
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coateddiffuse".into(),
+                parameters: std::mem::take(&mut coated),
+            });
+        } else {
+            let coated_dielectric = unique(format!("{name}:clearcoat:dielectric"), &mut used);
+            let coated_metal = unique(format!("{name}:clearcoat:metal"), &mut used);
+            declarations.push(Declaration {
+                name: coated_dielectric.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coateddiffuse".into(),
+                parameters: coated,
+            });
+            let mut coated_metal_parameters = vec![
+                reflectance.clone(),
+                floats("interface.roughness", [clearcoat_roughness.powi(2)]),
+                roughness_texture.as_ref().map_or_else(
+                    || floats("conductor.roughness", [roughness.powi(2)]),
+                    |texture_name| texture("conductor.roughness", texture_name),
+                ),
+                param(
+                    "remaproughness",
+                    "bool",
+                    ParameterValues::Booleans(vec![false]),
+                ),
+            ];
+            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+                coated_metal_parameters.push(param(
+                    "normalmap",
+                    "string",
+                    ParameterValues::Assets(vec![normal]),
+                ));
+            }
+            declarations.push(Declaration {
+                name: coated_metal.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "coatedconductor".into(),
+                parameters: coated_metal_parameters,
+            });
+            declarations.push(Declaration {
+                name: coated_name.clone(),
+                kind: DeclarationKind::Material,
+                implementation: "mix".into(),
+                parameters: vec![
+                    strings("materials", [coated_dielectric, coated_metal]),
+                    metallic_texture.as_ref().map_or_else(
+                        || floats("amount", [metallic]),
+                        |texture_name| texture("amount", texture_name),
+                    ),
+                ],
+            });
+        }
+        declarations.push(Declaration {
+            name: final_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "mix".into(),
+            parameters: vec![
+                strings("materials", [body_name, coated_name]),
+                floats("amount", [clearcoat]),
+            ],
+        });
+    }
+    (declarations, lost.into_iter().collect())
+}
+
+pub(crate) fn alpha(resource: &Resource) -> Option<f64> {
+    let mode = words(resource, gltf::ALPHA_MODE)
+        .and_then(|v| v.first().cloned())
+        .unwrap_or_else(|| "opaque".into());
+    let value = scalar(resource, gltf::ALPHA, 1.);
+    match mode.as_str() {
+        "mask" if value < scalar(resource, gltf::ALPHA_CUTOFF, 0.5) => Some(0.),
+        "blend" if value < 1. => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) fn emissive(resource: &Resource) -> Option<[f64; 3]> {
+    let values = floats_for(resource, gltf::EMISSIVE).unwrap_or_else(|| vec![0.; 3]);
+    let strength = scalar(resource, gltf::EMISSIVE_STRENGTH, 1.);
+    let value = [
+        values[0] * strength,
+        values[1] * strength,
+        values[2] * strength,
+    ];
+    value.iter().any(|v| *v != 0.).then_some(value)
+}

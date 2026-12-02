@@ -168,7 +168,11 @@ impl CoreState {
                     Some(p.project.clone()),
                     Work::AddImport {
                         source: p.source_path,
-                        scene,
+                        kind: if scene {
+                            AddImportKind::Scene
+                        } else {
+                            AddImportKind::Resource
+                        },
                         staging_base: crate::import_prepare::staging_base(
                             (active.mode == dto::ProjectMode::Project)
                                 .then_some(active.path.as_deref())
@@ -183,6 +187,52 @@ impl CoreState {
                         reference: p.project,
                         store_id,
                         folder: p.folder,
+                        nested: false,
+                    },
+                ))
+            }
+            Method::ProjectImportGltf => {
+                let p: dto::GltfImportParams = params(request)?;
+                self.projects.check(&p.project)?;
+                if self.projects.is_read_only() {
+                    return Err(read_only_error());
+                }
+                absolute(&p.source_path)?;
+                let active = self.projects.active.as_ref().unwrap();
+                if !p.folder.is_empty() && !active.session.document().folders.contains(&p.folder) {
+                    return Err(invalid("import destination folder does not exist"));
+                }
+                let target = p.match_axes.then(|| {
+                    active
+                        .session
+                        .active_scene()
+                        .and_then(|scene| active.session.document().scene(scene))
+                        .map(|scene| scene.coordinate_system)
+                        .unwrap_or_default()
+                });
+                let store_id = active.store_id;
+                Ok(self.project_job(
+                    "project.import_gltf",
+                    p.source_path.clone(),
+                    Some(p.project.clone()),
+                    Work::AddImport {
+                        source: p.source_path,
+                        kind: AddImportKind::Gltf { target },
+                        staging_base: crate::import_prepare::staging_base(
+                            (active.mode == dto::ProjectMode::Project)
+                                .then_some(active.path.as_deref())
+                                .flatten()
+                                .map(std::path::Path::new)
+                                .filter(|path| path.is_dir()),
+                            &project::cache_directory()
+                                .map_err(|error| invalid(error.to_string()))?,
+                        ),
+                    },
+                    Pending::AddImport {
+                        reference: p.project,
+                        store_id,
+                        folder: Some(p.folder),
+                        nested: true,
                     },
                 ))
             }
@@ -668,10 +718,30 @@ impl CoreState {
                     self.check_capture_ready(&p.project, &capture.view, None)?;
                 }
                 let active = self.projects.active.as_ref().unwrap();
+                let assets_root = active
+                    .asset_root
+                    .as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        active
+                            .path
+                            .as_deref()
+                            .map(|path| std::path::Path::new(path).join("Assets"))
+                    })
+                    .unwrap_or_default();
                 let active_scene = active.session.active_scene();
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
                         .map_err(crate::project_io::project_error)?;
+                if p.edits
+                    .iter()
+                    .any(|edit| matches!(edit, dto::ProjectEdit::CopyBuiltinAsset { .. }))
+                    && let Some(root) = active.asset_root.as_deref()
+                {
+                    validation_session
+                        .enable_temporary_payload_staging(std::path::Path::new(root))
+                        .map_err(crate::project_io::project_error)?;
+                }
                 let mut edits = Vec::with_capacity(p.edits.len());
                 // Touched nodes and resources across the transaction, for the
                 // apply-time exportability check.
@@ -681,6 +751,14 @@ impl CoreState {
                 // implementation's table does not know.
                 let mut kept_unknown = Vec::new();
                 for wire_edit in &p.edits {
+                    // Measured against the transaction's earlier edits.
+                    let rested = super::instance_rest::rest_dropped_instance(
+                        &validation_session,
+                        &assets_root,
+                        &mut active.mesh_bounds.borrow_mut(),
+                        wire_edit,
+                    );
+                    let wire_edit = rested.as_ref().unwrap_or(wire_edit);
                     validate_item_edit(
                         wire_edit,
                         validation_session.document(),
@@ -740,6 +818,14 @@ impl CoreState {
                             validation_session.document(),
                             validation_session.active_scene(),
                         )?,
+                        dto::ProjectEdit::SetParameter { target, name, .. } => {
+                            edits::reject_mesh_array_edit(
+                                validation_session.document(),
+                                target,
+                                name,
+                            )?;
+                            vec![edits::convert(wire_edit.clone())?]
+                        }
                         _ => vec![edits::convert(wire_edit.clone())?],
                     };
                     for edit in planned {
@@ -833,7 +919,7 @@ impl CoreState {
                         edit,
                         project::Edit::DeleteItem {
                             item: project::ItemId::Asset(_)
-                        }
+                        } | project::Edit::CopyBuiltinAsset { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -855,11 +941,11 @@ impl CoreState {
                     .created
                     .iter()
                     .map(|id| json!({"kind":"node","id":id}))
-                    .chain(change.created_items.iter().filter_map(|item| match item {
-                        project::ItemId::Scene(id) => Some(json!({"kind":"scene","id":id})),
+                    .chain(change.created_items.iter().map(|item| match item {
+                        project::ItemId::Scene(id) => json!({"kind":"scene","id":id}),
                         // creating a resource reports it like scenes do.
-                        project::ItemId::Resource(id) => Some(json!({"kind":"resource","id":id})),
-                        _ => None,
+                        project::ItemId::Resource(id) => json!({"kind":"resource","id":id}),
+                        project::ItemId::Asset(id) => json!({"kind":"asset","id":id}),
                     }))
                     .collect::<Vec<_>>();
                 let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown});

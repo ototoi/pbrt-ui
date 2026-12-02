@@ -9,15 +9,15 @@ use super::document::{
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
-    ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen, ContentsRename,
-    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
-    DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
-    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
-    OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
-    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu,
-    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
-    WireframeMode,
+    ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen,
+    ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset, CreateResource,
+    DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition,
+    MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene,
+    OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource,
+    RenderCurrentView, RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem,
+    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
+    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
+    UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -429,7 +429,7 @@ impl Workspace {
         );
         let entry = serde_json::json!({
             "kind":"parameter", "editor_kind":"array", "id":id, "name":action.name,
-            "target":action.target, "table":{
+            "target":action.target, "implementation":action.implementation, "table":{
                 "name":action.table.name,"value_type":action.table.value_type,"kind":action.table.kind,
                 "count":action.table.count,"width":action.table.width,"columns":action.table.columns,
             },
@@ -1261,7 +1261,13 @@ impl Workspace {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = this.update_in(cx, |this, _, cx| {
                         if is_pbrt_scene_path(&path) {
-                            this.import_into_project(Method::ProjectImportScene, &path, None, cx);
+                            this.import_into_project(
+                                Method::ProjectImportScene,
+                                &path,
+                                None,
+                                None,
+                                cx,
+                            );
                         } else {
                             this.set_status("Choose a .pbrt or .pbrt.gz scene".into(), cx);
                         }
@@ -1307,6 +1313,7 @@ impl Workspace {
                                 Method::ProjectImportResource,
                                 &path,
                                 folder.clone(),
+                                None,
                                 cx,
                             );
                         } else {
@@ -1328,6 +1335,53 @@ impl Workspace {
         .detach();
     }
 
+    fn import_gltf_picker(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.session.read(cx).contents.selected().cloned();
+        let folder = super::contents_tree::resource_import_folder(selected.as_ref());
+        let picker = super::path_picker::pick_paths(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import glTF or GLB".into()),
+            },
+            home_directory(),
+            cx,
+        );
+        cx.spawn(async move |this, cx| match picker.await {
+            Ok(Some(paths)) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if is_gltf_import_path(&path) {
+                            let workspace = cx.entity();
+                            prompt::gltf_import(window, cx, move |match_axes, _, app| {
+                                let folder = folder.clone();
+                                workspace.update(app, |this, cx| {
+                                    this.import_into_project(
+                                        Method::ProjectImportGltf,
+                                        &path,
+                                        Some(folder),
+                                        Some(match_axes),
+                                        cx,
+                                    )
+                                });
+                            });
+                        } else {
+                            this.set_status("Choose a .gltf or .glb file".into(), cx);
+                        }
+                    });
+                }
+            }
+            Ok(None) => {}
+            error => {
+                let _ = this.update(cx, |this, cx| {
+                    this.set_status(format!("File picker: {error:?}"), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     /// One shared path for both import commands: an editable project, a
     /// UTF-8 source and the folder the Contents panel selected (if any).
     fn import_into_project(
@@ -1335,6 +1389,7 @@ impl Workspace {
         method: Method,
         source: &std::path::Path,
         folder: Option<String>,
+        match_axes: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         let session = self.session.read(cx);
@@ -1350,6 +1405,9 @@ impl Workspace {
         let mut params = serde_json::json!({"project":project,"source_path":source});
         if let Some(folder) = folder {
             params["folder"] = serde_json::json!(folder);
+        }
+        if let Some(match_axes) = match_axes {
+            params["match_axes"] = serde_json::json!(match_axes);
         }
         self.set_status("Importing…".into(), cx);
         self.send_project(method, params, cx);
@@ -1897,6 +1955,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ContentsImportResource, window, cx| {
                 this.import_resource_picker(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ContentsImportGltf, window, cx| {
+                this.import_gltf_picker(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ContentsRename, window, cx| {
                     this.contents_rename(window, cx)
@@ -1949,6 +2010,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, action: &CreatePreset, _, cx| {
                 this.create_preset(action.preset, cx)
+            }))
+            .on_action(cx.listener(|this, action: &CopyBuiltinMeshAsset, _, cx| {
+                this.copy_builtin_mesh_asset(action.asset, cx)
             }))
             .on_action(cx.listener(|this, action: &CreateDefinitionPreset, _, cx| {
                 this.create_definition_preset(action.preset, action.parent, action.after, cx)
@@ -2103,6 +2167,12 @@ fn is_resource_import_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("ply")))
 }
 
+fn is_gltf_import_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "gltf" | "glb"))
+}
+
 #[cfg(test)]
 mod resource_import_path_tests {
     use super::is_resource_import_path;
@@ -2122,5 +2192,19 @@ mod resource_import_path_tests {
         assert!(is_resource_import_path(Path::new("Au.k.spd")));
         assert!(is_resource_import_path(Path::new("luminaire.SPD")));
         assert!(!is_resource_import_path(Path::new("spectra.spdx")));
+    }
+}
+
+#[cfg(test)]
+mod gltf_import_path_tests {
+    use super::is_gltf_import_path;
+    use std::path::Path;
+
+    #[test]
+    fn is_gltf_import_path_accepts_gltf_and_glb() {
+        assert!(is_gltf_import_path(Path::new("a.gltf")));
+        assert!(is_gltf_import_path(Path::new("B.GLB")));
+        assert!(!is_gltf_import_path(Path::new("a.bin")));
+        assert!(!is_gltf_import_path(Path::new("a.pbrt")));
     }
 }

@@ -286,6 +286,7 @@ impl<'a> Builder<'a> {
                 width: 0,
                 height: 0,
                 pixels: Vec::new(),
+                alpha: None,
             }));
         }
         let bytes = verified_asset_bytes(self.snapshot, self.asset_root, asset)?;
@@ -357,6 +358,7 @@ impl<'a> Builder<'a> {
             width: rgba.width() as usize,
             height: rgba.height() as usize,
             pixels,
+            alpha: Some(rgba.pixels().map(|pixel| pixel[3]).collect()),
         });
         self.images.insert(identity, image.clone());
         Ok(image)
@@ -390,7 +392,11 @@ impl<'a> Builder<'a> {
         Ok(texture)
     }
 
-    fn build_texture(&mut self, resource: &Resource, depth: usize) -> Result<Texture, String> {
+    pub(super) fn build_texture(
+        &mut self,
+        resource: &Resource,
+        depth: usize,
+    ) -> Result<Texture, String> {
         let rows = pbrt_io::parameter_schema::schema("Texture")
             .and_then(|table| {
                 pbrt_io::parameter_schema::implementation(table, &resource.implementation)
@@ -519,6 +525,7 @@ impl<'a> Builder<'a> {
                 },
                 scale: p.float("scale", 1.),
                 invert: p.boolean("invert"),
+                channel: None,
             },
             other => return Err(format!("no preview for {other} textures")),
         })
@@ -983,7 +990,7 @@ mod tests {
             }],
         );
         let path = temporary.path().join("project");
-        let mut store = project::FolderStore::create_v3(
+        let mut store = project::FolderStore::create_v4(
             &path,
             document.id,
             "Preview",
