@@ -24,6 +24,9 @@ struct Out {
     @location(5) @interpolate(flat) appearance: u32,
     // Packed alpha program of this draw's shape (0 = none).
     @location(6) @interpolate(flat) alpha: u32,
+    // ±1: the shading normal times this is the mesh's own normal (negative
+    // scale and ReverseOrientation flip the shading normal).
+    @location(7) @interpolate(flat) mesh_side: f32,
 };
 @vertex fn vs_main(
     @location(0) position: vec3<f32>, @location(1) nominal: vec3<f32>, @location(2) texel: vec2<f32>,
@@ -35,5 +38,5 @@ struct Out {
     let world=vec4<f32>(dot(w0,p),dot(w1,p),dot(w2,p),1.0);
     let transformed=vec3<f32>(dot(n0.xyz,nominal),dot(n1.xyz,nominal),dot(n2.xyz,nominal));
     var n=vec3<f32>(0.0,0.0,1.0); if dot(transformed,transformed)>1e-20 { n=normalize(transformed); }
-    var out:Out; out.clip=view.projection*world; out.color=vec4<f32>(0.0,0.0,0.0,1.0); out.pick=info.x; out.uv=texel; out.normal=n; out.world=world.xyz; out.appearance=info.y; out.alpha=info.z; return out;
+    var out:Out; out.clip=view.projection*world; out.color=vec4<f32>(0.0,0.0,0.0,1.0); out.pick=info.x; out.uv=texel; out.normal=n; out.world=world.xyz; out.appearance=info.y; out.alpha=info.z; out.mesh_side=select(1.0,n0.w,n0.w!=0.0); return out;
 }

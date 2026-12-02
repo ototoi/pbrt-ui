@@ -150,7 +150,8 @@ fn gltf_lobe(base: Lobe, point: TexturePoint, programs: array<u32, 7>, values: a
     if programs[5] != 0u {
         // Tangent frame from the screen derivatives: solve for ∂p/∂u and
         // ∂p/∂v. Stored v is pbrt's (1 − glTF v), so glTF's green (+Y, up
-        // the image) runs along ∂p/∂v.
+        // the image) runs along ∂p/∂v. `point.normal` is the mesh's own
+        // normal; `surface` then faces the result toward the eye.
         let det = point.uv_dx.x * point.uv_dy.y - point.uv_dx.y * point.uv_dy.x;
         let n = normalize(point.normal);
         if abs(det) > 1e-12 {
@@ -286,7 +287,8 @@ fn shade_draw(i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
 
 fn texture_point(i: Out) -> TexturePoint {
     return TexturePoint(
-        i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal),
+        // The mesh's own normal: a normal map's tangent frame sits on it.
+        i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal) * i.mesh_side,
         i.world, dpdx(i.world), dpdy(i.world),
     );
 }

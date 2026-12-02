@@ -530,3 +530,37 @@ Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2]
     );
     assert_eq!(result.triangles, [[0, 1, 2]]);
 }
+
+/// A tangent mesh is emitted inline from its `.mesh` bytes; bytes changed
+/// outside the app since the snapshot are refused, as staged assets are.
+#[test]
+fn a_tangent_mesh_changed_outside_is_refused_at_export() {
+    let scene = r#"WorldBegin
+Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2] "normal N" [0 0 1 0 0 1 0 0 1] "vector3 S" [1 0 0 1 0 0 1 0 0] "point2 uv" [0 0 1 0 0 1]
+"#;
+    let (home, store, session, _) = import(scene, &[]);
+    let asset = session
+        .document()
+        .assets
+        .values()
+        .find(|asset| asset.media_type == mesh::MEDIA_TYPE)
+        .unwrap()
+        .id;
+    let path = store.asset_path(asset).unwrap();
+    let mut changed = mesh::decode(&fs::read(&path).unwrap()).unwrap();
+    let mesh::Positions::F64(points) = &mut changed.positions else {
+        panic!("expected f64 positions")
+    };
+    points[0][0] = 5.;
+    let mut bytes = Vec::new();
+    mesh::encode(&changed, &mut bytes).unwrap();
+    fs::write(&path, bytes).unwrap();
+    let error = export_project(
+        &session.snapshot(),
+        &store,
+        &home.path().join("export"),
+        || false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+}
