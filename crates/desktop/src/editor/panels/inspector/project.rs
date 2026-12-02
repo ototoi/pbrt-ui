@@ -346,7 +346,7 @@ impl EditorPanel {
             })
             .collect::<Vec<_>>();
         let rows = if read_only || forms.is_empty() {
-            parameter_field::read_only_rows(page, keep)
+            parameter_field::read_only_rows(target_id, page, keep)
         } else {
             forms
         };
