@@ -196,11 +196,22 @@ fn read_components<T>(
         .as_ref()
         .and_then(|view| view.stride())
         .unwrap_or(element_size);
-    let start = view
-        .as_ref()
-        .map(|view| view.offset())
-        .unwrap_or(0)
-        .checked_add(accessor.offset())?;
+    let view = view.as_ref()?;
+    let view_end = view.offset().checked_add(view.length())?;
+    if view_end > data.len() {
+        return None;
+    }
+    let start = view.offset().checked_add(accessor.offset())?;
+    // The whole strided range must lie in the view before anything is
+    // allocated for the declared count.
+    if count > 0 {
+        let end = start
+            .checked_add((count - 1).checked_mul(stride)?)?
+            .checked_add(element_size)?;
+        if end > view_end {
+            return None;
+        }
+    }
     let mut output = Vec::with_capacity(count.checked_mul(dimensions)?);
     for i in 0..count {
         for c in 0..dimensions {
@@ -332,6 +343,39 @@ mod tests {
             &[r#"{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}"#],
             &[r#"{"buffer":0,"byteOffset":36,"byteLength":12}"#],
             triangle_bytes(),
+        );
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    /// A declared count far beyond the data is refused before anything is
+    /// allocated for it, instead of aborting the import.
+    #[test]
+    fn a_count_beyond_the_data_is_refused_before_allocating() {
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[r#"{"bufferView":0,"componentType":5126,"count":2305843009213693952,"type":"VEC3"}"#],
+            &[],
+            triangle_bytes(),
+        );
+        let (mesh, codes) = mesh_of(&document, &buffers);
+        assert!(mesh.is_none());
+        assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    /// Reads stay inside the accessor's buffer view, not just the buffer.
+    #[test]
+    fn an_accessor_reaching_past_its_view_is_refused() {
+        let mut bytes = triangle_bytes();
+        bytes.extend(triangle_bytes());
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[r#"{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":24}"#],
+            bytes,
         );
         let (mesh, codes) = mesh_of(&document, &buffers);
         assert!(mesh.is_none());
