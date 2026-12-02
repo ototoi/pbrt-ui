@@ -16,6 +16,11 @@ gradients and a sun disc. `env_view_*` look along each axis at fov 100 with
 `--spp 256`, so that every cube face and its seams are compared. They only hold
 a convex sphere or a speck, since Lit has no occlusion for image-based lights.
 
+`coatedconductor_quad` is a smooth Au conductor under a rough coat, lit from
+behind by a quad. It covers the smooth-base transmission blend, where the
+critical-cone factor used for rough bases would otherwise remove most of the
+direct light.
+
 Renderer: `../pbrt-r4/target/release/pbrt-r4`
 
 r4 commit: `211eb9e` (4.5.2)

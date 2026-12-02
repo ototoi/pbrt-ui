@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 static GPU: Mutex<()> = Mutex::new(());
 
-const NAMES: [&str; 44] = [
+const NAMES: [&str; 45] = [
     "point_sphere",
     "spot_plane",
     "distant_sphere",
@@ -19,6 +19,7 @@ const NAMES: [&str; 44] = [
     "distant_shadow",
     "conductor_infinite",
     "conductor_quad",
+    "coatedconductor_quad",
     "coateddiffuse_point",
     "plastic_v3_quad",
     "coatedconductor_infinite",
