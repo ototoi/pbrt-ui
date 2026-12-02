@@ -6,18 +6,19 @@ use super::document::{
     DocumentState, SaveAction, is_pbrt_scene_path, needs_unsaved_confirmation, save_action,
     suggested_project_name,
 };
+use super::gltf_import::{dropped_source, is_gltf_import_path};
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
-    ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsOpen,
-    ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset, CreateResource,
-    DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition,
-    MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene,
-    OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource,
-    RenderCurrentView, RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem,
-    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
-    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
-    UnsavedDiscard, UnsavedSave, WireframeMode,
+    ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
+    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset,
+    CreateResource, DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode,
+    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
+    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
+    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
+    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
+    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -1353,19 +1354,7 @@ impl Workspace {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = this.update_in(cx, |this, window, cx| {
                         if is_gltf_import_path(&path) {
-                            let workspace = cx.entity();
-                            prompt::gltf_import(window, cx, move |match_axes, _, app| {
-                                let folder = folder.clone();
-                                workspace.update(app, |this, cx| {
-                                    this.import_into_project(
-                                        Method::ProjectImportGltf,
-                                        &path,
-                                        Some(folder),
-                                        Some(match_axes),
-                                        cx,
-                                    )
-                                });
-                            });
+                            this.confirm_gltf_import(path, folder, window, cx);
                         } else {
                             this.set_status("Choose a .gltf or .glb file".into(), cx);
                         }
@@ -1380,6 +1369,27 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn confirm_gltf_import(
+        &mut self,
+        path: PathBuf,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.entity();
+        prompt::gltf_import(window, cx, move |match_axes, _, app| {
+            workspace.update(app, |this, cx| {
+                this.import_into_project(
+                    Method::ProjectImportGltf,
+                    &path,
+                    Some(folder.clone()),
+                    Some(match_axes),
+                    cx,
+                )
+            });
+        });
     }
 
     /// One shared path for both import commands: an editable project, a
@@ -1958,6 +1968,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ContentsImportGltf, window, cx| {
                 this.import_gltf_picker(window, cx)
             }))
+            .on_action(cx.listener(|this, action: &ContentsDropGltf, window, cx| {
+                match dropped_source(&action.paths) {
+                    Ok(path) => {
+                        this.confirm_gltf_import(path.to_owned(), action.folder.clone(), window, cx)
+                    }
+                    Err(message) => this.set_status(message.into(), cx),
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ContentsRename, window, cx| {
                     this.contents_rename(window, cx)
@@ -2167,12 +2185,6 @@ fn is_resource_import_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("ply")))
 }
 
-fn is_gltf_import_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "gltf" | "glb"))
-}
-
 #[cfg(test)]
 mod resource_import_path_tests {
     use super::is_resource_import_path;
@@ -2192,19 +2204,5 @@ mod resource_import_path_tests {
         assert!(is_resource_import_path(Path::new("Au.k.spd")));
         assert!(is_resource_import_path(Path::new("luminaire.SPD")));
         assert!(!is_resource_import_path(Path::new("spectra.spdx")));
-    }
-}
-
-#[cfg(test)]
-mod gltf_import_path_tests {
-    use super::is_gltf_import_path;
-    use std::path::Path;
-
-    #[test]
-    fn is_gltf_import_path_accepts_gltf_and_glb() {
-        assert!(is_gltf_import_path(Path::new("a.gltf")));
-        assert!(is_gltf_import_path(Path::new("B.GLB")));
-        assert!(!is_gltf_import_path(Path::new("a.bin")));
-        assert!(!is_gltf_import_path(Path::new("a.pbrt")));
     }
 }
