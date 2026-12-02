@@ -24,6 +24,44 @@ pub(super) fn same_preview_owner(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewUpdate {
+    Idle,
+    Camera,
+    Scene,
+}
+
+impl PreviewUpdate {
+    fn after_command(self, command: &Command) -> Self {
+        match command {
+            Command::Mode(_) | Command::Time(_) => Self::Scene,
+            Command::FrameAll
+            | Command::FrameSelection
+            | Command::Orbit(..)
+            | Command::Pan(..)
+            | Command::Fly(..)
+            | Command::Dolly(_) => {
+                // Camera motion must keep picking gated, and it can overlap
+                // a scene refresh whose progress badge is already visible.
+                if self == Self::Idle {
+                    Self::Camera
+                } else {
+                    self
+                }
+            }
+            _ => self,
+        }
+    }
+
+    pub(super) fn pending(self) -> bool {
+        self != Self::Idle
+    }
+
+    pub(super) fn show_progress(self) -> bool {
+        self == Self::Scene
+    }
+}
+
 pub(super) fn scene_geometry_interactive(updating: bool, stale_frame: bool) -> bool {
     !updating && !stale_frame
 }
@@ -983,19 +1021,7 @@ impl Session {
 
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let render_request = matches!(&command, Command::Render(_));
-        if matches!(
-            command,
-            Command::Mode(_)
-                | Command::Time(_)
-                | Command::FrameAll
-                | Command::FrameSelection
-                | Command::Orbit(..)
-                | Command::Pan(..)
-                | Command::Fly(..)
-                | Command::Dolly(_)
-        ) {
-            self.updating = true;
-        }
+        let preview_update = self.preview_update.after_command(&command);
         let gizmo = matches!(command, Command::GizmoPreview(_))
             || command.form() == Some(super::GIZMO_FORM);
         let resets = gizmo && !matches!(command, Command::GizmoPreview(Some(_)));
@@ -1004,6 +1030,9 @@ impl Session {
             // Any preview sets the offset outright: it supersedes a pending reset.
             self.gizmo_reset = false;
         }
+        if sent.is_ok() {
+            self.preview_update = preview_update;
+        }
         if let Err(error) = sent {
             if render_request {
                 self.render_start.request_failed();
@@ -1011,7 +1040,6 @@ impl Session {
             // Left unsent, the backend would keep showing an uncommitted move.
             self.gizmo_reset |= resets;
             self.status = format!("Display queue: {error}");
-            self.updating = false;
             // The backend never saw it: settle the form that sent it, which
             // would otherwise wait for an answer that cannot come.
             let command = match error {
@@ -1182,7 +1210,7 @@ impl Session {
                                 }
                                 Update::Status(status) => {
                                     if status.starts_with("Preview:") {
-                                        this.updating = false;
+                                        this.preview_update = PreviewUpdate::Idle;
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
                                 }
@@ -1289,7 +1317,11 @@ impl Session {
                                             this.stale_frame = false;
                                         }
                                         this.preview_error = None;
-                                        this.updating = project.active_scene.is_some();
+                                        this.preview_update = if project.active_scene.is_some() {
+                                            PreviewUpdate::Scene
+                                        } else {
+                                            PreviewUpdate::Idle
+                                        };
                                         this.scene_key = format!(
                                             "project-loading:{}",
                                             serde_json::json!([
@@ -1662,7 +1694,7 @@ impl Session {
                                     this.render_camera_label = label;
                                 }
                                 Update::PreviewUnavailable(reason) => {
-                                    this.updating = false;
+                                    this.preview_update = PreviewUpdate::Idle;
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;
                                 }
@@ -1679,7 +1711,7 @@ impl Session {
                                     this.time_slider.update(cx, |slider, cx| {
                                         slider.set_value(time_index as f32, window, cx)
                                     });
-                                    this.updating = true;
+                                    this.preview_update = PreviewUpdate::Scene;
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = None;
                                 }
@@ -2074,7 +2106,7 @@ impl Session {
                                     let _ = window.drop_image(old);
                                 }
                                 this.frame_id = id;
-                                this.updating = false;
+                                this.preview_update = PreviewUpdate::Idle;
                                 this.stale_frame = false;
                                 this.preview_error = None;
                                 backend::preview_timing::record(
@@ -2122,7 +2154,7 @@ impl Session {
             frame_id: 0,
             image_size: [1280, 720],
             view_camera: None,
-            updating: false,
+            preview_update: PreviewUpdate::Idle,
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,
@@ -2343,6 +2375,19 @@ mod preview_lifetime_tests {
             Some(&project("1", "2")),
             Some(scene_a)
         ));
+    }
+
+    #[test]
+    fn orbit_waits_for_a_frame_without_showing_preview_progress() {
+        use super::{Command, PreviewUpdate};
+
+        let orbit = Command::Orbit(5.0, 2.0);
+        let navigation = PreviewUpdate::Idle.after_command(&orbit);
+        assert!(navigation.pending());
+        assert!(!navigation.show_progress());
+        let scene_update = navigation.after_command(&Command::Mode(scene_view::PreviewMode::Lit));
+        assert!(scene_update.show_progress());
+        assert!(scene_update.after_command(&orbit).show_progress());
     }
 
     #[test]

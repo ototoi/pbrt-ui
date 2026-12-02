@@ -116,7 +116,7 @@ struct Session {
     image_size: [u32; 2],
     /// The camera the shown frame was drawn with.
     view_camera: Option<scene_view::ViewerCamera>,
-    updating: bool,
+    preview_update: session::PreviewUpdate,
     /// The retained image belongs to the previous revision and is display-only.
     stale_frame: bool,
     preview_error: Option<String>,
