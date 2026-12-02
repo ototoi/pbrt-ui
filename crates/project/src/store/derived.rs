@@ -181,6 +181,116 @@ impl ProjectStore {
         self.derived_mask(asset, source, threshold)
     }
 
+    /// A previously generated normal map with its green channel flipped.
+    pub fn existing_derived_normal_flip_g(&self, asset: &Asset) -> Option<DerivedFile> {
+        if !is_sha256(&asset.sha256) {
+            return None;
+        }
+        let name = format!("{}.normal-flip-g.png", asset.sha256);
+        let root = self.derived_root();
+        let path = root.join(&name);
+        let sha256 = std::fs::read_to_string(root.join(format!("{name}.sha256")))
+            .ok()
+            .filter(|sha256| is_sha256(sha256))?;
+        path.is_file().then_some(DerivedFile { path, sha256 })
+    }
+
+    /// Throws away a derived normal map and its sidecar and makes them again.
+    pub fn rebuild_derived_normal_flip_g(
+        &self,
+        asset: &Asset,
+        source: &Path,
+    ) -> Result<DerivedFile> {
+        let name = format!("{}.normal-flip-g.png", asset.sha256);
+        for path in [
+            self.derived_root().join(format!("{name}.sha256")),
+            self.derived_root().join(&name),
+        ] {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        self.derived_normal_flip_g(asset, source)
+    }
+
+    /// Flip only the green channel of an image asset, preserving its precision.
+    pub fn derived_normal_flip_g(&self, asset: &Asset, source: &Path) -> Result<DerivedFile> {
+        if !asset.media_type.starts_with("image/") {
+            return Err(ProjectError::Invalid(format!(
+                "{} is not an image asset",
+                asset.location
+            )));
+        }
+        if !is_sha256(&asset.sha256) {
+            return Err(ProjectError::Invalid(format!(
+                "{} has no valid sha256",
+                asset.location
+            )));
+        }
+        let bytes = std::fs::read(source)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != asset.sha256 {
+            return Err(ProjectError::Invalid(format!(
+                "asset changed outside the application: {}",
+                asset.location
+            )));
+        }
+        if let Some(derived) = self.existing_derived_normal_flip_g(asset) {
+            return Ok(derived);
+        }
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|error| ProjectError::Invalid(format!("{}: {error}", asset.location)))?;
+        let flipped = match decoded {
+            DynamicImage::ImageRgb8(mut image) => {
+                for pixel in image.pixels_mut() {
+                    pixel[1] = 255 - pixel[1];
+                }
+                DynamicImage::ImageRgb8(image)
+            }
+            DynamicImage::ImageRgba8(mut image) => {
+                for pixel in image.pixels_mut() {
+                    pixel[1] = 255 - pixel[1];
+                }
+                DynamicImage::ImageRgba8(image)
+            }
+            DynamicImage::ImageRgb16(mut image) => {
+                for pixel in image.pixels_mut() {
+                    pixel[1] = 65535 - pixel[1];
+                }
+                DynamicImage::ImageRgb16(image)
+            }
+            DynamicImage::ImageRgba16(mut image) => {
+                for pixel in image.pixels_mut() {
+                    pixel[1] = 65535 - pixel[1];
+                }
+                DynamicImage::ImageRgba16(image)
+            }
+            _ => {
+                return Err(ProjectError::Invalid(format!(
+                    "{} has an unsupported normal map representation",
+                    asset.location
+                )));
+            }
+        };
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        flipped
+            .write_to(&mut encoded, ImageFormat::Png)
+            .map_err(|error| ProjectError::Invalid(format!("{}: {error}", asset.location)))?;
+        let png = encoded.into_inner();
+        let sha256 = format!("{:x}", Sha256::digest(&png));
+        let name = format!("{}.normal-flip-g.png", asset.sha256);
+        let root = self.derived_root();
+        std::fs::create_dir_all(&root)?;
+        publish(&root, &name, &png)?;
+        publish(&root, &format!("{name}.sha256"), sha256.as_bytes())?;
+        Ok(DerivedFile {
+            path: root.join(name),
+            sha256,
+        })
+    }
+
     /// Bake an alpha threshold into an 8-bit grayscale PNG.
     pub fn derived_mask(
         &self,
@@ -536,6 +646,14 @@ pub(crate) fn prune(project: &Path, document: &ProjectDocument) {
                 && mask.strip_prefix("mask-").is_some_and(|key| {
                     !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit())
                 })
+                && !used_images.contains(hash)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            if let Some(hash) = name
+                .strip_suffix(".normal-flip-g.png.sha256")
+                .or_else(|| name.strip_suffix(".normal-flip-g.png"))
+                && is_sha256(hash)
                 && !used_images.contains(hash)
             {
                 let _ = std::fs::remove_file(entry.path());
