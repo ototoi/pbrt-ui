@@ -1432,6 +1432,37 @@ fn a_blended_material_uses_the_alpha_channel_scaled_by_its_factor() {
     );
 }
 
+/// glTF's usual blend keeps the factor at 1 and the transparency in the
+/// image: the shape is still cut by the image's alpha, with no scale.
+#[test]
+fn a_blended_material_at_full_factor_still_uses_the_image_alpha() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[30, 180]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Blend", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "blend"));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"Blend:alpha\" \"float\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(!text.contains("\"float scale\" [ 1 ]"), "{text}");
+    assert!(
+        text.contains("\"texture alpha\" [ \"Blend:alpha\" ]"),
+        "{text}"
+    );
+}
+
 #[test]
 fn an_opaque_material_has_no_alpha_texture() {
     let (text, _) = export_gltf_value(material("Opaque", 1.), &[]);

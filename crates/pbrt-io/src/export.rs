@@ -330,7 +330,7 @@ fn channel_keys(document: &ProjectDocument, asset: AssetId) -> BTreeSet<String> 
             continue;
         }
         match material_alpha_mode(resource).as_deref() {
-            Some("blend") if scalar_alpha(resource) < 1. => {
+            Some("blend") => {
                 keys.insert("a".into());
             }
             Some("mask") if scalar_alpha(resource) == 0. => {}

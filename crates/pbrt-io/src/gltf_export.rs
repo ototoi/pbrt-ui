@@ -581,7 +581,7 @@ pub(crate) fn declarations(
         let factor = scalar(resource, gltf::ALPHA, 1.);
         let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
         let channel_key = match mode.as_str() {
-            "blend" if factor < 1. => Some("a".to_owned()),
+            "blend" => Some("a".to_owned()),
             "mask" if factor > 0. && cutoff > 0. => {
                 let threshold = (cutoff / factor).clamp(0., 1.);
                 Some(format!("mask-{}", (threshold * 10_000.).round() as u32))
@@ -882,7 +882,7 @@ pub(crate) fn shape_alpha(
     let factor = scalar(resource, gltf::ALPHA, 1.);
     if let Some(image) = asset(resource, gltf::BASE_COLOR_MAP) {
         match mode.as_str() {
-            "blend" if factor < 1. && channels.contains_key(&(image, "a".into())) => {
+            "blend" if channels.contains_key(&(image, "a".into())) => {
                 return Some(param(
                     "alpha",
                     "texture",
