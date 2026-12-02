@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 static GPU: Mutex<()> = Mutex::new(());
 
-const NAMES: [&str; 47] = [
+const NAMES: [&str; 48] = [
     "point_sphere",
     "spot_plane",
     "distant_sphere",
@@ -51,6 +51,7 @@ const NAMES: [&str; 47] = [
     "env_conductor_rough",
     "env_coateddiffuse",
     "env_coatedconductor",
+    "env_coatedconductor_smooth",
 ];
 /// Relative tolerance per region and channel.
 const TOLERANCE: f64 = 0.15;

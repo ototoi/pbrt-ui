@@ -21,6 +21,7 @@ behind by a quad. It covers the smooth-base transmission blend, where the
 critical-cone factor used for rough bases would otherwise remove most of the
 direct light. `coatedconductor_point` uses the same material under a point
 light, and `coatedconductor_transition` uses a rougher base in the blend band.
+`env_coatedconductor_smooth` puts the smooth base under an environment map.
 
 Renderer: `../pbrt-r4/target/release/pbrt-r4`
 
