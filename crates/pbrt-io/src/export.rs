@@ -22,16 +22,16 @@ pub fn export_project(
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
     let evaluated = evaluate(&view)?;
-    let mirrored_materials = mirrored_materials(&evaluated, document);
     crate::schema::exportable(document)?;
     crate::schema::missing_required_resources(document)?;
+    let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
     let names = crate::emit::resource_names(document);
     let destination = crate::import::absolute_destination(destination)?;
     let temporary = tempfile::tempdir_in(destination.parent().unwrap())?;
     let staged = temporary.path().join("bundle");
     fs::create_dir(&staged)?;
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
-    let channels = stage_snapshot_channels(snapshot, store, &staged, &cancelled)?;
+    let channels = stage_channels(snapshot, store, &staged, &cancelled, &normal_maps.assets)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
@@ -55,7 +55,8 @@ pub fn export_project(
                 store,
                 assets: &assets,
                 channels: &channels,
-                mirrored_materials: &mirrored_materials,
+                mirrored_materials: &normal_maps.materials,
+                mesh_uv: &normal_maps.meshes,
                 names: &names,
                 spectra: &spectra,
                 cancelled: &cancelled,
@@ -199,7 +200,13 @@ pub fn asset_store_channel_paths(
     snapshot: &ProjectSnapshot,
     store: &ProjectStore,
 ) -> Result<BTreeMap<(AssetId, String), String>> {
-    let mirrored = mirrored_normal_assets(snapshot)?;
+    let mirrored = normal_map_plan(
+        snapshot,
+        store,
+        &evaluate(&snapshot.scene_view()?)?,
+        &|| false,
+    )?
+    .assets;
     let mut paths = BTreeMap::new();
     for (id, asset) in channel_assets(snapshot.document(), &mirrored) {
         let source = snapshot
@@ -239,9 +246,25 @@ pub fn stage_snapshot_channels(
     staged: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<(AssetId, String), String>> {
-    let mirrored = mirrored_normal_assets(snapshot)?;
+    let mirrored = normal_map_plan(
+        snapshot,
+        store,
+        &evaluate(&snapshot.scene_view()?)?,
+        cancelled,
+    )?
+    .assets;
+    stage_channels(snapshot, store, staged, cancelled, &mirrored)
+}
+
+fn stage_channels(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    staged: &Path,
+    cancelled: &impl Fn() -> bool,
+    mirrored: &BTreeSet<AssetId>,
+) -> Result<BTreeMap<(AssetId, String), String>> {
     let mut paths = BTreeMap::new();
-    for (id, asset) in channel_assets(snapshot.document(), &mirrored) {
+    for (id, asset) in channel_assets(snapshot.document(), mirrored) {
         check(cancelled)?;
         let source = snapshot
             .asset_path(store, id)
@@ -266,7 +289,7 @@ pub fn stage_snapshot_channels(
                 }
             })
             .collect();
-        for key in channel_keys(snapshot.document(), id, &mirrored) {
+        for key in channel_keys(snapshot.document(), id, mirrored) {
             check(cancelled)?;
             let name = format!("assets/{id}-{safe}.{key}.png");
             let destination = staged.join(&name);
@@ -354,56 +377,96 @@ fn channel_keys(
     }
     keys
 }
-fn mirrored_materials(
+#[derive(Default)]
+struct NormalMapPlan {
+    materials: BTreeSet<ResourceId>,
+    assets: BTreeSet<AssetId>,
+    meshes: BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+}
+
+fn normal_map_plan(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
     evaluated: &EvaluatedScene,
-    document: &ProjectDocument,
-) -> BTreeSet<ResourceId> {
-    evaluated
-        .nodes
-        .values()
-        .filter_map(|node| {
-            let m = &node.start.0;
-            let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
-                + m[2] * (m[4] * m[9] - m[5] * m[8]);
-            (det < 0.)
-                .then_some(&node.material)
-                .and_then(|binding| match binding {
-                    MaterialBinding::Resource(id) => Some(*id),
+    cancelled: &impl Fn() -> bool,
+) -> Result<NormalMapPlan> {
+    use crate::mesh_uv::{self, Orientation};
+    use std::collections::btree_map::Entry;
+    let view = snapshot.scene_view()?;
+    let mut plan = NormalMapPlan::default();
+    for (id, state) in &evaluated.nodes {
+        let MaterialBinding::Resource(material_id) = state.material else {
+            continue;
+        };
+        let Some(resource) = view.resource(material_id).filter(|resource| {
+            resource.kind == ResourceKind::Material
+                && resource.implementation == project::gltf_material::IMPLEMENTATION
+        }) else {
+            continue;
+        };
+        let Some(normal) =
+            resource
+                .parameters
+                .iter()
+                .find_map(|parameter| match &parameter.values {
+                    ParameterValues::Assets(ids)
+                        if parameter.name == project::gltf_material::NORMAL_MAP =>
+                    {
+                        ids.first().copied()
+                    }
                     _ => None,
                 })
-                .filter(|id| {
-                    document.resources.get(id).is_some_and(|resource| {
-                        resource.kind == ResourceKind::Material
-                            && resource.implementation == project::gltf_material::IMPLEMENTATION
-                            && resource
-                                .parameters
-                                .iter()
-                                .any(|p| p.name == project::gltf_material::NORMAL_MAP)
-                    })
-                })
-        })
-        .collect()
+        else {
+            continue;
+        };
+        let Some(Node {
+            data:
+                NodeKind::Entity {
+                    entity: EntityKind::Shape,
+                    implementation,
+                    parameters,
+                    ..
+                },
+            ..
+        }) = view.node(*id)
+        else {
+            continue;
+        };
+        let orientation = if implementation == "plymesh"
+            && let Some(asset_id) = mesh_uv::filename_asset(parameters)
+            && let Some(asset) = view
+                .document
+                .assets
+                .get(&asset_id)
+                .filter(|asset| asset.media_type == mesh::MEDIA_TYPE)
+        {
+            match plan.meshes.entry(asset_id) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    check(cancelled)?;
+                    let path = snapshot.asset_path(store, asset_id)?;
+                    *entry.insert(mesh_uv::orientation(&mesh_uv::read_verified(asset, &path)?))
+                }
+            }
+        } else {
+            Orientation::Standard
+        };
+        let mirrored_transform = crate::emit::determinant(&state.start) < 0.;
+        let needs_variant = match orientation {
+            Orientation::Standard => mirrored_transform,
+            Orientation::Mirrored => !mirrored_transform,
+            Orientation::Mixed => {
+                mirrored_transform || !mesh_uv::needs_ply_displacement(parameters)
+            }
+        };
+        if needs_variant {
+            plan.materials.insert(material_id);
+            plan.assets.insert(normal);
+        }
+    }
+    Ok(plan)
 }
-fn mirrored_normal_assets(snapshot: &ProjectSnapshot) -> Result<BTreeSet<AssetId>> {
-    let view = snapshot.scene_view()?;
-    let evaluated = evaluate(&view)?;
-    let materials = mirrored_materials(&evaluated, snapshot.document());
-    Ok(snapshot
-        .document()
-        .resources
-        .values()
-        .filter(|r| materials.contains(&r.id))
-        .filter_map(|r| {
-            r.parameters
-                .iter()
-                .find(|p| p.name == project::gltf_material::NORMAL_MAP)
-        })
-        .filter_map(|p| match &p.values {
-            ParameterValues::Assets(ids) => ids.first().copied(),
-            _ => None,
-        })
-        .collect())
-}
+
 fn channel_assets<'a>(
     document: &'a ProjectDocument,
     mirrored: &BTreeSet<AssetId>,
@@ -745,6 +808,7 @@ pub fn program_from_project(
         assets,
         channels: &channels,
         mirrored_materials: &mirrored_materials,
+        mesh_uv: &BTreeMap::new(),
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,

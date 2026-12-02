@@ -723,6 +723,122 @@ fn render_paths_point_at_the_derived_flipped_maps() {
 }
 
 #[test]
+fn mixed_uv_orientation_splits_faces_and_combines_with_transform_mirroring() {
+    use sha2::Digest as _;
+
+    let mesh = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [2., 0., 0.],
+            [3., 0., 0.],
+            [2., 1., 0.],
+        ]),
+        triangles: vec![[0, 1, 2], [3, 4, 5]],
+        normals: Some(vec![[0., 0., 1.]; 6]),
+        uvs: Some(vec![
+            [0., 0.],
+            [1., 0.],
+            [0., 1.],
+            [0., 1.],
+            [1., 1.],
+            [0., 0.],
+        ]),
+        face_indices: Some(vec![17, 29]),
+        ..Default::default()
+    };
+    let mut mesh_bytes = Vec::new();
+    mesh::encode(&mesh, &mut mesh_bytes).unwrap();
+    for mirrored in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let image = mr_png();
+        let mut document = ProjectDocument::new("mixed UV mesh");
+        let mut value = material("Surface", 0.);
+        let normal = add_mr_map(&mut document, &mut value, &image);
+        set(&mut value, map("normal_map", normal));
+        let material_id = value.id;
+        document.resources.insert(material_id, value);
+        let mesh_id = AssetId::new();
+        document.assets.insert(
+            mesh_id,
+            Asset {
+                id: mesh_id,
+                location: "Meshes/mixed.mesh".into(),
+                media_type: mesh::MEDIA_TYPE.into(),
+                sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
+                size: mesh_bytes.len() as u64,
+                origin: None,
+            },
+        );
+        let nodes = [
+            Node::new(
+                "Transform",
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Scale([
+                        if mirrored { -1. } else { 1. },
+                        1.,
+                        1.,
+                    ])),
+                },
+            ),
+            Node::new(
+                "Material",
+                NodeKind::State {
+                    operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+                },
+            ),
+            Node::new(
+                "Mesh",
+                NodeKind::Entity {
+                    entity: EntityKind::Shape,
+                    implementation: "plymesh".into(),
+                    parameters: vec![map("filename", mesh_id), Parameter::floats("alpha", [0.5])],
+                    pose: None,
+                },
+            ),
+        ];
+        let scene = std::sync::Arc::make_mut(
+            document
+                .scenes
+                .get_mut(&document.default_scene.unwrap())
+                .unwrap(),
+        );
+        let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+        else {
+            unreachable!()
+        };
+        children.extend(nodes.iter().map(|node| node.id));
+        for node in nodes {
+            scene.nodes.insert(node.id, node);
+        }
+        let (text, _, _) =
+            output_with(document, &temp, &[(normal, &image), (mesh_id, &mesh_bytes)]);
+        let lines = text.lines().collect::<Vec<_>>();
+        let shapes = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("Shape \"trianglemesh\""))
+            .collect::<Vec<_>>();
+        assert_eq!(shapes.len(), 2, "{text}");
+        for (index, line) in shapes {
+            assert!(line.contains("\"float alpha\" [ 0.5 ]"), "{line}");
+            assert!(line.contains("\"integer indices\" [ 0 1 2 ]"), "{line}");
+            let mirrored_uv = line.contains("\"integer faceIndices\" [ 29 ]");
+            assert!(
+                mirrored_uv || line.contains("\"integer faceIndices\" [ 17 ]"),
+                "{line}"
+            );
+            assert_eq!(
+                lines[index - 1] == "NamedMaterial \"Surface:mirrored\"",
+                mirrored ^ mirrored_uv,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tangent_mesh_shape_uses_the_mirrored_binding() {
     let temp = tempfile::tempdir().unwrap();
     let image_bytes = mr_png();
