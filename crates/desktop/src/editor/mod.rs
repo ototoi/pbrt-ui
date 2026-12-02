@@ -12,6 +12,7 @@ pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
 mod gizmo;
+mod gltf_import;
 pub(crate) use gizmo::GIZMO_FORM;
 mod editor_panels;
 mod graph_layout;

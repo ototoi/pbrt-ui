@@ -3,9 +3,9 @@ use crate::backend::{Command, Follow, PreviewKind};
 use crate::editor::EditorPanel;
 use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
-    ContentsDelete, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreatePreset, CreateResource, NewScene,
-    OpenInEditor,
+    ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
+    ContentsNewFolder, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreatePreset,
+    CreateResource, NewScene, OpenInEditor,
 };
 use crate::editor::resource_menu;
 use gpui_kit::component::input::Input;
@@ -313,8 +313,8 @@ impl EditorPanel {
                             Button::new("contents-import-resource")
                                 .icon(assets::IconName::Download)
                                 .small()
-                                .tooltip("Import image, PLY or SPD")
-                                .accessibility_label("Import an image, PLY or SPD file")
+                                .tooltip("Import glTF, GLB, image, PLY or SPD")
+                                .accessibility_label("Import a glTF, GLB, image, PLY or SPD file")
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(ContentsImportResource), cx)
                                 }),
@@ -381,10 +381,27 @@ impl EditorPanel {
                     )
                     .child(
                         div()
+                            .id("contents-external-drop")
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .min_h_0()
+                            .when(can_edit && current_folder != BUILTIN, |pane| {
+                                pane.drag_over::<ExternalPaths>(|style, _, _, _| {
+                                    style.bg(rgb(0x2f4a3a))
+                                })
+                                .on_drop(
+                                    move |paths: &ExternalPaths, window, cx| {
+                                        window.dispatch_action(
+                                            Box::new(ContentsDropGltf {
+                                                paths: paths.paths().to_vec(),
+                                                folder: current_folder.clone(),
+                                            }),
+                                            cx,
+                                        );
+                                    },
+                                )
+                            })
                             .when(search_mode, |pane| {
                                 pane.child(
                                     div()
@@ -469,12 +486,24 @@ impl EditorPanel {
         }
         let accepts = folder.to_owned();
         let target = folder.to_owned();
+        let external_target = folder.to_owned();
         row.can_drop(move |value, _, _| {
-            value
-                .downcast_ref::<ContentsDrag>()
-                .is_some_and(|drag| contents_tree::drop_edit(&drag.entry, &accepts).is_some())
+            value.is::<ExternalPaths>()
+                || value
+                    .downcast_ref::<ContentsDrag>()
+                    .is_some_and(|drag| contents_tree::drop_edit(&drag.entry, &accepts).is_some())
         })
         .drag_over::<ContentsDrag>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            window.dispatch_action(
+                Box::new(ContentsDropGltf {
+                    paths: paths.paths().to_vec(),
+                    folder: external_target.clone(),
+                }),
+                cx,
+            );
+        })
         .on_drop(cx.listener(move |this, drag: &ContentsDrag, _, cx| {
             let Some(edit) = contents_tree::drop_edit(&drag.entry, &target) else {
                 return;
