@@ -24,6 +24,7 @@ license = "Apache-2.0"
 authors = ["Toru Matsuoka <tx.matsuoka@gmail.com>"]
 
 [workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
 # Internal crates (path deps within the UI workspace).
 protocol = { path = "crates/protocol" }
 project = { path = "crates/project" }

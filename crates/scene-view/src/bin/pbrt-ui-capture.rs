@@ -86,18 +86,37 @@ fn mesh_editions(
     capture_server::mesh_editions(manifest, blobs)
 }
 
+#[derive(clap::Parser)]
+#[command(name = "pbrt-ui-capture", version)]
+#[command(group(clap::ArgGroup::new("operation").args(["server", "convert", "convert_f32", "spec"])))]
+struct Args {
+    #[arg(long, conflicts_with = "positional")]
+    server: bool,
+    #[arg(long, num_args = 2, value_names = ["INPUT", "OUTPUT"], conflicts_with = "positional")]
+    convert: Vec<PathBuf>,
+    #[arg(long, num_args = 2, value_names = ["INPUT", "OUTPUT"], conflicts_with = "positional")]
+    convert_f32: Vec<PathBuf>,
+    #[arg(long)]
+    spec: Option<PathBuf>,
+    #[arg(value_name = "GEOMETRY_OR_OUTPUT", num_args = 0..=5)]
+    positional: Vec<std::ffi::OsString>,
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next().ok_or(
-        "usage: pbrt-ui-capture GEOMETRY.json OUTPUT.png [WIDTH HEIGHT] [solid|normal|wireframe|lit|debug_albedo|debug_ao]",
-    )?;
-    if first == "--server" {
+    use clap::Parser;
+
+    let args = Args::parse();
+    if args.server {
         return server();
     }
-    if first == "--convert" || first == "--convert-f32" {
-        let input = args.next().ok_or("missing input image")?;
-        let output = args.next().ok_or("missing output PNG")?;
-        let image = if first == "--convert-f32" {
+    let float_snapshot = !args.convert_f32.is_empty();
+    let conversion = if float_snapshot {
+        args.convert_f32
+    } else {
+        args.convert
+    };
+    if let [input, output] = conversion.as_slice() {
+        let image = if float_snapshot {
             let bytes = std::fs::read(input)?;
             if bytes.len() < 8 {
                 return Err("truncated RGB snapshot".into());
@@ -123,28 +142,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             // Radiance HDR renders keep their float light (image 0.24's
             // DynamicImage path would clamp them before the tone map).
-            let bytes = std::fs::read(&input)?;
-            if scene_parse::hdr::is_hdr(&bytes, &input) {
+            let bytes = std::fs::read(input)?;
+            if scene_parse::hdr::is_hdr(&bytes, input) {
                 scene_parse::hdr::decode(&bytes)?.to_rgb32f()
             } else {
-                image::open(&input)?.to_rgb32f()
+                image::open(input)?.to_rgb32f()
             }
         };
         // Use the same conversion as the Image Viewer when opening EXR/HDR renders.
         scene_view::tonemap::reinhard_srgb(&image).save(output)?;
         return Ok(());
     }
-    let spec: Option<protocol::jobs::CaptureSpec> = if first == "--spec" {
-        Some(serde_json::from_slice(&std::fs::read(
-            args.next().ok_or("missing capture spec")?,
-        )?)?)
+    let spec: Option<protocol::jobs::CaptureSpec> = args
+        .spec
+        .map(|path| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+        })
+        .transpose()?;
+    let mut args = args.positional.into_iter();
+    let manifest_path = if let Some(spec) = &spec {
+        PathBuf::from(&spec.geometry_path)
     } else {
-        None
+        PathBuf::from(args.next().ok_or("missing geometry manifest path")?)
     };
-    let manifest_path = spec
-        .as_ref()
-        .map(|s| std::ffi::OsString::from(&s.geometry_path))
-        .unwrap_or(first);
     let output = PathBuf::from(args.next().ok_or("missing output PNG path")?);
     let mut width = args
         .next()
@@ -199,7 +219,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err("too many arguments".into());
     }
-    let manifest_path = PathBuf::from(manifest_path).canonicalize()?;
+    let manifest_path = manifest_path.canonicalize()?;
     let directory = manifest_path
         .parent()
         .ok_or("geometry manifest has no parent")?;

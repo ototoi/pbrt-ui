@@ -927,6 +927,7 @@ name = "cli"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "protocol",
  "serde_json",
  "thiserror 2.0.21",
@@ -1075,6 +1076,7 @@ name = "core"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "flate2",
  "gltf-io",
  "image 0.24.9",
@@ -1361,6 +1363,7 @@ dependencies = [
  "ashpd",
  "base64 0.22.1",
  "block2 0.6.2",
+ "clap",
  "core",
  "flate2",
  "futures-channel",
@@ -3908,6 +3911,7 @@ name = "mcp"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "cli",
  "protocol",
  "serde_json",
@@ -5875,6 +5879,7 @@ dependencies = [
 name = "scene-parse"
 version = "0.3.0"
 dependencies = [
+ "clap",
  "flate2",
  "image 0.24.9",
  "protocol",
@@ -5891,6 +5896,7 @@ name = "scene-view"
 version = "0.3.0"
 dependencies = [
  "bytemuck",
+ "clap",
  "half",
  "image 0.24.9",
  "naga 30.0.1",
@@ -8595,6 +8601,9 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 [[package]]
 name = "xtask"
 version = "0.3.0"
+dependencies = [
+ "clap",
+]
 
 [[package]]
 name = "y4m"

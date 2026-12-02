@@ -7,3 +7,4 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+clap.workspace = true
