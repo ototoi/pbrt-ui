@@ -602,6 +602,146 @@ fn prune_keeps_used_masks_and_drops_the_rest() {
 }
 
 #[test]
+fn a_flipped_normal_map_inverts_only_green() {
+    let fixture = fixture();
+    let image = image::RgbImage::from_raw(2, 1, vec![10, 20, 30, 200, 128, 255]).unwrap();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let source_bytes = encoded.into_inner();
+    let source = fixture._temporary.path().join("normal.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+
+    let derived = fixture
+        .store
+        .derived_normal_flip_g(&asset, &source)
+        .unwrap();
+    let flipped = image::open(&derived.path).unwrap().to_rgb8();
+    assert_eq!(flipped.dimensions(), (2, 1));
+    assert_eq!(flipped.as_raw(), &[10, 235, 30, 200, 127, 255]);
+    let bytes = std::fs::read(&derived.path).unwrap();
+    assert_eq!(derived.sha256, sha(&bytes));
+    assert_eq!(
+        std::fs::read_to_string(derived.path.with_extension("png.sha256")).unwrap(),
+        derived.sha256
+    );
+}
+
+#[test]
+fn sixteen_bit_normal_maps_flip_at_full_precision() {
+    let fixture = fixture();
+    let image =
+        image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_raw(1, 1, vec![300, 1000, 600])
+            .unwrap();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb16(image)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let source_bytes = encoded.into_inner();
+    let source = fixture._temporary.path().join("normal-16.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+
+    let derived = fixture
+        .store
+        .derived_normal_flip_g(&asset, &source)
+        .unwrap();
+    let flipped = image::open(&derived.path).unwrap().to_rgb16();
+    assert_eq!(flipped.as_raw(), &[300, 64535, 600]);
+}
+
+#[test]
+fn a_changed_flipped_map_is_rebuilt() {
+    let fixture = fixture();
+    let source_bytes = png_rgba();
+    let source = fixture._temporary.path().join("rebuild-normal.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+    let derived = fixture
+        .store
+        .derived_normal_flip_g(&asset, &source)
+        .unwrap();
+
+    std::fs::write(&derived.path, b"changed").unwrap();
+    let rebuilt = fixture
+        .store
+        .rebuild_derived_normal_flip_g(&asset, &source)
+        .unwrap();
+    assert_eq!(
+        image::open(&rebuilt.path).unwrap().to_rgba8().as_raw(),
+        &[10, 235, 30, 255, 40, 205, 60, 255]
+    );
+    let bytes = std::fs::read(&rebuilt.path).unwrap();
+    assert_eq!(rebuilt.sha256, sha(&bytes));
+    assert_eq!(
+        std::fs::read_to_string(rebuilt.path.with_extension("png.sha256")).unwrap(),
+        rebuilt.sha256
+    );
+}
+
+#[test]
+fn prune_keeps_used_flipped_maps_and_drops_the_rest() {
+    let mut fixture = fixture();
+    let used_bytes = png_rgba();
+    let unused_bytes = png_rgba_with([1, 2, 3, 4, 5, 6]);
+    let used = image_asset(&used_bytes);
+    let unused = image_asset(&unused_bytes);
+    let used_source = fixture._temporary.path().join("used-normal.png");
+    let unused_source = fixture._temporary.path().join("unused-normal.png");
+    std::fs::write(&used_source, &used_bytes).unwrap();
+    std::fs::write(&unused_source, &unused_bytes).unwrap();
+    let kept = fixture
+        .store
+        .derived_normal_flip_g(&used, &used_source)
+        .unwrap();
+    let dropped = fixture
+        .store
+        .derived_normal_flip_g(&unused, &unused_source)
+        .unwrap();
+
+    let import_source = fixture._temporary.path().join("import-normal.png");
+    std::fs::write(&import_source, &used_bytes).unwrap();
+    let mut staging = ImportStaging::new().unwrap();
+    let lease = staging.stage_file(&used, &import_source).unwrap();
+    let mut document = ProjectDocument::new_empty("Images");
+    document.assets.insert(used.id, used);
+    let batch = PreparedImport::new(document, vec![lease]).unwrap();
+    fixture
+        .session
+        .apply(&fixture.session.revision(), &[Edit::ImportBatch { batch }])
+        .unwrap();
+    fixture.save();
+
+    assert!(kept.path.exists());
+    assert!(kept.path.with_extension("png.sha256").exists());
+    assert!(!dropped.path.exists());
+    assert!(!dropped.path.with_extension("png.sha256").exists());
+}
+
+#[test]
+fn derived_normal_flip_g_rejects_non_image_assets() {
+    let fixture = fixture();
+    let bytes = encoded(&triangle(0.));
+    let source = fixture._temporary.path().join("mesh.mesh");
+    std::fs::write(&source, &bytes).unwrap();
+    let asset = Asset {
+        id: AssetId::new(),
+        location: "Meshes/normal.mesh".into(),
+        media_type: mesh::MEDIA_TYPE.into(),
+        sha256: sha(&bytes),
+        size: bytes.len() as u64,
+        origin: None,
+    };
+
+    assert!(matches!(
+        fixture.store.derived_normal_flip_g(&asset, &source),
+        Err(ProjectError::Invalid(_))
+    ));
+}
+
+#[test]
 fn derived_mask_rejects_non_image_assets() {
     let fixture = fixture();
     let bytes = encoded(&triangle(0.));

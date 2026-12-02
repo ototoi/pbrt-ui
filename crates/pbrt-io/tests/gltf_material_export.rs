@@ -523,6 +523,434 @@ fn gltf_dielectric_exports_as_coateddiffuse() {
 }
 
 #[test]
+fn a_mirrored_shape_uses_a_normal_map_with_green_flipped() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("mirrored normal map");
+    let mut value = material("Mirror", 0.);
+    let image = mr_png();
+    let normal = add_mr_map(&mut document, &mut value, &image);
+    set(&mut value, map("normal_map", normal));
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let nodes = vec![
+        Node::new(
+            "Mirror",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Scale([-1., 1., 1.])),
+            },
+        ),
+        Node::new(
+            "Material",
+            NodeKind::State {
+                operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+            },
+        ),
+        Node::new(
+            "Shape",
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: vec![Parameter::floats("radius", [1.])],
+                pose: None,
+            },
+        ),
+    ];
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend(nodes.iter().map(|node| node.id));
+    for node in nodes {
+        scene.nodes.insert(node.id, node);
+    }
+    let (text, _, _) = output_with(document, &temp, &[(normal, &image)]);
+    assert!(text.contains("Mirror:mirrored"), "{text}");
+    assert!(text.contains("normalmap"), "{text}");
+    assert!(
+        text.contains("AttributeBegin") && text.contains("AttributeEnd"),
+        "{text}"
+    );
+    let image_path = std::fs::read_dir(temp.path().join("export/assets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("normal-flip-g"))
+        .expect("staged flipped map");
+    let decoded = image::open(image_path).unwrap().to_rgba8();
+    assert_eq!(decoded.get_pixel(0, 0).0, [10, 235, 30, 255]);
+}
+
+/// The variant's name is allocated like every other declaration: a
+/// resource already named `<material>:mirrored` keeps its own name.
+#[test]
+fn a_mirrored_variant_avoids_an_existing_material_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("mirrored normal map");
+    let mut value = material("Mirror", 0.);
+    let image = mr_png();
+    let normal = add_mr_map(&mut document, &mut value, &image);
+    set(&mut value, map("normal_map", normal));
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    // Another resource already holds the plain variant name.
+    let mut taken = material("Mirror:mirrored", 1.);
+    taken.location = "Materials/taken.material".into();
+    document.resources.insert(taken.id, taken);
+    let nodes = vec![
+        Node::new(
+            "Mirror",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Scale([-1., 1., 1.])),
+            },
+        ),
+        Node::new(
+            "Material",
+            NodeKind::State {
+                operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+            },
+        ),
+        Node::new(
+            "Shape",
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: vec![Parameter::floats("radius", [1.])],
+                pose: None,
+            },
+        ),
+    ];
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend(nodes.iter().map(|node| node.id));
+    for node in nodes {
+        scene.nodes.insert(node.id, node);
+    }
+    let (text, _, _) = output_with(document, &temp, &[(normal, &image)]);
+    let lines: Vec<&str> = text.lines().collect();
+    let shape = lines
+        .iter()
+        .position(|line| line.starts_with("Shape \"sphere\""))
+        .expect("the shape");
+    let bound = lines[..shape]
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("NamedMaterial \""))
+        .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+        .expect("a binding before the shape");
+    assert_ne!(bound, "Mirror:mirrored", "{text}");
+    let declared = lines
+        .iter()
+        .find(|line| line.starts_with(&format!("MakeNamedMaterial \"{bound}\"")))
+        .unwrap_or_else(|| panic!("{bound} is not declared: {text}"));
+    // The variant was renamed past the taken name, and the flipped map is
+    // what it reads.
+    assert!(bound.starts_with("Mirror:mirrored_"), "{bound}: {declared}");
+    assert!(text.contains("normal-flip-g"), "{text}");
+    assert_eq!(
+        text.matches(&format!("MakeNamedMaterial \"{bound}\""))
+            .count(),
+        1,
+        "{text}"
+    );
+}
+
+#[test]
+fn a_material_on_mirrored_and_unmirrored_shapes_splits() {
+    let (text, _) = mirrored_export(true, true, true, 0.);
+    assert_eq!(
+        text.matches("NamedMaterial \"Mirror:mirrored\"").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("NamedMaterial \"Mirror\""), "{text}");
+}
+
+#[test]
+fn an_unmirrored_shape_exports_as_before() {
+    let (text, temp) = mirrored_export(false, false, true, 0.);
+    assert!(!text.contains(":mirrored"), "{text}");
+    assert!(
+        !std::fs::read_dir(temp.path().join("export/assets"))
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("normal-flip-g")
+            })
+    );
+}
+
+#[test]
+fn a_mirrored_material_without_a_normal_map_has_no_variant() {
+    let (text, _) = mirrored_export(true, false, false, 0.);
+    assert!(!text.contains(":mirrored"), "{text}");
+}
+
+#[test]
+fn the_metallic_mix_children_all_get_the_flipped_map() {
+    let (text, _) = mirrored_export(true, false, true, 0.4);
+    let variants = text
+        .lines()
+        .filter(|line| line.contains(":mirrored\" ") && line.contains("normalmap"))
+        .collect::<Vec<_>>();
+    assert!(variants.len() >= 2, "{text}");
+    assert!(
+        variants.iter().all(|line| line.contains("normal-flip-g")),
+        "{variants:?}"
+    );
+}
+
+#[test]
+fn a_mirrored_shape_inside_an_object_definition_uses_the_variant() {
+    let (text, _) = mirrored_definition_export();
+    assert!(text.contains("Mirror:mirrored"), "{text}");
+}
+
+#[test]
+fn render_paths_point_at_the_derived_flipped_maps() {
+    let (text, _) = mirrored_export(true, false, true, 0.);
+    assert!(
+        text.contains("assets/") && text.contains("normal-flip-g"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_tangent_mesh_shape_uses_the_mirrored_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let image_bytes = mr_png();
+    let mesh = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+        triangles: vec![[0, 1, 2]],
+        tangents: Some(vec![[1., 0., 0.]; 3]),
+        ..mesh::Mesh::default()
+    };
+    use sha2::Digest as _;
+    let mut mesh_bytes = Vec::new();
+    mesh::encode(&mesh, &mut mesh_bytes).unwrap();
+    let mut document = ProjectDocument::new("mirrored tangent mesh");
+    let mut value = material("Mirror", 0.);
+    let image_id = add_mr_map(&mut document, &mut value, &image_bytes);
+    set(&mut value, map("normal_map", image_id));
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let mesh_id = AssetId::new();
+    document.assets.insert(
+        mesh_id,
+        Asset {
+            id: mesh_id,
+            location: "Meshes/tangent.mesh".into(),
+            media_type: mesh::MEDIA_TYPE.into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
+            size: mesh_bytes.len() as u64,
+            origin: None,
+        },
+    );
+    let mirror = Node::new(
+        "Mirror",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Scale([-1., 1., 1.])),
+        },
+    );
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "plymesh".into(),
+            parameters: vec![map("filename", mesh_id)],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([mirror.id, binding.id, shape.id]);
+    for node in [mirror, binding, shape] {
+        scene.nodes.insert(node.id, node);
+    }
+    let (text, _, _) = output_with(
+        document,
+        &temp,
+        &[(image_id, &image_bytes), (mesh_id, &mesh_bytes)],
+    );
+    assert!(text.contains("Shape \"trianglemesh\""), "{text}");
+    let line = text
+        .lines()
+        .position(|line| line.starts_with("Shape \"trianglemesh\""))
+        .unwrap();
+    assert_eq!(
+        text.lines().nth(line - 1),
+        Some("NamedMaterial \"Mirror:mirrored\"")
+    );
+}
+
+fn mirrored_export(
+    mirrored: bool,
+    second_shape: bool,
+    with_normal: bool,
+    metallic: f64,
+) -> (String, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("mirrored fixture");
+    let mut value = material("Mirror", metallic);
+    let bytes = mr_png();
+    let normal = add_mr_map(&mut document, &mut value, &bytes);
+    if with_normal {
+        set(&mut value, map("normal_map", normal));
+    }
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let mut nodes = Vec::new();
+    if mirrored {
+        nodes.push(Node::new(
+            "Mirror",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Scale([-1., 1., 1.])),
+            },
+        ));
+    }
+    nodes.push(Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    ));
+    nodes.push(Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    ));
+    if second_shape {
+        nodes.push(Node::new(
+            "Reset",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Identity),
+            },
+        ));
+        nodes.push(Node::new(
+            "Second shape",
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: vec![Parameter::floats("radius", [2.])],
+                pose: None,
+            },
+        ));
+    }
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend(nodes.iter().map(|node| node.id));
+    for node in nodes {
+        scene.nodes.insert(node.id, node);
+    }
+    let (text, _, _) = output_with(document, &temp, &[(normal, &bytes)]);
+    (text, temp)
+}
+
+fn mirrored_definition_export() -> (String, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("mirrored object definition");
+    let mut value = material("Mirror", 0.);
+    let bytes = mr_png();
+    let normal = add_mr_map(&mut document, &mut value, &bytes);
+    set(&mut value, map("normal_map", normal));
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let transform = Node::new(
+        "Mirror",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Concat(
+                project::math::Mat4::scale(-1., 1., 1.).0,
+            )),
+        },
+    );
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let root = Node::new(
+        "Definition",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: vec![transform.id, binding.id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let definition = Resource {
+        id: ResourceId::new(),
+        label: "Object".into(),
+        location: "Objects/object.object".into(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    let instance = Node::new(
+        "Instance",
+        NodeKind::Instance {
+            definition: definition.id,
+        },
+    );
+    document.definition_nodes.extend([
+        (transform.id, transform),
+        (binding.id, binding),
+        (shape.id, shape),
+        (root.id, root),
+    ]);
+    document.resources.insert(definition.id, definition);
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.push(instance.id);
+    scene.nodes.insert(instance.id, instance);
+    let (text, _, _) = output_with(document, &temp, &[(normal, &bytes)]);
+    (text, temp)
+}
+
+#[test]
 fn gltf_partial_metal_exports_as_ordered_mix() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF mix");
