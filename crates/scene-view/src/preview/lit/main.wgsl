@@ -60,18 +60,29 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     let has_specular = lobe.spec_alpha > 0.0 && any(lobe.spec_f0 > vec3<f32>(0.0));
     let has_coat = lobe.coat.x > 0.0;
     let base_alpha = max(lobe.spec_alpha, 1e-4);
-    let coat_alpha = select(0.0, max(lobe.coat.y, 1e-4), has_coat);
+    // glTF's clearcoat has its own factor-scaled lobe model; keep it on the
+    // previous path. PBRT's coatedconductor gets the smooth-base blend.
+    let smooth_coat = has_coat && lobe.kind != KIND_GLTF;
+    let coat_alpha = select(0.0, max(lobe.coat.y, 1e-4), smooth_coat);
     let specular_lobe = ltc_lobe(base_alpha, n, v);
     let coat_lobe = ltc_lobe(max(lobe.coat.y, 1e-4), n, v);
     // A smooth base under a rough coat loses most of its direct light to the
     // old critical-cone factor. Blend in the lobe the base sees through the
     // coat; rough bases keep the previous approximation. With the usual
-    // sqrt roughness remap, the 0.15..0.30 alpha range is roughness
-    // 0.0225..0.09.
-    let coat_weight = 1.0 - smoothstep(0.15, 0.30, base_alpha);
-    // The base path crosses the rough coat twice (in and out), so its
-    // variance adds the coat's twice.
-    let effective_lobe = ltc_lobe(
+    // sqrt roughness remap, the 0.10..0.30 alpha range is roughness
+    // 0.01..0.09.
+    let coat_weight = select(
+        0.0,
+        1.0 - smoothstep(0.10, 0.30, base_alpha),
+        smooth_coat,
+    );
+    // Extended lights integrate over the lobe, which crosses the rough coat
+    // twice (in and out). A delta light evaluates one direction, where one
+    // crossing is the better approximation.
+    let delta_lobe = ltc_lobe(
+        sqrt(base_alpha * base_alpha + 0.5 * coat_weight * coat_alpha * coat_alpha),
+        n, v);
+    let extended_lobe = ltc_lobe(
         sqrt(base_alpha * base_alpha + 2.0 * coat_weight * coat_alpha * coat_alpha),
         n, v);
     let coat_f0 = vec3<f32>(lobe.coat.x);
@@ -93,7 +104,12 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
         }
         irradiance += light_irradiance(light, i.world, n) * (occluded * entry);
         if has_specular {
-            specular += light_specular(light, effective_lobe, lobe.spec_f0, i.world, n, v) * (occluded * entry);
+            let extended = light.kind.x == LIGHT_POLYGON || light.kind.x == LIGHT_SPHERE;
+            var lobe_for_light = delta_lobe;
+            if extended {
+                lobe_for_light = extended_lobe;
+            }
+            specular += light_specular(light, lobe_for_light, lobe.spec_f0, i.world, n, v) * (occluded * entry);
         }
     }
     var diffuse = albedo / PI * irradiance;
