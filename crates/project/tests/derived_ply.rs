@@ -46,6 +46,19 @@ fn png_rgba_with(values: [u8; 6]) -> Vec<u8> {
     bytes.into_inner()
 }
 
+fn png_rgba_alpha(values: &[u8]) -> Vec<u8> {
+    let pixels = values
+        .iter()
+        .flat_map(|alpha| [100, 110, 120, *alpha])
+        .collect();
+    let image = image::RgbaImage::from_raw(values.len() as u32, 1, pixels).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
 fn image_asset(bytes: &[u8]) -> Asset {
     Asset {
         id: AssetId::new(),
@@ -459,4 +472,152 @@ fn prune_keeps_channels_of_images_in_use_and_drops_the_rest() {
     assert!(kept.path.with_extension("png.sha256").exists());
     assert!(!dropped.path.exists());
     assert!(!dropped.path.with_extension("png.sha256").exists());
+}
+
+#[test]
+fn a_mask_keeps_texels_at_or_above_the_threshold() {
+    let fixture = fixture();
+    let source_bytes = png_rgba_alpha(&[0, 127, 128, 255]);
+    let source = fixture._temporary.path().join("mask-source.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+
+    let derived = fixture.store.derived_mask(&asset, &source, 0.5).unwrap();
+    let mask = match image::open(&derived.path).unwrap() {
+        image::DynamicImage::ImageLuma8(image) => image,
+        other => panic!("expected 8-bit grayscale PNG, got {:?}", other.color()),
+    };
+    assert_eq!(mask.as_raw(), &[0, 0, 255, 255]);
+
+    let exact_threshold = 128. / 255.;
+    let exact = fixture
+        .store
+        .derived_mask(&asset, &source, exact_threshold)
+        .unwrap();
+    let exact_mask = image::open(&exact.path).unwrap().to_luma8();
+    assert_eq!(exact_mask.as_raw(), &[0, 0, 255, 255]);
+}
+
+#[test]
+fn a_mask_is_shared_per_threshold() {
+    let fixture = fixture();
+    let source_bytes = png_rgba_alpha(&[0, 128, 255]);
+    let source = fixture._temporary.path().join("shared-mask.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+
+    let half_a = fixture.store.derived_mask(&asset, &source, 0.5).unwrap();
+    let half_b = fixture.store.derived_mask(&asset, &source, 0.5).unwrap();
+    let quarter = fixture.store.derived_mask(&asset, &source, 0.25).unwrap();
+    assert_eq!(half_a, half_b);
+    assert_ne!(half_a.path, quarter.path);
+    assert!(half_a.path.to_string_lossy().contains("mask-5000"));
+    assert!(quarter.path.to_string_lossy().contains("mask-2500"));
+}
+
+#[test]
+fn sixteen_bit_alpha_is_compared_at_full_precision() {
+    let fixture = fixture();
+    let image = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(
+        2,
+        1,
+        vec![100, 200, 300, 32767, 400, 500, 600, 32768],
+    )
+    .unwrap();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba16(image)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let source_bytes = encoded.into_inner();
+    let source = fixture._temporary.path().join("sixteen-mask.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+
+    let derived = fixture.store.derived_mask(&asset, &source, 0.5).unwrap();
+    let mask = match image::open(&derived.path).unwrap() {
+        image::DynamicImage::ImageLuma8(image) => image,
+        other => panic!("expected 8-bit grayscale PNG, got {:?}", other.color()),
+    };
+    assert_eq!(mask.as_raw(), &[0, 255]);
+}
+
+#[test]
+fn a_changed_mask_is_rebuilt() {
+    let fixture = fixture();
+    let source_bytes = png_rgba_alpha(&[0, 255]);
+    let source = fixture._temporary.path().join("rebuild-mask.png");
+    std::fs::write(&source, &source_bytes).unwrap();
+    let asset = image_asset(&source_bytes);
+    let derived = fixture.store.derived_mask(&asset, &source, 0.5).unwrap();
+
+    std::fs::write(&derived.path, b"changed").unwrap();
+    let rebuilt = fixture
+        .store
+        .rebuild_derived_mask(&asset, &source, 0.5)
+        .unwrap();
+    let mask = image::open(&rebuilt.path).unwrap().to_luma8();
+    assert_eq!(mask.as_raw(), &[0, 255]);
+    let bytes = std::fs::read(&rebuilt.path).unwrap();
+    assert_eq!(rebuilt.sha256, sha(&bytes));
+    assert_eq!(
+        std::fs::read_to_string(rebuilt.path.with_extension("png.sha256")).unwrap(),
+        rebuilt.sha256
+    );
+}
+
+#[test]
+fn prune_keeps_used_masks_and_drops_the_rest() {
+    let mut fixture = fixture();
+    let used_bytes = png_rgba_alpha(&[0, 255]);
+    let unused_bytes = png_rgba_alpha(&[128, 255]);
+    let used = image_asset(&used_bytes);
+    let unused = image_asset(&unused_bytes);
+    let source = fixture._temporary.path().join("used-mask.png");
+    std::fs::write(&source, &used_bytes).unwrap();
+    let kept = fixture.store.derived_mask(&used, &source, 0.5).unwrap();
+    let unused_source = fixture._temporary.path().join("unused-mask.png");
+    std::fs::write(&unused_source, &unused_bytes).unwrap();
+    let dropped = fixture
+        .store
+        .derived_mask(&unused, &unused_source, 0.5)
+        .unwrap();
+
+    let import_source = fixture._temporary.path().join("import-mask.png");
+    std::fs::write(&import_source, &used_bytes).unwrap();
+    let mut staging = ImportStaging::new().unwrap();
+    let lease = staging.stage_file(&used, &import_source).unwrap();
+    let mut document = ProjectDocument::new_empty("Images");
+    document.assets.insert(used.id, used);
+    let batch = PreparedImport::new(document, vec![lease]).unwrap();
+    fixture
+        .session
+        .apply(&fixture.session.revision(), &[Edit::ImportBatch { batch }])
+        .unwrap();
+    fixture.save();
+
+    assert!(kept.path.exists());
+    assert!(kept.path.with_extension("png.sha256").exists());
+    assert!(!dropped.path.exists());
+    assert!(!dropped.path.with_extension("png.sha256").exists());
+}
+
+#[test]
+fn derived_mask_rejects_non_image_assets() {
+    let fixture = fixture();
+    let bytes = encoded(&triangle(0.));
+    let source = fixture._temporary.path().join("mesh.mesh");
+    std::fs::write(&source, &bytes).unwrap();
+    let asset = Asset {
+        id: AssetId::new(),
+        location: "Meshes/mask.mesh".into(),
+        media_type: mesh::MEDIA_TYPE.into(),
+        sha256: sha(&bytes),
+        size: bytes.len() as u64,
+        origin: None,
+    };
+
+    assert!(matches!(
+        fixture.store.derived_mask(&asset, &source, 0.5),
+        Err(ProjectError::Invalid(_))
+    ));
 }

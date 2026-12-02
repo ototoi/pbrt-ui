@@ -12,6 +12,16 @@ use std::path::{Path, PathBuf};
 pub const DERIVED_PLY_VERSION: u32 = 1;
 pub const DERIVED_CHANNEL_VERSION: u32 = 1;
 
+/// Stable filename component for a thresholded alpha mask.
+pub fn mask_key(threshold: f64) -> u32 {
+    let threshold = if threshold.is_nan() {
+        0.
+    } else {
+        threshold.clamp(0., 1.)
+    };
+    (threshold * 10_000.).round() as u32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     R,
@@ -133,6 +143,111 @@ impl ProjectStore {
             }
         }
         self.derived_channel(asset, source, channel)
+    }
+
+    /// A previously generated thresholded alpha mask, without reading its source.
+    pub fn existing_derived_mask(&self, asset: &Asset, threshold: f64) -> Option<DerivedFile> {
+        if !is_sha256(&asset.sha256) {
+            return None;
+        }
+        let name = format!("{}.mask-{}.png", asset.sha256, mask_key(threshold));
+        let root = self.derived_root();
+        let path = root.join(&name);
+        let sha256 = std::fs::read_to_string(root.join(format!("{name}.sha256")))
+            .ok()
+            .filter(|sha256| is_sha256(sha256))?;
+        path.is_file().then_some(DerivedFile { path, sha256 })
+    }
+
+    /// Throws away a derived mask and its sidecar and makes them again.
+    pub fn rebuild_derived_mask(
+        &self,
+        asset: &Asset,
+        source: &Path,
+        threshold: f64,
+    ) -> Result<DerivedFile> {
+        let name = format!("{}.mask-{}.png", asset.sha256, mask_key(threshold));
+        for path in [
+            self.derived_root().join(format!("{name}.sha256")),
+            self.derived_root().join(&name),
+        ] {
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        self.derived_mask(asset, source, threshold)
+    }
+
+    /// Bake an alpha threshold into an 8-bit grayscale PNG.
+    pub fn derived_mask(
+        &self,
+        asset: &Asset,
+        source: &Path,
+        threshold: f64,
+    ) -> Result<DerivedFile> {
+        if !asset.media_type.starts_with("image/") {
+            return Err(ProjectError::Invalid(format!(
+                "{} is not an image asset",
+                asset.location
+            )));
+        }
+        if !is_sha256(&asset.sha256) {
+            return Err(ProjectError::Invalid(format!(
+                "{} has no valid sha256",
+                asset.location
+            )));
+        }
+        let bytes = std::fs::read(source)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != asset.sha256 {
+            return Err(ProjectError::Invalid(format!(
+                "asset changed outside the application: {}",
+                asset.location
+            )));
+        }
+        if let Some(derived) = self.existing_derived_mask(asset, threshold) {
+            return Ok(derived);
+        }
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|error| ProjectError::Invalid(format!("{}: {error}", asset.location)))?;
+        let (width, height) = (decoded.width(), decoded.height());
+        let cutoff = if threshold.is_nan() {
+            0.
+        } else {
+            threshold.clamp(0., 1.)
+        };
+        let rgba = decoded.to_rgba16();
+        let gray = GrayImage::from_raw(
+            width,
+            height,
+            rgba.pixels()
+                .map(|pixel| {
+                    if f64::from(pixel[3]) / 65535. >= cutoff {
+                        255
+                    } else {
+                        0
+                    }
+                })
+                .collect(),
+        )
+        .expect("channel count preserves dimensions");
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageLuma8(gray)
+            .write_to(&mut encoded, ImageFormat::Png)
+            .map_err(|error| ProjectError::Invalid(format!("{}: {error}", asset.location)))?;
+        let png = encoded.into_inner();
+        let sha256 = format!("{:x}", Sha256::digest(&png));
+        let name = format!("{}.mask-{}.png", asset.sha256, mask_key(threshold));
+        let root = self.derived_root();
+        std::fs::create_dir_all(&root)?;
+        publish(&root, &name, &png)?;
+        publish(&root, &format!("{name}.sha256"), sha256.as_bytes())?;
+        Ok(DerivedFile {
+            path: root.join(name),
+            sha256,
+        })
     }
 
     /// Extract one channel from an image asset as a grayscale PNG.
@@ -409,6 +524,18 @@ pub(crate) fn prune(project: &Path, document: &ProjectDocument) {
             if let Some((hash, channel)) = channel_stem.and_then(|stem| stem.rsplit_once('.'))
                 && is_sha256(hash)
                 && matches!(channel, "r" | "g" | "b" | "a")
+                && !used_images.contains(hash)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            let mask_stem = name
+                .strip_suffix(".png.sha256")
+                .or_else(|| name.strip_suffix(".png"));
+            if let Some((hash, mask)) = mask_stem.and_then(|stem| stem.rsplit_once('.'))
+                && is_sha256(hash)
+                && mask.strip_prefix("mask-").is_some_and(|key| {
+                    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit())
+                })
                 && !used_images.contains(hash)
             {
                 let _ = std::fs::remove_file(entry.path());
