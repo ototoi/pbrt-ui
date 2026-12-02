@@ -1230,7 +1230,20 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         .1
                     }
                     Some(r) => {
-                        crate::gltf_export::shape_alpha(r, &self.resource_name(r.id), self.channels)
+                        // The same call as the material's declarations, so
+                        // the shape names the texture it actually declared.
+                        let occupied = self
+                            .names
+                            .values()
+                            .map(|name| name.to_ascii_lowercase())
+                            .collect();
+                        crate::gltf_export::declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        )
+                        .2
                     }
                     None => None,
                 };

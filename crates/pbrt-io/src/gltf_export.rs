@@ -351,7 +351,7 @@ pub(crate) fn declarations(
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> (Vec<Declaration>, Vec<String>) {
+) -> (Vec<Declaration>, Vec<String>, Option<Parameter>) {
     let mut used = occupied.clone();
     let base_color = color(resource);
     let roughness = scalar(resource, gltf::ROUGHNESS, 1.);
@@ -574,40 +574,40 @@ pub(crate) fn declarations(
         }
     }
 
-    if let Some(image) = color_map {
-        let mode = words(resource, gltf::ALPHA_MODE)
-            .and_then(|v| v.first().cloned())
-            .unwrap_or_else(|| "opaque".into());
-        let factor = scalar(resource, gltf::ALPHA, 1.);
-        let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
-        let channel_key = match mode.as_str() {
-            "blend" => Some("a".to_owned()),
-            "mask" if factor > 0. && cutoff > 0. => {
-                let threshold = (cutoff / factor).clamp(0., 1.);
-                Some(format!("mask-{}", (threshold * 10_000.).round() as u32))
+    // The shape's coverage, naming the texture this material declares.
+    let shape_alpha = match (coverage(resource), color_map) {
+        (Coverage::Image { key, scale }, Some(image)) => {
+            match channels.get(&(image, key)).cloned() {
+                Some(filename) => {
+                    let texture_name = unique(format!("{name}:alpha"), &mut used);
+                    let mut parameters = vec![
+                        strings("filename", [filename]),
+                        strings("encoding", ["linear".into()]),
+                    ];
+                    if let Some(scale) = scale {
+                        parameters.push(floats("scale", [scale]));
+                    }
+                    parameters.extend(map_placement(resource, gltf::BASE_COLOR_MAP));
+                    declarations.push(Declaration {
+                        name: texture_name.clone(),
+                        kind: DeclarationKind::FloatTexture,
+                        implementation: "imagemap".into(),
+                        parameters,
+                    });
+                    Some(param(
+                        "alpha",
+                        "texture",
+                        ParameterValues::Strings(vec![texture_name]),
+                    ))
+                }
+                // Without the derived image (the lost-report pass), fall
+                // back to the material's own scalar alpha.
+                None => alpha(resource).map(|value| floats("alpha", [value])),
             }
-            _ => None,
-        };
-        if let Some(key) = channel_key
-            && let Some(filename) = channels.get(&(image, key)).cloned()
-        {
-            let texture_name = unique(format!("{name}:alpha"), &mut used);
-            let mut parameters = vec![
-                strings("filename", [filename]),
-                strings("encoding", ["linear".into()]),
-            ];
-            if mode == "blend" && factor != 1. {
-                parameters.push(floats("scale", [factor]));
-            }
-            parameters.extend(map_placement(resource, gltf::BASE_COLOR_MAP));
-            declarations.push(Declaration {
-                name: texture_name,
-                kind: DeclarationKind::FloatTexture,
-                implementation: "imagemap".into(),
-                parameters,
-            });
         }
-    }
+        (Coverage::Scalar(value), _) => Some(floats("alpha", [value])),
+        _ => None,
+    };
 
     let mut rough_params = vec![
         roughness_texture.as_ref().map_or_else(
@@ -868,44 +868,52 @@ pub(crate) fn declarations(
             ],
         });
     }
-    (declarations, lost.into_iter().collect())
+    (declarations, lost.into_iter().collect(), shape_alpha)
 }
 
-pub(crate) fn shape_alpha(
-    resource: &Resource,
-    name: &str,
-    channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> Option<project::Parameter> {
+/// How a glTF material covers its shape in render and Export.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Coverage {
+    Opaque,
+    /// A constant shape `alpha`.
+    Scalar(f64),
+    /// A derived image of the base color map: its channel-table key and the
+    /// `scale` the texture applies (blend's factor).
+    Image {
+        key: String,
+        scale: Option<f64>,
+    },
+}
+
+/// The one place render, Export and the derived images decide coverage.
+pub(crate) fn coverage(resource: &Resource) -> Coverage {
     let mode = words(resource, gltf::ALPHA_MODE)
         .and_then(|v| v.first().cloned())
         .unwrap_or_else(|| "opaque".into());
     let factor = scalar(resource, gltf::ALPHA, 1.);
-    if let Some(image) = asset(resource, gltf::BASE_COLOR_MAP) {
+    let cutoff = scalar(resource, gltf::ALPHA_CUTOFF, 0.5);
+    if asset(resource, gltf::BASE_COLOR_MAP).is_some() {
         match mode.as_str() {
-            "blend" if channels.contains_key(&(image, "a".into())) => {
-                return Some(param(
-                    "alpha",
-                    "texture",
-                    ParameterValues::Strings(vec![format!("{name}:alpha")]),
-                ));
+            "blend" => {
+                return Coverage::Image {
+                    key: "a".into(),
+                    scale: (factor != 1.).then_some(factor),
+                };
             }
-            "mask" if factor == 0. => return Some(floats("alpha", [0.])),
-            "mask" if scalar(resource, gltf::ALPHA_CUTOFF, 0.5) <= 0. => return None,
+            // A zero cutoff keeps every texel, as in Lit.
+            "mask" if cutoff <= 0. => return Coverage::Opaque,
+            // No texel can reach the cutoff: `texel.a × factor < cutoff`.
+            "mask" if factor <= 0. || cutoff / factor > 1. => return Coverage::Scalar(0.),
             "mask" => {
-                let threshold = (scalar(resource, gltf::ALPHA_CUTOFF, 0.5) / factor).clamp(0., 1.);
-                let key = format!("mask-{}", (threshold * 10_000.).round() as u32);
-                if channels.contains_key(&(image, key)) {
-                    return Some(param(
-                        "alpha",
-                        "texture",
-                        ParameterValues::Strings(vec![format!("{name}:alpha")]),
-                    ));
-                }
+                return Coverage::Image {
+                    key: format!("mask-{}", project::mask_key(cutoff / factor)),
+                    scale: None,
+                };
             }
             _ => {}
         }
     }
-    alpha(resource).map(|value| floats("alpha", [value]))
+    alpha(resource).map_or(Coverage::Opaque, Coverage::Scalar)
 }
 
 pub(crate) fn alpha(resource: &Resource) -> Option<f64> {

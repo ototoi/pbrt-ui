@@ -1463,6 +1463,73 @@ fn a_blended_material_at_full_factor_still_uses_the_image_alpha() {
     );
 }
 
+/// Exports one shape with a `mask` material over an image whose texels are
+/// opaque and clear; returns the scene text.
+fn masked_export(label: &str, factor: f64, cutoff: f64, other_labels: &[&str]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[0, 255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material(label, 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha", [factor]));
+    set(&mut m, Parameter::floats("alpha_cutoff", [cutoff]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    for (i, other) in other_labels.iter().enumerate() {
+        // The label collides; the location only has to be a valid path.
+        let mut o = material(other, 1.);
+        o.location = format!("Materials/other{i}.material");
+        doc.resources.insert(o.id, o);
+    }
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    text
+}
+
+/// No texel can reach a cutoff above the factor: the whole shape is cut.
+#[test]
+fn a_mask_whose_factor_is_below_its_cutoff_cuts_everything() {
+    let text = masked_export("Faded", 0.25, 0.5, &[]);
+    assert!(text.contains("\"float alpha\" [ 0 ]"), "{text}");
+    assert!(!text.contains("\"texture alpha\""), "{text}");
+}
+
+/// A zero cutoff keeps every texel, as in Lit, even at a zero factor.
+#[test]
+fn a_zero_cutoff_mask_keeps_everything_even_at_a_zero_factor() {
+    let text = masked_export("Kept", 0., 0., &[]);
+    assert!(!text.contains("\"float alpha\""), "{text}");
+    assert!(!text.contains("\"texture alpha\""), "{text}");
+}
+
+/// The shape names the alpha texture the material actually declared, even
+/// when another resource already holds the plain name.
+#[test]
+fn the_shape_names_the_declared_alpha_texture_after_a_collision() {
+    let text = masked_export("Leaf", 1., 0.5, &["Leaf:alpha"]);
+    let declared = text
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("Texture \"")?;
+            let name = &rest[..rest.find('"')?];
+            (name.starts_with("Leaf:alpha") && line.contains("\"float\" \"imagemap\""))
+                .then(|| name.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no alpha texture: {text}"));
+    assert_ne!(declared, "Leaf:alpha", "{text}");
+    assert!(
+        text.contains(&format!("\"texture alpha\" [ \"{declared}\" ]")),
+        "{text}"
+    );
+}
+
 #[test]
 fn an_opaque_material_has_no_alpha_texture() {
     let (text, _) = export_gltf_value(material("Opaque", 1.), &[]);

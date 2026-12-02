@@ -329,20 +329,10 @@ fn channel_keys(document: &ProjectDocument, asset: AssetId) -> BTreeSet<String> 
         if map != Some(asset) {
             continue;
         }
-        match material_alpha_mode(resource).as_deref() {
-            Some("blend") => {
-                keys.insert("a".into());
-            }
-            Some("mask") if scalar_alpha(resource) == 0. => {}
-            Some("mask") if scalar_cutoff(resource) <= 0. => {}
-            Some("mask") => {
-                let threshold = (scalar_cutoff(resource) / scalar_alpha(resource)).clamp(0., 1.);
-                keys.insert(format!(
-                    "mask-{}",
-                    ((threshold.clamp(0., 1.) * 10_000.).round() as u32)
-                ));
-            }
-            _ => {}
+        if let crate::gltf_export::Coverage::Image { key, .. } =
+            crate::gltf_export::coverage(resource)
+        {
+            keys.insert(key);
         }
     }
     keys
@@ -371,36 +361,6 @@ fn channel_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &Asset> {
         }
     }
     assets
-}
-fn material_alpha_mode(resource: &Resource) -> Option<String> {
-    resource
-        .parameters
-        .iter()
-        .find(|p| p.name == project::gltf_material::ALPHA_MODE)
-        .and_then(|p| match &p.values {
-            ParameterValues::Strings(v) => v.first().cloned(),
-            _ => None,
-        })
-}
-fn scalar_alpha(resource: &Resource) -> f64 {
-    scalar_parameter(resource, project::gltf_material::ALPHA, 1.)
-}
-fn scalar_cutoff(resource: &Resource) -> f64 {
-    scalar_parameter(resource, project::gltf_material::ALPHA_CUTOFF, 0.5)
-}
-fn scalar_parameter(resource: &Resource, name: &str, default: f64) -> f64 {
-    resource
-        .parameters
-        .iter()
-        .find(|p| p.name == name)
-        .and_then(|p| match &p.values {
-            ParameterValues::Floats(v) => v.first().map(|v| match v {
-                FloatValue::Finite(n) => *n,
-                _ => 0.,
-            }),
-            _ => None,
-        })
-        .unwrap_or(default)
 }
 
 fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &Asset> {
@@ -741,7 +701,7 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         resource.kind == ResourceKind::Material
             && resource.implementation == project::gltf_material::IMPLEMENTATION
     }) {
-        let (_, lost) = crate::gltf_export::declarations(
+        let (_, lost, _) = crate::gltf_export::declarations(
             resource,
             &resource.label,
             &occupied,
