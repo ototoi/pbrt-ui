@@ -105,9 +105,11 @@ impl EditorPanel {
         }
         if retarget {
             let model = self.session.read(cx);
-            if crate::editor::session::scene_geometry_interactive(model.updating, model.stale_frame)
-                && let Some(xy) =
-                    image_coordinates_for_size(self.viewport.get(), position, model.image_size)
+            if crate::editor::session::scene_geometry_interactive(
+                model.preview_update.pending(),
+                model.stale_frame,
+            ) && let Some(xy) =
+                image_coordinates_for_size(self.viewport.get(), position, model.image_size)
             {
                 let frame_id = model.frame_id;
                 self.session
@@ -139,7 +141,8 @@ impl EditorPanel {
                 .into_any_element();
         }
         let image = model.image.clone();
-        let updating = model.updating;
+        let updating = model.preview_update.pending();
+        let show_progress = model.preview_update.show_progress();
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
@@ -416,7 +419,7 @@ impl EditorPanel {
                     }
                     let model = this.session.read(cx);
                     if crate::editor::session::scene_geometry_interactive(
-                        model.updating,
+                        model.preview_update.pending(),
                         model.stale_frame,
                     ) && let Some(xy) = image_coordinates_for_size(
                         this.viewport.get(),
@@ -627,7 +630,7 @@ impl EditorPanel {
             .bg(rgb(0x17191e))
             .child(toolbar)
             .child(
-                viewport.when(updating || stale_frame || preview_error.is_some(), |view| {
+                viewport.when(show_progress || stale_frame || preview_error.is_some(), |view| {
                 // Deferred draws the badge after the gizmo's paths,
                 // so the gizmo can no longer paint over it. The badge has
                 // no mouse handlers, so the viewport keeps its events.
@@ -643,7 +646,7 @@ impl EditorPanel {
                         .gap_2()
                         // Non-blocking status: a small spinner beside the
                         // "Updating preview…" text.
-                        .when(updating && preview_error.is_none(), |row| {
+                        .when(show_progress && preview_error.is_none(), |row| {
                             row.child(Spinner::new().small())
                         })
                         .child(if let Some(error) = preview_error {
@@ -652,7 +655,7 @@ impl EditorPanel {
                             } else {
                                 error
                             }
-                        } else if stale_frame && !updating {
+                        } else if stale_frame && !show_progress {
                             "Preview update failed · showing last frame".to_owned()
                         } else {
                             "Updating preview…".to_owned()
