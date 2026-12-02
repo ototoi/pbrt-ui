@@ -581,6 +581,84 @@ fn a_mirrored_shape_uses_a_normal_map_with_green_flipped() {
     assert_eq!(decoded.get_pixel(0, 0).0, [10, 235, 30, 255]);
 }
 
+/// The variant's name is allocated like every other declaration: a
+/// resource already named `<material>:mirrored` keeps its own name.
+#[test]
+fn a_mirrored_variant_avoids_an_existing_material_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("mirrored normal map");
+    let mut value = material("Mirror", 0.);
+    let image = mr_png();
+    let normal = add_mr_map(&mut document, &mut value, &image);
+    set(&mut value, map("normal_map", normal));
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    // Another resource already holds the plain variant name.
+    let mut taken = material("Mirror:mirrored", 1.);
+    taken.location = "Materials/taken.material".into();
+    document.resources.insert(taken.id, taken);
+    let nodes = vec![
+        Node::new(
+            "Mirror",
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Scale([-1., 1., 1.])),
+            },
+        ),
+        Node::new(
+            "Material",
+            NodeKind::State {
+                operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+            },
+        ),
+        Node::new(
+            "Shape",
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                implementation: "sphere".into(),
+                parameters: vec![Parameter::floats("radius", [1.])],
+                pose: None,
+            },
+        ),
+    ];
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend(nodes.iter().map(|node| node.id));
+    for node in nodes {
+        scene.nodes.insert(node.id, node);
+    }
+    let (text, _, _) = output_with(document, &temp, &[(normal, &image)]);
+    let lines: Vec<&str> = text.lines().collect();
+    let shape = lines
+        .iter()
+        .position(|line| line.starts_with("Shape \"sphere\""))
+        .expect("the shape");
+    let bound = lines[..shape]
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("NamedMaterial \""))
+        .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+        .expect("a binding before the shape");
+    assert_ne!(bound, "Mirror:mirrored", "{text}");
+    let declared = lines
+        .iter()
+        .find(|line| line.starts_with(&format!("MakeNamedMaterial \"{bound}\"")))
+        .unwrap_or_else(|| panic!("{bound} is not declared: {text}"));
+    // The variant was renamed past the taken name, and the flipped map is
+    // what it reads.
+    assert!(bound.starts_with("Mirror:mirrored_"), "{bound}: {declared}");
+    assert!(text.contains("normal-flip-g"), "{text}");
+    assert_eq!(
+        text.matches(&format!("MakeNamedMaterial \"{bound}\""))
+            .count(),
+        1,
+        "{text}"
+    );
+}
+
 #[test]
 fn a_material_on_mirrored_and_unmirrored_shapes_splits() {
     let (text, _) = mirrored_export(true, true, true, 0.);

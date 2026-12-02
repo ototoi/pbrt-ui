@@ -686,7 +686,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
-                        ) {
+                        )
+                        .0
+                        {
                             match declaration.kind {
                                 kind @ (crate::gltf_export::DeclarationKind::Texture
                                 | crate::gltf_export::DeclarationKind::FloatTexture) => {
@@ -1216,11 +1218,23 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 if mirrored {
                     sink.begin("AttributeBegin", false)?;
                     sink.end_directive()?;
+                    // The same call as the variant's declarations, so the
+                    // binding names the material actually declared.
+                    let material = gltf_material.unwrap();
+                    let occupied = self
+                        .names
+                        .values()
+                        .map(|name| name.to_ascii_lowercase())
+                        .collect();
+                    let variant = crate::gltf_export::mirrored_declarations(
+                        material,
+                        &self.resource_name(material.id),
+                        &occupied,
+                        self.channels,
+                    )
+                    .1;
                     sink.begin("NamedMaterial", false)?;
-                    sink.positional(&Token::Quoted(format!(
-                        "{}:mirrored",
-                        self.resource_name(gltf_material.unwrap().id)
-                    )))?;
+                    sink.positional(&Token::Quoted(variant))?;
                     sink.end_directive()?;
                 }
                 let area_light = gltf_material

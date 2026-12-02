@@ -871,22 +871,32 @@ pub(crate) fn declarations(
     (declarations, lost.into_iter().collect(), shape_alpha)
 }
 
+/// The material's declarations again with every normal map flipped in
+/// green, for shapes under a mirroring transform; names are allocated like
+/// any other declaration. Returns them with the variant material's name.
 pub(crate) fn mirrored_declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> Vec<Declaration> {
+) -> (Vec<Declaration>, String) {
     let mut declarations = declarations(resource, name, occupied, channels).0;
+    // The originals are declared too: their names are taken as well.
+    let mut used = occupied.clone();
+    used.extend(declarations.iter().map(|d| d.name.to_lowercase()));
     let names = declarations
         .iter()
         .map(|declaration| {
             (
                 declaration.name.clone(),
-                format!("{}:mirrored", declaration.name),
+                unique(format!("{}:mirrored", declaration.name), &mut used),
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    let material = names
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| format!("{name}:mirrored"));
     for declaration in &mut declarations {
         declaration.name = names[&declaration.name].clone();
         for parameter in &mut declaration.parameters {
@@ -910,7 +920,7 @@ pub(crate) fn mirrored_declarations(
             }
         }
     }
-    declarations
+    (declarations, material)
 }
 
 /// How a glTF material covers its shape in render and Export.
