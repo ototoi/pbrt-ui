@@ -62,7 +62,7 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     let base_alpha = max(lobe.spec_alpha, 1e-4);
     // glTF's clearcoat has its own factor-scaled lobe model; keep it on the
     // previous path. PBRT's coatedconductor gets the smooth-base blend.
-    let smooth_coat = has_coat && lobe.kind != KIND_GLTF;
+    let smooth_coat = has_specular && has_coat && lobe.kind != KIND_GLTF;
     let coat_alpha = select(0.0, max(lobe.coat.y, 1e-4), smooth_coat);
     let specular_lobe = ltc_lobe(base_alpha, n, v);
     let coat_lobe = ltc_lobe(max(lobe.coat.y, 1e-4), n, v);
@@ -76,10 +76,10 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
         1.0 - smoothstep(0.10, 0.30, base_alpha),
         smooth_coat,
     );
-    // Extended lights integrate over the lobe, which crosses the rough coat
-    // twice (in and out). A delta light evaluates one direction, where one
-    // crossing is the better approximation. Keep the old single lobe when
-    // the smooth-base blend is off.
+    // Extended lights (area and environment) integrate over the lobe, which
+    // crosses the rough coat twice (in and out). A delta light evaluates one
+    // direction; the smaller broadening is fitted to the point-light
+    // reference. Keep the old single lobe when the blend is off.
     var delta_lobe = specular_lobe;
     var extended_lobe = specular_lobe;
     if (coat_weight > 0.0) {
@@ -109,7 +109,7 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
         }
         irradiance += light_irradiance(light, i.world, n) * (occluded * entry);
         if has_specular {
-            let extended = light.kind.x == LIGHT_POLYGON || light.kind.x == LIGHT_SPHERE;
+            let extended = environment || light.kind.x == LIGHT_POLYGON || light.kind.x == LIGHT_SPHERE;
             var lobe_for_light = delta_lobe;
             if extended {
                 lobe_for_light = extended_lobe;
