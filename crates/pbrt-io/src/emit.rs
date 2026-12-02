@@ -259,7 +259,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub evaluated: &'a EvaluatedScene,
     pub store: &'a ProjectStore,
     pub assets: &'a BTreeMap<AssetId, String>,
-    pub channels: &'a BTreeMap<(AssetId, &'static str), String>,
+    pub channels: &'a BTreeMap<(AssetId, String), String>,
     pub names: &'a BTreeMap<ResourceId, String>,
     /// Exported spd paths for SpectrumData resources, as a `spectrum`
     /// parameter references them. The text export stages the files; the
@@ -1229,8 +1229,22 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         )
                         .1
                     }
-                    Some(r) => crate::gltf_export::alpha(r)
-                        .map(|value| project::Parameter::floats("alpha", [value])),
+                    Some(r) => {
+                        // The same call as the material's declarations, so
+                        // the shape names the texture it actually declared.
+                        let occupied = self
+                            .names
+                            .values()
+                            .map(|name| name.to_ascii_lowercase())
+                            .collect();
+                        crate::gltf_export::declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        )
+                        .2
+                    }
                     None => None,
                 };
                 if let Some((mesh, mut extras)) = tangent_mesh {

@@ -342,13 +342,18 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
 fn preview_alpha_textures_share_the_base_color_encoding() {
     for mode in ["blend", "mask"] {
         let temp = tempfile::tempdir().unwrap();
+        let bytes = alpha_png(&[255]);
         let mut document = ProjectDocument::new("glTF alpha encoding");
         let asset = image(&mut document, "Textures/base.png");
+        use sha2::Digest as _;
+        let record = document.assets.get_mut(&asset).unwrap();
+        record.sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        record.size = bytes.len() as u64;
         let mut value = material("Alpha", 0.4);
         set(&mut value, map("base_color_map", asset));
         value.parameters.push(word("alpha_mode", mode));
         document.resources.insert(value.id, value);
-        let (_, _, program) = output_with(document, &temp, &[(asset, PNG)]);
+        let (_, _, program) = output_with(document, &temp, &[(asset, &bytes)]);
         let directives = program_directives(&program);
         let suffix = if mode == "blend" { "coverage" } else { "mask" };
         let texture = format!("Alpha:{suffix}");
@@ -968,7 +973,7 @@ fn render_program_points_at_the_derived_channels() {
     let paths = pbrt_io::asset_store_channel_paths(&snapshot, &store).unwrap();
     for (channel, expected) in [(Channel::G, vec![20, 50]), (Channel::B, vec![30, 60])] {
         let source = paths
-            .get(&(asset, channel.as_str()))
+            .get(&(asset, channel.as_str().to_owned()))
             .expect("render channel path");
         assert!(source.contains("Library/Derived"), "{source}");
         assert_eq!(image::open(source).unwrap().to_luma8().into_raw(), expected);
@@ -1253,4 +1258,384 @@ fn gltf_a_corrupted_derived_channel_image_is_rebuilt_on_export() {
         .map(|path| image::open(path).unwrap().to_luma8().into_raw())
         .collect::<Vec<_>>();
     assert_eq!(exported, vec![vec![20, 50]]);
+}
+
+fn alpha_png(values: &[u8]) -> Vec<u8> {
+    let pixels = values
+        .iter()
+        .flat_map(|alpha| [255, 255, 255, *alpha])
+        .collect();
+    let image = image::RgbaImage::from_raw(values.len() as u32, 1, pixels).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn add_alpha_shape(
+    document: &mut ProjectDocument,
+    material_id: ResourceId,
+    implementation: &str,
+    parameters: Vec<Parameter>,
+) {
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: implementation.into(),
+            parameters,
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+}
+
+#[test]
+fn a_masked_glb_material_cuts_the_shape_with_a_thresholded_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[0, 255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Masked", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes); // replace map key with base color below
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha_cutoff", [0.5]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"Masked:alpha\" \"float\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"texture alpha\" [ \"Masked:alpha\" ]"),
+        "{text}"
+    );
+    let mask = std::fs::read_dir(export_directory(&temp).join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .find(|e| e.file_name().to_string_lossy().contains("mask-"))
+        .expect("mask asset");
+    assert_eq!(
+        image::open(mask.path()).unwrap().to_luma8().into_raw(),
+        vec![0, 255]
+    );
+}
+
+#[test]
+fn a_mask_folds_the_factor_alpha_into_the_threshold() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[127, 128, 255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Masked", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha", [0.5]));
+    set(&mut m, Parameter::floats("alpha_cutoff", [0.5]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(text.contains("mask-10000"), "{text}");
+    assert!(
+        text.contains("\"texture alpha\" [ \"Masked:alpha\" ]"),
+        "{text}"
+    );
+    let file = std::fs::read_dir(export_directory(&temp).join("assets"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .find(|e| e.file_name().to_string_lossy().contains("mask-"))
+        .unwrap();
+    assert_eq!(
+        image::open(file.path()).unwrap().to_luma8().into_raw(),
+        vec![0, 0, 255]
+    );
+}
+
+#[test]
+fn a_zero_factor_mask_is_cut_everywhere() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Masked", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha", [0.]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(text.contains("\"float alpha\" [ 0 ]"), "{text}");
+    assert!(!text.contains("mask-"), "{text}");
+}
+
+#[test]
+fn a_blended_material_uses_the_alpha_channel_scaled_by_its_factor() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[30, 180]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Blend", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "blend"));
+    set(&mut m, Parameter::floats("alpha", [0.6]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"Blend:alpha\" \"float\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(text.contains("\"float scale\" [ 0.6 ]"), "{text}");
+    assert!(
+        text.contains("\"texture alpha\" [ \"Blend:alpha\" ]"),
+        "{text}"
+    );
+}
+
+/// glTF's usual blend keeps the factor at 1 and the transparency in the
+/// image: the shape is still cut by the image's alpha, with no scale.
+#[test]
+fn a_blended_material_at_full_factor_still_uses_the_image_alpha() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[30, 180]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Blend", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "blend"));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(
+        text.contains("Texture \"Blend:alpha\" \"float\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(!text.contains("\"float scale\" [ 1 ]"), "{text}");
+    assert!(
+        text.contains("\"texture alpha\" [ \"Blend:alpha\" ]"),
+        "{text}"
+    );
+}
+
+/// Exports one shape with a `mask` material over an image whose texels are
+/// opaque and clear; returns the scene text.
+fn masked_export(label: &str, factor: f64, cutoff: f64, other_labels: &[&str]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[0, 255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material(label, 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha", [factor]));
+    set(&mut m, Parameter::floats("alpha_cutoff", [cutoff]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    for (i, other) in other_labels.iter().enumerate() {
+        // The label collides; the location only has to be a valid path.
+        let mut o = material(other, 1.);
+        o.location = format!("Materials/other{i}.material");
+        doc.resources.insert(o.id, o);
+    }
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "sphere",
+        vec![Parameter::floats("radius", [1.])],
+    );
+    let (text, _, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    text
+}
+
+/// No texel can reach a cutoff above the factor: the whole shape is cut.
+#[test]
+fn a_mask_whose_factor_is_below_its_cutoff_cuts_everything() {
+    let text = masked_export("Faded", 0.25, 0.5, &[]);
+    assert!(text.contains("\"float alpha\" [ 0 ]"), "{text}");
+    assert!(!text.contains("\"texture alpha\""), "{text}");
+}
+
+/// A zero cutoff keeps every texel, as in Lit, even at a zero factor.
+#[test]
+fn a_zero_cutoff_mask_keeps_everything_even_at_a_zero_factor() {
+    let text = masked_export("Kept", 0., 0., &[]);
+    assert!(!text.contains("\"float alpha\""), "{text}");
+    assert!(!text.contains("\"texture alpha\""), "{text}");
+}
+
+/// The shape names the alpha texture the material actually declared, even
+/// when another resource already holds the plain name.
+#[test]
+fn the_shape_names_the_declared_alpha_texture_after_a_collision() {
+    let text = masked_export("Leaf", 1., 0.5, &["Leaf:alpha"]);
+    let declared = text
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("Texture \"")?;
+            let name = &rest[..rest.find('"')?];
+            (name.starts_with("Leaf:alpha") && line.contains("\"float\" \"imagemap\""))
+                .then(|| name.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no alpha texture: {text}"));
+    assert_ne!(declared, "Leaf:alpha", "{text}");
+    assert!(
+        text.contains(&format!("\"texture alpha\" [ \"{declared}\" ]")),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_opaque_material_has_no_alpha_texture() {
+    let (text, _) = export_gltf_value(material("Opaque", 1.), &[]);
+    assert!(!text.contains(":alpha\" \"float\" \"imagemap"));
+    assert!(!text.contains("\"texture alpha\""));
+}
+
+#[test]
+fn image_alpha_is_no_longer_reported_lost() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Masked", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    doc.resources.insert(m.id, m);
+    let (_, snapshot, _) = output_with(doc, &temp, &[(asset, &bytes)]);
+    assert!(
+        export_warnings(&snapshot)
+            .unwrap()
+            .iter()
+            .all(|w| !w.message.contains("image alpha"))
+    );
+}
+
+#[test]
+fn render_paths_point_at_the_derived_masks() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = alpha_png(&[0, 255]);
+    let mut doc = ProjectDocument::new("alpha");
+    let mut m = material("Masked", 0.);
+    let asset = add_mr_map(&mut doc, &mut m, &bytes);
+    set(&mut m, map("base_color_map", asset));
+    set(&mut m, word("alpha_mode", "mask"));
+    doc.resources.insert(m.id, m);
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        doc.id,
+        &doc.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&doc.assets[&asset], bytes.as_slice(), || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(doc).unwrap().snapshot();
+    let paths = pbrt_io::asset_store_channel_paths(&snapshot, &store).unwrap();
+    let path = paths
+        .get(&(asset, "mask-5000".to_owned()))
+        .expect("render mask path");
+    assert!(path.contains("Library/Derived"));
+    assert_eq!(
+        image::open(path).unwrap().to_luma8().into_raw(),
+        vec![0, 255]
+    );
+}
+
+#[test]
+fn a_tangent_mesh_inline_shape_receives_texture_alpha() {
+    let temp = tempfile::tempdir().unwrap();
+    let image_bytes = alpha_png(&[0, 255]);
+    let mesh = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+        triangles: vec![[0, 1, 2]],
+        tangents: Some(vec![[1., 0., 0.]; 3]),
+        ..mesh::Mesh::default()
+    };
+    use sha2::Digest as _;
+    let mut mesh_bytes = Vec::new();
+    mesh::encode(&mesh, &mut mesh_bytes).unwrap();
+    let mut doc = ProjectDocument::new("tangent alpha");
+    let mut m = material("Masked", 0.);
+    let image_id = add_mr_map(&mut doc, &mut m, &image_bytes);
+    set(&mut m, map("base_color_map", image_id));
+    set(&mut m, word("alpha_mode", "mask"));
+    set(&mut m, Parameter::floats("alpha_cutoff", [0.5]));
+    let material_id = m.id;
+    doc.resources.insert(material_id, m);
+    let mesh_id = AssetId::new();
+    doc.assets.insert(
+        mesh_id,
+        Asset {
+            id: mesh_id,
+            location: "Meshes/tangent.mesh".into(),
+            media_type: mesh::MEDIA_TYPE.into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
+            size: mesh_bytes.len() as u64,
+            origin: None,
+        },
+    );
+    add_alpha_shape(
+        &mut doc,
+        material_id,
+        "plymesh",
+        vec![map("filename", mesh_id)],
+    );
+    let (text, _, _) = output_with(
+        doc,
+        &temp,
+        &[(image_id, &image_bytes), (mesh_id, &mesh_bytes)],
+    );
+    assert!(text.contains("Shape \"trianglemesh\""), "{text}");
+    assert!(
+        text.contains("\"texture alpha\" [ \"Masked:alpha\" ]"),
+        "{text}"
+    );
 }
