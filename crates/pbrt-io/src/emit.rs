@@ -53,6 +53,12 @@ pub(crate) fn quoted(s: &str) -> String {
     out
 }
 
+fn determinant(matrix: &project::math::Mat4) -> f64 {
+    let m = &matrix.0;
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
 fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
     let mut out = Vec::new();
     let positions = match &mesh.positions {
@@ -260,6 +266,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub store: &'a ProjectStore,
     pub assets: &'a BTreeMap<AssetId, String>,
     pub channels: &'a BTreeMap<(AssetId, String), String>,
+    pub mirrored_materials: &'a std::collections::BTreeSet<ResourceId>,
     pub names: &'a BTreeMap<ResourceId, String>,
     /// Exported spd paths for SpectrumData resources, as a `spectrum`
     /// parameter references them. The text export stages the files; the
@@ -672,6 +679,46 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.evaluated.resources[&r.id].color_space,
                         )?;
                         sink.end_directive()?;
+                    }
+                    if !self.preview && self.mirrored_materials.contains(&r.id) {
+                        for declaration in crate::gltf_export::mirrored_declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        ) {
+                            match declaration.kind {
+                                kind @ (crate::gltf_export::DeclarationKind::Texture
+                                | crate::gltf_export::DeclarationKind::FloatTexture) => {
+                                    sink.begin("Texture", false)?;
+                                    sink.positional(&Token::Quoted(declaration.name))?;
+                                    sink.positional(
+                                        &Token::Quoted(
+                                            if kind
+                                                == crate::gltf_export::DeclarationKind::FloatTexture
+                                            {
+                                                "float"
+                                            } else {
+                                                "spectrum"
+                                            }
+                                            .into(),
+                                        ),
+                                    )?;
+                                    sink.positional(&Token::Quoted(declaration.implementation))?;
+                                }
+                                crate::gltf_export::DeclarationKind::Material => {
+                                    sink.begin("MakeNamedMaterial", false)?;
+                                    sink.positional(&Token::Quoted(declaration.name))?;
+                                    sink.builtin_type(&declaration.implementation)?;
+                                }
+                            }
+                            self.parameters(
+                                sink,
+                                &declaration.parameters,
+                                &self.evaluated.resources[&r.id].color_space,
+                            )?;
+                            sink.end_directive()?;
+                        }
                     }
                     return Ok(());
                 }
@@ -1162,6 +1209,20 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     None
                 };
+                let mirrored = matches!(entity, EntityKind::Shape)
+                    && determinant(&self.evaluated.nodes[&id].start) < 0.
+                    && gltf_material
+                        .is_some_and(|material| self.mirrored_materials.contains(&material.id));
+                if mirrored {
+                    sink.begin("AttributeBegin", false)?;
+                    sink.end_directive()?;
+                    sink.begin("NamedMaterial", false)?;
+                    sink.positional(&Token::Quoted(format!(
+                        "{}:mirrored",
+                        self.resource_name(gltf_material.unwrap().id)
+                    )))?;
+                    sink.end_directive()?;
+                }
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
                     .filter(|_| {
@@ -1263,6 +1324,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 }
                 sink.end_directive()?;
                 if wrapped_emission {
+                    sink.begin("AttributeEnd", false)?;
+                    sink.end_directive()?;
+                }
+                if mirrored {
                     sink.begin("AttributeEnd", false)?;
                     sink.end_directive()?;
                 }
@@ -1730,6 +1795,7 @@ mod tests {
                 store: &store,
                 assets: &assets,
                 channels: &channels,
+                mirrored_materials: &std::collections::BTreeSet::new(),
                 names: &names,
                 spectra: &spectra,
                 cancelled: &|| false,

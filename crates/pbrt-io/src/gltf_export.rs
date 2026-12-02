@@ -871,6 +871,48 @@ pub(crate) fn declarations(
     (declarations, lost.into_iter().collect(), shape_alpha)
 }
 
+pub(crate) fn mirrored_declarations(
+    resource: &Resource,
+    name: &str,
+    occupied: &BTreeSet<String>,
+    channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
+) -> Vec<Declaration> {
+    let mut declarations = declarations(resource, name, occupied, channels).0;
+    let names = declarations
+        .iter()
+        .map(|declaration| {
+            (
+                declaration.name.clone(),
+                format!("{}:mirrored", declaration.name),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for declaration in &mut declarations {
+        declaration.name = names[&declaration.name].clone();
+        for parameter in &mut declaration.parameters {
+            if parameter.name == "normalmap"
+                && let ParameterValues::Assets(ids) = &parameter.values
+                && let Some(path) = ids
+                    .first()
+                    .and_then(|id| channels.get(&(*id, "normal-flip-g".into())))
+            {
+                parameter.value_type = "string".into();
+                parameter.values = ParameterValues::Strings(vec![path.clone()]);
+            } else if (matches!(parameter.value_type.as_str(), "texture")
+                || parameter.name == "materials")
+                && let ParameterValues::Strings(values) = &mut parameter.values
+            {
+                for value in values {
+                    if let Some(renamed) = names.get(value) {
+                        *value = renamed.clone();
+                    }
+                }
+            }
+        }
+    }
+    declarations
+}
+
 /// How a glTF material covers its shape in render and Export.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Coverage {
