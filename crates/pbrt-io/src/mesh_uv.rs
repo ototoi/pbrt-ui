@@ -59,7 +59,13 @@ pub(crate) fn orientation(mesh: &mesh::Mesh) -> Orientation {
             standard = true;
         }
         if standard && mirrored {
-            return Orientation::Mixed;
+            // PBRT reads PLY quads as bilinear patches. Only split meshes
+            // whose quads the inline tangent path already triangulates.
+            return if !mesh.quads.is_empty() && mesh.tangents.is_none() {
+                Orientation::Standard
+            } else {
+                Orientation::Mixed
+            };
         }
     }
     if mirrored {
