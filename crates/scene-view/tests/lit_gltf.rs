@@ -582,6 +582,32 @@ fn gltf_a_faint_clearcoat_barely_changes_the_base() {
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
+fn gltf_faint_clearcoat_on_a_smooth_base_barely_changes_it() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let shade = |coat: f64| {
+        luminance(linear(
+            &render(
+                &scene(
+                    HEAD_ON,
+                    &gltf(&format!(
+                        "\"rgb base_color\" [0.3 0.3 0.3] \"float metallic\" 0 \"float roughness\" 0.05 \"float clearcoat\" {coat} \"float clearcoat_roughness\" 0.5"
+                    )),
+                    "",
+                ),
+                LitDebug::Off,
+            ),
+            CENTER,
+        ))
+    };
+    let (bare, faint) = (shade(0.), shade(0.02));
+    assert!(
+        (faint - bare).abs() <= bare * 0.05,
+        "bare {bare}, faint coat {faint}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
 fn gltf_full_transmission_keeps_its_highlight() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     // Nothing behind it: all that shows of clear glass is its reflection.
