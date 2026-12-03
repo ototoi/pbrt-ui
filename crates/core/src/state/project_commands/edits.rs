@@ -707,7 +707,7 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 return Err(invalid("invalid resource implementation length"));
             }
             if let Some(folder) = &folder
-                && (folder.is_empty() || folder.len() > 256)
+                && folder.len() > 256
             {
                 return Err(invalid("invalid resource folder length"));
             }
@@ -1190,7 +1190,7 @@ pub(super) fn plan_connection(
                 return Err(invalid("invalid resource implementation length"));
             }
             if let Some(folder) = &create.folder
-                && (folder.is_empty() || folder.len() > 256)
+                && folder.len() > 256
             {
                 return Err(invalid("invalid resource folder length"));
             }
@@ -1205,12 +1205,15 @@ pub(super) fn plan_connection(
                 ));
             }
             let id = project::ResourceId::new();
+            let folder = create.folder.clone().unwrap_or_else(|| {
+                project::layout::kind_folder_or_root(&document.folders, R::Texture)
+            });
             edits.push(Edit::CreateResource {
                 id: Some(id),
                 resource_kind: R::Texture,
                 implementation: create.implementation.clone(),
                 label: create.label.clone(),
-                folder: create.folder.clone(),
+                folder: Some(folder),
                 texture_value_type: Some(lineage),
                 parameters: schema::declarable_defaults(
                     "Texture",
@@ -1263,12 +1266,14 @@ pub(super) fn plan_connection(
                         color_space: ColorSpaceBinding::Inherit,
                         values: V::Assets(vec![asset.id]),
                     });
+                    let folder =
+                        project::layout::kind_folder_or_root(&document.folders, R::Texture);
                     edits.push(Edit::CreateResource {
                         id: Some(id),
                         resource_kind: R::Texture,
                         implementation: "imagemap".into(),
                         label,
-                        folder: None,
+                        folder: Some(folder),
                         texture_value_type: Some(lineage),
                         parameters,
                     });

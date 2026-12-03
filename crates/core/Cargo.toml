@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Application core: project, render, job and IPR state, command processing, revision checks, jobs, artifacts, events. No GPUI/MCP/r4/wgpu deps."
 
 [dependencies]
+clap.workspace = true
 protocol = { workspace = true }
 project = { workspace = true }
 mesh = { workspace = true }

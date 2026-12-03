@@ -3,6 +3,7 @@
 use crate::backend::{Command, Follow, PreviewKind};
 use crate::editor::component_menu;
 use crate::editor::components::{self, Folded};
+use crate::editor::contents_tree::{BUILTIN, ROOT};
 use crate::editor::edit_feedback::EditFeedback;
 use crate::editor::menu::{
     ContentsOpen, CreatePreset, OpenInEditor, RevealDefinition, RevealItem, RevealNode,
@@ -186,6 +187,21 @@ fn feedback_line(message: String) -> Div {
     div().text_color(rgb(0xd99a74)).child(message)
 }
 
+/// The Mesh link represents a complete single-asset filename.
+fn mesh_filename_is_redundant(page: &Value, asset: &str) -> bool {
+    page["parameters"].as_array().is_some_and(|parameters| {
+        parameters.iter().any(|parameter| {
+            let values = &parameter["values"];
+            parameter["name"] == "filename"
+                && parameter["preview_truncated"] != true
+                && values["kind"] == "assets"
+                && values["value"]
+                    .as_array()
+                    .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == asset))
+        })
+    })
+}
+
 /// The shape's alpha mask rows, shown in their own component box.
 fn alpha_mask_row(name: &str) -> bool {
     matches!(name, "alpha" | "shadowalpha")
@@ -331,7 +347,7 @@ impl EditorPanel {
             })
             .collect::<Vec<_>>();
         let rows = if read_only || forms.is_empty() {
-            parameter_field::read_only_rows(page, keep)
+            parameter_field::read_only_rows(target_id, page, keep)
         } else {
             forms
         };
@@ -704,10 +720,24 @@ impl EditorPanel {
                             menu = menu.item(PopupMenuItem::new(implementation.clone()).on_click(
                                 move |_, _, cx| {
                                     let id = uuid::Uuid::new_v4().to_string();
+                                    let folder = {
+                                        let session = session.read(cx);
+                                        let current = session.contents.current_folder();
+                                        if current == BUILTIN {
+                                            ROOT.to_owned()
+                                        } else {
+                                            current.to_owned()
+                                        }
+                                    };
                                     apply_all(
                                         &session,
                                         &form,
-                                        components::new_material_edits(&node, &implementation, &id),
+                                        components::new_material_edits(
+                                            &node,
+                                            &implementation,
+                                            &id,
+                                            &folder,
+                                        ),
                                         cx,
                                     );
                                 },
@@ -1033,7 +1063,8 @@ impl EditorPanel {
                     read_only,
                     feedback,
                 ));
-                if let Some(asset) = component["mesh_asset"].as_str() {
+                let mesh_asset = component["mesh_asset"].as_str();
+                if let Some(asset) = mesh_asset {
                     body.push(
                         row("Mesh", link(asset, components::item_name(items, asset)))
                             .into_any_element(),
@@ -1053,7 +1084,13 @@ impl EditorPanel {
                     );
                 }
                 // A shape's alpha / shadowalpha live in the Alpha Mask box.
-                let keep = |name: &str| component["kind"] != "shape" || !alpha_mask_row(name);
+                // The Mesh link already represents the matching asset filename.
+                let mesh_filename =
+                    mesh_asset.is_some_and(|asset| mesh_filename_is_redundant(page, asset));
+                let keep = |name: &str| {
+                    (component["kind"] != "shape" || !alpha_mask_row(name))
+                        && !(mesh_filename && name == "filename")
+                };
                 body.extend(self.parameters(target, page, read_only, &keep, cx));
             }
             "alpha_mask" => {
@@ -2020,6 +2057,31 @@ mod reference_tests {
             }),
             "a resource row reveals the resource"
         );
+    }
+}
+
+#[cfg(test)]
+mod mesh_row_tests {
+    use super::mesh_filename_is_redundant;
+    use serde_json::json;
+
+    #[test]
+    fn mesh_link_replaces_only_a_filename_that_names_the_same_asset() {
+        let page = json!({"parameters":[
+            {"name":"filename","values":{"kind":"assets","value":["mesh"]}}
+        ]});
+        assert!(mesh_filename_is_redundant(&page, "mesh"));
+        assert!(!mesh_filename_is_redundant(&page, "other"));
+
+        let unresolved = json!({"parameters":[
+            {"name":"filename","values":{"kind":"strings","value":["missing.ply"]}}
+        ]});
+        assert!(!mesh_filename_is_redundant(&unresolved, "mesh"));
+
+        let multiple_assets = json!({"parameters":[
+            {"name":"filename","values":{"kind":"assets","value":["mesh","other"]}}
+        ]});
+        assert!(!mesh_filename_is_redundant(&multiple_assets, "mesh"));
     }
 }
 

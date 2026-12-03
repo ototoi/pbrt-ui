@@ -12,6 +12,7 @@ pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
 mod gizmo;
+mod gltf_import;
 pub(crate) use gizmo::GIZMO_FORM;
 mod editor_panels;
 mod graph_layout;
@@ -115,7 +116,7 @@ struct Session {
     image_size: [u32; 2],
     /// The camera the shown frame was drawn with.
     view_camera: Option<scene_view::ViewerCamera>,
-    updating: bool,
+    preview_update: session::PreviewUpdate,
     /// The retained image belongs to the previous revision and is display-only.
     stale_frame: bool,
     preview_error: Option<String>,
@@ -310,6 +311,7 @@ struct EditorPanel {
     viewport: Rc<Cell<Bounds<Pixels>>>,
     /// The Scene preview size last sent to the backend.
     viewport_requested: Cell<[u32; 2]>,
+    object_definition_drag: Rc<Cell<bool>>,
     last_mouse: Option<Point<Pixels>>,
     navigation_drag: Option<panels::scene::CameraDrag>,
     fly_keys: panels::scene::FlyKeys,

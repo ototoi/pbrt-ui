@@ -24,13 +24,14 @@ pub fn export_project(
     let evaluated = evaluate(&view)?;
     crate::schema::exportable(document)?;
     crate::schema::missing_required_resources(document)?;
+    let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
     let names = crate::emit::resource_names(document);
     let destination = crate::import::absolute_destination(destination)?;
     let temporary = tempfile::tempdir_in(destination.parent().unwrap())?;
     let staged = temporary.path().join("bundle");
     fs::create_dir(&staged)?;
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
-    let channels = stage_snapshot_channels(snapshot, store, &staged, &cancelled)?;
+    let channels = stage_channels(snapshot, store, &staged, &cancelled, &normal_maps.assets)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
@@ -54,6 +55,8 @@ pub fn export_project(
                 store,
                 assets: &assets,
                 channels: &channels,
+                mirrored_materials: &normal_maps.materials,
+                mesh_uv: &normal_maps.meshes,
                 names: &names,
                 spectra: &spectra,
                 cancelled: &cancelled,
@@ -196,9 +199,16 @@ pub fn asset_store_paths(
 pub fn asset_store_channel_paths(
     snapshot: &ProjectSnapshot,
     store: &ProjectStore,
-) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+) -> Result<BTreeMap<(AssetId, String), String>> {
+    let mirrored = normal_map_plan(
+        snapshot,
+        store,
+        &evaluate(&snapshot.scene_view()?)?,
+        &|| false,
+    )?
+    .assets;
     let mut paths = BTreeMap::new();
-    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+    for (id, asset) in channel_assets(snapshot.document(), &mirrored) {
         let source = snapshot
             .asset_path(store, id)
             .map_err(|error| match error {
@@ -208,12 +218,22 @@ pub fn asset_store_channel_paths(
                 },
                 error => error.into(),
             })?;
-        for channel in [Channel::G, Channel::B] {
-            let derived = store.derived_channel(asset, &source, channel)?;
-            paths.insert(
-                (id, channel.as_str()),
-                derived.path.to_string_lossy().into_owned(),
-            );
+        for key in channel_keys(snapshot.document(), id, &mirrored) {
+            let derived = match key.as_str() {
+                "g" => store.derived_channel(asset, &source, Channel::G)?,
+                "b" => store.derived_channel(asset, &source, Channel::B)?,
+                "a" => store.derived_channel(asset, &source, Channel::A)?,
+                "normal-flip-g" => store.derived_normal_flip_g(asset, &source)?,
+                _ => {
+                    let threshold = key
+                        .strip_prefix("mask-")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0) as f64
+                        / 10_000.;
+                    store.derived_mask(asset, &source, threshold)?
+                }
+            };
+            paths.insert((id, key), derived.path.to_string_lossy().into_owned());
         }
     }
     Ok(paths)
@@ -225,9 +245,26 @@ pub fn stage_snapshot_channels(
     store: &ProjectStore,
     staged: &Path,
     cancelled: &impl Fn() -> bool,
-) -> Result<BTreeMap<(AssetId, &'static str), String>> {
+) -> Result<BTreeMap<(AssetId, String), String>> {
+    let mirrored = normal_map_plan(
+        snapshot,
+        store,
+        &evaluate(&snapshot.scene_view()?)?,
+        cancelled,
+    )?
+    .assets;
+    stage_channels(snapshot, store, staged, cancelled, &mirrored)
+}
+
+fn stage_channels(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    staged: &Path,
+    cancelled: &impl Fn() -> bool,
+    mirrored: &BTreeSet<AssetId>,
+) -> Result<BTreeMap<(AssetId, String), String>> {
     let mut paths = BTreeMap::new();
-    for (id, asset) in metallic_roughness_assets(snapshot.document()) {
+    for (id, asset) in channel_assets(snapshot.document(), mirrored) {
         check(cancelled)?;
         let source = snapshot
             .asset_path(store, id)
@@ -252,26 +289,229 @@ pub fn stage_snapshot_channels(
                 }
             })
             .collect();
-        for channel in [Channel::G, Channel::B] {
+        for key in channel_keys(snapshot.document(), id, mirrored) {
             check(cancelled)?;
-            let name = format!("assets/{id}-{safe}.{}.png", channel.as_str());
+            let name = format!("assets/{id}-{safe}.{key}.png");
             let destination = staged.join(&name);
-            // A cached image that no longer matches its sidecar is rebuilt
-            // once from the asset, as the derived PLYs are.
-            let mut derived = store.derived_channel(asset, &source, channel)?;
+            let make = || -> project::Result<project::DerivedFile> {
+                match key.as_str() {
+                    "g" => store.derived_channel(asset, &source, Channel::G),
+                    "b" => store.derived_channel(asset, &source, Channel::B),
+                    "a" => store.derived_channel(asset, &source, Channel::A),
+                    "normal-flip-g" => store.derived_normal_flip_g(asset, &source),
+                    _ => {
+                        let threshold = key
+                            .strip_prefix("mask-")
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(0) as f64
+                            / 10_000.;
+                        store.derived_mask(asset, &source, threshold)
+                    }
+                }
+            };
+            let mut derived = make()?;
             let mut copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
             if copied.1 != derived.sha256 {
-                derived = store.rebuild_derived_channel(asset, &source, channel)?;
+                derived = match key.as_str() {
+                    "g" => store.rebuild_derived_channel(asset, &source, Channel::G)?,
+                    "b" => store.rebuild_derived_channel(asset, &source, Channel::B)?,
+                    "a" => store.rebuild_derived_channel(asset, &source, Channel::A)?,
+                    "normal-flip-g" => store.rebuild_derived_normal_flip_g(asset, &source)?,
+                    _ => {
+                        let threshold = key
+                            .strip_prefix("mask-")
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(0) as f64
+                            / 10_000.;
+                        store.rebuild_derived_mask(asset, &source, threshold)?
+                    }
+                };
                 copied = copy_hashed(File::open(&derived.path)?, &destination, cancelled)?;
             }
             let actual = fs::metadata(&derived.path)?.len();
             if copied.0 != actual || copied.1 != derived.sha256 {
                 return Err(invalid("derived channel image changed during export"));
             }
-            paths.insert((id, channel.as_str()), name);
+            paths.insert((id, key), name);
         }
     }
     Ok(paths)
+}
+
+fn channel_keys(
+    document: &ProjectDocument,
+    asset: AssetId,
+    mirrored: &BTreeSet<AssetId>,
+) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    if metallic_roughness_assets(document).contains_key(&asset) {
+        keys.extend(["g".into(), "b".into()]);
+    }
+    for resource in document
+        .resources
+        .values()
+        .filter(|r| r.implementation == project::gltf_material::IMPLEMENTATION)
+    {
+        if mirrored.contains(&asset) && resource.parameters.iter().any(|p| {
+            p.name == project::gltf_material::NORMAL_MAP
+                && matches!(&p.values, ParameterValues::Assets(ids) if ids.first() == Some(&asset))
+        }) {
+            keys.insert("normal-flip-g".into());
+        }
+        let map = resource
+            .parameters
+            .iter()
+            .find(|p| p.name == project::gltf_material::BASE_COLOR_MAP)
+            .and_then(|p| match &p.values {
+                ParameterValues::Assets(v) => v.first().copied(),
+                _ => None,
+            });
+        if map != Some(asset) {
+            continue;
+        }
+        if let crate::gltf_export::Coverage::Image { key, .. } =
+            crate::gltf_export::coverage(resource)
+        {
+            keys.insert(key);
+        }
+    }
+    keys
+}
+#[derive(Default)]
+struct NormalMapPlan {
+    materials: BTreeSet<ResourceId>,
+    assets: BTreeSet<AssetId>,
+    meshes: BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+}
+
+fn normal_map_plan(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    evaluated: &EvaluatedScene,
+    cancelled: &impl Fn() -> bool,
+) -> Result<NormalMapPlan> {
+    use crate::mesh_uv::{self, Orientation};
+    use std::collections::btree_map::Entry;
+    let view = snapshot.scene_view()?;
+    let mut plan = NormalMapPlan::default();
+    for (id, state) in &evaluated.nodes {
+        let MaterialBinding::Resource(material_id) = state.material else {
+            continue;
+        };
+        let Some(resource) = view.resource(material_id).filter(|resource| {
+            resource.kind == ResourceKind::Material
+                && resource.implementation == project::gltf_material::IMPLEMENTATION
+        }) else {
+            continue;
+        };
+        let Some(normal) =
+            resource
+                .parameters
+                .iter()
+                .find_map(|parameter| match &parameter.values {
+                    ParameterValues::Assets(ids)
+                        if parameter.name == project::gltf_material::NORMAL_MAP =>
+                    {
+                        ids.first().copied()
+                    }
+                    _ => None,
+                })
+        else {
+            continue;
+        };
+        let Some(Node {
+            data:
+                NodeKind::Entity {
+                    entity: EntityKind::Shape,
+                    implementation,
+                    parameters,
+                    ..
+                },
+            ..
+        }) = view.node(*id)
+        else {
+            continue;
+        };
+        let orientation = if implementation == "plymesh"
+            && let Some(asset_id) = mesh_uv::filename_asset(parameters)
+            && let Some(asset) = view
+                .document
+                .assets
+                .get(&asset_id)
+                .filter(|asset| asset.media_type == mesh::MEDIA_TYPE)
+        {
+            match plan.meshes.entry(asset_id) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    check(cancelled)?;
+                    let path = snapshot.asset_path(store, asset_id)?;
+                    *entry.insert(mesh_uv::orientation(&mesh_uv::read_verified(asset, &path)?))
+                }
+            }
+        } else {
+            Orientation::Standard
+        };
+        let mirrored_transform = crate::emit::determinant(&state.start) < 0.;
+        let needs_variant = match orientation {
+            Orientation::Standard => mirrored_transform,
+            Orientation::Mirrored => !mirrored_transform,
+            Orientation::Mixed => {
+                mirrored_transform || !mesh_uv::needs_ply_displacement(parameters)
+            }
+        };
+        if needs_variant {
+            plan.materials.insert(material_id);
+            plan.assets.insert(normal);
+        }
+    }
+    Ok(plan)
+}
+
+fn channel_assets<'a>(
+    document: &'a ProjectDocument,
+    mirrored: &BTreeSet<AssetId>,
+) -> BTreeMap<AssetId, &'a Asset> {
+    let mut assets = metallic_roughness_assets(document);
+    for resource in document.resources.values() {
+        if resource.implementation != project::gltf_material::IMPLEMENTATION {
+            continue;
+        }
+        let normal = resource
+            .parameters
+            .iter()
+            .find(|p| p.name == project::gltf_material::NORMAL_MAP)
+            .and_then(|p| match &p.values {
+                ParameterValues::Assets(ids) => ids.first().copied(),
+                _ => None,
+            });
+        if normal.is_some_and(|normal| mirrored.contains(&normal))
+            && let Some(asset) = normal.and_then(|normal| document.assets.get(&normal))
+        {
+            assets.insert(normal.unwrap(), asset);
+        }
+        let Some(id) = resource
+            .parameters
+            .iter()
+            .find(|p| p.name == project::gltf_material::BASE_COLOR_MAP)
+            .and_then(|p| match &p.values {
+                ParameterValues::Assets(v) => v.first().copied(),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        if !channel_keys(document, id, mirrored).is_empty()
+            && let Some(asset) = document.assets.get(&id)
+        {
+            assets.insert(id, asset);
+        }
+        if mirrored.contains(&id)
+            && let Some(asset) = document.assets.get(&id)
+        {
+            assets.insert(id, asset);
+        }
+    }
+    assets
 }
 
 fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &Asset> {
@@ -558,6 +798,7 @@ pub fn program_from_project(
     // fallback for the parameter's text.
     let spectra = BTreeMap::new();
     let channels = BTreeMap::new();
+    let mirrored_materials = BTreeSet::new();
     let emitter = Emitter {
         preview: true,
         snapshot: Some(snapshot),
@@ -566,6 +807,8 @@ pub fn program_from_project(
         store,
         assets,
         channels: &channels,
+        mirrored_materials: &mirrored_materials,
+        mesh_uv: &BTreeMap::new(),
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,
@@ -612,7 +855,7 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         resource.kind == ResourceKind::Material
             && resource.implementation == project::gltf_material::IMPLEMENTATION
     }) {
-        let (_, lost) = crate::gltf_export::declarations(
+        let (_, lost, _) = crate::gltf_export::declarations(
             resource,
             &resource.label,
             &occupied,

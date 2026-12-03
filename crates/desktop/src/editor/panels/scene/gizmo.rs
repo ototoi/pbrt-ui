@@ -184,7 +184,7 @@ impl EditorPanel {
         let interactive = {
             let session = self.session.read(cx);
             crate::editor::session::scene_geometry_interactive(
-                session.updating,
+                session.preview_update.pending(),
                 session.stale_frame,
             )
         };
@@ -226,7 +226,7 @@ impl EditorPanel {
         let interactive = {
             let session = self.session.read(cx);
             crate::editor::session::scene_geometry_interactive(
-                session.updating,
+                session.preview_update.pending(),
                 session.stale_frame,
             )
         };
@@ -552,7 +552,7 @@ impl EditorPanel {
         let interactive = {
             let session = self.session.read(cx);
             crate::editor::session::scene_geometry_interactive(
-                session.updating,
+                session.preview_update.pending(),
                 session.stale_frame,
             )
         };

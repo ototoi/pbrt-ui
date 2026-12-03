@@ -59,7 +59,7 @@ pub use store::{
     AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,
     DERIVED_PLY_VERSION, DerivedFile, DerivedPly, FolderScan, FolderStore, FormatThreePlan,
     LegacyStore, ObjectStore, PROJECT_FORMAT_VERSION, ProjectStore, SaveReceipt, cache_get,
-    cache_put, ensure_cache,
+    cache_put, ensure_cache, mask_key,
 };
 pub use transform_parents::resolve_transform_parents;
 

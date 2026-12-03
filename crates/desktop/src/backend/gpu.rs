@@ -251,7 +251,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                         // Design order: render → outline → rgb-a conversion,
                         // then the frame_render record covers the whole
                         // worker-side finish.
-                        let frame = finish_frame(frame, &highlight);
+                        let frame = finish_frame(frame, &highlight, mode);
                         preview_timing::record("frame_render", started, None, &key, Some(id));
                         // A render that ran the deferred lit
                         // texture stage reports it as the same
@@ -422,12 +422,17 @@ pub(super) fn swap_bgra_to_rgba(rgba: &mut [u8]) {
 /// thread). The order matches the old serial pipeline exactly — the
 /// outline is painted on the BGRA readback, then the channels swap — so
 /// the on-screen outline color stays byte-identical to before.
-fn finish_frame(mut frame: PreviewFrame, highlight: &BTreeSet<u32>) -> PreviewFrame {
+fn finish_frame(
+    mut frame: PreviewFrame,
+    highlight: &BTreeSet<u32>,
+    mode: PreviewMode,
+) -> PreviewFrame {
     outline_selection(
         &mut frame.rgba,
         &frame.pick_ids,
         frame.width as usize,
         highlight,
+        mode != PreviewMode::Lit,
     );
     swap_bgra_to_rgba(&mut frame.rgba);
     frame
@@ -542,7 +547,7 @@ mod tests {
             height: 1,
             backend: "headless".into(),
         };
-        let frame = finish_frame(frame, &BTreeSet::from([7]));
+        let frame = finish_frame(frame, &BTreeSet::from([7]), PreviewMode::Solid);
         // Untouched pixels swap their channels: BGRA [1,2,3] → rgba [3,2,1].
         assert_eq!(&frame.rgba[0..4], &[3, 2, 1, 255]);
         assert_eq!(&frame.rgba[16..20], &[3, 2, 1, 255]);
@@ -553,5 +558,25 @@ mod tests {
         assert_eq!(&frame.rgba[4..8], &[40, 160, 255, 255]);
         assert_eq!(&frame.rgba[8..12], &[40, 160, 255, 255]);
         assert_eq!(&frame.rgba[12..16], &[40, 160, 255, 255]);
+    }
+
+    #[test]
+    fn lit_selection_keeps_the_shaded_interior() {
+        let frame = PreviewFrame {
+            rgba: [10, 30, 90, 255].repeat(7),
+            pick_ids: vec![0, 0, 7, 7, 7, 0, 0],
+            width: 7,
+            height: 1,
+            backend: "headless".into(),
+        };
+        let frame = finish_frame(frame, &BTreeSet::from([7]), PreviewMode::Lit);
+        let shaded = &[90, 30, 10, 255];
+        let outline = &[40, 160, 255, 255];
+        assert!(
+            frame
+                .rgba
+                .chunks_exact(4)
+                .eq([shaded, outline, outline, shaded, outline, outline, shaded,])
+        );
     }
 }

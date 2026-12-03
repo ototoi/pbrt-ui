@@ -700,7 +700,9 @@ struct Display {
     /// The wire camera this display last wrote to, or adopted from, the shared
     /// view. A shared camera that differs from it was set by another client.
     synced_camera: Option<Value>,
-    /// When the idle, read-only look for an external camera runs next.
+    /// The last mode this display saw or published in the shared view.
+    synced_mode: Option<PreviewMode>,
+    /// When the idle, read-only look at the shared view runs next.
     view_watch_due: Option<Instant>,
     mode: PreviewMode,
     size: [u32; 2],

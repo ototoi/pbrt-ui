@@ -2103,7 +2103,7 @@ fn the_new_resource_menu_summary_lists_creatable_implementations() {
             .unwrap()
             .contains(&json!("metal-Cu-eta"))
     );
-    // The kind folders the menu aims creations at exist in every project.
+    // A PBRT-imported project carries the conventional folders the menu uses.
     let (_project_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
     let core = host.handle();
     for folder in ["Materials", "Textures", "Media", "Objects"] {
@@ -2268,6 +2268,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
@@ -2367,6 +2368,7 @@ fn a_settled_save_logs_one_console_line() {
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
@@ -2499,6 +2501,7 @@ fn a_refused_job_submission_settles_its_form() {
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
@@ -2592,6 +2595,7 @@ fn parallel_imports_each_deliver_their_reports() {
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
@@ -2800,6 +2804,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],
@@ -3348,9 +3353,9 @@ fn an_idle_display_keeps_looking_at_the_shared_view() {
 }
 
 #[test]
-fn an_idle_display_adopts_a_camera_without_overwriting_the_callers_view() {
+fn an_idle_display_adopts_camera_and_mode_without_overwriting_the_callers_view() {
     let (_temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
-    let mut display = bare_display(host.handle()).0;
+    let (mut display, updates) = bare_display(host.handle());
     display.last_project = json!({"context":{"project":project}});
     display.project_geometry = Some(protocol::geometry::GeometryManifest::default());
     display.view_due = Some(Instant::now() - Duration::from_millis(1));
@@ -3381,6 +3386,12 @@ fn an_idle_display_adopts_a_camera_without_overwriting_the_callers_view() {
     display.view_watch_due = Some(Instant::now() - Duration::from_millis(1));
     display.poll_view_sync();
     assert_eq!(display.camera.to_protocol().eye, remote_camera.eye);
+    assert_eq!(display.mode, PreviewMode::Lit);
+    assert!(
+        updates
+            .try_iter()
+            .any(|update| matches!(update, Update::Mode(PreviewMode::Lit)))
+    );
     let after = request(
         &display.core,
         Method::ProjectGetView,
@@ -4740,6 +4751,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         camera: ViewerCamera::frame(None, 16. / 9.),
         scene_camera: None,
         synced_camera: None,
+        synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
         size: [1280, 720],

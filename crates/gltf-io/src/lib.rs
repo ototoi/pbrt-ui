@@ -86,7 +86,7 @@ pub fn prepare(
             .unwrap_or("Model"),
         "Model",
     );
-    let mut document = project::ProjectDocument::new_empty(title.clone());
+    let mut document = project::ProjectDocument::new_blank(title.clone());
     document.folders.extend([
         title.clone(),
         format!("{title}/Meshes"),

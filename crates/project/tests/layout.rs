@@ -2,7 +2,9 @@
 //! sanitizing, the `_N` numbering and the per-kind default folders. Import
 //! and resource creation share these; the desktop additionally has its
 //! ` (N)` display form, which is a screen-only rule handled by the UI.
-use project::layout::{LocationNamer, fallback_stem, kind_extension, kind_folder, sanitize};
+use project::layout::{
+    LocationNamer, fallback_stem, kind_extension, kind_folder, kind_folder_or_root, sanitize,
+};
 
 #[test]
 fn sanitize_replaces_path_characters_and_keeps_the_rest() {
@@ -74,4 +76,29 @@ fn kinds_own_their_default_folders_and_extensions() {
         assert_eq!(kind_folder(kind), folder);
         assert_eq!(kind_extension(kind), extension);
     }
+}
+
+#[test]
+fn automatic_resources_use_an_existing_kind_folder_or_the_root() {
+    let mut folders = std::collections::BTreeSet::new();
+    assert_eq!(
+        kind_folder_or_root(&folders, project::ResourceKind::Material),
+        ""
+    );
+    folders.insert("Materials".into());
+    assert_eq!(
+        kind_folder_or_root(&folders, project::ResourceKind::Material),
+        "Materials"
+    );
+    assert_eq!(
+        kind_folder_or_root(&folders, project::ResourceKind::Texture),
+        ""
+    );
+    // Folder identity is case-insensitive; reuse the stored spelling.
+    let mut lowered = std::collections::BTreeSet::new();
+    lowered.insert("materials".into());
+    assert_eq!(
+        kind_folder_or_root(&lowered, project::ResourceKind::Material),
+        "materials"
+    );
 }

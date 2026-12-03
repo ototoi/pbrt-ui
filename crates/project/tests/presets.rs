@@ -928,6 +928,58 @@ fn preset_listings_cover_the_camera_and_floor() {
 }
 
 #[test]
+fn a_new_project_has_only_the_folder_its_scene_needs() {
+    let document = presets::initial_document("Fresh", CoordinateSystem::default()).unwrap();
+    assert_eq!(
+        document.folders,
+        std::collections::BTreeSet::from(["Scenes".to_owned()]),
+        "New Project must not pre-create Materials, Textures, Images and the other empty folders"
+    );
+    let scene = scene(&document);
+    assert_eq!(scene.location, "Scenes/Fresh.scene");
+    document.validate().unwrap();
+}
+
+#[test]
+fn an_empty_document_starts_with_no_folders() {
+    assert!(ProjectDocument::new_blank("Empty").folders.is_empty());
+}
+
+#[test]
+fn a_new_project_camera_looks_at_the_floor_from_an_oblique_angle() {
+    for up in Axis::ALL {
+        for handedness in [Handedness::Left, Handedness::Right] {
+            let coordinates = CoordinateSystem::new(up, handedness);
+            let document = presets::initial_document("Fresh", coordinates).unwrap();
+            let scene = scene(&document);
+            let camera = scene.render_camera.unwrap();
+            let NodeKind::Entity {
+                pose: Some(pose), ..
+            } = &scene.nodes[&camera].data
+            else {
+                panic!("the initial camera is posed");
+            };
+            let forward = [pose.start[2], pose.start[6], pose.start[10]];
+            let up_vector = up.vector();
+            let elevation = -(0..3)
+                .map(|i| forward[i] * up_vector[i])
+                .sum::<f64>()
+                .asin()
+                .to_degrees();
+            assert!((20. ..35.).contains(&elevation), "{up}: {elevation}°");
+            assert!(
+                (0..3)
+                    .filter(|&i| up_vector[i] == 0. && forward[i].abs() > 0.2)
+                    .count()
+                    == 2,
+                "{up}: {forward:?}"
+            );
+            assert_eq!(CoordinateSystem::estimate(&pose.start), Some(coordinates));
+        }
+    }
+}
+
+#[test]
 fn the_initial_document_carries_camera_floor_and_environment() {
     for (up, handedness) in [
         (Axis::PosY, Handedness::Left),

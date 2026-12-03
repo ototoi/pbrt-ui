@@ -443,7 +443,7 @@ pub fn initial_document(
     title: &str,
     coordinate_system: CoordinateSystem,
 ) -> Result<crate::ProjectDocument, crate::ProjectError> {
-    let mut document = crate::ProjectDocument::new(title);
+    let mut document = crate::ProjectDocument::new_project(title);
     // The scene file is named after the title, which may hold `:` or `/`.
     for scene in document.scenes.values_mut() {
         let stem = file_stem(title).unwrap_or_else(|| "Scene".to_owned());
@@ -486,7 +486,7 @@ pub fn initial_document(
                 parent: world,
                 after: None,
                 definition: None,
-                view: None,
+                view: Some(initial_camera_view(coordinate_system)),
             },
             // the render trio in PBRT file order, with quality values ahead of pbrt-r4's defaults.
             crate::Edit::CreateConfiguration {
@@ -561,6 +561,33 @@ fn filename_safe(character: char) -> bool {
     character.is_alphanumeric() || matches!(character, '-' | '_' | '.' | ' ')
 }
 
+/// The front used by both camera presets and viewport framing.
+fn camera_front(up: crate::Axis) -> crate::Axis {
+    use crate::Axis;
+    match up {
+        Axis::PosY | Axis::PosX | Axis::NegX => Axis::PosZ,
+        Axis::NegY => Axis::NegZ,
+        Axis::PosZ => Axis::NegY,
+        Axis::NegZ => Axis::PosY,
+    }
+}
+
+fn initial_camera_view(coordinate_system: CoordinateSystem) -> PresetView {
+    let up = coordinate_system.up_vector();
+    let front = camera_front(coordinate_system.up).vector();
+    let side = [
+        up[1] * front[2] - up[2] * front[1],
+        up[2] * front[0] - up[0] * front[2],
+        up[0] * front[1] - up[1] * front[0],
+    ];
+    // Show the side and top of an object resting on the starter floor.
+    // The target sits half a unit above the floor at the center.
+    PresetView {
+        position: std::array::from_fn(|i| 6. * front[i] + 3. * side[i] + 4. * up[i]),
+        look_at: up.map(|value| 0.5 * value),
+    }
+}
+
 /// A fresh perspective camera's pose: from the caller's viewport
 /// view, or the default placement (on the scene's front side, a
 /// little above the origin, looking at it), rolled with the scene's up axis and carrying
@@ -575,15 +602,7 @@ pub fn camera_pose(
     let (position, look_at) = match view {
         Some(view) => (view.position, view.look_at),
         None => {
-            // The scene's front side, the same one `framing_camera_up`
-            // views from (+Z for Y-up, −Y for Z-up), so the render camera
-            // and Frame/Focus agree on where the front is.
-            let front = match coordinate_system.up {
-                crate::Axis::PosY | crate::Axis::PosX | crate::Axis::NegX => crate::Axis::PosZ,
-                crate::Axis::NegY => crate::Axis::NegZ,
-                crate::Axis::PosZ => crate::Axis::NegY,
-                crate::Axis::NegZ => crate::Axis::PosY,
-            };
+            let front = camera_front(coordinate_system.up);
             let forward = front.vector().map(|value| -value);
             let look_at = up.map(|value| value * 0.5);
             let position = [

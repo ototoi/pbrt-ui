@@ -1,3 +1,4 @@
+use clap::Parser;
 use scene_parse::{ParseOptions, parse_scene};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -10,18 +11,16 @@ fn main() {
     }
 }
 
+#[derive(Parser)]
+#[command(name = "pbrt-ui-preview", version)]
+struct Args {
+    scene: PathBuf,
+    #[arg(default_value = "pbrt-ui-preview")]
+    output: PathBuf,
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let scene = args
-        .next()
-        .ok_or("usage: pbrt-ui-preview SCENE.pbrt [OUTPUT_DIR]")?;
-    let output = args
-        .next()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("pbrt-ui-preview"));
-    if args.next().is_some() {
-        return Err("usage: pbrt-ui-preview SCENE.pbrt [OUTPUT_DIR]".into());
-    }
+    let Args { scene, output } = Args::parse();
     let preview = parse_scene(&scene, ParseOptions::default())?;
     preview.write_to(&output)?;
     let mut diagnostic_counts = BTreeMap::new();

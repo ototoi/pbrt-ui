@@ -218,7 +218,8 @@ pub enum Edit {
         resource_kind: ResourceKind,
         implementation: String,
         label: String,
-        /// None lands in the kind's default folder.
+        /// None lands in the kind's default folder when the document has it,
+        /// otherwise the Assets root.
         folder: Option<String>,
         texture_value_type: Option<TextureValueType>,
         parameters: Vec<Parameter>,
@@ -1817,10 +1818,10 @@ impl ProjectSession {
                             "object definitions take no implementation or parameters",
                         ));
                     }
-                    let folder = folder
-                        .clone()
-                        .unwrap_or_else(|| crate::layout::kind_folder(*resource_kind).to_owned());
-                    if !document.folders.contains(&folder) {
+                    let folder = folder.clone().unwrap_or_else(|| {
+                        crate::layout::kind_folder_or_root(&document.folders, *resource_kind)
+                    });
+                    if !folder.is_empty() && !document.folders.contains(&folder) {
                         return Err(invalid("resource folder does not exist"));
                     }
                     // Shared placement numbers around every existing
@@ -1842,6 +1843,7 @@ impl ProjectSession {
                                 .values()
                                 .map(|asset| asset.location.as_str()),
                         )
+                        .chain(document.folders.iter().map(String::as_str))
                     {
                         namer.reserve(location);
                     }
@@ -2196,8 +2198,10 @@ impl ProjectSession {
                                     .map(|resource| resource.id)
                                     .unwrap_or_else(|| {
                                         let id = ResourceId::new();
-                                        let folder =
-                                            crate::layout::kind_folder(ResourceKind::Material);
+                                        let folder = crate::layout::kind_folder_or_root(
+                                            &document.folders,
+                                            ResourceKind::Material,
+                                        );
                                         let mut namer = crate::layout::LocationNamer::new();
                                         for location in document
                                             .scenes
@@ -2215,6 +2219,7 @@ impl ProjectSession {
                                                     .values()
                                                     .map(|asset| asset.location.as_str()),
                                             )
+                                            .chain(document.folders.iter().map(String::as_str))
                                         {
                                             namer.reserve(location);
                                         }
@@ -2222,7 +2227,7 @@ impl ProjectSession {
                                             id,
                                             label: "Default Material".into(),
                                             location: namer.take(
-                                                folder,
+                                                &folder,
                                                 "Default Material",
                                                 crate::layout::kind_extension(
                                                     ResourceKind::Material,

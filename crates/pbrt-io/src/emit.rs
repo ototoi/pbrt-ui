@@ -53,6 +53,12 @@ pub(crate) fn quoted(s: &str) -> String {
     out
 }
 
+pub(crate) fn determinant(matrix: &project::math::Mat4) -> f64 {
+    let m = &matrix.0;
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
 fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
     let mut out = Vec::new();
     let positions = match &mesh.positions {
@@ -66,15 +72,8 @@ fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
         value_type: "integer".into(),
         color_space: Default::default(),
         values: ParameterValues::Integers(
-            mesh.triangles
-                .iter()
-                .flat_map(|v| v.iter().map(|n| i64::from(*n)))
-                // trianglemesh has no quads: split each into two triangles.
-                .chain(
-                    mesh.quads
-                        .iter()
-                        .flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d].map(i64::from)),
-                )
+            crate::mesh_uv::triangles(mesh)
+                .flat_map(|(_, triangle)| triangle.map(i64::from))
                 .collect(),
         ),
     });
@@ -104,15 +103,11 @@ fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
             name: "faceIndices".into(),
             value_type: "integer".into(),
             color_space: Default::default(),
-            // A split quad's two triangles share its face index.
-            values: ParameterValues::Integers({
-                let (triangles, quads) = values.split_at(mesh.triangles.len().min(values.len()));
-                triangles
-                    .iter()
-                    .map(|n| i64::from(*n))
-                    .chain(quads.iter().flat_map(|n| [i64::from(*n); 2]))
-                    .collect()
-            }),
+            values: ParameterValues::Integers(
+                crate::mesh_uv::triangles(mesh)
+                    .map(|(face, _)| i64::from(values[face]))
+                    .collect(),
+            ),
         });
     }
     out
@@ -259,7 +254,9 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub evaluated: &'a EvaluatedScene,
     pub store: &'a ProjectStore,
     pub assets: &'a BTreeMap<AssetId, String>,
-    pub channels: &'a BTreeMap<(AssetId, &'static str), String>,
+    pub channels: &'a BTreeMap<(AssetId, String), String>,
+    pub mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+    pub mirrored_materials: &'a std::collections::BTreeSet<ResourceId>,
     pub names: &'a BTreeMap<ResourceId, String>,
     /// Exported spd paths for SpectrumData resources, as a `spectrum`
     /// parameter references them. The text export stages the files; the
@@ -399,18 +396,12 @@ pub(crate) fn unset_imagemaps<'a>(
 }
 
 impl<'a, F: Fn() -> bool> Emitter<'a, F> {
-    fn tangent_mesh(
+    fn inline_mesh(
         &self,
         parameters: &[project::Parameter],
-    ) -> Result<Option<(mesh::Mesh, Vec<project::Parameter>)>, Error> {
-        let Some(asset) = parameters
-            .iter()
-            .find(|p| p.name == "filename")
-            .and_then(|p| match &p.values {
-                ParameterValues::Assets(ids) => ids.first().copied(),
-                _ => None,
-            })
-        else {
+        split_uv: bool,
+    ) -> Result<Option<mesh::Mesh>, Error> {
+        let Some(asset) = crate::mesh_uv::filename_asset(parameters) else {
             return Ok(None);
         };
         let record = self
@@ -426,27 +417,41 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             Some(snapshot) => snapshot.asset_path(self.store, asset)?,
             None => self.store.asset_path(asset)?,
         };
-        // Only the chunk headers: most meshes have no tangents and stay
-        // plymesh over their derived PLY.
-        let tangents = mesh::info(std::fs::File::open(&path)?)
-            .map_err(|error| invalid(error.to_string()))?
-            .tangents;
-        if !tangents {
+        // Ordinary meshes stay in their derived PLY. PBRT needs an inline
+        // trianglemesh to preserve S or bind the two UV groups separately.
+        if !split_uv
+            && !mesh::info(std::fs::File::open(&path)?)
+                .map_err(|error| invalid(error.to_string()))?
+                .tangents
+        {
             return Ok(None);
         }
-        // Staging skips tangent meshes, so their bytes are checked here.
-        let bytes = std::fs::read(path)?;
-        if format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes)) != record.sha256 {
-            return Err(invalid("asset changed during export"));
-        }
-        let decoded = mesh::decode(&bytes).map_err(|error| invalid(error.to_string()))?;
-        let extras = parameters
-            .iter()
-            .filter(|p| !matches!(p.name.as_str(), "filename" | "displacement" | "edgelength"))
-            .cloned()
-            .collect();
-        Ok(Some((decoded, extras)))
+        Ok(Some(crate::mesh_uv::read_verified(record, &path)?))
     }
+
+    fn bind_normal_map_variant(
+        &self,
+        sink: &mut dyn Emission,
+        material: &project::Resource,
+    ) -> Result<(), Error> {
+        sink.begin("AttributeBegin", false)?;
+        sink.end_directive()?;
+        let occupied = self
+            .names
+            .values()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let (_, variant) = crate::gltf_export::mirrored_declarations(
+            material,
+            &self.resource_name(material.id),
+            &occupied,
+            self.channels,
+        );
+        sink.begin("NamedMaterial", false)?;
+        sink.positional(&Token::Quoted(variant))?;
+        sink.end_directive()
+    }
+
     fn resource_name(&self, id: ResourceId) -> String {
         self.names.get(&id).cloned().unwrap_or_else(|| name(id))
     }
@@ -672,6 +677,48 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.evaluated.resources[&r.id].color_space,
                         )?;
                         sink.end_directive()?;
+                    }
+                    if !self.preview && self.mirrored_materials.contains(&r.id) {
+                        for declaration in crate::gltf_export::mirrored_declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        )
+                        .0
+                        {
+                            match declaration.kind {
+                                kind @ (crate::gltf_export::DeclarationKind::Texture
+                                | crate::gltf_export::DeclarationKind::FloatTexture) => {
+                                    sink.begin("Texture", false)?;
+                                    sink.positional(&Token::Quoted(declaration.name))?;
+                                    sink.positional(
+                                        &Token::Quoted(
+                                            if kind
+                                                == crate::gltf_export::DeclarationKind::FloatTexture
+                                            {
+                                                "float"
+                                            } else {
+                                                "spectrum"
+                                            }
+                                            .into(),
+                                        ),
+                                    )?;
+                                    sink.positional(&Token::Quoted(declaration.implementation))?;
+                                }
+                                crate::gltf_export::DeclarationKind::Material => {
+                                    sink.begin("MakeNamedMaterial", false)?;
+                                    sink.positional(&Token::Quoted(declaration.name))?;
+                                    sink.builtin_type(&declaration.implementation)?;
+                                }
+                            }
+                            self.parameters(
+                                sink,
+                                &declaration.parameters,
+                                &self.evaluated.resources[&r.id].color_space,
+                            )?;
+                            sink.end_directive()?;
+                        }
                     }
                     return Ok(());
                 }
@@ -1162,6 +1209,23 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     None
                 };
+                use crate::mesh_uv::Orientation;
+                let normal_mapped = gltf_material.is_some_and(|material| {
+                    material.parameters.iter().any(|parameter| {
+                        parameter.name == project::gltf_material::NORMAL_MAP
+                            && matches!(&parameter.values, ParameterValues::Assets(ids) if !ids.is_empty())
+                    })
+                });
+                let orientation = if !self.preview && normal_mapped && implementation == "plymesh" {
+                    crate::mesh_uv::filename_asset(parameters)
+                        .and_then(|asset| self.mesh_uv.get(&asset).copied())
+                        .unwrap_or_default()
+                } else {
+                    Orientation::Standard
+                };
+                let split_uv = matches!(orientation, Orientation::Mixed)
+                    && !crate::mesh_uv::needs_ply_displacement(parameters);
+                let mirrored_transform = determinant(&self.evaluated.nodes[&id].start) < 0.;
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
                     .filter(|_| {
@@ -1182,9 +1246,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.end_parameter()?;
                     sink.end_directive()?;
                 }
-                let tangent_mesh =
+                let inline_mesh =
                     if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
-                        self.tangent_mesh(parameters)?
+                        self.inline_mesh(parameters, split_uv)?
                     } else {
                         None
                     };
@@ -1195,23 +1259,6 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 {
                     self.emit_pose(sink, pose)?;
                 }
-                sink.begin(
-                    match entity {
-                        EntityKind::Shape => "Shape",
-                        EntityKind::Camera => "Camera",
-                        EntityKind::Light => "LightSource",
-                        EntityKind::AreaLight => "AreaLightSource",
-                    },
-                    false,
-                )?;
-                sink.positional(&Token::Quoted(
-                    if tangent_mesh.is_some() {
-                        "trianglemesh"
-                    } else {
-                        implementation
-                    }
-                    .to_owned(),
-                ))?;
                 // Export folds the approximated coverage in; the preview
                 // cuts a mask with the material's own alpha (Lit reads blend
                 // from the material).
@@ -1229,25 +1276,87 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         )
                         .1
                     }
-                    Some(r) => crate::gltf_export::alpha(r)
-                        .map(|value| project::Parameter::floats("alpha", [value])),
+                    Some(r) => {
+                        // The same call as the material's declarations, so
+                        // the shape names the texture it actually declared.
+                        let occupied = self
+                            .names
+                            .values()
+                            .map(|name| name.to_ascii_lowercase())
+                            .collect();
+                        crate::gltf_export::declarations(
+                            r,
+                            &self.resource_name(r.id),
+                            &occupied,
+                            self.channels,
+                        )
+                        .2
+                    }
                     None => None,
                 };
-                if let Some((mesh, mut extras)) = tangent_mesh {
-                    let mut values = mesh_parameters(&mesh);
-                    values.append(&mut extras);
-                    if let Some(coverage) = coverage {
-                        apply_coverage(&mut values, coverage);
-                    }
-                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
-                } else if let Some(coverage) = coverage {
-                    let mut values = parameters.clone();
-                    apply_coverage(&mut values, coverage);
-                    self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                let groups: &[Option<bool>] = if split_uv {
+                    &[Some(false), Some(true)]
                 } else {
-                    self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                    &[None]
+                };
+                for &group in groups {
+                    let mirrored_uv = group.unwrap_or(matches!(orientation, Orientation::Mirrored));
+                    let variant = gltf_material.filter(|material| {
+                        (mirrored_transform ^ mirrored_uv)
+                            && self.mirrored_materials.contains(&material.id)
+                    });
+                    if let Some(material) = variant {
+                        self.bind_normal_map_variant(sink, material)?;
+                    }
+                    sink.begin(
+                        match entity {
+                            EntityKind::Shape => "Shape",
+                            EntityKind::Camera => "Camera",
+                            EntityKind::Light => "LightSource",
+                            EntityKind::AreaLight => "AreaLightSource",
+                        },
+                        false,
+                    )?;
+                    sink.positional(&Token::Quoted(
+                        if inline_mesh.is_some() {
+                            "trianglemesh"
+                        } else {
+                            implementation
+                        }
+                        .to_owned(),
+                    ))?;
+                    if let Some(mesh) = &inline_mesh {
+                        let partition =
+                            group.map(|mirrored| crate::mesh_uv::partition(mesh, mirrored));
+                        let mut values = mesh_parameters(partition.as_ref().unwrap_or(mesh));
+                        values.extend(
+                            parameters
+                                .iter()
+                                .filter(|p| {
+                                    !matches!(
+                                        p.name.as_str(),
+                                        "filename" | "displacement" | "edgelength"
+                                    )
+                                })
+                                .cloned(),
+                        );
+                        if let Some(coverage) = coverage.clone() {
+                            apply_coverage(&mut values, coverage);
+                        }
+                        self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                    } else if let Some(coverage) = coverage.clone() {
+                        let mut values = parameters.clone();
+                        apply_coverage(&mut values, coverage);
+                        self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
+                    } else {
+                        self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                    }
+                    sink.end_directive()?;
+                    if variant.is_some() {
+                        sink.begin("AttributeEnd", false)?;
+                        sink.end_directive()?;
+                    }
                 }
-                sink.end_directive()?;
                 if wrapped_emission {
                     sink.begin("AttributeEnd", false)?;
                     sink.end_directive()?;
@@ -1716,6 +1825,8 @@ mod tests {
                 store: &store,
                 assets: &assets,
                 channels: &channels,
+                mirrored_materials: &std::collections::BTreeSet::new(),
+                mesh_uv: &BTreeMap::new(),
                 names: &names,
                 spectra: &spectra,
                 cancelled: &|| false,

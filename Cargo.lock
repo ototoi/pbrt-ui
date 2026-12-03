@@ -924,9 +924,10 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "protocol",
  "serde_json",
  "thiserror 2.0.21",
@@ -1072,9 +1073,10 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "flate2",
  "gltf-io",
  "image 0.24.9",
@@ -1356,11 +1358,12 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ashpd",
  "base64 0.22.1",
  "block2 0.6.2",
+ "clap",
  "core",
  "flate2",
  "futures-channel",
@@ -1758,7 +1761,7 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "fit-ltc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "glam",
@@ -2212,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "gltf-io"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -3905,9 +3908,10 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "cli",
  "protocol",
  "serde_json",
@@ -3949,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "mesh"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -4812,7 +4816,7 @@ dependencies = [
 
 [[package]]
 name = "pbrt-io"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "image 0.24.9",
@@ -5109,7 +5113,7 @@ dependencies = [
 
 [[package]]
 name = "project"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "image 0.24.9",
  "libc",
@@ -5125,7 +5129,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5873,8 +5877,9 @@ dependencies = [
 
 [[package]]
 name = "scene-parse"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
+ "clap",
  "flate2",
  "image 0.24.9",
  "protocol",
@@ -5888,9 +5893,10 @@ dependencies = [
 
 [[package]]
 name = "scene-view"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
+ "clap",
  "half",
  "image 0.24.9",
  "naga 30.0.1",
@@ -6322,7 +6328,7 @@ dependencies = [
 
 [[package]]
 name = "spectrum"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "spin"
@@ -8594,7 +8600,10 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
+dependencies = [
+ "clap",
+]
 
 [[package]]
 name = "y4m"

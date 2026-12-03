@@ -106,6 +106,14 @@ pub struct CopyBuiltinMeshAsset {
     pub asset: uuid::Uuid,
 }
 
+/// Import files dropped from the OS into a specific Contents folder.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = pbrt_editor, no_json)]
+pub struct ContentsDropGltf {
+    pub paths: Vec<std::path::PathBuf>,
+    pub folder: String,
+}
+
 /// Hierarchy ▸ Object Definitions: create directly in one definition scope.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = pbrt_editor, no_json)]

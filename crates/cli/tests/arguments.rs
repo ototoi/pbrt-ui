@@ -1,0 +1,50 @@
+use serde_json::{Value, json};
+use std::process::{Command, Output};
+
+fn ctl(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pbrt-ui-ctl"))
+        .args(args)
+        .output()
+        .expect("run pbrt-ui-ctl")
+}
+
+#[test]
+fn help_and_version_work_without_an_endpoint() {
+    let help = ctl(&["project", "view", "--help"]);
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    let help: Value = serde_json::from_slice(&help.stdout).unwrap();
+    assert!(
+        help["usage"].as_str().unwrap().contains("project view")
+            || help["usage"].as_str().unwrap().contains("view [JSON]")
+    );
+    assert!(
+        help["query_options"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--up +X|-X|+Y|-Y|+Z|-Z"))
+    );
+
+    let version = ctl(&["--version"]);
+    assert!(version.status.success());
+    assert!(version.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&version.stdout).unwrap(),
+        json!({"version": env!("CARGO_PKG_VERSION")})
+    );
+}
+
+#[test]
+fn option_errors_keep_the_client_error_envelope() {
+    let output = ctl(&["project", "state", "--unknown"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "client_error");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--unknown")
+    );
+}

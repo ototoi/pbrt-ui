@@ -59,8 +59,37 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
     }
     let has_specular = lobe.spec_alpha > 0.0 && any(lobe.spec_f0 > vec3<f32>(0.0));
     let has_coat = lobe.coat.x > 0.0;
-    let specular_lobe = ltc_lobe(max(lobe.spec_alpha, 1e-4), n, v);
+    let base_alpha = max(lobe.spec_alpha, 1e-4);
+    // glTF's clearcoat has its own factor-scaled lobe model; keep it on the
+    // previous path. PBRT's coatedconductor gets the smooth-base blend.
+    let smooth_coat = has_specular && has_coat && lobe.kind != KIND_GLTF;
+    let coat_alpha = select(0.0, max(lobe.coat.y, 1e-4), smooth_coat);
+    let specular_lobe = ltc_lobe(base_alpha, n, v);
     let coat_lobe = ltc_lobe(max(lobe.coat.y, 1e-4), n, v);
+    // A smooth base under a rough coat loses most of its direct light to the
+    // old critical-cone factor. Blend in the lobe the base sees through the
+    // coat; rough bases keep the previous approximation. With the usual
+    // sqrt roughness remap, the 0.10..0.30 alpha range is roughness
+    // 0.01..0.09.
+    let coat_weight = select(
+        0.0,
+        1.0 - smoothstep(0.10, 0.30, base_alpha),
+        smooth_coat,
+    );
+    // Extended lights (area and environment) integrate over the lobe, which
+    // crosses the rough coat twice (in and out). A delta light evaluates one
+    // direction; the smaller broadening is fitted to the point-light
+    // reference. Keep the old single lobe when the blend is off.
+    var delta_lobe = specular_lobe;
+    var extended_lobe = specular_lobe;
+    if (coat_weight > 0.0) {
+        delta_lobe = ltc_lobe(
+            sqrt(base_alpha * base_alpha + 0.5 * coat_weight * coat_alpha * coat_alpha),
+            n, v);
+        extended_lobe = ltc_lobe(
+            sqrt(base_alpha * base_alpha + 2.0 * coat_weight * coat_alpha * coat_alpha),
+            n, v);
+    }
     let coat_f0 = vec3<f32>(lobe.coat.x);
     var irradiance = vec3<f32>(0.0);
     var specular = vec3<f32>(0.0);
@@ -80,7 +109,12 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
         }
         irradiance += light_irradiance(light, i.world, n) * (occluded * entry);
         if has_specular {
-            specular += light_specular(light, specular_lobe, lobe.spec_f0, i.world, n, v) * (occluded * entry);
+            let extended = environment || light.kind.x == LIGHT_POLYGON || light.kind.x == LIGHT_SPHERE;
+            var lobe_for_light = delta_lobe;
+            if extended {
+                lobe_for_light = extended_lobe;
+            }
+            specular += light_specular(light, lobe_for_light, lobe.spec_f0, i.world, n, v) * (occluded * entry);
         }
     }
     var diffuse = albedo / PI * irradiance;
@@ -88,15 +122,17 @@ fn surface(lobe: Lobe, i: Out, ao: f32) -> vec3<f32> {
         let exit = vec3<f32>(1.0) - ltc_albedo(coat_lobe, coat_f0);
         let eta2 = lobe.coat.z * lobe.coat.z;
         diffuse = diffuse * exit / (eta2 * (vec3<f32>(1.0) - albedo * lobe.coat.w));
-        // Of the light the layer under the coat reflects, the share e inside
-        // the critical cone gets out; the rest is totally reflected back
-        // down, where the layer reflects its albedo A again: the escaping
-        // total is the series e·(1 + A(1−e) + …) = e / (1 − A(1 − e)).
+        // The rough-base approximation: of the light the layer reflects, the
+        // share e inside the critical cone gets out; the rest returns to the
+        // layer and the series is e / (1 − A(1 − e)). A smooth base instead
+        // uses the effective lobe above and takes the direct path out.
         let cos_critical = sqrt(max(1.0 - 1.0 / eta2, 0.0));
         let escape = ltc_cone_fraction(specular_lobe, n, cos_critical);
         let layer_albedo = ltc_albedo(specular_lobe, lobe.spec_f0);
-        let trapped = vec3<f32>(1.0) - layer_albedo * (1.0 - escape);
-        specular = specular * exit * escape / max(trapped, vec3<f32>(1e-3));
+        let current_factor =
+            escape / max(vec3<f32>(1.0) - layer_albedo * (1.0 - escape), vec3<f32>(1e-3));
+        let factor = mix(current_factor, vec3<f32>(1.0), coat_weight);
+        specular = specular * exit * factor;
     }
     return diffuse + specular + coat;
 }

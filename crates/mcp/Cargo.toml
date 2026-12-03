@@ -7,6 +7,7 @@ authors.workspace = true
 description = "pbrt-ui-mcp: stdio MCP bridge to the core API."
 
 [dependencies]
+clap.workspace = true
 protocol = { workspace = true }
 serde_json = { workspace = true }
 cli = { path = "../cli" }

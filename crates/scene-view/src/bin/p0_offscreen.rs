@@ -10,10 +10,20 @@
 //!
 //! Writes a PNG for visual inspection and exits non-zero on any failure.
 
+use clap::Parser;
 use image::{ImageBuffer, Rgba};
 use scene_view::{pixel, render_offscreen_triangle};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "p0-offscreen", version)]
+struct Args {
+    #[arg(default_value = "p0_offscreen.png")]
+    output: PathBuf,
+}
 
 fn main() {
+    let out_path = Args::parse().output;
     // 100x100 forces 400-byte unpadded rows -> 512-byte padded rows, exercising
     // the readback unpadding path.
     let width = 100u32;
@@ -84,15 +94,12 @@ fn main() {
     }
 
     // Write PNG for visual inspection.
-    let out_path = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "p0_offscreen.png".to_string());
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_raw(width, height, frame.rgba.clone()).expect("buffer size matches");
     if let Err(e) = img.save(&out_path) {
-        failures.push(format!("failed to write PNG {out_path}: {e}"));
+        failures.push(format!("failed to write PNG {}: {e}", out_path.display()));
     } else {
-        println!("wrote {out_path}");
+        println!("wrote {}", out_path.display());
     }
 
     if failures.is_empty() {

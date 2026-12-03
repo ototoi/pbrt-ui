@@ -1,3 +1,4 @@
+use clap::{Arg, Command, value_parser};
 use core::{CoreHost, socket::SocketHost};
 use protocol::commands::Limits;
 use std::path::PathBuf;
@@ -15,26 +16,21 @@ unsafe extern "system" fn stop(_: u32) -> windows_sys::core::BOOL {
     1
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut endpoint = None;
-    let mut renderer = None;
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--renderer-path") => {
-                renderer = Some(PathBuf::from(args.next().ok_or("missing renderer path")?))
-            }
-            Some("--endpoint") => {
-                endpoint = Some(PathBuf::from(args.next().ok_or("missing endpoint")?))
-            }
-            Some("--help") => {
-                println!(
-                    "pbrt-ui-host [--endpoint /private/control.sock] [--renderer-path /path/pbrt-r4]"
-                );
-                return Ok(());
-            }
-            _ => return Err("unknown host argument".into()),
-        }
-    }
+    let mut args = Command::new("pbrt-ui-host")
+        .version(env!("CARGO_PKG_VERSION"))
+        .arg(
+            Arg::new("endpoint")
+                .long("endpoint")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("renderer-path")
+                .long("renderer-path")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .get_matches();
+    let endpoint = args.remove_one::<PathBuf>("endpoint");
+    let renderer = args.remove_one::<PathBuf>("renderer-path");
     let core = CoreHost::start_with_services(
         Limits::default(),
         Some(

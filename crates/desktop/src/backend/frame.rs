@@ -177,14 +177,13 @@ fn highlight_for_overlays(visible: bool, highlight: &BTreeSet<u32>) -> BTreeSet<
     }
 }
 
-/// Tint the selected pixels (pick id in `selected`) and outline their
-/// silhouette: selected pixels on its edge and unselected pixels touching
-/// it are painted solid.
+/// Outline both sides of the selected silhouette, optionally tinting its interior.
 pub(super) fn outline_selection(
     rgba: &mut [u8],
     ids: &[u32],
     width: usize,
     selected: &BTreeSet<u32>,
+    tint_interior: bool,
 ) {
     const COLOR: [u8; 3] = [255, 160, 40];
     if selected.is_empty() || width == 0 || ids.len() * 4 != rgba.len() {
@@ -205,7 +204,7 @@ pub(super) fn outline_selection(
             let pixel = &mut rgba[(y * width + x) * 4..][..3];
             if edge {
                 pixel.copy_from_slice(&COLOR);
-            } else if here {
+            } else if here && tint_interior {
                 for (channel, color) in pixel.iter_mut().zip(COLOR) {
                     *channel = ((u16::from(*channel) * 3 + u16::from(color)) / 4) as u8;
                 }
@@ -230,14 +229,14 @@ mod outline_tests {
         // 4x1: background, selected, selected, background.
         let ids = [0, 7, 7, 0];
         let mut rgba = vec![0u8; 16];
-        outline_selection(&mut rgba, &ids, 4, &BTreeSet::from([7]));
+        outline_selection(&mut rgba, &ids, 4, &BTreeSet::from([7]), true);
         let pixels: Vec<_> = rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
         assert_eq!(pixels, vec![[255, 160, 40]; 4]);
 
         // 5x1: the middle selected pixel is interior: tinted, not solid.
         let ids = [7, 7, 7, 0, 0];
         let mut rgba = vec![0u8; 20];
-        outline_selection(&mut rgba, &ids, 5, &BTreeSet::from([7]));
+        outline_selection(&mut rgba, &ids, 5, &BTreeSet::from([7]), true);
         assert_eq!(&rgba[0..3], &[63, 40, 10]);
         assert_eq!(&rgba[4..7], &[63, 40, 10]);
         assert_eq!(&rgba[8..11], &[255, 160, 40]);
@@ -247,7 +246,7 @@ mod outline_tests {
         // Nothing selected: untouched.
         let ids = [7, 7, 7, 0, 0];
         let mut rgba = vec![9u8; 20];
-        outline_selection(&mut rgba, &ids, 5, &BTreeSet::new());
+        outline_selection(&mut rgba, &ids, 5, &BTreeSet::new(), true);
         assert!(rgba.iter().all(|v| *v == 9));
     }
 }
