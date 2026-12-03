@@ -1670,10 +1670,9 @@ impl Workspace {
     fn about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            alert.title("pbrt-ui").description(format!(
-                "Scene editor for PBRT scenes.\nProtocol {}\nControl endpoint: {endpoint}",
-                protocol::PROTOCOL_VERSION
-            ))
+            alert
+                .title("pbrt-ui")
+                .description(about_description(&endpoint))
         });
     }
 
@@ -2187,6 +2186,28 @@ fn is_resource_import_path(path: &Path) -> bool {
             .and_then(|stem| Path::new(stem).extension())
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("ply")))
+}
+
+fn about_description(endpoint: &str) -> String {
+    format!(
+        "Version {}\nScene editor for PBRT scenes.\nProtocol {}\nControl endpoint: {endpoint}",
+        env!("CARGO_PKG_VERSION"),
+        protocol::PROTOCOL_VERSION
+    )
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::about_description;
+
+    #[test]
+    fn about_names_the_application_version() {
+        let description = about_description("unix:///tmp/pbrt-ui.sock");
+        assert!(
+            description.contains(env!("CARGO_PKG_VERSION")),
+            "About must show the compiled package version: {description}"
+        );
+    }
 }
 
 #[cfg(test)]
