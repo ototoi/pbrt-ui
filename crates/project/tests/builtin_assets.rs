@@ -111,6 +111,7 @@ fn create_cube_references_builtin_and_undo_removes_the_record() {
                     parent: world,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }],
             )

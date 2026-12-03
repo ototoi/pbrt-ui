@@ -493,14 +493,19 @@ impl EditorPanel {
         }
         let accepts = folder.to_owned();
         let target = folder.to_owned();
+        let hierarchy_target = folder.to_owned();
         let external_target = folder.to_owned();
         row.can_drop(move |value, _, _| {
             value.is::<ExternalPaths>()
+                || value.is::<super::super::hierarchy::HierarchyDrag>()
                 || value
                     .downcast_ref::<ContentsDrag>()
                     .is_some_and(|drag| contents_tree::drop_edit(&drag.entry, &accepts).is_some())
         })
         .drag_over::<ContentsDrag>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
+        .drag_over::<super::super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+            style.bg(rgb(0x2f4a3a))
+        })
         .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
         .on_drop(move |paths: &ExternalPaths, window, cx| {
             window.dispatch_action(
@@ -529,6 +534,27 @@ impl EditorPanel {
                 );
             });
         }))
+        .on_drop(cx.listener(
+            move |this, drag: &super::super::hierarchy::HierarchyDrag, _, cx| {
+                let edit = serde_json::json!({
+                    "kind": "copy_object_definition",
+                    "node_id": drag.node,
+                    "folder": hierarchy_target,
+                });
+                this.session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Apply {
+                            project,
+                            edits: vec![edit],
+                            follow: Follow::Nothing,
+                            form: None,
+                        },
+                        cx,
+                    );
+                });
+            },
+        ))
     }
 
     fn contents_grid_row(

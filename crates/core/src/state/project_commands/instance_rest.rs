@@ -34,6 +34,7 @@ pub(super) fn rest_dropped_instance(
         after,
         definition: Some(definition),
         view: Some(view),
+        ..
     } = edit
     else {
         return None;

@@ -22,6 +22,7 @@ fn create_with(
                 after: None,
                 definition: None,
                 view,
+                node_id: None,
             }],
         )
         .unwrap()
@@ -365,6 +366,7 @@ fn a_degenerate_camera_view_is_refused() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [0., 0., 0.],
                     look_at: [0., 0., 0.],
@@ -709,6 +711,7 @@ fn a_degenerate_view_is_refused_for_a_placed_body() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [1., 2., 3.],
                     look_at: [1., 2., 3.],
@@ -741,6 +744,7 @@ fn view_is_still_refused_for_the_group_preset() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(view),
             }],
         )
@@ -774,6 +778,7 @@ fn create_instance(
                 after: None,
                 definition: Some(definition),
                 view,
+                node_id: None,
             }],
         )
         .unwrap()

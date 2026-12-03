@@ -763,6 +763,10 @@ pub enum ProjectEdit {
         definition: Option<Uuid>,
         #[serde(default)]
         view: Option<PresetView>,
+        /// Temporary identity for immediately unpacking an object instance
+        /// in the same transaction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<Uuid>,
     },
     /// create one resource. Omitting `parameters`
     /// fills every constant default of the table that the dependency
@@ -840,6 +844,14 @@ pub enum ProjectEdit {
     /// Convert a scene group into an ObjectDefinition and replace it with an instance.
     MakeObjectDefinition {
         node_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Create a new ObjectDefinition from a scene group while keeping that
+    /// editable scene hierarchy in place.
+    CopyObjectDefinition {
+        node_id: Uuid,
+        folder: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },

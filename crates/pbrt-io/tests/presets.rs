@@ -77,6 +77,7 @@ fn presets_create_previewable_and_exportable_nodes() {
                     parent: world,
                     after: None,
                     definition: (preset.id == presets::INSTANCE_OBJECT.id).then_some(definition),
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -164,6 +165,7 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 parent: world,
                 after: None,
                 definition: Some(definition),
+                node_id: None,
                 view: None,
             }],
         )
@@ -179,6 +181,7 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 parent: root,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [5., 0., 10.],
                     look_at: [5., 0., 0.],
@@ -245,6 +248,7 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -258,6 +262,7 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )

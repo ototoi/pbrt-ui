@@ -750,7 +750,9 @@ impl CoreState {
                 // per changed target, the kept parameters the new
                 // implementation's table does not know.
                 let mut kept_unknown = Vec::new();
-                for wire_edit in &p.edits {
+                let mut wire_index = 0;
+                while wire_index < p.edits.len() {
+                    let wire_edit = &p.edits[wire_index];
                     // Measured against the transaction's earlier edits.
                     let rested = super::instance_rest::rest_dropped_instance(
                         &validation_session,
@@ -767,7 +769,7 @@ impl CoreState {
                         &validation_session.reference_index(),
                         validation_session.active_scene(),
                     )?;
-                    let planned = match wire_edit {
+                    let mut planned = match wire_edit {
                         dto::ProjectEdit::SetImplementation {
                             target,
                             implementation,
@@ -828,10 +830,36 @@ impl CoreState {
                         }
                         _ => vec![edits::convert(wire_edit.clone())?],
                     };
-                    for edit in planned {
+                    let paired_unpack = match wire_edit {
+                        dto::ProjectEdit::CreatePreset {
+                            node_id: Some(node_id),
+                            ..
+                        } => p.edits.get(wire_index + 1).filter(|next| {
+                            matches!(next, dto::ProjectEdit::UnpackObjectInstance { node_id: unpack_id } if unpack_id == node_id)
+                        }),
+                        _ => None,
+                    };
+                    if let Some(unpack_wire) = paired_unpack {
+                        // Validate and apply this special adjacent pair as one
+                        // model transaction so ProjectSession's temporary-id
+                        // adjacency guard remains effective on the host path.
+                        if planned.len() != 1 {
+                            return Err(invalid("unexpected plan for object instance placement"));
+                        }
+                        validate_item_edit(
+                            unpack_wire,
+                            validation_session.document(),
+                            &validation_session.reference_index(),
+                            validation_session.active_scene(),
+                        )?;
+                        planned.push(edits::convert(unpack_wire.clone())?);
+                    }
+                    let paired = paired_unpack.is_some();
+                    let validation_chunk_size = if paired { 2 } else { 1 };
+                    for group in planned.chunks(validation_chunk_size) {
                         let revision = validation_session.revision();
                         let change = validation_session
-                            .apply(&revision, std::slice::from_ref(&edit))
+                            .apply(&revision, group)
                             .map_err(crate::project_io::project_error)?;
                         touched_nodes.extend(change.nodes.iter().copied());
                         touched_nodes.extend(change.created.iter().copied());
@@ -856,8 +884,9 @@ impl CoreState {
                                 _ => None,
                             }
                         }));
-                        edits.push(edit);
                     }
+                    edits.extend(planned);
+                    wire_index += if paired { 2 } else { 1 };
                 }
                 // The touch set may name nodes a later edit in the same
                 // transaction removed again; the final document is what must

@@ -217,6 +217,7 @@ pub enum Edit {
         parent: NodeId,
         after: Option<NodeId>,
         definition: Option<ResourceId>,
+        node_id: Option<NodeId>,
         /// the viewport view the new object takes:
         /// `camera.perspective` poses with it, and a shape, light or area
         /// preset is placed at its look-at point (a shape also sized to a
@@ -246,6 +247,11 @@ pub enum Edit {
     /// leave an instance in its place, as one undoable edit.
     MakeObjectDefinition {
         node: NodeId,
+        label: Option<String>,
+    },
+    CopyObjectDefinition {
+        node: NodeId,
+        folder: String,
         label: Option<String>,
     },
     UnpackObjectInstance {
@@ -1164,7 +1170,7 @@ impl ProjectSession {
         let mut staged_payloads = Vec::<Arc<PayloadLease>>::new();
         let mut folder_records = false;
         let active = self.active_scene;
-        for edit in edits {
+        for (edit_index, edit) in edits.iter().enumerate() {
             match edit {
                 Edit::ImportBatch { batch } => {
                     let source = &batch.document;
@@ -1803,6 +1809,7 @@ impl ProjectSession {
                     parent,
                     after,
                     definition,
+                    node_id,
                     view,
                 } => {
                     let active = active.ok_or_else(|| invalid("no active scene"))?;
@@ -2016,6 +2023,38 @@ impl ProjectSession {
                             scene_coordinate_system,
                             view,
                         ));
+                    }
+                    if let Some(node_id) = node_id {
+                        if preset.name != "instance.object" {
+                            return Err(invalid(
+                                "node_id is valid only for object instance presets",
+                            ));
+                        }
+                        if !matches!(
+                            edits.get(edit_index + 1),
+                            Some(Edit::UnpackObjectInstance { node }) if node == node_id
+                        ) {
+                            return Err(invalid(
+                                "a temporary instance node id requires an immediately following unpack edit",
+                            ));
+                        }
+                        if document
+                            .scenes
+                            .values()
+                            .any(|scene| scene.nodes.contains_key(node_id))
+                            || document.definition_nodes.contains_key(node_id)
+                        {
+                            return Err(invalid(
+                                "requested object instance node id already exists",
+                            ));
+                        }
+                        let instance = members
+                            .iter_mut()
+                            .find(|node| matches!(node.data, NodeKind::Instance { .. }))
+                            .ok_or_else(|| {
+                                invalid("object instance preset produced no instance")
+                            })?;
+                        instance.id = *node_id;
                     }
                     if preset.name == "shape.cube" {
                         document
@@ -2383,6 +2422,159 @@ impl ProjectSession {
                     scene_records.insert(active);
                     deleted_nodes.push((NodeLocation::Scene(active), group));
                     created_nodes.push((NodeLocation::Definition, definition_scope));
+                }
+                Edit::CopyObjectDefinition {
+                    node: target,
+                    folder,
+                    label,
+                } => {
+                    let active = active.ok_or_else(|| invalid("no active scene"))?;
+                    if !folder.is_empty() && !document.folders.contains(folder) {
+                        return Err(invalid("object definition destination folder is missing"));
+                    }
+                    let visible = node_value(&document, active, *target)?.clone();
+                    match visible.data {
+                        NodeKind::Entity {
+                            entity: EntityKind::Camera,
+                            ..
+                        } => {
+                            return Err(invalid(
+                                "cameras cannot be copied into object definitions",
+                            ));
+                        }
+                        NodeKind::Entity {
+                            entity: EntityKind::Light,
+                            ..
+                        }
+                        | NodeKind::Instance { .. } => {
+                            return Err(invalid(
+                                "object definitions cannot contain lights or object instances",
+                            ));
+                        }
+                        _ => {}
+                    }
+                    let copy_root = object_unit(&document, active, *target)?;
+                    let source = node_value(&document, active, copy_root)?.clone();
+                    let (scope_kind, children) = match &source.data {
+                        NodeKind::Scope {
+                            scope: scope_kind @ (ScopeKind::Attribute | ScopeKind::Transform),
+                            children,
+                            parent_camera: None,
+                            ..
+                        } => (*scope_kind, children.clone()),
+                        NodeKind::Entity {
+                            entity: EntityKind::Shape,
+                            ..
+                        } => (ScopeKind::Attribute, Vec::new()),
+                        _ => return Err(invalid("object definition requires a group or shape")),
+                    };
+                    let mut stack = children.clone();
+                    while let Some(id) = stack.pop() {
+                        let child = node_value(&document, active, id)?;
+                        match &child.data {
+                            NodeKind::Entity {
+                                entity: EntityKind::Camera | EntityKind::Light,
+                                ..
+                            }
+                            | NodeKind::Instance { .. } => {
+                                return Err(invalid(
+                                    "object definitions cannot contain lights, cameras, or object instances",
+                                ));
+                            }
+                            NodeKind::Scope { children, .. } => {
+                                stack.extend(children.iter().copied())
+                            }
+                            NodeKind::State {
+                                operation:
+                                    StateOperation::Material(_)
+                                    | StateOperation::Medium { .. }
+                                    | StateOperation::ReverseOrientation
+                                    | StateOperation::ColorSpace(_)
+                                    | StateOperation::TransformTimes(_)
+                                    | StateOperation::DefineCoordinates(_),
+                            } if scope_kind == ScopeKind::Transform => {
+                                return Err(invalid(
+                                    "this Transform group changes state used after it; only Attribute groups can become object definitions",
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let evaluated = crate::evaluate(&document.scene_view(active)?)?;
+                    let entry = evaluated
+                        .nodes
+                        .get(&copy_root)
+                        .ok_or_else(|| invalid("missing group state"))?;
+                    let declared_in = DeclarationState {
+                        transform: None,
+                        graphics: Some(CapturedGraphics {
+                            material: entry.material.clone(),
+                            inside_medium: entry.inside_medium,
+                            outside_medium: entry.outside_medium,
+                            reverse_orientation: entry.reverse_orientation,
+                            color_space: entry.color_space.clone(),
+                        }),
+                    };
+                    let label = label.as_deref().unwrap_or(&source.label).trim();
+                    if label.is_empty() || label.len() > 256 {
+                        return Err(invalid("object definition label must be 1 to 256 bytes"));
+                    }
+                    let mut namer = crate::layout::LocationNamer::new();
+                    for location in document
+                        .scenes
+                        .values()
+                        .map(|scene| scene.location.as_str())
+                        .chain(
+                            document
+                                .resources
+                                .values()
+                                .map(|resource| resource.location.as_str()),
+                        )
+                        .chain(
+                            document
+                                .assets
+                                .values()
+                                .map(|asset| asset.location.as_str()),
+                        )
+                    {
+                        namer.reserve(location);
+                    }
+                    let copies =
+                        copy_subtree_at(&document, NodeLocation::Scene(active), copy_root)?;
+                    let definition_scope = Node::new(
+                        "ObjectDefinition",
+                        NodeKind::Scope {
+                            scope: ScopeKind::ObjectDefinition,
+                            children: vec![copies[0].id],
+                            owned_object: None,
+                            parent_camera: None,
+                        },
+                    );
+                    let definition_id = ResourceId::new();
+                    let definition = Resource {
+                        id: definition_id,
+                        label: label.to_owned(),
+                        location: namer.take(folder, label, "object"),
+                        edition: Revision::initial(),
+                        kind: ResourceKind::ObjectDefinition,
+                        texture_value_type: None,
+                        implementation: String::new(),
+                        parameters: Vec::new(),
+                        definition_scope: Some(definition_scope.id),
+                        declared_in: Some(declared_in),
+                        origin: None,
+                    };
+                    document.resources.insert(definition_id, definition);
+                    resource_ids.insert(definition_id);
+                    created_items.push(ItemId::Resource(definition_id));
+                    document
+                        .definition_nodes
+                        .insert(definition_scope.id, definition_scope.clone());
+                    created_nodes.push((NodeLocation::Definition, definition_scope));
+                    for copy in copies {
+                        document.definition_nodes.insert(copy.id, copy.clone());
+                        created_nodes.push((NodeLocation::Definition, copy));
+                    }
                 }
                 Edit::UnpackObjectInstance { node: target } => {
                     let active = active.ok_or_else(|| invalid("no active scene"))?;
@@ -4460,7 +4652,12 @@ impl ProjectSession {
                     Some((location, updated))
                 })
                 .collect(),
-            deleted_nodes,
+            deleted_nodes: deleted_nodes
+                .into_iter()
+                .filter(|(location, old_node)| {
+                    node(&self.document, *location, old_node.id).is_some()
+                })
+                .collect(),
             imports: import_records
                 .iter()
                 .map(|id| {

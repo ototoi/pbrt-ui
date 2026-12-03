@@ -324,7 +324,6 @@ pub struct Hierarchy {
     project_selected: Option<String>,
     rename: Option<HierarchyRename>,
     items: HashMap<String, TreeItem>,
-    definition_entries: HashMap<String, serde_json::Value>,
     /// Project node ids the user opened; drives lazy fetches and survives
     /// rebuilds, cleared when another project or activation becomes current.
     expansion: HashSet<String>,
@@ -519,18 +518,12 @@ impl Hierarchy {
                 .selected_item()
                 .map(|item| item.id.to_string());
             if let Some(id) = id.filter(|id| this.items.contains_key(id)) {
-                if let Some(resource_id) = id.strip_prefix("d:") {
+                if id.starts_with("d:") {
                     // A definition row is selected in the Contents view; do
                     // not let the previously selected scene node win the
                     // hierarchy reconciliation below.
                     this.session
                         .update(cx, |session, _| session.selected_project_node = None);
-                    if let Some(entry) = this.definition_entries.get(resource_id).cloned() {
-                        let project = this.session.read(cx).project_value();
-                        this.session.update(cx, |session, cx| {
-                            session.select_contents(entry, project, cx);
-                        });
-                    }
                     return;
                 }
                 if let Some(node_id) = id.strip_prefix("p:") {
@@ -642,7 +635,6 @@ impl Hierarchy {
             project_selected: None,
             rename: None,
             items: HashMap::new(),
-            definition_entries: HashMap::new(),
             expansion: HashSet::new(),
             project_scope: String::new(),
             search_generation: 0,
@@ -1048,21 +1040,9 @@ impl Hierarchy {
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .filter(|root| root["kind"] != "definition_section")
                     .map(|root| project_items(root, &mut items, &mut icons, &self.expansion, false))
                     .collect::<Vec<_>>();
-                self.definition_entries = project_tree["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|root| root["kind"] == "definition_section")
-                    .flat_map(|root| root["children"].as_array().into_iter().flatten())
-                    .filter_map(|definition| {
-                        Some((
-                            definition["resource_id"].as_str()?.to_owned(),
-                            definition["entry"].clone(),
-                        ))
-                    })
-                    .collect();
                 self.items = items;
                 *self.icons.borrow_mut() = icons;
                 self.tree.update(cx, |state, cx| state.set_items(roots, cx));
@@ -1448,11 +1428,11 @@ impl Render for Hierarchy {
                                 .on_drop(move |drag: &super::panels::contents::ContentsDrag, _, cx| {
                                     let Some(definition) = super::instance_drop::definition_of(&drag.entry) else { return; };
                                     let Some(parent) = contents_parent.as_deref() else { return; };
-                                    let edit = super::instance_drop::instance_edit(&definition, parent, None);
+                                    let edits = super::instance_drop::unpack_edits(&definition, parent, None);
                                     contents_session.update(cx, |session, cx| {
                                         let project = session.project_value();
                                         session.send(Command::Apply {
-                                            project, edits: vec![edit],
+                                            project, edits,
                                             follow: crate::backend::Follow::Reveal { parent: parent.to_owned() },
                                             form: None,
                                         }, cx);
@@ -1600,8 +1580,8 @@ impl Render for Hierarchy {
 }
 
 /// What a Hierarchy row carries while it is dragged.
-struct HierarchyDrag {
-    node: String,
+pub(super) struct HierarchyDrag {
+    pub(super) node: String,
 }
 
 /// The label that follows the pointer during a drag.

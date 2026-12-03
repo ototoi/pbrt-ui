@@ -368,14 +368,14 @@ impl EditorPanel {
                         return;
                     };
                     let view = crate::editor::instance_drop::drop_view(camera, point);
-                    let edit =
-                        crate::editor::instance_drop::instance_edit(&definition, scene_root, view);
+                    let edits =
+                        crate::editor::instance_drop::unpack_edits(&definition, scene_root, view);
                     drop_session.update(cx, |session, cx| {
                         let project = session.project_value();
                         session.send(
                             Command::Apply {
                                 project,
-                                edits: vec![edit],
+                                edits,
                                 follow: crate::backend::Follow::Reveal {
                                     parent: scene_root.to_owned(),
                                 },

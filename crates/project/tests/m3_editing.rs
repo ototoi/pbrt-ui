@@ -142,6 +142,7 @@ fn create_preset_adds_isolated_group_and_undo_removes_it() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -370,6 +371,7 @@ fn every_non_instance_preset_builds_a_valid_evaluable_scene() {
                     parent: world,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -428,6 +430,7 @@ fn object_instance_preset_requires_and_uses_a_valid_definition() {
                     parent: world,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -441,6 +444,7 @@ fn object_instance_preset_requires_and_uses_a_valid_definition() {
                 parent: world,
                 after: None,
                 definition: Some(definition_id),
+                node_id: None,
                 view: None,
             }],
         )
@@ -990,6 +994,7 @@ fn set_instance_definition_repoints_an_instance_and_is_undoable() {
                 parent: world,
                 after: None,
                 definition: Some(first),
+                node_id: None,
                 view: None,
             }],
         )
