@@ -34,6 +34,7 @@ impl BuiltinAsset {
             sha256: self.sha256.into(),
             size: self.bytes.len() as u64,
             origin: None,
+            references: Vec::new(),
         }
     }
     pub fn materialize(&self) -> crate::Result<PathBuf> {

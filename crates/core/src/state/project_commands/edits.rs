@@ -380,6 +380,8 @@ pub(crate) fn data_asset_edits(
         sha256: lease.sha256().to_owned(),
         size: lease.size(),
         origin: None,
+
+        references: Vec::new(),
     };
     let folder = std::path::Path::new(&asset.location)
         .parent()

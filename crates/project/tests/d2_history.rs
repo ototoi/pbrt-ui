@@ -39,6 +39,8 @@ fn asset(location: &str) -> Asset {
         sha256: "1".repeat(64),
         size: 12,
         origin: None,
+
+        references: Vec::new(),
     }
 }
 
@@ -233,6 +235,8 @@ fn assets_project(
             sha256: sha256hex(bytes),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         })
         .collect::<Vec<_>>();
     for asset in &assets {

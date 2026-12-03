@@ -164,6 +164,8 @@ fn asset_names_are_the_staged_asset_relative_paths() {
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let asset = document.assets[&asset_id].clone();
@@ -232,6 +234,8 @@ fn large_arrays_preserve_every_element_and_token() {
             sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let asset = document.assets[&asset_id].clone();

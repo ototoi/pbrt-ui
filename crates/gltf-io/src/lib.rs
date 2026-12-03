@@ -1,3 +1,4 @@
+mod animations;
 mod axis;
 mod materials;
 mod meshes;
@@ -92,6 +93,7 @@ pub fn prepare(
         format!("{title}/Meshes"),
         format!("{title}/Materials"),
         format!("{title}/Textures"),
+        format!("{title}/Animations"),
     ]);
     let mut namer = project::layout::LocationNamer::new();
     let mut asset_bytes = std::collections::BTreeMap::<project::AssetId, Vec<u8>>::new();
@@ -192,12 +194,14 @@ pub fn prepare(
     } else {
         scenes.iter().map(|s| Some(s.clone())).collect()
     };
+    let mut imported_nodes = std::collections::BTreeSet::new();
     for (scene_index, scene) in scene_roots.into_iter().enumerate() {
         if cancelled() {
             return Err(GltfError::Cancelled);
         }
-        let (roots, mut nodes) = if let Some(scene) = scene {
+        let (roots, mut nodes, node_map) = if let Some(scene) = scene {
             let mut roots = Vec::new();
+            let mut nodes = std::collections::BTreeMap::new();
             let mut node_map = std::collections::BTreeMap::new();
             for root in scene.nodes() {
                 if let Some(id) = nodes::build_node(
@@ -206,12 +210,13 @@ pub fn prepare(
                     &mesh_assets,
                     &material_ids,
                     &mut diagnostics,
+                    &mut nodes,
                     &mut node_map,
                 ) {
                     roots.push(id);
                 }
             }
-            (roots, node_map)
+            (roots, nodes, node_map)
         } else {
             nodes::build_nodes(
                 &gltf.document,
@@ -220,17 +225,43 @@ pub fn prepare(
                 &mut diagnostics,
             )
         };
+        imported_nodes.extend(node_map.keys().copied());
+        let names = animations::final_names(&gltf.document);
+        for (source, id) in &node_map {
+            if let (Some(node), Some(name)) = (nodes.get_mut(id), names.get(source)) {
+                node.label = name.clone();
+            }
+        }
         let label = if scene_index == 0 {
             title.clone()
         } else {
             format!("{title}_{scene_index}")
         };
         let axis = options.target.map(axis_conversion);
-        let (mut resource, root) = nodes::object_definition(label.clone(), roots, &mut nodes, axis);
+        let (mut resource, mut root) =
+            nodes::object_definition(label.clone(), roots, &mut nodes, axis);
+        root.animator = Some(project::Animator {
+            binding: title.clone(),
+        });
         resource.location = namer.take(&title, &label, "object");
         document.definition_nodes.extend(nodes);
         document.definition_nodes.insert(root.id, root.clone());
         document.resources.insert(resource.id, resource);
+    }
+    for (asset, data) in animations::prepare(
+        &gltf.document,
+        &buffers,
+        &title,
+        &mut namer,
+        &mut diagnostics,
+        &imported_nodes,
+    ) {
+        let id = asset.id;
+        document.assets.insert(id, asset);
+        let mut file = tempfile::NamedTempFile::new_in(staging_base)?;
+        std::io::Write::write_all(&mut file, &data)?;
+        let asset = document.assets.get(&id).unwrap();
+        leases.push(staging.stage_file_cancellable(asset, file.path(), &cancelled)?);
     }
     let prepared = project::PreparedImport::new(document, leases)?;
     Ok(GltfImport {
@@ -239,8 +270,7 @@ pub fn prepare(
     })
 }
 
-/// The document without its animations, which are out of scope and which the
-/// gltf crate cannot even read when a channel targets a pointer, not a node.
+/// Pointer channels are filtered because this import stage only supports node TRS.
 fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf::Gltf, GltfError> {
     let parse_error = |e: &dyn std::fmt::Display| GltfError::Parse(e.to_string());
     let (json, blob) = if bytes.starts_with(b"glTF") {
@@ -251,17 +281,30 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
     };
     let mut value: serde_json::Value =
         serde_json::from_slice(&json).map_err(|e| parse_error(&e))?;
-    let animations = value
-        .as_object_mut()
-        .and_then(|root| root.remove("animations"))
-        .and_then(|animations| animations.as_array().map(Vec::len))
-        .unwrap_or(0);
-    if animations > 0 {
-        warn.push(project::ImportDiagnostic::warning(
-            "gltf_animation_skipped",
-            format!("{animations} animation(s) were skipped."),
-            None,
-        ));
+    if let Some(animations) = value
+        .get_mut("animations")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for (animation_index, animation) in animations.iter_mut().enumerate() {
+            let Some(channels) = animation
+                .get_mut("channels")
+                .and_then(serde_json::Value::as_array_mut)
+            else {
+                continue;
+            };
+            let before = channels.len();
+            channels.retain(|channel| channel.pointer("/target/node").is_some());
+            let skipped = before - channels.len();
+            if skipped > 0 {
+                warn.push(project::ImportDiagnostic::warning(
+                    "gltf_animation_pointer_skipped",
+                    format!(
+                        "Animation {animation_index}: {skipped} pointer channel(s) were skipped."
+                    ),
+                    None,
+                ));
+            }
+        }
     }
     let root: gltf::json::Root = serde_json::from_value(value).map_err(|e| parse_error(&e))?;
     Ok(gltf::Gltf {
@@ -373,6 +416,7 @@ fn make_asset(
         sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
         size: bytes.len() as u64,
         origin: None,
+        references: Vec::new(),
     }
 }
 

@@ -87,6 +87,8 @@ fn fixture() -> Fixture {
         sha256: sha(&bytes),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
     let mesh = asset.id;
     let mut staging = ImportStaging::new().unwrap();

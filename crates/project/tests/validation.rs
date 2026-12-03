@@ -110,6 +110,8 @@ fn resource_reference_kinds_and_asset_paths_are_validated() {
             sha256: "a".repeat(64),
             size: 0,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     assert!(document.validate().is_err());
@@ -382,6 +384,8 @@ fn project_uuid_space_and_item_parent_folders_are_validated() {
         sha256: "0".repeat(64),
         size: 0,
         origin: None,
+
+        references: Vec::new(),
     };
     document.assets.insert(asset.id, asset.clone());
     assert!(document.validate().is_err());

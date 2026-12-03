@@ -130,6 +130,14 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
                 validate_origin(doc, origin)?;
             }
         }
+        let mut references = BTreeSet::new();
+        for target in &asset.references {
+            if target == id || !references.insert(*target) || !doc.assets.contains_key(target) {
+                return Err(invalid(
+                    "asset payload reference is missing, duplicated, or self-referential",
+                ));
+            }
+        }
     }
 
     for (id, resource) in &doc.resources {
@@ -299,6 +307,41 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
+    }
+    if node
+        .animator
+        .as_ref()
+        .is_some_and(|animator| animator.binding.trim().is_empty())
+    {
+        return Err(invalid("Animator binding is empty"));
+    }
+    if node.animator.is_some()
+        && !matches!(
+            node.data,
+            NodeKind::Scope {
+                scope: ScopeKind::Attribute | ScopeKind::ObjectDefinition,
+                ..
+            } | NodeKind::Instance { .. }
+                | NodeKind::Entity {
+                    entity: EntityKind::Shape
+                        | EntityKind::Light
+                        | EntityKind::AreaLight
+                        | EntityKind::Camera,
+                    ..
+                }
+        )
+    {
+        return Err(invalid("Animator is not supported on this node kind"));
+    }
+    if node
+        .binding_override
+        .as_ref()
+        .is_some_and(|binding| binding.trim().is_empty())
+        || (node.binding_override.is_some() && !matches!(node.data, NodeKind::Instance { .. }))
+    {
+        return Err(invalid(
+            "binding override is empty or belongs to a non-instance node",
+        ));
     }
     match &node.data {
         NodeKind::State { operation } => state(doc, operation)?,

@@ -325,6 +325,8 @@ fn deleting_an_asset_after_removing_its_reference_in_one_transaction_succeeds() 
         sha256: "0".repeat(64),
         size: 0,
         origin: None,
+
+        references: Vec::new(),
     };
     let asset_id = asset.id;
     document.assets.insert(asset_id, asset);

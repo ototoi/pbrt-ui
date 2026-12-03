@@ -6,20 +6,27 @@ pub fn build_nodes(
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
-) -> (Vec<NodeId>, BTreeMap<NodeId, Node>) {
+) -> (Vec<NodeId>, BTreeMap<NodeId, Node>, BTreeMap<usize, NodeId>) {
     let roots = document
         .scenes()
         .next()
         .map(|scene| scene.nodes().map(|n| n.index()).collect::<Vec<_>>())
         .unwrap_or_else(|| root_nodes(document));
     let mut nodes = BTreeMap::new();
+    let mut node_map = BTreeMap::new();
+    let mut state = NodeBuildState {
+        nodes: &mut nodes,
+        node_map: &mut node_map,
+        ancestors: Vec::new(),
+    };
     let root_ids = roots
         .into_iter()
         .filter_map(|index| {
-            build_node(document, index, mesh_assets, material_ids, warn, &mut nodes)
+            build_node_below(document, index, mesh_assets, material_ids, warn, &mut state)
         })
         .collect();
-    (root_ids, nodes)
+    drop(state);
+    (root_ids, nodes, node_map)
 }
 
 fn root_nodes(document: &gltf::Document) -> Vec<usize> {
@@ -41,22 +48,26 @@ pub fn build_node(
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
+    node_map: &mut BTreeMap<usize, NodeId>,
 ) -> Option<NodeId> {
-    build_node_below(
-        document,
-        index,
-        meshes,
-        materials,
-        warn,
+    let mut state = NodeBuildState {
         nodes,
-        &mut Vec::new(),
-    )
+        node_map,
+        ancestors: Vec::new(),
+    };
+    build_node_below(document, index, meshes, materials, warn, &mut state)
 }
 
 /// glTF node depth that still fits the project's scope depth (256) together
 /// with the definition root and each primitive's scope; it also bounds the
 /// recursion.
 const MAX_NODE_DEPTH: usize = 240;
+
+struct NodeBuildState<'a> {
+    nodes: &'a mut BTreeMap<NodeId, Node>,
+    node_map: &'a mut BTreeMap<usize, NodeId>,
+    ancestors: Vec<usize>,
+}
 
 /// `ancestors` holds the glTF node indices above `index`; a node that is its
 /// own ancestor (a cycle, which validation does not catch) is cut.
@@ -66,17 +77,16 @@ fn build_node_below(
     meshes: &BTreeMap<(usize, usize), AssetId>,
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
-    nodes: &mut BTreeMap<NodeId, Node>,
-    ancestors: &mut Vec<usize>,
+    state: &mut NodeBuildState<'_>,
 ) -> Option<NodeId> {
-    if ancestors.len() >= MAX_NODE_DEPTH {
+    if state.ancestors.len() >= MAX_NODE_DEPTH {
         warn.push(warning(
             "gltf_node_too_deep",
             "Nodes nested deeper than the project allows were cut.",
         ));
         return None;
     }
-    if ancestors.contains(&index) {
+    if state.ancestors.contains(&index) {
         warn.push(warning(
             "gltf_node_cycle",
             "A node that contains itself was cut from the hierarchy.",
@@ -84,23 +94,18 @@ fn build_node_below(
         return None;
     }
     let source = document.nodes().nth(index)?;
-    let mut children = own_children(&source, document, meshes, materials, warn, nodes);
-    ancestors.push(index);
+    let mut children = own_children(&source, document, meshes, materials, warn, state.nodes);
+    state.ancestors.push(index);
     for child in source.children() {
-        if let Some(id) = build_node_below(
-            document,
-            child.index(),
-            meshes,
-            materials,
-            warn,
-            nodes,
-            ancestors,
-        ) {
-            children.push(nodes.remove(&id).unwrap());
+        if let Some(id) = build_node_below(document, child.index(), meshes, materials, warn, state)
+        {
+            children.push(state.nodes.remove(&id).unwrap());
         }
     }
-    ancestors.pop();
-    Some(finish_node(&source, children, nodes))
+    state.ancestors.pop();
+    let id = finish_node(&source, children, state.nodes);
+    state.node_map.insert(index, id);
+    Some(id)
 }
 
 /// The node's transform, light and primitives: everything but its child

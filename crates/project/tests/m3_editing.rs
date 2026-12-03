@@ -605,6 +605,8 @@ fn mesh_asset_reference_can_be_replaced_by_id() {
         sha256: "0".repeat(64),
         size: 4,
         origin: None,
+
+        references: Vec::new(),
     };
     let original = make_asset("Meshes/original.ply");
     let replacement = make_asset("Meshes/replacement.ply");

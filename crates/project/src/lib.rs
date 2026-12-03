@@ -1,6 +1,7 @@
 //! Native editable project data, independent of PBRT syntax and GPU/UI types.
 //! Model validation, editing and storage use the same public interface in
 //! headless tests and the future core-owned ProjectSession.
+mod animation;
 pub mod builtin_assets;
 mod cache_dir;
 mod content_id;
@@ -41,6 +42,7 @@ pub fn sync_path(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }
 
+pub use animation::*;
 pub use content_id::ContentId;
 pub use coordinate::{Axis, CoordinateSystem, Handedness};
 pub use evaluator::{EvaluatedScene, GraphicsState, evaluate};
