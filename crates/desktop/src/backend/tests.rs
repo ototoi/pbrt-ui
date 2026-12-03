@@ -2103,7 +2103,7 @@ fn the_new_resource_menu_summary_lists_creatable_implementations() {
             .unwrap()
             .contains(&json!("metal-Cu-eta"))
     );
-    // The kind folders the menu aims creations at exist in every project.
+    // A PBRT-imported project carries the conventional folders the menu uses.
     let (_project_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
     let core = host.handle();
     for folder in ["Materials", "Textures", "Media", "Objects"] {

@@ -928,6 +928,24 @@ fn preset_listings_cover_the_camera_and_floor() {
 }
 
 #[test]
+fn a_new_project_has_only_the_folder_its_scene_needs() {
+    let document = presets::initial_document("Fresh", CoordinateSystem::default()).unwrap();
+    assert_eq!(
+        document.folders,
+        std::collections::BTreeSet::from(["Scenes".to_owned()]),
+        "New Project must not pre-create Materials, Textures, Images and the other empty folders"
+    );
+    let scene = scene(&document);
+    assert_eq!(scene.location, "Scenes/Fresh.scene");
+    document.validate().unwrap();
+}
+
+#[test]
+fn an_empty_document_starts_with_no_folders() {
+    assert!(ProjectDocument::new_blank("Empty").folders.is_empty());
+}
+
+#[test]
 fn a_new_project_camera_looks_at_the_floor_from_an_oblique_angle() {
     for up in Axis::ALL {
         for handedness in [Handedness::Left, Handedness::Right] {

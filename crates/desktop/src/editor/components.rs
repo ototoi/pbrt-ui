@@ -229,9 +229,15 @@ pub fn material_choices(items: &Value) -> Vec<(String, Value)> {
 }
 
 /// Create a material with a caller-chosen id and bind it in the same apply.
-pub fn new_material_edits(node_id: &str, implementation: &str, id: &str) -> Vec<Value> {
+/// `folder` is the explicit destination chosen by the caller.
+pub fn new_material_edits(
+    node_id: &str,
+    implementation: &str,
+    id: &str,
+    folder: &str,
+) -> Vec<Value> {
     let mut create =
-        crate::editor::resource_menu::edit("material", implementation, None, Some("Materials"));
+        crate::editor::resource_menu::edit("material", implementation, None, Some(folder));
     create["id"] = json!(id);
     vec![
         create,
@@ -626,7 +632,7 @@ mod tests {
 
     #[test]
     fn new_material_edits_create_and_bind_with_the_same_id() {
-        let edits = new_material_edits("node", "conductor", "material-id");
+        let edits = new_material_edits("node", "conductor", "material-id", "Materials");
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[0]["kind"], "create_resource");
         assert_eq!(edits[0]["resource_kind"], "material");

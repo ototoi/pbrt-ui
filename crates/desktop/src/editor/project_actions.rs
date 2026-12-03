@@ -240,8 +240,8 @@ impl Workspace {
 
     /// Contents ▸ New: create one resource of this
     /// implementation. The selected Contents folder aims the creation —
-    /// the kind's default folder when the selection is the root —
-    /// and the result is selected and enters rename (`Follow::SelectResource`).
+    /// the Assets root when that is the selection — and the result is
+    /// selected and enters rename (`Follow::SelectResource`).
     pub(super) fn create_resource(
         &mut self,
         kind: &str,
@@ -251,11 +251,6 @@ impl Workspace {
     ) {
         let selected = self.contents_selection(cx);
         let folder = contents_tree::target_folder(selected.as_ref());
-        let folder = if folder == contents_tree::ROOT {
-            resource_menu::default_folder(kind).to_owned()
-        } else {
-            folder
-        };
         let edit = resource_menu::edit(kind, implementation, texture_value_type, Some(&folder));
         self.apply(vec![edit], Follow::SelectResource { folder }, cx);
     }

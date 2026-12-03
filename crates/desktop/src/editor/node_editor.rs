@@ -357,12 +357,11 @@ impl NodeEditor {
     }
 
     /// One menu row's creation uses the same `create_resource`
-    /// edit Contents ▸ New applies, in the kind's default folder
-    /// (Materials/ or Textures/), in one undoable apply. This editor
-    /// takes the answer: the node lands at the right-click that opened
-    /// the menu (the point rides the ask, not the editor, so a second
-    /// creation cannot steal the first's), the selection follows it,
-    /// and no rename prompt opens.
+    /// edit Contents ▸ New applies, aimed at the Assets root in one
+    /// undoable apply. This editor takes the answer: the node lands at
+    /// the right-click that opened the menu (the point rides the ask, not
+    /// the editor, so a second creation cannot steal the first's), the
+    /// selection follows it, and no rename prompt opens.
     fn create_from_menu(
         &mut self,
         kind: &str,
@@ -377,7 +376,7 @@ impl NodeEditor {
                 return;
             }
             let edit = node_editor_create::create_edit(kind, implementation, value_type);
-            let folder = super::resource_menu::default_folder(kind).to_owned();
+            let folder = String::new();
             let ask = session.await_node_create(editor, point);
             session.send(
                 Command::Apply {

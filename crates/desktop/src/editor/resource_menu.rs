@@ -34,18 +34,6 @@ pub fn edit(
     })
 }
 
-/// The kind's default folder: the same rules as `project::layout`'s
-/// kinds, repeated here because desktop does not depend on that crate.
-pub fn default_folder(kind: &str) -> &'static str {
-    match kind {
-        "material" => "Materials",
-        "texture" => "Textures",
-        "medium" => "Media",
-        "spectrum_data" => "Spectra",
-        _ => "Objects",
-    }
-}
-
 /// The label a new item starts with before the immediate rename.
 pub fn default_label(kind: &str, implementation: &str) -> String {
     if kind == "object_definition" {
@@ -84,7 +72,7 @@ mod tests {
         assert_eq!(material["label"], "diffuse");
         assert_eq!(material["folder"], "Materials");
         // Textures carry their value type; a missing folder lets the server
-        // pick the kind's default.
+        // pick the kind's default when it exists, else the Assets root.
         let texture = edit("texture", "checkerboard", Some("float"), None);
         assert_eq!(texture["texture_value_type"], "float");
         assert!(texture["folder"].is_null());
@@ -92,15 +80,6 @@ mod tests {
         let definition = edit("object_definition", "", None, None);
         assert_eq!(definition["label"], "Object");
         assert_eq!(definition["implementation"], "");
-    }
-
-    #[test]
-    fn kinds_keep_their_default_folders() {
-        assert_eq!(default_folder("material"), "Materials");
-        assert_eq!(default_folder("texture"), "Textures");
-        assert_eq!(default_folder("medium"), "Media");
-        assert_eq!(default_folder("object_definition"), "Objects");
-        assert_eq!(default_folder("spectrum_data"), "Spectra");
     }
 
     #[test]

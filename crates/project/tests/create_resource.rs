@@ -285,6 +285,69 @@ fn folders_must_exist_and_default_by_kind() {
 }
 
 #[test]
+fn a_resource_can_be_created_at_the_assets_root_without_a_folder() {
+    let mut session = ProjectSession::new(ProjectDocument::new_project("G7")).unwrap();
+    for (folder, label, expected) in [
+        (Some(String::new()), "Copper", "Copper.material"),
+        (None, "Tin", "Tin.material"),
+    ] {
+        let change = apply(
+            &mut session,
+            vec![Edit::CreateResource {
+                id: None,
+                resource_kind: ResourceKind::Material,
+                implementation: "diffuse".into(),
+                label: label.into(),
+                folder,
+                texture_value_type: None,
+                parameters: vec![],
+            }],
+        );
+        let [ItemId::Resource(id)] = change.created_items[..] else {
+            panic!("root creation must report the resource id");
+        };
+        assert_eq!(session.document().resources[&id].location, expected);
+    }
+    assert_eq!(
+        session.document().folders,
+        std::collections::BTreeSet::from(["Scenes".to_owned()]),
+        "root creation must not invent a Materials folder"
+    );
+    session.document().validate().unwrap();
+}
+
+#[test]
+fn root_creation_numbers_around_a_folder_with_the_same_name() {
+    let mut session = ProjectSession::new(ProjectDocument::new_project("G7")).unwrap();
+    apply(
+        &mut session,
+        vec![Edit::CreateFolder {
+            path: "Copper.material".into(),
+        }],
+    );
+    let change = apply(
+        &mut session,
+        vec![Edit::CreateResource {
+            id: None,
+            resource_kind: ResourceKind::Material,
+            implementation: "diffuse".into(),
+            label: "Copper".into(),
+            folder: Some(String::new()),
+            texture_value_type: None,
+            parameters: vec![],
+        }],
+    );
+    let [ItemId::Resource(id)] = change.created_items[..] else {
+        panic!("root creation must report the resource id");
+    };
+    assert_eq!(
+        session.document().resources[&id].location,
+        "Copper_1.material"
+    );
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn created_resources_export_through_their_defaults() {
     // The parameters supplied by a creator must keep the item exportable.
     // Empty materials were already supported; creation writes the table's

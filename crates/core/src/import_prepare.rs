@@ -149,13 +149,14 @@ pub(crate) fn resource_in(
             extension.clone(),
         )
     };
-    let mut document = ProjectDocument::new_empty("Resource import");
+    let mut document = ProjectDocument::new_blank("Resource import");
     // A provisional folder only: placement binds the caller's folder.
     let folder = if media == mesh::MEDIA_TYPE {
         "Meshes"
     } else {
         "Images"
     };
+    document.folders.insert(folder.into());
     let asset = Asset {
         id: AssetId::new(),
         location: format!(
@@ -249,7 +250,7 @@ fn spectrum_data_import(source: &Path, cancelled: &impl Fn() -> bool) -> Result<
         "{folder}/{label}.{}",
         project::layout::kind_extension(ResourceKind::SpectrumData)
     );
-    let mut document = ProjectDocument::new_empty("Resource import");
+    let mut document = ProjectDocument::new_blank("Resource import");
     document.folders.insert(folder.into());
     document.resources.insert(
         id,

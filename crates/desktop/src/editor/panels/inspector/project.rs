@@ -3,6 +3,7 @@
 use crate::backend::{Command, Follow, PreviewKind};
 use crate::editor::component_menu;
 use crate::editor::components::{self, Folded};
+use crate::editor::contents_tree::{BUILTIN, ROOT};
 use crate::editor::edit_feedback::EditFeedback;
 use crate::editor::menu::{
     ContentsOpen, CreatePreset, OpenInEditor, RevealDefinition, RevealItem, RevealNode,
@@ -719,10 +720,24 @@ impl EditorPanel {
                             menu = menu.item(PopupMenuItem::new(implementation.clone()).on_click(
                                 move |_, _, cx| {
                                     let id = uuid::Uuid::new_v4().to_string();
+                                    let folder = {
+                                        let session = session.read(cx);
+                                        let current = session.contents.current_folder();
+                                        if current == BUILTIN {
+                                            ROOT.to_owned()
+                                        } else {
+                                            current.to_owned()
+                                        }
+                                    };
                                     apply_all(
                                         &session,
                                         &form,
-                                        components::new_material_edits(&node, &implementation, &id),
+                                        components::new_material_edits(
+                                            &node,
+                                            &implementation,
+                                            &id,
+                                            &folder,
+                                        ),
                                         cx,
                                     );
                                 },

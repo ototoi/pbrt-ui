@@ -632,7 +632,7 @@ impl FolderStore {
             );
         }
         let title = self.manifest.title.clone();
-        let mut document = ProjectDocument::new_empty(title.clone());
+        let mut document = ProjectDocument::new_blank(title.clone());
         document.id = self.manifest.project_id;
         document.title = title;
         document.default_scene = self
