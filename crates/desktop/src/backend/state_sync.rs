@@ -411,21 +411,6 @@ impl Display {
                                         );
                                     }
                                 }
-                                if let Ok(definitions) =
-                                    project_definition_roots(&self.core, &reference)
-                                    && let Some(roots) = tree["nodes"].as_array_mut()
-                                {
-                                    roots.push(json!({
-                                        "id":"@object-definitions",
-                                        "label":"Object Definitions",
-                                        "kind":"definition_section",
-                                        "object":"definition_section",
-                                        "child_count":definitions.len(),
-                                        "loaded":true,
-                                        "children":definitions,
-                                        "more_offset":null,
-                                    }))
-                                }
                                 let mut tree = tree;
                                 if let Some(geometry) = self.project_geometry.as_ref()
                                     && let Some(depth) =

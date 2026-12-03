@@ -625,6 +625,20 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 label,
             }
         }
+        dto::ProjectEdit::CopyObjectDefinition {
+            node_id,
+            folder,
+            label,
+        } => {
+            if folder.len() > 4096 {
+                return Err(invalid("object definition folder is invalid"));
+            }
+            Edit::CopyObjectDefinition {
+                node: project::NodeId(node_id),
+                folder,
+                label,
+            }
+        }
         dto::ProjectEdit::UnpackObjectInstance { node_id } => Edit::UnpackObjectInstance {
             node: project::NodeId(node_id),
         },
@@ -678,11 +692,13 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             after,
             definition,
             view,
+            node_id,
         } => Edit::CreatePreset {
             preset: project::ResourceId(preset),
             parent: project::NodeId(parent),
             after: after.map(project::NodeId),
             definition: definition.map(project::ResourceId),
+            node_id: node_id.map(project::NodeId),
             view: view.map(|view| project::presets::PresetView {
                 position: view.position,
                 look_at: view.look_at,

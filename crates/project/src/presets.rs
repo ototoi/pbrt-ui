@@ -472,6 +472,7 @@ pub fn initial_document(
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             },
             crate::Edit::CreatePreset {
@@ -479,6 +480,7 @@ pub fn initial_document(
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             },
             crate::Edit::CreatePreset {
@@ -486,6 +488,7 @@ pub fn initial_document(
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(initial_camera_view(coordinate_system)),
             },
             // the render trio in PBRT file order, with quality values ahead of pbrt-r4's defaults.

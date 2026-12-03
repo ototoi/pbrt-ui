@@ -626,6 +626,7 @@ fn scene_with_preset() -> (ProjectSession, NodeId, NodeId, NodeId) {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -734,6 +735,7 @@ fn create_and_rename_use_unique_visible_owner_labels() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -754,6 +756,7 @@ fn create_and_rename_use_unique_visible_owner_labels() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -837,6 +840,7 @@ fn move_node_reparents_the_unit_and_rejects_cycles() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -992,6 +996,7 @@ fn make_object_definition_moves_group_contents_keeps_transform_and_undoes_as_one
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -1074,6 +1079,145 @@ fn make_object_definition_moves_group_contents_keeps_transform_and_undoes_as_one
 }
 
 #[test]
+fn copy_object_definition_keeps_the_scene_subtree_and_undoes_as_one_edit() {
+    let (mut session, _, _, shape) = scene_with_preset();
+    let scene_id = session.active_scene().unwrap();
+    let before = scene(session.document())
+        .nodes
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let before_definition = session
+        .document()
+        .definition_nodes
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let change = session
+        .apply(
+            &session.revision(),
+            &[Edit::CopyObjectDefinition {
+                node: shape,
+                folder: String::new(),
+                label: Some("Copied Sphere".into()),
+            }],
+        )
+        .unwrap();
+    let resource = session
+        .document()
+        .resources
+        .values()
+        .find(|resource| resource.label == "Copied Sphere")
+        .unwrap()
+        .clone();
+    assert!(scene(session.document()).nodes.contains_key(&shape));
+    assert!(before.is_subset(&scene(session.document()).nodes.keys().copied().collect()));
+    let definition_root = session
+        .document()
+        .definition_nodes
+        .get(&resource.definition_scope.unwrap())
+        .unwrap();
+    let NodeKind::Scope { children, .. } = &definition_root.data else {
+        panic!("definition root")
+    };
+    assert_eq!(children.len(), 1);
+    let copied = session
+        .document()
+        .definition_nodes
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(before_definition.is_subset(&copied));
+    assert!(copied.is_disjoint(&before));
+    assert!(!change.created.is_empty());
+    session.document().validate().unwrap();
+
+    session.undo(&session.revision()).unwrap();
+    assert!(!session.document().resources.contains_key(&resource.id));
+    assert_eq!(
+        scene(session.document())
+            .nodes
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        before
+    );
+    session.redo(&session.revision()).unwrap();
+    assert_eq!(
+        session.document().resources[&resource.id].label,
+        "Copied Sphere"
+    );
+    assert!(scene(session.document()).nodes.contains_key(&shape));
+    assert_eq!(session.active_scene(), Some(scene_id));
+    session.document().validate().unwrap();
+}
+
+#[test]
+fn create_then_unpack_in_one_apply_has_no_transient_history_node() {
+    let (mut document, _, _) = native_scene();
+    let world = scene(&document).world;
+    let (definition, _) = common::object_definition(&mut document);
+    let mut session = ProjectSession::new(document).unwrap();
+    let instance = NodeId::new();
+    let before = world_children(&session);
+    let create = Edit::CreatePreset {
+        preset: presets::INSTANCE_OBJECT.id,
+        parent: world,
+        after: None,
+        definition: Some(definition),
+        node_id: Some(instance),
+        view: Some(presets::PresetView {
+            position: [0., 0., 0.],
+            look_at: [2., 3., 4.],
+        }),
+    };
+    let revision = session.revision();
+    assert!(
+        session
+            .apply(&revision, std::slice::from_ref(&create))
+            .is_err()
+    );
+    assert_eq!(session.revision(), revision);
+    assert_eq!(world_children(&session), before);
+    let change = session
+        .apply(
+            &revision,
+            &[create, Edit::UnpackObjectInstance { node: instance }],
+        )
+        .unwrap();
+    assert!(!scene(session.document()).nodes.contains_key(&instance));
+    let created = change
+        .created
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!created.contains(&instance));
+    assert!(
+        created
+            .iter()
+            .all(|id| scene(session.document()).nodes.contains_key(id))
+    );
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let placement = evaluated.nodes[&change.created[0]]
+        .start
+        .transform_point([0., 0., 0.]);
+    assert_eq!(placement, [2., 3., 4.]);
+    session.document().validate().unwrap();
+
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(world_children(&session), before);
+    assert!(!scene(session.document()).nodes.contains_key(&instance));
+    session.redo(&session.revision()).unwrap();
+    assert!(
+        created
+            .iter()
+            .all(|id| scene(session.document()).nodes.contains_key(id))
+    );
+    assert!(!scene(session.document()).nodes.contains_key(&instance));
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
     let (mut session, _, _, shape) = scene_with_preset();
     let world = scene(session.document()).world;
@@ -1090,6 +1234,7 @@ fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -1135,6 +1280,7 @@ fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
                 parent: scope,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -1161,6 +1307,7 @@ fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
                     parent: scope,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }]
             )
@@ -1179,6 +1326,7 @@ fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
                 parent: scope,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -1219,6 +1367,7 @@ fn definition_nodes_can_be_created_duplicated_moved_and_deleted_with_undo() {
                 parent: scope,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )

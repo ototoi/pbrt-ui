@@ -157,6 +157,7 @@ impl Edit {
             Self::CreatePreset { .. } => "create_preset",
             Self::CreateResource { .. } => "create_resource",
             Self::MakeObjectDefinition { .. } => "make_object_definition",
+            Self::CopyObjectDefinition { .. } => "copy_object_definition",
             Self::UnpackObjectInstance { .. } => "unpack_object_instance",
             Self::SetAreaLight { .. } => "set_area_light",
             Self::ClearLocalBinding { .. } => "clear_local_binding",

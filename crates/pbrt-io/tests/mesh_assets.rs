@@ -179,6 +179,7 @@ fn a_builtin_cube_exports_as_a_derived_ply() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )

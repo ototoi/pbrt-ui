@@ -101,64 +101,6 @@ pub(super) fn project_roots(core: &CoreHandle, project: &Value) -> Result<Vec<Va
     }
 }
 
-/// Object-definition scope rows for the Hierarchy. The resource id shown in
-/// Contents is distinct from the scope node id used to page its children.
-pub(super) fn project_definition_roots(
-    core: &CoreHandle,
-    project: &Value,
-) -> Result<Vec<Value>, String> {
-    let items = project_items(core, project)?;
-    let mut definitions = Vec::new();
-    for entry in items
-        .as_object()
-        .into_iter()
-        .flat_map(|items| items.values())
-    {
-        if entry["kind"] != "resource" || entry["resource_kind"] != "object_definition" {
-            continue;
-        }
-        let resource = request(
-            core,
-            Method::ProjectGetResource,
-            json!({"project":project,"resource_id":entry["id"]}),
-        )?;
-        let Some(scope) = resource["definition_scope"].as_str() else {
-            continue;
-        };
-        let children = project_nodes_page(core, project, &Some(scope.to_owned()), 0, 1)?;
-        let references = request(
-            core,
-            Method::ProjectListReferences,
-            json!({"project":project,"item":{"kind":"resource","id":entry["id"]},"offset":0,"limit":1000}),
-        )?;
-        let instance_count = references["references"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|reference| reference["via"] == "instance")
-            .count() as u64;
-        definitions.push(serde_json::json!({
-            "id":scope,
-            "resource_id":entry["id"],
-            "label":resource["label"],
-            "entry":entry,
-            "object":"definition_root",
-            "kind":"definition_root",
-            "instance_count":if instance_count == references["total"].as_u64().unwrap_or(instance_count) {
-                references["total"].as_u64().unwrap_or(instance_count)
-            } else {
-                instance_count
-            },
-            "child_count":children["total"],
-            "loaded":false,
-            "children":[],
-            "more_offset":null,
-        }));
-    }
-    definitions.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
-    Ok(definitions)
-}
-
 /// Descendant node ids of one node, breadth-first by paging children. Used for
 /// Frame Selection, so the bound stays generous but finite; lazily loaded
 /// hierarchy snapshots never need the full subtree.

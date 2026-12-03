@@ -38,15 +38,23 @@ pub fn definition_of(entry: &Value) -> Option<String> {
         .then(|| entry.get("id")?.as_str().map(str::to_owned))?
 }
 
-pub fn instance_edit(definition: &str, parent: &str, view: Option<Value>) -> Value {
-    serde_json::json!({
-        "kind": "create_preset",
-        "preset": crate::editor::create_menu::OBJECT_INSTANCE_PRESET,
-        "parent": parent,
-        "after": null,
-        "definition": definition,
-        "view": view,
-    })
+/// Place an ObjectDefinition as editable nodes in one project transaction.
+/// The explicit temporary identity lets the following unpack edit address
+/// the instance before the transaction is committed.
+pub fn unpack_edits(definition: &str, parent: &str, view: Option<Value>) -> Vec<Value> {
+    let instance = uuid::Uuid::new_v4();
+    vec![
+        serde_json::json!({
+            "kind": "create_preset",
+            "preset": crate::editor::create_menu::OBJECT_INSTANCE_PRESET,
+            "parent": parent,
+            "after": null,
+            "definition": definition,
+            "view": view,
+            "node_id": instance,
+        }),
+        serde_json::json!({ "kind": "unpack_object_instance", "node_id": instance }),
+    ]
 }
 
 pub fn drop_view(camera: &ViewerCamera, point: [f64; 3]) -> Option<Value> {
@@ -146,14 +154,27 @@ mod tests {
         }
     }
     #[test]
-    fn instance_edit_parses_as_a_project_edit() {
+    fn unpack_drop_emits_one_addressable_transaction() {
         for view in [None, Some(json!({"position":[0,1,2],"look_at":[0,0,0]}))] {
-            let value = instance_edit(
+            let edits = unpack_edits(
                 "a62d8a1c-f165-40f7-adef-c5d3bf027006",
                 "19500901-220e-4577-a08a-6fa4173fa347",
                 view,
             );
-            serde_json::from_value::<ProjectEdit>(value).unwrap();
+            assert_eq!(edits.len(), 2);
+            let create: ProjectEdit = serde_json::from_value(edits[0].clone()).unwrap();
+            let unpack: ProjectEdit = serde_json::from_value(edits[1].clone()).unwrap();
+            let (created, unpacked) = match (create, unpack) {
+                (
+                    ProjectEdit::CreatePreset {
+                        node_id: Some(created),
+                        ..
+                    },
+                    ProjectEdit::UnpackObjectInstance { node_id: unpacked },
+                ) => (created, unpacked),
+                other => panic!("unexpected edits: {other:?}"),
+            };
+            assert_eq!(created, unpacked);
         }
     }
 }
