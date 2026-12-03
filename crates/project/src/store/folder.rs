@@ -44,6 +44,8 @@ pub struct AssetMeta {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<AssetMetaOrigin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<AssetId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -546,6 +548,10 @@ impl FolderStore {
                     // asset's content now, and the next save rewrites the sidecar.
                     let sha256 = format!("{:x}", hasher.finalize());
                     let id = AssetId(meta.id);
+                    let media_type = meta
+                        .media_type
+                        .unwrap_or_else(|| "application/octet-stream".into());
+                    validate_animation_references(&path, &media_type, &meta.references)?;
                     let origin = meta.origin.map(|origin| AssetOrigin {
                         logical_path: origin.logical_path,
                         origin: None,
@@ -555,12 +561,11 @@ impl FolderStore {
                         Asset {
                             id,
                             location: relative.to_string_lossy().replace('\\', "/"),
-                            media_type: meta
-                                .media_type
-                                .unwrap_or_else(|| "application/octet-stream".into()),
+                            media_type,
                             sha256,
                             size,
                             origin,
+                            references: meta.references,
                         },
                     );
                 }
@@ -596,6 +601,7 @@ impl FolderStore {
                         logical_path: origin.logical_path,
                         origin: None,
                     }),
+                    references: meta.references,
                 },
             );
         }
@@ -666,6 +672,7 @@ impl FolderStore {
                     sha256: format!("{:x}", Sha256::digest(b"")),
                     size,
                     origin: None,
+                    references: Vec::new(),
                 },
             );
         }
@@ -869,6 +876,7 @@ impl FolderStore {
             sha256: Some(asset.sha256.clone()),
             size: Some(asset.size),
             origin: origin.or_else(|| model_asset_origin(asset)),
+            references: asset.references.clone(),
         };
         // `write_json_atomic` publishes the sidecar before syncing its
         // directory: register it first (unless something else already sat
@@ -1091,6 +1099,7 @@ impl FolderStore {
                     sha256: Some(asset.sha256.clone()),
                     size: Some(asset.size),
                     origin,
+                    references: asset.references.clone(),
                 },
             )?;
         }
@@ -1442,6 +1451,7 @@ impl FolderStore {
                     sha256: None,
                     size: None,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1514,6 +1524,7 @@ impl FolderStore {
                     sha256: None,
                     size: None,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1575,6 +1586,7 @@ impl FolderStore {
                             sha256: Some(hash),
                             size: Some(asset.size),
                             origin: saved_origin.clone(),
+                            references: asset.references.clone(),
                         })?,
                     );
                     continue;
@@ -1596,6 +1608,7 @@ impl FolderStore {
                             sha256: Some(asset.sha256.clone()),
                             size: Some(asset.size),
                             origin: saved_origin.clone(),
+                            references: asset.references.clone(),
                         })?,
                     );
                     continue;
@@ -1603,6 +1616,40 @@ impl FolderStore {
                 // Body and sidecar are both gone and no bytes were pinned:
                 // the record stays missing, and the files stay absent.
                 continue;
+            }
+            if let Some(lease) = snapshot.payload_by(asset.id) {
+                if lease.sha256() != asset.sha256 || lease.size() != asset.size {
+                    return Err(invalid("staged asset bytes do not match the project model"));
+                }
+                let (existing_hash, existing_size) = hash_file(&source)?;
+                if existing_hash != asset.sha256 || existing_size != asset.size {
+                    // Mutable structured payloads can keep their asset
+                    // identity while replacing their bytes transactionally.
+                    // Only replace the exact body this store opened; an
+                    // external rewrite is never overwritten.
+                    if file_stamp(&source)? != self.baseline.get(&current).copied() {
+                        return Err(ProjectError::SourceChanged(project_path(&current)));
+                    }
+                    let bytes = read_bounded(lease.path(), MAX_OBJECT_BYTES)?;
+                    expected.insert(target.clone());
+                    writes.insert(target.clone(), bytes);
+                    let target_meta = meta_path(&target);
+                    expected.insert(target_meta.clone());
+                    writes.insert(
+                        target_meta,
+                        json_bytes(&AssetMeta {
+                            format: FOLDER_META_FORMAT.to_owned(),
+                            id: asset.id.0,
+                            kind: "asset".into(),
+                            media_type: Some(asset.media_type.clone()),
+                            sha256: Some(asset.sha256.clone()),
+                            size: Some(asset.size),
+                            origin: saved_origin.clone(),
+                            references: asset.references.clone(),
+                        })?,
+                    );
+                    continue;
+                }
             }
             let input = File::open(&source)?;
             let mut bytes = Vec::new();
@@ -1629,6 +1676,7 @@ impl FolderStore {
                     sha256: Some(hash),
                     size: Some(asset.size),
                     origin: saved_origin,
+                    references: asset.references.clone(),
                 })?,
             );
         }
@@ -1666,6 +1714,7 @@ impl FolderStore {
                     sha256,
                     size,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1773,6 +1822,37 @@ impl FolderStore {
         }
         Ok(())
     }
+}
+
+fn validate_animation_references(
+    path: &Path,
+    media_type: &str,
+    recorded: &[AssetId],
+) -> Result<()> {
+    if media_type != crate::TIMELINE_MEDIA_TYPE {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&read_bounded(path, crate::MAX_ANIMATION_ASSET_BYTES)?)?;
+    if value.get("format").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Ok(());
+    }
+    let timeline: crate::AnimationTimeline = serde_json::from_value(value)?;
+    let actual = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
+        .collect::<std::collections::BTreeSet<_>>();
+    let recorded = recorded
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    if actual != recorded {
+        return Err(invalid(
+            "timeline payload references do not match its sidecar",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn asset_file_by_id(
@@ -2977,6 +3057,7 @@ mod tests {
             sha256: Some("0".repeat(64)),
             size: Some(5),
             origin: None,
+            references: Vec::new(),
         };
         write_json_atomic(&PathBuf::from(format!("{}.meta", asset.display())), &meta).unwrap();
         let second = path.join("Assets/other.bin");
@@ -3062,6 +3143,8 @@ mod tests {
                 sha256: hash,
                 size: bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             },
         );
         let session = ProjectSession::new(document.clone()).unwrap();
@@ -3411,6 +3494,8 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(bytes)),
                 size: bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             },
         );
         let session = ProjectSession::new(document.clone()).unwrap();
@@ -3481,6 +3566,8 @@ mod tests {
                     sha256: format!("{:x}", Sha256::digest(bytes.as_bytes())),
                     size: bytes.len() as u64,
                     origin: None,
+
+                    references: Vec::new(),
                 },
             ));
         }
@@ -3542,6 +3629,8 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(BATCH_PAYLOAD)),
                 size: BATCH_PAYLOAD.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             })
             .collect()
     }

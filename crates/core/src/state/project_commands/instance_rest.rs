@@ -580,6 +580,8 @@ mod tests {
                 sha256,
                 size: mesh_bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             };
             document.assets.insert(asset_id, asset.clone());
             shape_parameters = vec![Parameter {

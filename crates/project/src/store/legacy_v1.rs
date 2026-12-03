@@ -388,6 +388,7 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                     logical_path: old.logical_path.clone(),
                     origin: old.origin,
                 }),
+                references: Vec::new(),
             },
         );
         asset_by_object.insert(old.object, id);
@@ -466,6 +467,8 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                 edition: old.edition.clone(),
                 origin: old.origin.clone(),
                 active: true,
+                animator: None,
+                binding_override: None,
                 data,
             },
         );
@@ -504,6 +507,8 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                     edition: old.edition.clone(),
                     origin: old.origin.clone(),
                     active: true,
+                    animator: None,
+                    binding_override: None,
                     data,
                 },
             );
@@ -825,6 +830,7 @@ fn array_asset(
             sha256: object.sha256.clone(),
             size: object.size,
             origin: None,
+            references: Vec::new(),
         },
     );
     object_assets.insert(object, id);

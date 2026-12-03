@@ -354,6 +354,8 @@ mod tests {
             sha256: format!("{:x}", sha2::Sha256::digest(&compressed)),
             size: compressed.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         let mut staging = project::ImportStaging::new_in(directory.path()).unwrap();
         let payload = staging.stage_file(&asset, &source).unwrap();

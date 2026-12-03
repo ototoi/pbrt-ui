@@ -67,6 +67,8 @@ fn image_asset(bytes: &[u8]) -> Asset {
         sha256: sha(bytes),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     }
 }
 
@@ -128,6 +130,8 @@ fn fixture() -> Fixture {
             sha256: sha(&bytes),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         leases.push(staging.stage_file(&asset, &source).unwrap());
         document.assets.insert(asset.id, asset);
@@ -733,6 +737,8 @@ fn derived_normal_flip_g_rejects_non_image_assets() {
         sha256: sha(&bytes),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
 
     assert!(matches!(
@@ -754,6 +760,8 @@ fn derived_mask_rejects_non_image_assets() {
         sha256: sha(&bytes),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
 
     assert!(matches!(

@@ -173,6 +173,8 @@ fn builtin_assets_are_read_only() {
         sha256: builtin_assets::CUBE_MESH.sha256.into(),
         size: builtin_assets::CUBE_MESH.bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
     document.assets.insert(other.id, other.clone());
     let mut session = ProjectSession::new(document).unwrap();

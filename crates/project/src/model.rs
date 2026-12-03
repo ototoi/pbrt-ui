@@ -1,4 +1,4 @@
-use crate::{CoordinateSystem, Result, Revision};
+use crate::{Animator, CoordinateSystem, Result, Revision};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -91,7 +91,7 @@ pub struct ImportRecord {
     pub occurrences: BTreeMap<OccurrenceId, SourceOccurrence>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportDialect {
     PbrtR4,
@@ -155,6 +155,10 @@ pub struct Asset {
     pub sha256: String,
     pub size: u64,
     pub origin: Option<AssetOrigin>,
+    /// Asset IDs referenced by structured payloads such as animation timelines.
+    /// Empty for ordinary binary payloads; persisted in metadata for reverse lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<AssetId>,
 }
 impl Asset {
     /// Content-addressed handle used by the store's object API.
@@ -440,6 +444,10 @@ pub struct Node {
     pub origin: Option<Origin>,
     #[serde(default = "node_active_by_default", skip_serializing_if = "is_true")]
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animator: Option<Animator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_override: Option<String>,
     pub data: NodeKind,
 }
 
@@ -459,6 +467,8 @@ impl Node {
             edition: Revision::initial(),
             origin: None,
             active: true,
+            animator: None,
+            binding_override: None,
             data,
         }
     }

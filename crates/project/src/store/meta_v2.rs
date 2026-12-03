@@ -35,6 +35,8 @@ pub enum MetaV2 {
         sha256: String,
         size: u64,
         origin: Option<StoredAssetOrigin>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        references: Vec<AssetId>,
     },
 }
 

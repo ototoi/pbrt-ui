@@ -65,6 +65,100 @@ fn unpack_instance_without_owned_wrapper_creates_a_group_and_is_undoable() {
 }
 
 #[test]
+fn unpack_preserves_the_effective_definition_animator_binding() {
+    for (override_binding, expected) in [
+        (None, "DefinitionBinding"),
+        (Some("Walk"), "Walk"),
+        (Some(""), "DefinitionBinding"),
+    ] {
+        let (mut document, _, _) = native_scene();
+        let (definition, root_id) = common::object_definition(&mut document);
+        document
+            .definition_nodes
+            .get_mut(&root_id)
+            .unwrap()
+            .animator = Some(Animator {
+            binding: "DefinitionBinding".into(),
+        });
+        assert_eq!(
+            document.resources[&definition].definition_scope,
+            Some(root_id)
+        );
+        let mut instance = Node::new("Animated instance", NodeKind::Instance { definition });
+        instance.binding_override = override_binding.map(str::to_owned);
+        append_world(&mut document, instance.clone());
+        let mut session = ProjectSession::new(document).unwrap();
+        let changes = session
+            .apply(
+                &session.revision(),
+                &[Edit::UnpackObjectInstance { node: instance.id }],
+            )
+            .unwrap();
+        let group = &scene(session.document()).nodes[&changes.created[0]];
+        assert_eq!(group.animator.as_ref().unwrap().binding, expected);
+        assert!(group.binding_override.is_none());
+        session.document().validate().unwrap();
+    }
+}
+
+#[test]
+fn unpack_preserves_an_instance_animator_when_the_definition_has_none() {
+    let (mut document, _, _) = native_scene();
+    let (definition, _) = common::object_definition(&mut document);
+    let mut instance = Node::new("Animated instance", NodeKind::Instance { definition });
+    instance.animator = Some(Animator {
+        binding: "InstanceBinding".into(),
+    });
+    instance.binding_override = Some(String::new());
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+    let changes = session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+    assert_eq!(
+        scene(session.document()).nodes[&changes.created[0]]
+            .animator
+            .as_ref()
+            .unwrap()
+            .binding,
+        "InstanceBinding"
+    );
+}
+
+#[test]
+fn unpack_refuses_to_discard_two_independent_animators() {
+    let (mut document, _, _) = native_scene();
+    let (definition, root_id) = common::object_definition(&mut document);
+    document
+        .definition_nodes
+        .get_mut(&root_id)
+        .unwrap()
+        .animator = Some(Animator {
+        binding: "DefinitionBinding".into(),
+    });
+    let mut instance = Node::new("Animated instance", NodeKind::Instance { definition });
+    instance.animator = Some(Animator {
+        binding: "InstanceBinding".into(),
+    });
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+    let revision = session.revision();
+    assert!(
+        session
+            .apply(
+                &revision,
+                &[Edit::UnpackObjectInstance { node: instance.id }],
+            )
+            .is_err()
+    );
+    assert_eq!(session.revision(), revision);
+    assert!(scene(session.document()).nodes.contains_key(&instance.id));
+}
+
+#[test]
 fn unpack_leaves_definition_cameras_behind() {
     let (mut document, _, _) = native_scene();
     let (definition, root_id) = common::object_definition(&mut document);

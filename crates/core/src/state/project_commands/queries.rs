@@ -894,6 +894,14 @@ pub(super) fn reference_row(
             "via":via,
         });
     }
+    if let Some(asset_id) = reference.asset {
+        let asset = &document.assets[&asset_id];
+        return json!({
+            "kind":"asset",
+            "asset":{"id":asset.id,"label":shortened(&asset.location),"media_type":asset.media_type},
+            "via":via,
+        });
+    }
     let Some(node_id) = reference.node else {
         return Value::Null;
     };
@@ -1631,6 +1639,8 @@ mod image_contents_tests {
             sha256: "a".repeat(64),
             size: 1,
             origin: None,
+
+            references: Vec::new(),
         };
         let resource = project::Resource {
             id: project::ResourceId::new(),

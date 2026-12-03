@@ -37,6 +37,8 @@ fn nested_batch() -> PreparedImport {
             sha256: format!("{:x}", Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         leases.push(staging.stage_file(&asset, &path).unwrap());
         document.assets.insert(asset.id, asset);
@@ -116,6 +118,8 @@ fn named_batch(file: &str) -> (PreparedImport, AssetId) {
         sha256: format!("{:x}", Sha256::digest(b"immutable image bytes")),
         size: 21,
         origin: None,
+
+        references: Vec::new(),
     };
     let mut staging = ImportStaging::new().unwrap();
     let lease = staging.stage_file(&asset, &source).unwrap();
@@ -351,6 +355,8 @@ fn staging_cancellation_does_not_publish_a_partial_payload() {
         sha256: format!("{:x}", Sha256::digest(&bytes)),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
     let mut staging = ImportStaging::new().unwrap();
     let checks = std::cell::Cell::new(0);
@@ -509,6 +515,8 @@ fn staging_budget_is_inclusive_and_counts_stage_copies() {
         sha256: format!("{:x}", Sha256::digest(bytes)),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
     let mut at_cap = ImportStaging::with_copied_bytes(cap - bytes.len() as u64).unwrap();
     assert!(at_cap.stage_file(&asset, &source).is_ok());
@@ -581,6 +589,8 @@ fn an_import_lease_keeps_its_bytes_when_the_source_is_rewritten_in_place() {
         sha256: format!("{:x}", Sha256::digest(b"original image")),
         size: 14,
         origin: None,
+
+        references: Vec::new(),
     };
     let mut staging = ImportStaging::new().unwrap();
     let lease = staging.stage_file(&asset, &source).unwrap();

@@ -6942,6 +6942,8 @@ fn mesh_assets_report_their_mesh_statistics() {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         let id = asset.id;
         let mut staging = project::ImportStaging::new().unwrap();

@@ -22,6 +22,8 @@ fn add_mr_map(document: &mut ProjectDocument, value: &mut Resource, bytes: &[u8]
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     set(value, map("metallic_roughness_map", id));
@@ -106,6 +108,8 @@ fn image(document: &mut ProjectDocument, location: &str) -> AssetId {
             sha256: format!("{:x}", sha2::Sha256::digest(PNG)),
             size: PNG.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     id
@@ -745,6 +749,8 @@ fn export_normal_mapped_mesh(mesh: &mesh::Mesh, mirrored: bool) -> String {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let nodes = [
@@ -908,6 +914,8 @@ fn a_tangent_mesh_shape_uses_the_mirrored_binding() {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let mirror = Node::new(
@@ -1582,6 +1590,8 @@ fn gltf_mr_map_with_an_unreadable_image_fails_export() {
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     set(&mut value, map("metallic_roughness_map", asset));
@@ -2205,6 +2215,8 @@ fn a_tangent_mesh_inline_shape_receives_texture_alpha() {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     add_alpha_shape(

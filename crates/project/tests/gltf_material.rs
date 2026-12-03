@@ -136,6 +136,8 @@ fn a_gltf_material_resource_passes_document_validation() {
         sha256: "0".repeat(64),
         size: 0,
         origin: None,
+
+        references: Vec::new(),
     };
     let material = Resource {
         id: ResourceId::new(),
