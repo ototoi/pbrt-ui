@@ -188,6 +188,7 @@ pub fn prepare(
         let asset = document.assets.get(id).unwrap();
         leases.push(staging.stage_file_cancellable(asset, file.path(), &cancelled)?);
     }
+    let names = nodes::final_names(&gltf.document);
     let scenes = gltf.document.scenes().collect::<Vec<_>>();
     let scene_roots = if scenes.is_empty() {
         vec![None]
@@ -226,7 +227,6 @@ pub fn prepare(
             )
         };
         imported_nodes.extend(node_map.keys().copied());
-        let names = animations::final_names(&gltf.document);
         for (source, id) in &node_map {
             if let (Some(node), Some(name)) = (nodes.get_mut(id), names.get(source)) {
                 node.label = name.clone();
@@ -250,6 +250,7 @@ pub fn prepare(
     }
     for (asset, data) in animations::prepare(
         &gltf.document,
+        &names,
         &buffers,
         &title,
         &mut namer,
@@ -281,29 +282,120 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
     };
     let mut value: serde_json::Value =
         serde_json::from_slice(&json).map_err(|e| parse_error(&e))?;
+    let accessor_count = value
+        .get("accessors")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    let node_count = value
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
     if let Some(animations) = value
         .get_mut("animations")
         .and_then(serde_json::Value::as_array_mut)
     {
         for (animation_index, animation) in animations.iter_mut().enumerate() {
+            let samplers = animation
+                .get("samplers")
+                .and_then(serde_json::Value::as_array)
+                .cloned();
             let Some(channels) = animation
                 .get_mut("channels")
                 .and_then(serde_json::Value::as_array_mut)
             else {
+                if let Some(object) = animation.as_object_mut() {
+                    object.insert("samplers".into(), serde_json::Value::Array(Vec::new()));
+                }
                 continue;
             };
-            let before = channels.len();
-            channels.retain(|channel| channel.pointer("/target/node").is_some());
-            let skipped = before - channels.len();
-            if skipped > 0 {
+            let mut pointer_skipped = Vec::new();
+            let mut invalid_skipped = Vec::new();
+            let mut source_channel_index = 0;
+            channels.retain(|channel| {
+                let channel_index = source_channel_index;
+                source_channel_index += 1;
+                if channel.pointer("/target/node").is_none() {
+                    pointer_skipped.push(channel_index);
+                    return false;
+                }
+                let index = channel
+                    .get("sampler")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize);
+                let node = channel
+                    .pointer("/target/node")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize);
+                let path_valid = matches!(
+                    channel
+                        .pointer("/target/path")
+                        .and_then(serde_json::Value::as_str),
+                    Some("translation" | "rotation" | "scale" | "weights")
+                );
+                let valid = index
+                    .and_then(|index| samplers.as_ref().and_then(|items| items.get(index)))
+                    .is_some_and(|sampler| {
+                        let accessor_exists = |key: &str| {
+                            sampler
+                                .get(key)
+                                .and_then(serde_json::Value::as_u64)
+                                .is_some_and(|index| (index as usize) < accessor_count)
+                        };
+                        let interpolation_valid = match sampler.get("interpolation") {
+                            None => true,
+                            Some(serde_json::Value::String(name)) => {
+                                matches!(name.as_str(), "LINEAR" | "STEP" | "CUBICSPLINE")
+                            }
+                            Some(_) => false,
+                        };
+                        accessor_exists("input")
+                            && accessor_exists("output")
+                            && interpolation_valid
+                            && path_valid
+                            && node.is_some_and(|node| node < node_count)
+                    });
+                if !valid {
+                    invalid_skipped.push(channel_index);
+                }
+                valid
+            });
+            for channel_index in pointer_skipped {
                 warn.push(project::ImportDiagnostic::warning(
                     "gltf_animation_pointer_skipped",
-                    format!(
-                        "Animation {animation_index}: {skipped} pointer channel(s) were skipped."
-                    ),
+                    format!("Animation {animation_index}, channel {channel_index}: pointer channel was skipped."),
                     None,
                 ));
             }
+            for channel_index in invalid_skipped {
+                warn.push(project::ImportDiagnostic::warning(
+                    "gltf_animation_channel_invalid",
+                    format!("Animation {animation_index}, channel {channel_index}: target, property, interpolation, or sampler reference was invalid; channel was skipped."),
+                    None,
+                ));
+            }
+            let old_samplers = samplers.unwrap_or_default();
+            let channels = animation
+                .get_mut("channels")
+                .and_then(serde_json::Value::as_array_mut)
+                .expect("channels array was checked above");
+            let mut remap = std::collections::BTreeMap::<usize, usize>::new();
+            let mut compacted = Vec::new();
+            for channel in channels {
+                let Some(old_index) = channel
+                    .get("sampler")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize)
+                else {
+                    continue;
+                };
+                let new_index = *remap.entry(old_index).or_insert_with(|| {
+                    let index = compacted.len();
+                    compacted.push(old_samplers[old_index].clone());
+                    index
+                });
+                channel["sampler"] = serde_json::Value::from(new_index);
+            }
+            animation["samplers"] = serde_json::Value::Array(compacted);
         }
     }
     let root: gltf::json::Root = serde_json::from_value(value).map_err(|e| parse_error(&e))?;

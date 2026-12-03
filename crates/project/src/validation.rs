@@ -333,15 +333,8 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     {
         return Err(invalid("Animator is not supported on this node kind"));
     }
-    if node
-        .binding_override
-        .as_ref()
-        .is_some_and(|binding| binding.trim().is_empty())
-        || (node.binding_override.is_some() && !matches!(node.data, NodeKind::Instance { .. }))
-    {
-        return Err(invalid(
-            "binding override is empty or belongs to a non-instance node",
-        ));
+    if node.binding_override.is_some() && !matches!(node.data, NodeKind::Instance { .. }) {
+        return Err(invalid("binding override belongs to a non-instance node"));
     }
     match &node.data {
         NodeKind::State { operation } => state(doc, operation)?,

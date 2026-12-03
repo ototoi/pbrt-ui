@@ -1,6 +1,6 @@
 //! Persistent format-1 animation assets. Sampling is deliberately implemented
 //! by the later animation evaluation stage.
-use crate::{AssetId, NodeId, ProjectError, Result};
+use crate::{AssetId, ProjectError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -20,6 +20,7 @@ pub enum AnimationProperty {
 pub enum AnimationInterpolation {
     Step,
     Linear,
+    #[serde(rename = "CUBICSPLINE")]
     CubicSpline,
 }
 
@@ -208,79 +209,6 @@ pub struct Animator {
     pub binding: String,
 }
 
-/// Stable source identity used while converting glTF node indices to paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AnimationNodeTarget {
-    pub node: NodeId,
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    fn clip() -> AnimationClip {
-        AnimationClip {
-            format: 1,
-            duration_seconds: 1.0,
-            channels: vec![AnimationChannel {
-                target_path: vec!["Root".into()],
-                property: AnimationProperty::Translation,
-                interpolation: AnimationInterpolation::Linear,
-                keys: vec![AnimationKey {
-                    time_seconds: 0.0,
-                    value: vec![0.0, 0.0, 0.0],
-                    in_tangent: None,
-                    out_tangent: None,
-                }],
-            }],
-        }
-    }
-
-    #[test]
-    fn clip_rejects_nonfinite_values_and_wrong_cubic_tangents() {
-        let mut value = clip();
-        value.channels[0].keys[0].value[1] = f64::NAN;
-        assert!(value.validate().is_err());
-        let mut value = clip();
-        value.channels[0].interpolation = AnimationInterpolation::CubicSpline;
-        assert!(value.validate().is_err());
-    }
-
-    #[test]
-    fn clip_rejects_duplicate_times_and_zero_rotation_quaternions() {
-        let mut value = clip();
-        let duplicate = value.channels[0].keys[0].clone();
-        value.channels[0].keys.push(duplicate);
-        assert!(value.validate().is_err());
-        let mut value = clip();
-        value.channels[0].property = AnimationProperty::Rotation;
-        value.channels[0].keys[0].value = vec![0.0; 4];
-        assert!(value.validate().is_err());
-    }
-
-    #[test]
-    fn timeline_rejects_overlapping_placements() {
-        let clip_id = AssetId::new();
-        let clips = BTreeMap::from([(clip_id, clip())]);
-        let timeline = AnimationTimeline {
-            format: 1,
-            fps: 24,
-            duration_seconds: 1.0,
-            tracks: vec![AnimationTrack {
-                binding: "Actor".into(),
-                placements: [0.0, 0.25]
-                    .into_iter()
-                    .map(|start_seconds| AnimationPlacement {
-                        id: uuid::Uuid::new_v4(),
-                        clip: clip_id,
-                        start_seconds,
-                        source_start_seconds: 0.0,
-                        duration_seconds: 0.5,
-                    })
-                    .collect(),
-            }],
-        };
-        assert!(timeline.validate(&clips).is_err());
-    }
-}
+#[path = "animation/tests.rs"]
+mod tests;

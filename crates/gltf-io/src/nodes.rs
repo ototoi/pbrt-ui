@@ -29,6 +29,85 @@ pub fn build_nodes(
     (root_ids, nodes, node_map)
 }
 
+pub(crate) fn final_names(document: &gltf::Document) -> BTreeMap<usize, String> {
+    let source_names = document
+        .nodes()
+        .map(|node| {
+            (
+                node.index(),
+                node.name()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut roots = document
+        .scenes()
+        .flat_map(|s| s.nodes().map(|n| n.index()))
+        .collect::<Vec<_>>();
+    let mut seen_roots = BTreeSet::new();
+    roots.retain(|index| seen_roots.insert(*index));
+    if roots.is_empty() {
+        let child_nodes = document
+            .nodes()
+            .flat_map(|node| node.children().map(|child| child.index()))
+            .collect::<std::collections::BTreeSet<_>>();
+        roots = document
+            .nodes()
+            .map(|node| node.index())
+            .filter(|index| !child_nodes.contains(index))
+            .collect();
+    }
+    let mut sibling_groups = vec![roots];
+    for node in document.nodes() {
+        let mut seen = BTreeSet::new();
+        sibling_groups.push(
+            node.children()
+                .map(|child| child.index())
+                .filter(|index| seen.insert(*index))
+                .collect(),
+        );
+    }
+    let mut result = BTreeMap::new();
+    for siblings in sibling_groups {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for &index in &siblings {
+            let unnamed = format!("Node_{index}");
+            let base = source_names
+                .get(&index)
+                .and_then(Option::as_deref)
+                .unwrap_or(&unnamed);
+            *counts.entry(base.to_owned()).or_default() += 1;
+        }
+        let mut used = counts
+            .iter()
+            .filter(|(_, count)| **count == 1)
+            .map(|(name, _)| name.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        for index in siblings {
+            let unnamed = format!("Node_{index}");
+            let base = source_names
+                .get(&index)
+                .and_then(Option::as_deref)
+                .unwrap_or(&unnamed);
+            let name = if counts.get(base).copied().unwrap_or(0) > 1 {
+                let mut candidate = format!("{base}_{index}");
+                let mut collision = 1;
+                while used.contains(&candidate) {
+                    candidate = format!("{base}_{index}_{collision}");
+                    collision += 1;
+                }
+                used.insert(candidate.clone());
+                candidate
+            } else {
+                base.to_owned()
+            };
+            result.insert(index, name);
+        }
+    }
+    result
+}
+
 fn root_nodes(document: &gltf::Document) -> Vec<usize> {
     let children = document
         .nodes()

@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 
 pub fn prepare(
     document: &gltf::Document,
+    names: &BTreeMap<usize, String>,
     buffers: &Buffers,
     title: &str,
     namer: &mut project::layout::LocationNamer,
     diagnostics: &mut Vec<ImportDiagnostic>,
     imported_nodes: &std::collections::BTreeSet<usize>,
 ) -> Vec<(Asset, Vec<u8>)> {
-    let names = final_names(document);
     let parents = parent_indices(document);
     document
         .animations()
@@ -39,6 +39,61 @@ pub fn prepare(
                         channel.index(),
                         "gltf_animation_weights_skipped",
                         "Morph weight animation is not supported.",
+                    ));
+                    continue;
+                }
+                let property = match channel.target().property() {
+                    gltf::animation::Property::Translation => AnimationProperty::Translation,
+                    gltf::animation::Property::Rotation => AnimationProperty::Rotation,
+                    gltf::animation::Property::Scale => AnimationProperty::Scale,
+                    gltf::animation::Property::MorphTargetWeights => continue,
+                };
+                let expected_dimensions = if property == AnimationProperty::Rotation {
+                    gltf::accessor::Dimensions::Vec4
+                } else {
+                    gltf::accessor::Dimensions::Vec3
+                };
+                let input_accessor = channel.sampler().input();
+                let output_accessor = channel.sampler().output();
+                let interpolation = match channel.sampler().interpolation() {
+                    gltf::animation::Interpolation::Step => AnimationInterpolation::Step,
+                    gltf::animation::Interpolation::Linear => AnimationInterpolation::Linear,
+                    gltf::animation::Interpolation::CubicSpline => {
+                        AnimationInterpolation::CubicSpline
+                    }
+                };
+                let input_type_valid = input_accessor.data_type() == gltf::accessor::DataType::F32;
+                let output_type = output_accessor.data_type();
+                let output_type_valid = output_type == gltf::accessor::DataType::F32
+                    || (property == AnimationProperty::Rotation
+                        && output_accessor.normalized()
+                        && matches!(
+                            output_type,
+                            gltf::accessor::DataType::I8
+                                | gltf::accessor::DataType::U8
+                                | gltf::accessor::DataType::I16
+                                | gltf::accessor::DataType::U16
+                        ));
+                let expected_output_count = input_accessor.count().checked_mul(
+                    if interpolation == AnimationInterpolation::CubicSpline {
+                        3
+                    } else {
+                        1
+                    },
+                );
+                if !input_type_valid
+                    || input_accessor.dimensions() != gltf::accessor::Dimensions::Scalar
+                    || !output_type_valid
+                    || output_accessor.dimensions() != expected_dimensions
+                    || !accessor_layout_valid(&input_accessor)
+                    || !accessor_layout_valid(&output_accessor)
+                    || expected_output_count != Some(output_accessor.count())
+                {
+                    diagnostics.push(warning(
+                        &animation,
+                        channel.index(),
+                        "gltf_animation_accessor_invalid",
+                        "Animation accessors do not match the target property; the channel was skipped.",
                     ));
                     continue;
                 }
@@ -67,19 +122,6 @@ pub fn prepare(
                     ));
                     continue;
                 }
-                let property = match channel.target().property() {
-                    gltf::animation::Property::Translation => AnimationProperty::Translation,
-                    gltf::animation::Property::Rotation => AnimationProperty::Rotation,
-                    gltf::animation::Property::Scale => AnimationProperty::Scale,
-                    gltf::animation::Property::MorphTargetWeights => continue,
-                };
-                let interpolation = match channel.sampler().interpolation() {
-                    gltf::animation::Interpolation::Step => AnimationInterpolation::Step,
-                    gltf::animation::Interpolation::Linear => AnimationInterpolation::Linear,
-                    gltf::animation::Interpolation::CubicSpline => {
-                        AnimationInterpolation::CubicSpline
-                    }
-                };
                 let samples = match outputs {
                     gltf::animation::util::ReadOutputs::Translations(values) => values
                         .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
@@ -143,7 +185,7 @@ pub fn prepare(
                     ));
                     continue;
                 }
-                let Some(target_path) = node_path(target, &names, &parents) else {
+                let Some(target_path) = node_path(target, names, &parents) else {
                     diagnostics.push(warning(&animation, channel_index, "gltf_animation_target_cycle", "The target path crosses a cyclic node hierarchy and was skipped."));
                     continue;
                 };
@@ -199,68 +241,6 @@ pub fn prepare(
         .collect()
 }
 
-pub(crate) fn final_names(document: &gltf::Document) -> BTreeMap<usize, String> {
-    let mut roots = document
-        .scenes()
-        .flat_map(|s| s.nodes().map(|n| n.index()))
-        .collect::<Vec<_>>();
-    if roots.is_empty() {
-        let child_nodes = document
-            .nodes()
-            .flat_map(|node| node.children().map(|child| child.index()))
-            .collect::<std::collections::BTreeSet<_>>();
-        roots = document
-            .nodes()
-            .map(|node| node.index())
-            .filter(|index| !child_nodes.contains(index))
-            .collect();
-    }
-    let mut sibling_groups = vec![roots];
-    for node in document.nodes() {
-        sibling_groups.push(node.children().map(|child| child.index()).collect());
-    }
-    let mut result = BTreeMap::new();
-    for siblings in sibling_groups {
-        let mut counts = BTreeMap::<String, usize>::new();
-        for &index in &siblings {
-            let base = document
-                .nodes()
-                .nth(index)
-                .and_then(|n| n.name())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Node");
-            *counts.entry(base.to_owned()).or_default() += 1;
-        }
-        let mut used = counts
-            .iter()
-            .filter(|(_, count)| **count == 1)
-            .map(|(name, _)| name.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        for index in siblings {
-            let base = document
-                .nodes()
-                .nth(index)
-                .and_then(|n| n.name())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Node");
-            let name = if counts.get(base).copied().unwrap_or(0) > 1 {
-                let mut candidate = format!("{base}_{index}");
-                let mut collision = 1;
-                while used.contains(&candidate) {
-                    candidate = format!("{base}_{index}_{collision}");
-                    collision += 1;
-                }
-                used.insert(candidate.clone());
-                candidate
-            } else {
-                base.to_owned()
-            };
-            result.insert(index, name);
-        }
-    }
-    result
-}
-
 fn parent_indices(document: &gltf::Document) -> BTreeMap<usize, usize> {
     let mut parents = BTreeMap::new();
     for parent in document.nodes() {
@@ -271,30 +251,29 @@ fn parent_indices(document: &gltf::Document) -> BTreeMap<usize, usize> {
     parents
 }
 
+fn accessor_layout_valid(accessor: &gltf::Accessor<'_>) -> bool {
+    accessor.count() > 0
+        && accessor.sparse().is_none_or(|sparse| sparse.count() > 0)
+        && accessor
+            .view()
+            .and_then(|view| view.stride())
+            .is_none_or(|stride| stride >= accessor.size())
+}
+
 fn node_path(
     mut node: usize,
     names: &BTreeMap<usize, String>,
     parents: &BTreeMap<usize, usize>,
 ) -> Option<Vec<String>> {
     let mut visited = std::collections::BTreeSet::new();
-    let mut path = vec![
-        names
-            .get(&node)
-            .cloned()
-            .unwrap_or_else(|| format!("Node_{node}")),
-    ];
+    let mut path = vec![names.get(&node)?.clone()];
     visited.insert(node);
     while let Some(parent) = parents.get(&node).copied() {
         if !visited.insert(parent) {
             return None;
         }
         node = parent;
-        path.push(
-            names
-                .get(&node)
-                .cloned()
-                .unwrap_or_else(|| format!("Node_{node}")),
-        );
+        path.push(names.get(&node)?.clone());
     }
     path.reverse();
     Some(path)

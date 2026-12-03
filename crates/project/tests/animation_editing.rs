@@ -14,10 +14,8 @@ fn asset(id: AssetId, location: &str, media_type: &str, bytes: &[u8]) -> Asset {
     }
 }
 
-fn fixture() -> (ProjectDocument, AssetId, AssetId, Vec<u8>) {
-    let clip_id = AssetId::new();
-    let timeline_id = AssetId::new();
-    let clip = AnimationClip {
+fn clip_bytes() -> Vec<u8> {
+    serde_json::to_vec(&AnimationClip {
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {
@@ -31,8 +29,14 @@ fn fixture() -> (ProjectDocument, AssetId, AssetId, Vec<u8>) {
                 out_tangent: None,
             }],
         }],
-    };
-    let clip_bytes = serde_json::to_vec(&clip).unwrap();
+    })
+    .unwrap()
+}
+
+fn fixture() -> (ProjectDocument, AssetId, AssetId, Vec<u8>) {
+    let clip_id = AssetId::new();
+    let timeline_id = AssetId::new();
+    let clip_bytes = clip_bytes();
     let empty = AnimationTimeline {
         format: 1,
         fps: 24,
@@ -97,24 +101,7 @@ fn timeline_payload_replacement_is_undoable_and_snapshot_pinned() {
     .unwrap();
     for asset in session.document().assets.values() {
         let bytes = if asset.id == clip {
-            std::fs::read(asset.location.clone()).unwrap_or_else(|_| {
-                let clip = AnimationClip {
-                    format: 1,
-                    duration_seconds: 1.0,
-                    channels: vec![AnimationChannel {
-                        target_path: vec!["Root".into()],
-                        property: AnimationProperty::Translation,
-                        interpolation: AnimationInterpolation::Linear,
-                        keys: vec![AnimationKey {
-                            time_seconds: 0.0,
-                            value: vec![0.0, 0.0, 0.0],
-                            in_tangent: None,
-                            out_tangent: None,
-                        }],
-                    }],
-                };
-                serde_json::to_vec(&clip).unwrap()
-            })
+            clip_bytes()
         } else {
             original_bytes.clone()
         };
@@ -139,7 +126,7 @@ fn timeline_payload_replacement_is_undoable_and_snapshot_pinned() {
         )
         .unwrap();
     assert_eq!(session.document().assets[&timeline_id].references, [clip]);
-    let snapshot = session.snapshot();
+    let snapshot = session.snapshot_for_io().unwrap();
     let new_lease = snapshot.payload_by(timeline_id).unwrap();
     assert_eq!(
         serde_json::from_slice::<AnimationTimeline>(&std::fs::read(new_lease.path()).unwrap())
@@ -153,9 +140,22 @@ fn timeline_payload_replacement_is_undoable_and_snapshot_pinned() {
             .references
             .is_empty()
     );
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 1.0,
+            tracks: vec![]
+        }
+    );
     session.redo(&session.revision()).unwrap();
     assert_eq!(session.document().assets[&timeline_id].references, [clip]);
-    let snapshot = session.snapshot();
+    let snapshot = session.snapshot_for_io().unwrap();
     let receipt = store.save(&snapshot).unwrap();
     session.mark_saved(&receipt).unwrap();
     let reloaded = store.read_document().unwrap();
@@ -164,6 +164,158 @@ fn timeline_payload_replacement_is_undoable_and_snapshot_pinned() {
     assert_eq!(
         serde_json::from_slice::<AnimationTimeline>(&saved).unwrap(),
         edited
+    );
+
+    let replacement = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    let batched = timeline(clip, 0.5);
+    session
+        .apply(
+            &session.revision(),
+            &[
+                Edit::SetAnimationTimeline {
+                    asset: timeline_id,
+                    timeline: replacement.clone(),
+                },
+                Edit::SetAnimationTimeline {
+                    asset: timeline_id,
+                    timeline: batched.clone(),
+                },
+            ],
+        )
+        .unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        batched
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(
+                session
+                    .snapshot_for_io()
+                    .unwrap()
+                    .payload_by(timeline_id)
+                    .unwrap()
+                    .path()
+            )
+            .unwrap()
+        )
+        .unwrap(),
+        edited
+    );
+    session.redo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        batched
+    );
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    session.undo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    assert_eq!(
+        store.read_document().unwrap().assets[&timeline_id].references,
+        [clip]
+    );
+    session.redo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        batched
+    );
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    assert_eq!(
+        store.read_document().unwrap().assets[&timeline_id].references,
+        [clip]
+    );
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetAnimationTimeline {
+                asset: timeline_id,
+                timeline: replacement.clone(),
+            }],
+        )
+        .unwrap();
+    // A second consecutive edit keeps both transition versions alive.
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetAnimationTimeline {
+                asset: timeline_id,
+                timeline: edited.clone(),
+            }],
+        )
+        .unwrap();
+    session.undo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        replacement
+    );
+    session.redo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        edited
+    );
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    session.undo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        replacement
+    );
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    assert!(
+        store.read_document().unwrap().assets[&timeline_id]
+            .references
+            .is_empty()
+    );
+    session.redo(&session.revision()).unwrap();
+    let snapshot = session.snapshot_for_io().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AnimationTimeline>(
+            &std::fs::read(snapshot.payload_by(timeline_id).unwrap().path()).unwrap()
+        )
+        .unwrap(),
+        edited
+    );
+    let receipt = store.save(&snapshot).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    assert_eq!(
+        store.read_document().unwrap().assets[&timeline_id].references,
+        [clip]
     );
 
     session
@@ -223,6 +375,122 @@ fn failed_timeline_replacement_leaves_revision_and_references_unchanged() {
             .is_empty()
     );
     let _ = clip;
+}
+
+#[test]
+fn unsupported_existing_timeline_format_cannot_be_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut document, _clip, timeline_id, _) = fixture();
+    let original = br#"{"format":2,"fps":24,"duration_seconds":1.0,"tracks":[]}"#;
+    document.assets.get_mut(&timeline_id).unwrap().sha256 =
+        format!("{:x}", Sha256::digest(original));
+    document.assets.get_mut(&timeline_id).unwrap().size = original.len() as u64;
+    let mut session = ProjectSession::new(document).unwrap();
+    let project_path = temp.path().join("project");
+    let mut store = FolderStore::create(
+        &project_path,
+        session.document().id,
+        "Animation editing",
+        session.revision().clone(),
+    )
+    .unwrap();
+    for asset in session.document().assets.values() {
+        let bytes = if asset.id == timeline_id {
+            original.to_vec()
+        } else {
+            clip_bytes()
+        };
+        store
+            .import_asset(asset, Cursor::new(bytes), || false)
+            .unwrap();
+    }
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    session
+        .enable_temporary_payload_staging(&project_path.join("Assets"))
+        .unwrap();
+    let revision = session.revision().clone();
+    assert!(
+        session
+            .apply(
+                &revision,
+                &[Edit::SetAnimationTimeline {
+                    asset: timeline_id,
+                    timeline: AnimationTimeline {
+                        format: 1,
+                        fps: 24,
+                        duration_seconds: 0.0,
+                        tracks: vec![]
+                    },
+                }]
+            )
+            .is_err()
+    );
+    assert_eq!(session.revision(), revision);
+}
+
+#[test]
+fn empty_instance_binding_override_is_the_inheritance_marker() {
+    let mut document = ProjectDocument::new("Animation override");
+    let definition_id = ResourceId::new();
+    let definition_root = Node::new(
+        "Definition",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: Vec::new(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    document
+        .definition_nodes
+        .insert(definition_root.id, definition_root.clone());
+    document.resources.insert(
+        definition_id,
+        Resource {
+            id: definition_id,
+            label: "Definition".into(),
+            location: "Objects/Definition.object".into(),
+            edition: Revision::initial(),
+            kind: ResourceKind::ObjectDefinition,
+            texture_value_type: None,
+            implementation: String::new(),
+            parameters: Vec::new(),
+            definition_scope: Some(definition_root.id),
+            declared_in: None,
+            origin: None,
+        },
+    );
+    let instance = Node::new(
+        "Instance",
+        NodeKind::Instance {
+            definition: definition_id,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
+        children.push(instance.id);
+    }
+    scene.nodes.insert(instance.id, instance.clone());
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    let mut session = ProjectSession::new(document).unwrap();
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetAnimator {
+                node: instance.id,
+                animator: None,
+                binding_override: Some(Some(String::new())),
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        session.document().scenes[&scene_id].nodes[&instance.id]
+            .binding_override
+            .as_deref(),
+        Some("")
+    );
 }
 
 #[test]
