@@ -220,7 +220,11 @@ pub fn prepare(
             if clip.validate().is_err() {
                 return None;
             }
-            let data = serde_json::to_vec_pretty(&clip).ok()?;
+            let data = encode_clip_payload(
+                animation.name().unwrap_or("Animation"),
+                &clip,
+                diagnostics,
+            )?;
             let id = AssetId::new();
             let name = animation
                 .name()
@@ -239,6 +243,25 @@ pub fn prepare(
             Some((asset, data))
         })
         .collect()
+}
+
+fn encode_clip_payload(
+    animation_name: &str,
+    clip: &AnimationClip,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) -> Option<Vec<u8>> {
+    let data = serde_json::to_vec_pretty(clip).ok()?;
+    if data.len() as u64 > project::MAX_ANIMATION_ASSET_BYTES {
+        diagnostics.push(ImportDiagnostic::warning(
+            "gltf_animation_asset_too_large",
+            format!(
+                "Animation {animation_name:?} exceeds the project asset size limit and was skipped."
+            ),
+            None,
+        ));
+        return None;
+    }
+    Some(data)
 }
 
 fn parent_indices(document: &gltf::Document) -> BTreeMap<usize, usize> {
@@ -294,3 +317,7 @@ fn warning(
         None,
     )
 }
+
+#[cfg(test)]
+#[path = "animations/tests.rs"]
+mod tests;

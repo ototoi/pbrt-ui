@@ -1715,9 +1715,9 @@ impl ProjectSession {
                         .as_ref()
                         .ok_or_else(|| invalid("editing a timeline needs a project folder"))?;
                     let bytes = serde_json::to_vec_pretty(timeline)?;
-                    if bytes.len() > 16 * 1024 * 1024 {
+                    if bytes.len() as u64 > MAX_ANIMATION_ASSET_BYTES {
                         return Err(ProjectError::ResourceLimit(
-                            "timeline payload exceeds 16 MiB".into(),
+                            "animation payload exceeds 16 MiB".into(),
                         ));
                     }
                     let mut temp = tempfile::NamedTempFile::new_in(&grounds.staging)?;
@@ -2407,6 +2407,30 @@ impl ProjectSession {
                         .definition_nodes
                         .get(&root_id)
                         .ok_or_else(|| invalid("instance definition body is missing"))?;
+                    if instance.animator.is_some() && root.animator.is_some() {
+                        return Err(invalid(
+                            "cannot unpack an instance with independent instance and definition Animators",
+                        ));
+                    }
+                    if instance
+                        .binding_override
+                        .as_ref()
+                        .is_some_and(|binding| !binding.is_empty())
+                        && root.animator.is_none()
+                    {
+                        return Err(invalid(
+                            "cannot unpack an instance binding override without a definition Animator",
+                        ));
+                    }
+                    let replacement_animator = if let Some(animator) = &root.animator {
+                        let binding = match instance.binding_override.as_deref() {
+                            Some(binding) if !binding.is_empty() => binding.to_owned(),
+                            _ => animator.binding.clone(),
+                        };
+                        Some(Animator { binding })
+                    } else {
+                        instance.animator.clone()
+                    };
                     let NodeKind::Scope { children: body, .. } = &root.data else {
                         return Err(invalid("instance definition body is not a scope"));
                     };
@@ -2734,6 +2758,7 @@ impl ProjectSession {
                         },
                     );
                     group.active = instance.active;
+                    group.animator = replacement_animator;
                     let mut updated = document.scene(active).unwrap().clone();
                     let NodeKind::Scope { children, .. } = &mut updated
                         .nodes
@@ -4651,12 +4676,11 @@ fn node(document: &ProjectDocument, location: NodeLocation, id: NodeId) -> Optio
 
 fn read_animation_payload(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    const LIMIT: u64 = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(LIMIT + 1)
+        .take(MAX_ANIMATION_ASSET_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() as u64 > MAX_ANIMATION_ASSET_BYTES {
         return Err(ProjectError::ResourceLimit(
             "animation payload exceeds 16 MiB".into(),
         ));

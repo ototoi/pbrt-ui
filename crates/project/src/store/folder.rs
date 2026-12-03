@@ -1832,7 +1832,8 @@ fn validate_animation_references(
     if media_type != crate::TIMELINE_MEDIA_TYPE {
         return Ok(());
     }
-    let value: serde_json::Value = serde_json::from_slice(&read_bounded(path, 16 * 1024 * 1024)?)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&read_bounded(path, crate::MAX_ANIMATION_ASSET_BYTES)?)?;
     if value.get("format").and_then(serde_json::Value::as_u64) != Some(1) {
         return Ok(());
     }

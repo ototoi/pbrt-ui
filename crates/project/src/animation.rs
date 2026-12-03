@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 pub const CLIP_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.animclip+json";
 pub const TIMELINE_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.timeline+json";
+pub const MAX_ANIMATION_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
