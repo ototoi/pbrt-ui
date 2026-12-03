@@ -1,7 +1,7 @@
 //! The node editor's background
 //! create. Pure helpers, testable without a window: the menu rows the
 //! same backend schema the Contents ▸ New menu builds from, the one
-//! `create_resource` edit aimed at the kind's default folder, the graph
+//! `create_resource` edit aimed at the Assets root, the graph
 //! the editor draws (the root's upstream graph plus the ids created
 //! here), when such an id's resource is gone, and the
 //! graph-units point of the click that opened the menu. The editor state
@@ -33,15 +33,11 @@ pub fn menu_rows(schema: &Value) -> CreateMenu {
 }
 
 /// One background creation — the same edit Contents ▸ New applies
-/// (`resource_menu::edit`), aimed at the kind's default folder so the
-/// editor needs no Contents selection: Materials/ or Textures/.
+/// (`resource_menu::edit`). The node editor has no Contents selection, so
+/// it explicitly targets the Assets root instead of relying on a default
+/// folder that a new project may not have.
 pub fn create_edit(kind: &str, implementation: &str, value_type: Option<&str>) -> Value {
-    resource_menu::edit(
-        kind,
-        implementation,
-        value_type,
-        Some(resource_menu::default_folder(kind)),
-    )
+    resource_menu::edit(kind, implementation, value_type, Some(""))
 }
 
 /// The graph the editor lays out and draws: `root`'s upstream graph plus
@@ -177,17 +173,17 @@ mod tests {
     }
 
     #[test]
-    fn creations_carry_the_kinds_default_folder() {
+    fn creations_explicitly_target_the_assets_root() {
         let texture = create_edit("texture", "checkerboard", Some("float"));
         assert_eq!(texture["kind"], "create_resource");
         assert_eq!(texture["resource_kind"], "texture");
         assert_eq!(texture["implementation"], "checkerboard");
         assert_eq!(texture["texture_value_type"], "float");
-        assert_eq!(texture["folder"], "Textures");
+        assert_eq!(texture["folder"], "");
         assert_eq!(texture["label"], "checkerboard");
         let material = create_edit("material", "diffuse", None);
         assert_eq!(material["resource_kind"], "material");
-        assert_eq!(material["folder"], "Materials");
+        assert_eq!(material["folder"], "");
         assert!(material["texture_value_type"].is_null());
     }
 

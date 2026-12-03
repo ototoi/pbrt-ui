@@ -28,6 +28,34 @@ fn shapes(doc: &ProjectDocument) -> Vec<NodeId> {
 }
 
 #[test]
+fn pbrt_import_creates_the_traditional_asset_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    write(&source, "WorldBegin\nShape \"sphere\"\n");
+    let destination = temp.path().join("project");
+    let (_store, session) =
+        import_project(&source, &destination, &ImportOptions::default(), || false).unwrap();
+    for folder in [
+        "Scenes",
+        "Materials",
+        "Textures",
+        "Images",
+        "Media",
+        "Objects",
+        "Meshes",
+        "Spectra",
+        "Other",
+        "Data",
+    ] {
+        assert!(
+            destination.join("Assets").join(folder).is_dir(),
+            ".pbrt import must create Assets/{folder}"
+        );
+        assert!(session.document().folders.contains(folder));
+    }
+}
+
+#[test]
 fn export_uses_the_explicit_camera_even_when_another_camera_is_last_in_options() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("scene.pbrt");

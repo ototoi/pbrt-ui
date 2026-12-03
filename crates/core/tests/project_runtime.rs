@@ -6790,9 +6790,9 @@ fn textures_connect_disconnect_and_cycles_are_refused() {
         inputs.iter().all(|input| input["connectable"] == true),
         "{inputs:?}"
     );
-    // An empty folder for the created texture is refused up front.
+    // A destination folder that does not exist is refused up front.
     let error = apply(json!([{"kind":"connect_texture","target":resource(&wall),
-        "parameter":"reflectance","create":{"implementation":"marble","label":"X","folder":""}}]))
+        "parameter":"reflectance","create":{"implementation":"marble","label":"X","folder":"Nowhere"}}]))
     .error
     .unwrap();
     assert_eq!(error.code, ErrorCode::InvalidRequest);
@@ -7524,6 +7524,103 @@ fn format_two_projects_are_refused_with_a_reopen_hint() {
             .unwrap()
             .contains("open the original .pbrt file again")
     );
+}
+
+#[test]
+fn project_create_leaves_only_the_scene_folder_and_allows_root_resources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = protocol::path::canonicalize(temp.path()).unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let destination = root.join("Fresh");
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({
+            "path":destination,
+            "title":"Fresh",
+            "expected_current":state(&core)["context"],
+        }),
+    );
+    let result = wait(&core, job);
+    assert_eq!(result["state"], "succeeded", "{result}");
+
+    let assets = destination.join("Assets");
+    assert!(assets.join("Scenes/Fresh.scene").is_file());
+    for folder in [
+        "Materials",
+        "Textures",
+        "Images",
+        "Media",
+        "Objects",
+        "Meshes",
+        "Spectra",
+        "Other",
+        "Data",
+    ] {
+        assert!(
+            !assets.join(folder).exists(),
+            "New Project must not create Assets/{folder}"
+        );
+    }
+
+    let reference = state(&core)["context"]["project"].clone();
+    let applied = call(
+        &core,
+        Method::ProjectApply,
+        json!({
+            "project":reference,
+            "edits":[{
+                "kind":"create_resource",
+                "resource_kind":"material",
+                "implementation":"diffuse",
+                "label":"Loose",
+                "folder":"",
+            }],
+        }),
+    );
+    assert_eq!(applied["created"][0]["kind"], "resource", "{applied}");
+    let material = applied["created"][0]["id"].clone();
+
+    // A texture created for a slot without a folder also lands at the root.
+    let applied = call(
+        &core,
+        Method::ProjectApply,
+        json!({
+            "project":state(&core)["context"]["project"],
+            "edits":[{
+                "kind":"connect_texture",
+                "target":{"kind":"resource","id":material},
+                "parameter":"reflectance",
+                "create":{"implementation":"checkerboard","label":"Check"},
+            }],
+        }),
+    );
+    assert_eq!(applied["created"][0]["kind"], "resource", "{applied}");
+
+    let save = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":state(&core)["context"]["project"]}),
+    );
+    assert_eq!(wait(&core, save)["state"], "succeeded");
+    assert!(assets.join("Loose.material").is_file());
+    assert!(assets.join("Check.texture").is_file());
+    assert!(!assets.join("Materials").exists());
+    assert!(!assets.join("Textures").exists());
+
+    call(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":state(&core)["context"],"discard_unsaved":false}),
+    );
+    let job = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":destination,"expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    assert_eq!(state(&core)["dirty"], false);
 }
 
 #[test]

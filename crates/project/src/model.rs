@@ -609,6 +609,8 @@ pub(crate) fn default_folders() -> BTreeSet<String> {
 }
 
 impl ProjectDocument {
+    /// A document with the traditional PBRT import folder set. PBRT import
+    /// uses this so imported files land in the established folders.
     pub fn new(title: impl Into<String>) -> Self {
         let title = title.into();
         let scene = default_scene(&title);
@@ -625,10 +627,30 @@ impl ProjectDocument {
             imports: BTreeMap::new(),
         }
     }
+
+    /// A fresh user project: one scene under `Scenes/`, and no other
+    /// pre-created folders. The scene's parent is the only folder New
+    /// Project needs; users create any further folders themselves.
+    pub fn new_project(title: impl Into<String>) -> Self {
+        let mut document = Self::new(title);
+        document.folders = BTreeSet::from(["Scenes".to_owned()]);
+        document
+    }
+
+    /// A scene-less document with the traditional folder set. Kept for
+    /// callers that build resource-only documents against those folders.
     pub fn new_empty(title: impl Into<String>) -> Self {
         let mut document = Self::new(title);
         document.scenes.clear();
         document.default_scene = None;
+        document
+    }
+
+    /// A scene-less document with no folders. Import staging and store
+    /// reads start here so no PBRT-only defaults leak into other formats.
+    pub fn new_blank(title: impl Into<String>) -> Self {
+        let mut document = Self::new_empty(title);
+        document.folders.clear();
         document
     }
     pub fn scene(&self, id: impl Into<Option<SceneId>>) -> Option<&SceneDocument> {

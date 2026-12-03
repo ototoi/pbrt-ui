@@ -86,6 +86,18 @@ pub fn kind_folder(kind: ResourceKind) -> &'static str {
     }
 }
 
+/// The kind's conventional folder when the document has it, else the
+/// Assets root. Automatic resources use this so a clean project never
+/// grows a folder just because something was created.
+pub fn kind_folder_or_root(folders: &BTreeSet<String>, kind: ResourceKind) -> String {
+    let folder = kind_folder(kind);
+    folders
+        .iter()
+        .find(|existing| existing.eq_ignore_ascii_case(folder))
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The file extension a kind's location must carry; the store checks the
 /// same on save.
 pub fn kind_extension(kind: ResourceKind) -> &'static str {

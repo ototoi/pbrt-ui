@@ -443,7 +443,7 @@ pub fn initial_document(
     title: &str,
     coordinate_system: CoordinateSystem,
 ) -> Result<crate::ProjectDocument, crate::ProjectError> {
-    let mut document = crate::ProjectDocument::new(title);
+    let mut document = crate::ProjectDocument::new_project(title);
     // The scene file is named after the title, which may hold `:` or `/`.
     for scene in document.scenes.values_mut() {
         let stem = file_stem(title).unwrap_or_else(|| "Scene".to_owned());
