@@ -1081,6 +1081,33 @@ fn make_object_definition_moves_group_contents_keeps_transform_and_undoes_as_one
 #[test]
 fn copy_object_definition_keeps_the_scene_subtree_and_undoes_as_one_edit() {
     let (mut session, _, _, shape) = scene_with_preset();
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetReverseOrientation {
+                node: shape,
+                enabled: true,
+            }],
+        )
+        .unwrap();
+    let local_wrapper = scene(session.document())
+        .nodes
+        .values()
+        .find(|node| {
+            matches!(
+                node.data,
+                NodeKind::Scope {
+                    scope: ScopeKind::Attribute,
+                    owned_object: Some(owner),
+                    ..
+                } if owner == shape
+            )
+        })
+        .unwrap()
+        .id;
+    let before_evaluation = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    assert!(!before_evaluation.nodes[&local_wrapper].reverse_orientation);
+    assert!(before_evaluation.nodes[&shape].reverse_orientation);
     let scene_id = session.active_scene().unwrap();
     let before = scene(session.document())
         .nodes
@@ -1110,6 +1137,12 @@ fn copy_object_definition_keeps_the_scene_subtree_and_undoes_as_one_edit() {
         .find(|resource| resource.label == "Copied Sphere")
         .unwrap()
         .clone();
+    let inherited = resource
+        .declared_in
+        .as_ref()
+        .and_then(|declaration| declaration.graphics.as_ref())
+        .unwrap();
+    assert!(!inherited.reverse_orientation);
     assert!(scene(session.document()).nodes.contains_key(&shape));
     assert!(before.is_subset(&scene(session.document()).nodes.keys().copied().collect()));
     let definition_root = session
@@ -1121,6 +1154,19 @@ fn copy_object_definition_keeps_the_scene_subtree_and_undoes_as_one_edit() {
         panic!("definition root")
     };
     assert_eq!(children.len(), 1);
+    let mut pending = vec![children[0]];
+    let mut local_toggles = 0;
+    while let Some(id) = pending.pop() {
+        let node = &session.document().definition_nodes[&id];
+        match &node.data {
+            NodeKind::Scope { children, .. } => pending.extend(children.iter().copied()),
+            NodeKind::State {
+                operation: StateOperation::ReverseOrientation,
+            } => local_toggles += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(local_toggles, 1);
     let copied = session
         .document()
         .definition_nodes

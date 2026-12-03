@@ -2503,7 +2503,7 @@ impl ProjectSession {
                     let evaluated = crate::evaluate(&document.scene_view(active)?)?;
                     let entry = evaluated
                         .nodes
-                        .get(target)
+                        .get(&copy_root)
                         .ok_or_else(|| invalid("missing group state"))?;
                     let declared_in = DeclarationState {
                         transform: None,

@@ -32,6 +32,163 @@ fn document() -> (ProjectSnapshot, project::NodeId) {
 }
 
 #[test]
+fn project_apply_accepts_adjacent_create_and_unpack_as_one_edit_transaction() {
+    let (snapshot, _) = document();
+    let mut document = snapshot.document().clone();
+    let definition_shape = project::Node::new(
+        "Definition Sphere",
+        project::NodeKind::Entity {
+            entity: project::EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![],
+            pose: None,
+        },
+    );
+    let definition_scope = project::Node::new(
+        "ObjectDefinition",
+        project::NodeKind::Scope {
+            scope: project::ScopeKind::ObjectDefinition,
+            children: vec![definition_shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let definition = project::Resource {
+        id: project::ResourceId::new(),
+        label: "Definition".into(),
+        location: "Definition.object".into(),
+        edition: project::Revision::initial(),
+        kind: project::ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(definition_scope.id),
+        declared_in: None,
+        origin: None,
+    };
+    let definition_id = definition.id;
+    document.resources.insert(definition_id, definition);
+    document
+        .definition_nodes
+        .insert(definition_scope.id, definition_scope);
+    document
+        .definition_nodes
+        .insert(definition_shape.id, definition_shape);
+    document.validate().unwrap();
+
+    let mut core = CoreState::new(Limits::default());
+    let open = pending_open(&mut core);
+    core.project_io_finished(
+        open,
+        Ok(IoOutput::Loaded {
+            snapshot: ProjectSession::new(document).unwrap().snapshot(),
+            store_id: Uuid::new_v4(),
+            path: None,
+            source_path: None,
+            unregistered: vec![],
+            published: false,
+            report: None,
+            mode: dto::ProjectMode::Project,
+            asset_root: None,
+            staging_owner: None,
+        }),
+    );
+    let scene_id = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .active_scene()
+        .unwrap();
+    let world = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .scenes[&scene_id]
+        .world;
+    let before = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .scenes[&scene_id]
+        .nodes
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let instance_id = Uuid::new_v4();
+    let reference = core.projects.reference().unwrap();
+    let applied = core.handle(request(
+        Method::ProjectApply,
+        json!({"project":reference,"edits":[
+            {"kind":"create_preset","preset":project::presets::INSTANCE_OBJECT.id.0,
+             "parent":world.0,"definition":definition_id.0,"node_id":instance_id},
+            {"kind":"unpack_object_instance","node_id":instance_id}
+        ]}),
+    ));
+    assert!(applied.error.is_none(), "{:?}", applied.error);
+    let scene = &core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .scenes[&scene_id];
+    assert!(!scene.nodes.contains_key(&project::NodeId(instance_id)));
+    let placed = scene
+        .nodes
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    let added = placed
+        .difference(&before)
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!added.is_empty());
+
+    let reference = core.projects.reference().unwrap();
+    let undone = core.handle(request(Method::ProjectUndo, json!({"project":reference})));
+    assert!(undone.error.is_none(), "{:?}", undone.error);
+    let scene = &core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .scenes[&scene_id];
+    assert_eq!(
+        scene
+            .nodes
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        before
+    );
+
+    let reference = core.projects.reference().unwrap();
+    let redone = core.handle(request(Method::ProjectRedo, json!({"project":reference})));
+    assert!(redone.error.is_none(), "{:?}", redone.error);
+    let scene = &core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .scenes[&scene_id];
+    assert!(added.iter().all(|id| scene.nodes.contains_key(id)));
+    assert!(!scene.nodes.contains_key(&project::NodeId(instance_id)));
+}
+
+#[test]
 fn mesh_arrays_are_read_only_but_bilinear_points_are_not() {
     let (snapshot, node_id) = document();
     let mut document = snapshot.document().clone();
