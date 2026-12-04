@@ -1,0 +1,409 @@
+//! Session-only animation timeline and playhead state.
+use super::*;
+use sha2::Digest;
+use std::collections::{BTreeMap, BTreeSet};
+
+impl CoreState {
+    pub(crate) fn animation_state(
+        &self,
+        project: &dto::ProjectRef,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let scene_id = self
+            .projects
+            .active
+            .as_ref()
+            .and_then(|active| active.session.active_scene());
+        let session = &self.projects.animation;
+        let prepared = session.prepared.as_ref();
+        let diagnostics = prepared
+            .map(|p| {
+                let frame = p.sample(session.time_seconds);
+                p.diagnostics()
+                    .iter()
+                    .cloned()
+                    .chain(frame.diagnostics.iter().cloned())
+                    .map(|diagnostic| wire_diagnostic(&diagnostic))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let timeline = session.timeline.map(|id| id.0);
+        let duration = session.duration_seconds;
+        let fps = session.fps;
+        let frame = if duration.is_some() {
+            (session.time_seconds * fps.unwrap_or(24) as f64)
+                .floor()
+                .max(0.0) as u64
+        } else {
+            0
+        };
+        Ok(protocol::commands::AnimationState {
+            project: self
+                .projects
+                .reference()
+                .ok_or_else(|| invalid("no active project"))?,
+            scene_id: scene_id.map(|s| s.0),
+            timeline,
+            time_seconds: session.time_seconds,
+            frame,
+            fps,
+            duration_seconds: duration,
+            pose_generation: session.pose_generation,
+            playing: session.playing,
+            diagnostics: diagnostics
+                .into_iter()
+                .chain(session.prepare_error.iter().map(wire_diagnostic))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn animation_select_timeline(
+        &mut self,
+        project: &dto::ProjectRef,
+        timeline: Option<project::AssetId>,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let Some(timeline_id) = timeline else {
+            self.projects.animation.clear();
+            let state = self.animation_state(project)?;
+            self.emit_animation_changed(&state);
+            return Ok(state);
+        };
+        // Validate everything first; failure must leave session state untouched.
+        let (scene_id, snapshot, asset_root) = {
+            let active = self
+                .projects
+                .active
+                .as_mut()
+                .ok_or_else(|| invalid("no active project"))?;
+            let scene_id = active.session.active_scene().ok_or_else(|| {
+                invalid("no active scene").with_details(json!({"reason":"no_active_scene"}))
+            })?;
+            let snapshot = active
+                .session
+                .snapshot()
+                .with_scene(scene_id)
+                .map_err(|_| ErrorPayload::new(ErrorCode::NotFound, "scene not found"))?;
+            (scene_id, snapshot, active.asset_root.clone())
+        };
+        let (timeline, clips) =
+            load_timeline_and_clips(&snapshot, asset_root.as_deref(), timeline_id)?;
+        let view = snapshot
+            .scene_view()
+            .map_err(crate::project_io::project_error)?;
+        let legacy = project::legacy_animated_diagnostics(&view);
+        if !legacy.is_empty() {
+            return Err(invalid(
+                "scene has legacy AnimatedTransform; timeline selection is refused",
+            )
+            .with_details(json!({
+                "reason":"legacy_animated_transform",
+                "causes": legacy.iter().map(wire_diagnostic).collect::<Vec<_>>(),
+            })));
+        }
+        let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
+        let duration_seconds = prepared.timeline_duration();
+        let fps = prepared.fps();
+        // Keep PR1 diagnostics, but do not reject a usable timeline with an invalid bind.
+        let previous_generation = self.projects.animation.pose_generation;
+        self.projects.animation = AnimationSession {
+            timeline: Some(timeline_id),
+            prepared: Some(prepared),
+            scene: Some(scene_id),
+            time_seconds: 0.0,
+            pose_generation: previous_generation.saturating_add(1),
+            playing: false,
+            duration_seconds: Some(duration_seconds),
+            fps: Some(fps),
+            prepare_error: None,
+        };
+        let _ = scene_id;
+        let state = self.animation_state(project)?;
+        self.emit_animation_changed(&state);
+        Ok(state)
+    }
+
+    pub(crate) fn animation_seek(
+        &mut self,
+        project: &dto::ProjectRef,
+        time_seconds: f64,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let Some(prepared) = self.projects.animation.prepared.as_ref() else {
+            return Err(invalid("no animation timeline selected")
+                .with_details(json!({"reason":"no_timeline_selected"})));
+        };
+        let duration = prepared.timeline_duration();
+        let valid_time = time_seconds.is_finite()
+            && time_seconds >= 0.0
+            && if duration == 0.0 {
+                time_seconds == 0.0
+            } else {
+                time_seconds < duration
+            };
+        if !valid_time {
+            return Err(invalid(format!("animation time must be finite, 0 <= time < {duration}")).with_details(json!({"reason":"invalid_time","time_seconds":time_seconds,"duration_seconds":duration})));
+        }
+        // Sample before mutating; invalid samples cannot partially move the playhead.
+        let frame = prepared.sample(time_seconds);
+        let _ = frame;
+        self.projects.animation.time_seconds = time_seconds;
+        self.projects.animation.pose_generation =
+            self.projects.animation.pose_generation.saturating_add(1);
+        self.projects.animation.playing = false;
+        let state = self.animation_state(project)?;
+        self.emit_animation_changed(&state);
+        Ok(state)
+    }
+
+    fn emit_animation_changed(&mut self, state: &protocol::commands::AnimationState) {
+        self.emit(
+            "animation.changed",
+            state.scene_id,
+            None,
+            serde_json::to_value(state).unwrap_or(serde_json::Value::Null),
+        );
+    }
+
+    /// Re-prepare a selected timeline from the newest project revision without
+    /// changing selection, playhead, or session identity. A payload/preparation
+    /// failure keeps selection and reports a diagnostic instead of silently
+    /// dropping to an unprepared timeline.
+    pub(crate) fn reprepare_selected_animation(&mut self) {
+        let Some(timeline_id) = self.projects.animation.timeline else {
+            return;
+        };
+        let scene_id = self.projects.animation.scene.or_else(|| {
+            self.projects
+                .active
+                .as_ref()
+                .and_then(|active| active.session.active_scene())
+        });
+        let Some(scene_id) = scene_id else {
+            self.projects.animation.prepared = None;
+            self.projects.animation.prepare_error = Some(project::AnimationDiagnostic {
+                code: "animation_reprepare_failed".into(),
+                message: "selected animation scene is unavailable".into(),
+                node: None,
+                binding: None,
+                target_path: Vec::new(),
+                property: None,
+            });
+            return;
+        };
+        let snapshot_and_root = self
+            .projects
+            .active
+            .as_ref()
+            .map(|active| (active.session.snapshot(), active.asset_root.clone()));
+        let result = (|| -> Result<(project::PreparedAnimation, f64, u32), ErrorPayload> {
+            let (snapshot, asset_root) =
+                snapshot_and_root.ok_or_else(|| invalid("no active project"))?;
+            let snapshot = snapshot
+                .with_scene(scene_id)
+                .map_err(|_| ErrorPayload::new(ErrorCode::NotFound, "scene not found"))?;
+            let (timeline, clips) =
+                load_timeline_and_clips(&snapshot, asset_root.as_deref(), timeline_id)?;
+            let view = snapshot
+                .scene_view()
+                .map_err(crate::project_io::project_error)?;
+            let legacy = project::legacy_animated_diagnostics(&view);
+            if !legacy.is_empty() {
+                return Err(invalid("scene has legacy AnimatedTransform; timeline selection is refused")
+                    .with_details(json!({"reason":"legacy_animated_transform","causes":legacy.iter().map(wire_diagnostic).collect::<Vec<_>>()})));
+            }
+            let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
+            let duration = prepared.timeline_duration();
+            let fps = prepared.fps();
+            Ok((prepared, duration, fps))
+        })();
+        match result {
+            Ok((prepared, duration, fps)) => {
+                self.projects.animation.prepared = Some(prepared);
+                self.projects.animation.duration_seconds = Some(duration);
+                self.projects.animation.fps = Some(fps);
+                self.projects.animation.prepare_error = None;
+            }
+            Err(error) => {
+                self.projects.animation.prepared = None;
+                self.projects.animation.prepare_error = Some(project::AnimationDiagnostic {
+                    code: "animation_reprepare_failed".into(),
+                    message: error.message,
+                    node: None,
+                    binding: None,
+                    target_path: Vec::new(),
+                    property: None,
+                });
+            }
+        }
+    }
+
+    /// Rebuild the prepared plan from a current snapshot; seeking never rebuilds geometry.
+    pub(crate) fn prepared_animation_for_capture(
+        &mut self,
+        scene: protocol::SceneId,
+        snapshot: &project::ProjectSnapshot,
+    ) -> Result<Option<Box<project::PreparedAnimation>>, ErrorPayload> {
+        let Some(timeline_id) = self.projects.animation.timeline else {
+            return Ok(None);
+        };
+        // Reuse the already-prepared plan for this activation and revision.
+        if self.projects.animation.scene == Some(project::SceneId(scene))
+            && self.projects.animation.prepare_error.is_none()
+            && let Some(prepared) = self.projects.animation.prepared.clone()
+        {
+            return Ok(Some(Box::new(prepared)));
+        }
+        let asset_root = self
+            .projects
+            .active
+            .as_ref()
+            .and_then(|active| active.asset_root.clone());
+        let (timeline, clips) =
+            load_timeline_and_clips(snapshot, asset_root.as_deref(), timeline_id)?;
+        let view = snapshot
+            .scene_view()
+            .map_err(crate::project_io::project_error)?;
+        let legacy = project::legacy_animated_diagnostics(&view);
+        if !legacy.is_empty() {
+            return Err(invalid(
+                "scene has legacy AnimatedTransform; timeline selection is refused",
+            )
+            .with_details(json!({
+                "reason":"legacy_animated_transform",
+                "causes": legacy.iter().map(wire_diagnostic).collect::<Vec<_>>(),
+            })));
+        }
+        Ok(Some(Box::new(project::PreparedAnimation::prepare(
+            &view, &timeline, &clips,
+        ))))
+    }
+}
+
+fn load_timeline_and_clips(
+    snapshot: &project::ProjectSnapshot,
+    asset_root: Option<&str>,
+    timeline_id: project::AssetId,
+) -> Result<
+    (
+        project::AnimationTimeline,
+        BTreeMap<project::AssetId, project::AnimationClip>,
+    ),
+    ErrorPayload,
+> {
+    let document = snapshot.document();
+    let timeline_asset = document.assets.get(&timeline_id).ok_or_else(|| {
+        ErrorPayload::new(ErrorCode::NotFound, "animation timeline asset not found")
+    })?;
+    if timeline_asset.media_type != project::TIMELINE_MEDIA_TYPE {
+        return Err(invalid("asset is not an animation timeline"));
+    }
+    let timeline_bytes = read_animation_asset(snapshot, asset_root, timeline_id)?;
+    let timeline: project::AnimationTimeline = serde_json::from_slice(&timeline_bytes)
+        .map_err(|e| invalid(format!("invalid animation timeline payload: {e}")))?;
+    if timeline.format != 1 {
+        return Err(invalid("unsupported animation timeline payload format"));
+    }
+    let mut clips = BTreeMap::new();
+    for id in timeline
+        .tracks
+        .iter()
+        .flat_map(|track| track.placements.iter().map(|p| p.clip))
+        .collect::<BTreeSet<_>>()
+    {
+        let clip_asset = document.assets.get(&id).ok_or_else(|| {
+            ErrorPayload::new(ErrorCode::NotFound, "animation clip asset not found")
+        })?;
+        if clip_asset.media_type != project::CLIP_MEDIA_TYPE {
+            return Err(invalid("timeline reference is not an animation clip"));
+        }
+        let bytes = read_animation_asset(snapshot, asset_root, id)?;
+        let clip: project::AnimationClip = serde_json::from_slice(&bytes)
+            .map_err(|e| invalid(format!("invalid animation clip payload: {e}")))?;
+        clip.validate().map_err(crate::project_io::project_error)?;
+        clips.insert(id, clip);
+    }
+    timeline
+        .validate(&clips)
+        .map_err(crate::project_io::project_error)?;
+    Ok((timeline, clips))
+}
+
+fn read_animation_asset(
+    snapshot: &project::ProjectSnapshot,
+    asset_root: Option<&str>,
+    id: project::AssetId,
+) -> Result<Vec<u8>, ErrorPayload> {
+    let asset = snapshot
+        .document()
+        .assets
+        .get(&id)
+        .ok_or_else(|| ErrorPayload::new(ErrorCode::NotFound, "animation asset not found"))?;
+    let path = if let Some(lease) = snapshot.payload_by(id) {
+        lease.path().to_path_buf()
+    } else if let Some(root) = asset_root {
+        snapshot
+            .folder_asset_path(std::path::Path::new(root), id)
+            .map_err(crate::project_io::project_error)?
+    } else {
+        return Err(ErrorPayload::new(
+            ErrorCode::NotFound,
+            format!("asset bytes for {} are unavailable", asset.location),
+        ));
+    };
+    let file = std::fs::File::open(&path)
+        .map_err(|e| ErrorPayload::new(ErrorCode::IoError, e.to_string()))?;
+    let metadata_len = file
+        .metadata()
+        .map_err(|e| ErrorPayload::new(ErrorCode::IoError, e.to_string()))?
+        .len();
+    if metadata_len > project::MAX_ANIMATION_ASSET_BYTES {
+        return Err(ErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "animation payload exceeds 16 MiB",
+        ));
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(project::MAX_ANIMATION_ASSET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ErrorPayload::new(ErrorCode::IoError, e.to_string()))?;
+    if bytes.len() as u64 != asset.size
+        || format!("{:x}", sha2::Sha256::digest(&bytes)) != asset.sha256
+    {
+        return Err(ErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "asset {} does not match its recorded size/hash",
+                asset.location
+            ),
+        ));
+    }
+    if bytes.len() as u64 > project::MAX_ANIMATION_ASSET_BYTES {
+        return Err(ErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "animation payload exceeds 16 MiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn wire_diagnostic(
+    diagnostic: &project::AnimationDiagnostic,
+) -> protocol::commands::AnimationDiagnostic {
+    protocol::commands::AnimationDiagnostic {
+        code: diagnostic.code.clone(),
+        message: diagnostic.message.clone(),
+        node: diagnostic.node.map(|n| n.to_string()),
+        binding: diagnostic.binding.clone(),
+        target_path: diagnostic.target_path.clone(),
+        property: diagnostic.property.map(|p| {
+            match p {
+                project::AnimationProperty::Translation => "translation",
+                project::AnimationProperty::Rotation => "rotation",
+                project::AnimationProperty::Scale => "scale",
+            }
+            .into()
+        }),
+    }
+}

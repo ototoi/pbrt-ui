@@ -148,3 +148,58 @@ pub struct AppState {
     #[serde(default)]
     pub quit_requested: bool,
 }
+
+/// Session-only animation state. No project revision or edit-history state is changed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationState {
+    pub project: crate::project::ProjectRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<crate::SceneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<uuid::Uuid>,
+    pub time_seconds: f64,
+    pub frame: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    pub pose_generation: u64,
+    pub playing: bool,
+    pub diagnostics: Vec<AnimationDiagnostic>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationDiagnostic {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSelectTimelineParams {
+    pub project: crate::project::ProjectRef,
+    pub timeline: Option<uuid::Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSeekParams {
+    pub project: crate::project::ProjectRef,
+    pub time_seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationStateParams {
+    pub project: crate::project::ProjectRef,
+}

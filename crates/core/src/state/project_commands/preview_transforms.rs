@@ -26,6 +26,7 @@ use super::*;
 pub(crate) struct PreviewBase {
     pub(crate) activation: u64,
     pub(crate) snapshot: ProjectSnapshot,
+    pub(crate) root: Option<std::path::PathBuf>,
 }
 
 /// The wire's `{ "fast": false, "reason": … }`; the caller rebuilds the
@@ -43,7 +44,15 @@ impl CoreState {
         p: &dto::ProjectPreviewTransformsParams,
     ) -> Value {
         let started = std::time::Instant::now();
-        let answer = self.preview_transforms_answer(p);
+        let mut answer = self.preview_transforms_answer(p);
+        if p.pose_generation.is_some()
+            && let Some(object) = answer.as_object_mut()
+        {
+            object.insert(
+                "pose_generation".into(),
+                serde_json::json!(self.projects.animation.pose_generation),
+            );
+        }
         crate::preview_timing::record_method("preview_transforms", started);
         answer
     }
@@ -68,6 +77,9 @@ impl CoreState {
             return fallback("base_revision_mismatch");
         }
         let current = active.session.document();
+        if self.projects.animation.timeline.is_some() {
+            return animation_transform_deltas(&self.projects.animation, base, p);
+        }
         if !transform_only(base.snapshot.document(), current) {
             return fallback("non_transform_change");
         }
@@ -167,6 +179,41 @@ impl CoreState {
 /// the transform times, and a light record carries one sample — either
 /// way endpoint deltas cannot retarget exactly. A non-invertible base
 /// matrix is a fallback too.
+fn animation_transform_deltas(
+    animation: &crate::state::project_commands::AnimationSession,
+    base: &PreviewBase,
+    p: &dto::ProjectPreviewTransformsParams,
+) -> Value {
+    let Some(prepared) = animation.prepared.as_ref() else {
+        return fallback("no_animation");
+    };
+    let frame = prepared.sample(animation.time_seconds);
+    let mut deltas = serde_json::Map::new();
+    for (id, world) in &frame.world_from_node {
+        // Only real draw/light targets may enter the preview patch.
+        if !prepared.is_preview_target(*id) {
+            continue;
+        }
+        let Some(delta) = project::animation_delta(prepared, *id, *world, false) else {
+            continue;
+        };
+        deltas.insert(id.to_string(), json!([delta.0, delta.0]));
+    }
+    for (id, world) in &frame.world_from_light {
+        let Some(delta) = project::animation_delta(prepared, *id, *world, true) else {
+            continue;
+        };
+        deltas.insert(id.to_string(), json!([delta.0, delta.0]));
+    }
+    json!({
+        "fast": true,
+        "base_revision": base.snapshot.revision(),
+        "revision": p.project.revision,
+        "pose_generation": animation.pose_generation,
+        "deltas": Value::Object(deltas),
+    })
+}
+
 fn delta_pair(
     before: &project::GraphicsState,
     after: &project::GraphicsState,

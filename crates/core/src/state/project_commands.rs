@@ -222,6 +222,7 @@ enum Pending {
         debug_ao: bool,
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
+        animation: Option<Box<project::PreparedAnimation>>,
     },
     Render {
         config: crate::services::ServiceConfig,
@@ -236,6 +237,71 @@ enum Pending {
         view: Option<ViewState>,
     },
 }
+#[derive(Default, Clone, Debug)]
+pub(crate) struct AnimationSession {
+    pub(crate) timeline: Option<project::AssetId>,
+    pub(crate) prepared: Option<project::PreparedAnimation>,
+    pub(crate) scene: Option<project::SceneId>,
+    pub(crate) time_seconds: f64,
+    pub(crate) pose_generation: u64,
+    pub(crate) playing: bool,
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) fps: Option<u32>,
+    pub(crate) prepare_error: Option<project::AnimationDiagnostic>,
+}
+impl AnimationSession {
+    pub(crate) fn reset_for_activation(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        // Keep generations monotonic so a deselect/scene switch cannot be
+        // mistaken for an old pose by a preview consumer.
+        let pose_generation = self.pose_generation.saturating_add(1);
+        *self = Self {
+            pose_generation,
+            ..Self::default()
+        };
+    }
+}
+
+#[cfg(test)]
+mod animation_session_tests {
+    use super::AnimationSession;
+
+    #[test]
+    fn clearing_animation_advances_the_pose_generation() {
+        let mut session = AnimationSession {
+            pose_generation: 7,
+            time_seconds: 1.25,
+            playing: true,
+            ..AnimationSession::default()
+        };
+
+        session.clear();
+
+        assert_eq!(session.pose_generation, 8);
+        assert_eq!(session.time_seconds, 0.0);
+        assert!(!session.playing);
+        assert!(session.timeline.is_none());
+        assert!(session.prepared.is_none());
+    }
+
+    #[test]
+    fn clearing_animation_saturates_the_pose_generation() {
+        let mut session = AnimationSession {
+            pose_generation: u64::MAX,
+            ..AnimationSession::default()
+        };
+
+        session.clear();
+
+        assert_eq!(session.pose_generation, u64::MAX);
+    }
+}
+
+mod animation;
+
 #[derive(Default)]
 pub(crate) struct Projects {
     active: Option<ActiveProject>,
@@ -248,6 +314,7 @@ pub(crate) struct Projects {
     /// `project.preview_transforms` diffs against. One slot: advancing the
     /// activation clears it; a mismatching revision just means fallback.
     preview_base: Option<preview_transforms::PreviewBase>,
+    pub(crate) animation: AnimationSession,
 }
 impl Projects {
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
@@ -265,6 +332,7 @@ impl Projects {
     fn advance_activation(&mut self) {
         self.activation += 1;
         self.preview_base = None;
+        self.animation.reset_for_activation();
     }
     /// Remember the snapshot of one successful `Pending::Preview` job as
     /// the preview base of the current activation.
@@ -272,8 +340,20 @@ impl Projects {
         self.preview_base = Some(preview_transforms::PreviewBase {
             activation: self.activation,
             snapshot,
+            root: None,
         });
     }
+    pub(crate) fn record_preview_base_with_root(
+        &mut self,
+        snapshot: ProjectSnapshot,
+        root: std::path::PathBuf,
+    ) {
+        self.record_preview_base(snapshot);
+        if let Some(base) = self.preview_base.as_mut() {
+            base.root = Some(root);
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -486,6 +566,8 @@ impl CoreState {
         json!({"job_id":id})
     }
     fn project_changed(&mut self) -> Value {
+        self.projects.animation.prepared = None;
+        self.reprepare_selected_animation();
         let value = json!(self.projects.state(self.capture_attached()));
         self.emit("project.changed", None, None, value.clone());
         self.ipr_project_changed();

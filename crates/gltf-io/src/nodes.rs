@@ -200,7 +200,20 @@ fn own_children(
     nodes: &mut BTreeMap<NodeId, Node>,
 ) -> Vec<Node> {
     let mut children = Vec::new();
-    let transform = source.transform().matrix();
+    let transform = source.transform();
+    let base_trs = match &transform {
+        gltf::scene::Transform::Matrix { matrix: _ } => None,
+        gltf::scene::Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => Some(project::BaseTrs {
+            translation: translation.map(|v| v as f64),
+            rotation: rotation.map(|v| v as f64),
+            scale: scale.map(|v| v as f64),
+        }),
+    };
+    let transform = transform.matrix();
     let matrix = [
         transform[0][0] as f64,
         transform[1][0] as f64,
@@ -220,12 +233,14 @@ fn own_children(
         transform[3][3] as f64,
     ];
     if matrix != identity() {
-        children.push(Node::new(
+        let mut transform = Node::new(
             "Transform",
             NodeKind::State {
                 operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
             },
-        ));
+        );
+        transform.base_trs = base_trs;
+        children.push(transform);
     }
     if let Some(camera) = source.camera() {
         let (implementation, parameters) = match camera.projection() {

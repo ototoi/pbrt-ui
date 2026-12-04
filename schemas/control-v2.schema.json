@@ -434,14 +434,14 @@
                   ]
                 },
                 "time": {
-                  "type": "number"
+                  "type": "number",
+                  "default": 0
                 }
               },
               "required": [
                 "camera",
                 "size",
-                "mode",
-                "time"
+                "mode"
               ],
               "additionalProperties": false
             },
@@ -504,6 +504,112 @@
       "type": "object",
       "properties": {},
       "required": [],
+      "additionalProperties": false
+    },
+    "params.animation.state": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "additionalProperties": false
+    },
+    "params.animation.select_timeline": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "timeline": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "timeline"
+      ],
+      "additionalProperties": false
+    },
+    "params.animation.seek": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "time_seconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "project",
+        "time_seconds"
+      ],
       "additionalProperties": false
     },
     "params.project.get_state": {
@@ -795,6 +901,10 @@
         },
         "base_revision": {
           "$ref": "#/$defs/counter"
+        },
+        "pose_generation": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -894,14 +1004,14 @@
                   ]
                 },
                 "time": {
-                  "type": "number"
+                  "type": "number",
+                  "default": 0
                 }
               },
               "required": [
                 "camera",
                 "size",
-                "mode",
-                "time"
+                "mode"
               ],
               "additionalProperties": false
             },
@@ -1029,14 +1139,14 @@
                   ]
                 },
                 "time": {
-                  "type": "number"
+                  "type": "number",
+                  "default": 0
                 }
               },
               "required": [
                 "camera",
                 "size",
-                "mode",
-                "time"
+                "mode"
               ],
               "additionalProperties": false
             },
@@ -1171,14 +1281,14 @@
                   ]
                 },
                 "time": {
-                  "type": "number"
+                  "type": "number",
+                  "default": 0
                 }
               },
               "required": [
                 "camera",
                 "size",
-                "mode",
-                "time"
+                "mode"
               ],
               "additionalProperties": false
             },
@@ -3766,14 +3876,14 @@
                           ]
                         },
                         "time": {
-                          "type": "number"
+                          "type": "number",
+                          "default": 0
                         }
                       },
                       "required": [
                         "camera",
                         "size",
-                        "mode",
-                        "time"
+                        "mode"
                       ],
                       "additionalProperties": false
                     },
@@ -5375,6 +5485,84 @@
             },
             "params": {
               "$ref": "#/$defs/params.workspace.reset_layout"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.state"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.state"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.select_timeline"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.select_timeline"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.seek"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.seek"
             }
           },
           "required": [

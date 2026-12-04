@@ -41,6 +41,7 @@ pub struct ViewState {
     pub camera: Camera,
     pub size: [u32; 2],
     pub mode: DisplayMode,
+    #[serde(default)]
     pub time: f64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

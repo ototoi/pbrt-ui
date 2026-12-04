@@ -69,6 +69,8 @@ pub(super) fn run(
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        animation_event_sequence: 0,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),

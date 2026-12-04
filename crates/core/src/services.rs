@@ -109,6 +109,8 @@ pub enum Work {
         debug_ao: bool,
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
+        /// Prepared at job acceptance; later seeks cannot change this job.
+        animation: Option<Box<project::PreparedAnimation>>,
     },
     Export {
         artifact: Artifact,

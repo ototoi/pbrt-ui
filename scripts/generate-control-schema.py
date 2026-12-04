@@ -60,7 +60,7 @@ def generate():
     camera=obj({'eye':vec3,'target':vec3,'up':vec3,'projection':{'const':'perspective'},'fov_y_degrees':{'type':'number','exclusiveMinimum':0.1,'exclusiveMaximum':179},'near':{'type':'number','exclusiveMinimum':0},'far':{'type':'number','exclusiveMinimum':0},'mirror':{'type':'boolean'}},['eye','target','up','projection','fov_y_degrees','near','far'])
     settings=obj({'samples_per_pixel':{'description':'Optional final-render sample count; null uses the scene Sampler.','anyOf':[{'type':'integer','minimum':1,'maximum':1048576},{'type':'null'}]},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'gpu':{'type':'boolean','default':False},'max_depth':{'type':'null','description':'Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator.'}},['samples_per_pixel','threads','max_depth'])
     display_mode={'enum':['solid','normal','wireframe','lit']}
-    view_state=obj({'camera':camera,'size':size,'mode':display_mode,'time':{'type':'number'}},['camera','size','mode','time'])
+    view_state=obj({'camera':camera,'size':size,'mode':display_mode,'time':{'type':'number','default':0}},['camera','size','mode'])
     parameter_schemas.update({
         'render.get_settings':obj({}),
         'render.set_settings':obj({'settings':settings,'expected_settings_revision':ref('counter')},['settings','expected_settings_revision']),
@@ -73,6 +73,11 @@ def generate():
     context = obj({'activation': ref('counter'), 'project': nullable(project_ref)}, ['activation', 'project'])
     definitions['project_ref'] = project_ref
     definitions['project_context'] = context
+    parameter_schemas.update({
+        'animation.state': obj({'project': project_ref}, ['project']),
+        'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
+        'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
+    })
     def tagged(kind, payload=None):
         return obj({'kind': {'const': kind}, **({'value': payload} if payload is not None else {})}, ['kind'] + (['value'] if payload is not None else []))
     def fixed(n):
@@ -152,7 +157,7 @@ def generate():
         'project.save':obj({**common_project,'destination':nullable(text)},['project']),
         'project.export':obj({**common_project,'destination':text,'scene':nullable(identifier)},['project','destination']),
         'project.preview':obj({**common_project,'destination':text,'store':nullable(text),'stage_assets':{'type':'boolean','default':True}},['project','destination']),
-        'project.preview_transforms':obj({**common_project,'base_revision':ref('counter')},['project','base_revision']),
+        'project.preview_transforms':obj({**common_project,'base_revision':ref('counter'),'pose_generation':{'type':'integer','minimum':0}},['project','base_revision']),
         'project.render':obj({**common_project,'expected_settings_revision':ref('counter'),'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']})},['project','expected_settings_revision']),
         'project.capture':obj({**common_project,'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']}),'debug_albedo':{'type':'boolean','default':False},'debug_ao':{'type':'boolean','default':False}},['project']),
         'project.pick':obj({**common_project,'view':nullable(view_state),'scene':nullable(identifier),'normalized_xy':{'type':'array','items':{'type':'number','minimum':0,'maximum':1},'minItems':2,'maxItems':2}},['project','normalized_xy']),

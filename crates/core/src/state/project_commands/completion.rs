@@ -24,6 +24,7 @@ impl CoreState {
                 debug_albedo,
                 debug_ao,
                 camera,
+                animation,
             } => {
                 let prepared = match result {
                     // Capture consumes the direct-preview package itself; no
@@ -54,6 +55,7 @@ impl CoreState {
                                 debug_albedo,
                                 debug_ao,
                                 camera,
+                                animation,
                             },
                             config,
                         });
@@ -593,12 +595,13 @@ impl CoreState {
                     // that crossed an activation switch (its reference was
                     // pinned at request time) published for a context the
                     // caller has already discarded, so it is not a base.
-                    if reference.activation == Revision::from_u64(self.projects.activation) {
-                        self.projects.record_preview_base(snapshot);
-                    }
                     // Counts come from the worker's typed manifest; the
                     // driver never reparses the published geometry.json.
                     let slot = std::path::Path::new(&path);
+                    if reference.activation == Revision::from_u64(self.projects.activation) {
+                        self.projects
+                            .record_preview_base_with_root(snapshot, slot.to_path_buf());
+                    }
                     Ok(json!({
                         "project":reference,
                         "geometry_path": slot.join("geometry.json").to_string_lossy(),

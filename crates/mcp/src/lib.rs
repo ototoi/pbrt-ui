@@ -64,6 +64,9 @@ const METHODS: &[&str] = &[
     "artifact.get",
     "artifact.export",
     "workspace.reset_layout",
+    "animation.state",
+    "animation.select_timeline",
+    "animation.seek",
 ];
 /// Read-only methods never change project, scene or view state.
 fn is_read_only(method: &str) -> bool {
@@ -72,6 +75,7 @@ fn is_read_only(method: &str) -> bool {
         || name.starts_with("list")
         || name.starts_with("search")
         || name == "spectrum_color"
+        || method == "animation.state"
         || matches!(name, "get" | "read" | "pick")
 }
 /// Per-tool guidance so a client can choose tools without reading the schema first.
@@ -228,6 +232,15 @@ fn describe(method: &str) -> String {
             "Copies an artifact to absolute_path; set overwrite to replace an existing file."
         }
         "workspace.reset_layout" => "Resets the desktop dock layout to default.",
+        "animation.state" => {
+            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing flag, and resolution diagnostics. Does not change project revision or history."
+        }
+        "animation.select_timeline" => {
+            "Selects a PR1 .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
+        }
+        "animation.seek" => {
+            "Moves the selected timeline playhead to finite seconds 0 <= time_seconds < duration (only 0 when duration=0). No timeline selection is an error. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
+        }
         _ => "pbrt-ui control method.",
     };
     let suffix = if is_read_only(method) {

@@ -325,12 +325,17 @@ impl Display {
         let answer = match request(
             &self.core,
             Method::ProjectPreviewTransforms,
-            json!({"project": reference, "base_revision": base.revision}),
+            json!({"project": reference, "base_revision": base.revision, "pose_generation": self.animation_pose_generation}),
         ) {
             Ok(answer) => answer,
             Err(_) => return false,
         };
         if answer["fast"] != true {
+            return false;
+        }
+        if answer.get("pose_generation").and_then(Value::as_u64)
+            != Some(self.animation_pose_generation)
+        {
             return false;
         }
         let Ok(deltas) = serde_json::from_value::<

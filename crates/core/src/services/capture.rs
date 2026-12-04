@@ -13,6 +13,16 @@ fn copy_lit_notes(reply: &Value, result: &mut Value) {
 /// read, small enough to raster quickly.
 const CAPTURE_LONG_SIDE: u32 = 1280;
 
+/// Remove a generated animation manifest even when capture or result
+/// processing returns early.
+struct StagedAnimationGeometry(PathBuf);
+
+impl Drop for StagedAnimationGeometry {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// A scene-camera capture's size at the film's aspect ratio: the
 /// manifest camera record's `frame_aspect_ratio` when set, else its
 /// `film_resolution`, with the long side at `CAPTURE_LONG_SIDE` and the
@@ -140,6 +150,7 @@ pub(super) fn execute(
             debug_albedo,
             debug_ao,
             camera,
+            animation,
         } => {
             if work.config.capture.is_none() {
                 return Err(ErrorPayload::new(
@@ -179,6 +190,21 @@ pub(super) fn execute(
                 },
             };
             let output = directory.join("preview.png");
+            let animated_geometry_path = if let Some(prepared) = animation {
+                Some(StagedAnimationGeometry(PathBuf::from(
+                    stage_animated_preview(preview.clone(), prepared, view.time, Path::new(root))?,
+                )))
+            } else {
+                None
+            };
+            let mut spec = spec;
+            if let Some(geometry_path) = &animated_geometry_path {
+                spec.geometry_path = geometry_path
+                    .0
+                    .to_str()
+                    .ok_or_else(|| fail("non UTF-8 animation preview path"))?
+                    .into();
+            }
             let lit_notes = run_capture(work, directory, &spec, &output)?;
             if let Some(xy) = pick {
                 let bytes = fs::read(output.with_extension("pick")).map_err(fail)?;
@@ -233,10 +259,65 @@ pub(super) fn execute(
     }
 }
 
+fn stage_animated_preview(
+    mut preview: scene_parse::PreviewGeometry,
+    prepared: &project::PreparedAnimation,
+    time_seconds: f64,
+    root: &Path,
+) -> Result<String, ErrorPayload> {
+    let mut object_bounds = std::collections::BTreeMap::new();
+    for mesh in &preview.manifest.meshes {
+        if let Some(bytes) = preview.blobs.get(&mesh.blob)
+            && let Ok(positions) = protocol::geometry::read_f32x3_array(bytes, &mesh.positions)
+        {
+            let mut bounds = protocol::Bounds {
+                min: [f64::INFINITY; 3],
+                max: [f64::NEG_INFINITY; 3],
+            };
+            for point in &positions {
+                for (axis, value) in point.iter().enumerate() {
+                    let value = *value as f64;
+                    bounds.min[axis] = bounds.min[axis].min(value);
+                    bounds.max[axis] = bounds.max[axis].max(value);
+                }
+            }
+            if !positions.is_empty() {
+                object_bounds.insert(mesh.mesh_id, bounds);
+            }
+        }
+    }
+    project::apply_pose_to_preview(
+        prepared,
+        &mut preview.manifest,
+        time_seconds,
+        &object_bounds,
+    );
+    // Reuse the already-published base package. Write only an adjusted
+    // geometry manifest beside it; blobs are neither rebuilt nor copied.
+    let geometry = serde_json::to_vec(&preview.manifest).map_err(fail)?;
+    let path = root.join(format!(".animation-geometry-{}.json", uuid::Uuid::new_v4()));
+    fs::write(&path, geometry).map_err(fail)?;
+    path.to_str()
+        .ok_or_else(|| fail("non UTF-8 animation preview path"))
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use protocol::geometry::CameraRecord;
+
+    #[test]
+    fn staged_animation_geometry_is_removed_on_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".animation-geometry-test.json");
+        fs::write(&path, b"{}").unwrap();
+        {
+            let _staged = StagedAnimationGeometry(path.clone());
+            assert!(path.exists());
+        }
+        assert!(!path.exists());
+    }
 
     /// Any CameraRecord shape enough for size computation.
     fn record(frame_aspect_ratio: Option<f64>, film_resolution: Option<[u32; 2]>) -> CameraRecord {

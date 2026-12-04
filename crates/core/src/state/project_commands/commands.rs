@@ -638,6 +638,21 @@ impl CoreState {
                 });
                 self.start_capture(project, view, pick, scene, debug_albedo, debug_ao, camera)
             }
+            Method::AnimationState => {
+                let p: protocol::commands::AnimationStateParams = params(request)?;
+                Ok(json!(self.animation_state(&p.project)?))
+            }
+            Method::AnimationSelectTimeline => {
+                let p: protocol::commands::AnimationSelectTimelineParams = params(request)?;
+                Ok(json!(self.animation_select_timeline(
+                    &p.project,
+                    p.timeline.map(project::AssetId)
+                )?))
+            }
+            Method::AnimationSeek => {
+                let p: protocol::commands::AnimationSeekParams = params(request)?;
+                Ok(json!(self.animation_seek(&p.project, p.time_seconds)?))
+            }
             Method::ProjectGetView => {
                 let p: dto::GetProjectViewParams = params(request)?;
                 self.projects.check(&p.project)?;
@@ -1252,6 +1267,46 @@ impl CoreState {
             .to_owned();
         let geometry_cache = config.geometry_cache.clone();
         let snapshot = snapshot_for_scene(active, scene)?;
+        let animation_scene = scene
+            .or_else(|| active.session.active_scene().map(|id| id.0))
+            .unwrap();
+        if self.projects.animation.timeline.is_some()
+            && self
+                .projects
+                .animation
+                .scene
+                .is_some_and(|selected| selected.0 != animation_scene)
+        {
+            return Err(
+                invalid("capture scene does not match selected animation timeline scene")
+                    .with_details(json!({"reason":"animation_scene_mismatch"})),
+            );
+        }
+        let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
+        let mut view = view;
+        if self.projects.animation.timeline.is_some() {
+            let time = self.projects.animation.time_seconds;
+            // A view-less capture still needs a concrete accepted-time view;
+            // service scene-camera fallback must not reset it to time zero.
+            view = view
+                .or_else(|| self.stored_project_view().map(|(view, _)| view.clone()))
+                .or_else(|| Some(crate::view::initial(None)));
+            if let Some(view) = view.as_mut() {
+                view.time = time;
+            }
+        }
+        let reusable_base_root = self.projects.preview_base.as_ref().and_then(|base| {
+            (base.activation == self.projects.activation
+                && base.snapshot.revision() == &project.revision
+                && base.snapshot.scene() == Some(project::SceneId(animation_scene))
+                && base
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| root.join("geometry.json").is_file()))
+            .then(|| base.root.clone())
+            .flatten()
+        });
+        let active = self.projects.active.as_mut().unwrap();
         let work = Work::Preview {
             store_id: active.store_id,
             snapshot,
@@ -1267,25 +1322,43 @@ impl CoreState {
             .clone()
             .or_else(|| active.source_path.clone())
             .unwrap_or_default();
-        Ok(self.project_job(
+        let pending = Pending::Capture {
+            config: config.clone(),
+            reference: project.clone(),
+            view,
+            view_revision: protocol::Revision::from_u64(
+                self.stored_project_view()
+                    .map_or(0, |(_, revision)| *revision),
+            ),
+            pick,
+            debug_albedo,
+            debug_ao,
+            camera,
+            animation,
+        };
+        let result = self.project_job(
             if pick.is_some() { "pick" } else { "capture" },
             path,
             Some(project.clone()),
             work,
-            Pending::Capture {
-                config: config.clone(),
-                reference: project,
-                view,
-                view_revision: protocol::Revision::from_u64(
-                    self.stored_project_view()
-                        .map_or(0, |(_, revision)| *revision),
-                ),
-                pick,
-                debug_albedo,
-                debug_ao,
-                camera,
-            },
-        ))
+            pending,
+        );
+        if let Some(root) = reusable_base_root {
+            // Reuse an already-published same-revision base package. Do not
+            // rebuild preview or copy blobs; only capture service work runs.
+            let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
+            self.projects.queue.pop_back();
+            self.project_io_finished(
+                id,
+                Ok(IoOutput::Previewed {
+                    path: root.to_string_lossy().into_owned(),
+                    draws: 0,
+                    unsupported: 0,
+                    warnings: Vec::new(),
+                }),
+            );
+        }
+        Ok(result)
     }
 
     /// The stored shared view when it belongs to the current activation.
@@ -1296,7 +1369,7 @@ impl CoreState {
 
     /// Store the shared native view for the current activation, advancing its
     /// revision (fresh activations start at one).
-    fn update_project_view(&mut self, view: ViewState) -> Result<u64, ErrorPayload> {
+    pub(crate) fn update_project_view(&mut self, view: ViewState) -> Result<u64, ErrorPayload> {
         let revision = self
             .stored_project_view()
             .map_or(1, |(_, revision)| revision + 1);

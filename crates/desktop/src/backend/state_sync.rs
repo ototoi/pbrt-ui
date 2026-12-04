@@ -36,6 +36,51 @@ pub(super) fn preview_slot_path(
 
 impl Display {
     pub(super) fn sync_state(&mut self) {
+        // Consume only animation session events; project revision is untouched.
+        if let Ok(events) = request(
+            &self.core,
+            Method::EventsRead,
+            json!({"after":self.animation_event_sequence.to_string(),"limit":1000,"wait_ms":0}),
+        ) {
+            if let Some(next) = events["next_cursor"]
+                .as_str()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                self.animation_event_sequence = next;
+            }
+            let animation_events = events["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|event| event["kind"] == "animation.changed")
+                .collect::<Vec<_>>();
+            for event in animation_events {
+                let payload = &event["payload"];
+                let project = payload["project"].clone();
+                let current = &self.last_project["context"]["project"];
+                let same_activation = project["project_id"] == current["project_id"]
+                    && project["activation"] == current["activation"]
+                    && project["revision"] == current["revision"];
+                let same_scene = event["scene_id"] == self.last_project["active_scene"]
+                    && payload["scene_id"] == self.last_project["active_scene"];
+                if !same_activation || !same_scene {
+                    continue;
+                }
+                let generation = payload["pose_generation"].as_u64().unwrap_or(u64::MAX);
+                if generation < self.animation_pose_generation {
+                    continue;
+                }
+                self.animation_pose_generation = generation;
+                self.project_time = payload["time_seconds"]
+                    .as_f64()
+                    .unwrap_or(self.project_time);
+                if let Some(reference) = project.is_object().then_some(project.clone()) {
+                    let key = project_preview_key(&reference, &self.last_project["active_scene"]);
+                    let _ = self.try_transform_fast_path(&key, &reference, false, false);
+                }
+            }
+        }
         if let Ok(state) = request(&self.core, Method::AppGetState, json!({})) {
             let project = state.get("project").cloned().unwrap_or(Value::Null);
             if project != self.last_project {

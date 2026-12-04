@@ -469,6 +469,7 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                 active: true,
                 animator: None,
                 binding_override: None,
+                base_trs: None,
                 data,
             },
         );
@@ -509,6 +510,7 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                     active: true,
                     animator: None,
                     binding_override: None,
+                    base_trs: None,
                     data,
                 },
             );

@@ -287,7 +287,10 @@ impl CoreState {
             | Method::ProjectPreviewAsset
             | Method::ProjectApply
             | Method::ProjectUndo
-            | Method::ProjectRedo => self.handle_project(request),
+            | Method::ProjectRedo
+            | Method::AnimationState
+            | Method::AnimationSelectTimeline
+            | Method::AnimationSeek => self.handle_project(request),
             // Static information: the parameter
             // table does not depend on an open project.
             Method::ProjectGetParameterSchema => self.handle_parameter_schema(request),
