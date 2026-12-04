@@ -5358,3 +5358,101 @@ fn latest_animation_pose_is_retried_after_an_install_finishes() {
     let moved = animation.display.project_geometry.as_ref().unwrap();
     assert_ne!(moved.draws, animation.original_draws);
 }
+
+#[test]
+fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    assert_ne!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws,
+        "the seek should be visible before the edit"
+    );
+
+    let shape_id = animation.original_draws[0]
+        .entity_id
+        .as_ref()
+        .expect("preview draw has an entity id")
+        .clone();
+    let core = animation._host.handle();
+    let project =
+        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{
+            "kind":"set_parameter",
+            "target":{"kind":"node","id":shape_id},
+            "name":"radius",
+            "value_type":"float",
+            "value":{"name":"radius","value_type":"float","values":{"kind":"floats","value":[2.0]}}
+        }]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    assert!(
+        animation.display.pending_animation_pose.is_some(),
+        "the selected timeline pose must wait for the replacement preview"
+    );
+    let job_id = animation
+        .display
+        .project_preview_job
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(
+        wait_job(&core, json!({"job_id":job_id}))["state"],
+        "succeeded"
+    );
+    while animation.gpu_requests.try_recv().is_ok() {}
+    animation.display.poll_project_preview();
+    let (key, _job_id, slot) = loop {
+        match animation.gpu_requests.try_recv() {
+            Ok(gpu::GpuRequest::Install {
+                key,
+                job_id,
+                slot,
+                manifest: None,
+            }) => break (key, job_id, slot),
+            Ok(gpu::GpuRequest::Clear) => continue,
+            _ => panic!("replacement preview must enqueue an install"),
+        }
+    };
+    let manifest = scene_parse::read_preview_manifest(&slot).unwrap();
+    let bindings = manifest
+        .draws
+        .iter()
+        .filter_map(|draw| {
+            draw.entity_id
+                .as_ref()
+                .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
+        })
+        .collect();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::Installed(Box::new(gpu::InstalledData {
+            key,
+            bindings,
+            bounds: BTreeMap::new(),
+            lit_notes: vec![],
+            diagnostics: vec![],
+            keeps_transform_base: false,
+            slot,
+            manifest,
+        })))
+        .unwrap();
+    animation.display.poll_gpu();
+
+    assert!(animation.display.pending_animation_pose.is_none());
+    assert_ne!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws,
+        "the selected pose should be applied to the replacement geometry"
+    );
+}

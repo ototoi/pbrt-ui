@@ -189,6 +189,22 @@ fn animation_transform_deltas(
     let Some(prepared) = animation.prepared.as_ref() else {
         return fallback("no_animation");
     };
+    // The displayed package is still `base.snapshot`, even when the project
+    // has since changed only by transforms. Evaluate its matrices separately
+    // so every animation delta is relative to the matrices the GPU installed.
+    let Ok(base_view) = base.snapshot.scene_view() else {
+        return fallback("base_evaluation_failed");
+    };
+    let installed_base = project::PreparedAnimation::prepare(
+        &base_view,
+        &project::AnimationTimeline {
+            format: 1,
+            fps: prepared.fps(),
+            duration_seconds: 0.0,
+            tracks: Vec::new(),
+        },
+        &std::collections::BTreeMap::new(),
+    );
     let frame = prepared.sample(animation.time_seconds);
     let mut deltas = serde_json::Map::new();
     for (id, world) in &frame.world_from_node {
@@ -196,7 +212,7 @@ fn animation_transform_deltas(
         if !prepared.is_preview_target(*id) {
             continue;
         }
-        let Some(delta) = project::animation_delta(prepared, *id, *world, false) else {
+        let Some(delta) = project::animation_delta(&installed_base, *id, *world, false) else {
             continue;
         };
         deltas.insert(id.to_string(), json!([delta.0, delta.0]));
@@ -205,7 +221,7 @@ fn animation_transform_deltas(
         if !prepared.is_preview_light_target(*id) {
             continue;
         }
-        let Some(delta) = project::animation_delta(prepared, *id, *world, true) else {
+        let Some(delta) = project::animation_delta(&installed_base, *id, *world, true) else {
             continue;
         };
         deltas.insert(id.to_string(), json!([delta.0, delta.0]));

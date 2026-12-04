@@ -304,6 +304,28 @@ impl Display {
                             activation_changed,
                             scene_changed,
                         );
+                    if self.project_preview_key.as_deref() != Some(&key)
+                        && !transform_fast_path
+                        && !activation_changed
+                        && !scene_changed
+                        && let Ok(animation) = request(
+                            &self.core,
+                            Method::AnimationState,
+                            json!({"project":reference}),
+                        )
+                    {
+                        self.animation_pose_generation = animation["pose_generation"]
+                            .as_u64()
+                            .unwrap_or(self.animation_pose_generation);
+                        if animation["timeline"].is_null() {
+                            self.pending_animation_pose = None;
+                        } else {
+                            // A full preview rebuild exports the edited static
+                            // document. Reapply the currently selected timeline
+                            // once that replacement package has installed.
+                            self.pending_animation_pose = Some((key.clone(), reference.clone()));
+                        }
+                    }
                     if self.project_preview_key.as_deref() != Some(&key) && !transform_fast_path {
                         self.foreground_preview_pending |=
                             should_foreground_project_preview(activation_changed, scene_changed);

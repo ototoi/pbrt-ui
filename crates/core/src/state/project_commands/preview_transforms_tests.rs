@@ -4,6 +4,7 @@ use project::{
     EntityKind, Node, NodeKind, Parameter, ProjectDocument, Resource, ResourceKind,
     Revision as ModelRevision, ScopeKind, StateOperation, TransformOperation,
 };
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 fn request(method: Method, params: Value) -> Request {
@@ -827,4 +828,110 @@ fn non_transform_edits_are_not_compatible_with_an_animation_preview_base() {
 
     assert!(super::preview_transforms::transform_only(&base, &base));
     assert!(!super::preview_transforms::transform_only(&base, &changed));
+}
+
+#[test]
+fn animation_deltas_include_transform_edits_since_the_installed_base() {
+    let sphere = shape("Sphere");
+    let mut core = load(document(&[&sphere], &[]));
+    record_preview_base(&mut core);
+    let base_revision = core
+        .projects
+        .preview_base
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .revision()
+        .clone();
+
+    let mut current = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .clone();
+    let scene_id = current.default_scene.unwrap();
+    let translation = state(
+        "Translate",
+        StateOperation::Transform(TransformOperation::Translate([2., 0., 0.])),
+    );
+    let scene = std::sync::Arc::make_mut(current.scenes.get_mut(&scene_id).unwrap());
+    let world = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.insert(0, translation.id);
+    scene.nodes.insert(translation.id, translation);
+    let view = current.scene_view(Some(scene_id)).unwrap();
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    let prepared = project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new());
+    core.projects.active.as_mut().unwrap().session = ProjectSession::new(current).unwrap();
+    core.projects.animation.timeline = Some(project::AssetId::new());
+    core.projects.animation.prepared = Some(prepared);
+    core.projects.animation.scene = Some(scene_id);
+    core.projects.animation.time_seconds = 0.5;
+
+    let answer = ask(&mut core, &base_revision.0);
+    let expected = project::math::Mat4::translation(2., 0., 0.).0;
+    assert_eq!(answer["fast"], true, "{answer}");
+    assert_eq!(answer["deltas"][sphere.id.to_string()][0], json!(expected));
+}
+
+#[test]
+fn viewless_animated_capture_defers_camera_fallback_until_manifest_is_available() {
+    let mut core = load(document(&[], &[]));
+    let scene_id = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .active_scene()
+        .unwrap();
+    let snapshot = core.projects.active.as_ref().unwrap().session.snapshot();
+    let view = snapshot.scene_view().unwrap();
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    core.projects.animation.timeline = Some(project::AssetId::new());
+    core.projects.animation.prepared = Some(project::PreparedAnimation::prepare(
+        &view,
+        &timeline,
+        &BTreeMap::new(),
+    ));
+    core.projects.animation.scene = Some(scene_id);
+    core.projects.animation.duration_seconds = Some(1.0);
+    core.projects.animation.fps = Some(24);
+    core.configure_services(crate::services::ServiceConfig {
+        gui: false,
+        capture: Some("/unused-capture".into()),
+        renderer: None,
+        directory: std::sync::Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
+        geometry_cache: Default::default(),
+        capture_daemon: Default::default(),
+        project_directories: Default::default(),
+    });
+
+    let project = core.projects.reference().unwrap();
+    let result = core
+        .start_capture(project, None, None, None, false, false, None)
+        .unwrap();
+    let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
+    let Pending::Capture { view, .. } = core.projects.pending.get(&id).unwrap() else {
+        panic!("capture should be queued");
+    };
+    assert!(
+        view.is_none(),
+        "capture should choose from its posed manifest"
+    );
 }

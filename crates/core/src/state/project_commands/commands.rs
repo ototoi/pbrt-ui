@@ -1288,9 +1288,7 @@ impl CoreState {
             // A view-less capture still needs a concrete accepted-time view;
             // this is the PBRT shutter sample, independent from the animation
             // playhead pinned in `animation`.
-            view = view
-                .or_else(|| self.stored_project_view().map(|(view, _)| view.clone()))
-                .or_else(|| Some(crate::view::initial(None)));
+            view = view.or_else(|| self.stored_project_view().map(|(view, _)| view.clone()))
         }
         let reusable_base_root = self.projects.preview_base.as_ref().and_then(|base| {
             (base.activation == self.projects.activation
