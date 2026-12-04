@@ -8291,3 +8291,148 @@ with open(sys.argv[3], 'w') as output:
             .ends_with("/geometry/geometry.json")
     );
 }
+
+/// A material edit, its Undo and its Redo update the appearance on the
+/// installed base: no re-tessellation, no new mesh edition, the same mesh
+/// blobs. A radius change is a mesh input change and builds a new base.
+#[test]
+fn material_edits_and_their_undo_redo_keep_the_base_and_meshes() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cache: Arc<std::sync::Mutex<scene_parse::GeometryCache>> = Default::default();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: None,
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: cache.clone(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("source.pbrt");
+    fs::write(&source, concat!(
+        "WorldBegin\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [1 0 0]\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    )).unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = || state(&core)["context"]["project"].clone();
+    let resolve = |request_id, applied| {
+        core.preview_update(PreviewUpdateRequest {
+            project: serde_json::from_value(reference()).unwrap(),
+            request_id,
+            applied,
+            time_seconds: 0.0,
+        })
+        .unwrap()
+    };
+    let misses = || cache.lock().unwrap().stats().misses;
+    let PreviewUpdate::InstallBase {
+        ids,
+        resources: first,
+        ..
+    } = resolve(1, AppliedIds::default())
+    else {
+        panic!("expected the first base")
+    };
+    let tessellated = misses();
+    assert!(tessellated > 0, "the sphere was tessellated once");
+    assert!(!first.blobs.is_empty(), "there are mesh blobs to compare");
+
+    // The material resource and the sphere, found as Contents and Hierarchy do.
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    while let Some(folder) = folders.pop() {
+        let page = call(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":reference(),"folder":folder}),
+        );
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            }
+        }
+    }
+    let mut parents = vec![Value::Null];
+    let mut sphere = None;
+    while let Some(parent) = parents.pop() {
+        let mut params = json!({"project":reference()});
+        if !parent.is_null() {
+            params["parent"] = parent;
+        }
+        for node in call(&core, Method::ProjectListNodes, params)["nodes"]
+            .as_array()
+            .unwrap()
+        {
+            if node["label"] == "Shape" {
+                sphere = Some(node["node_id"].clone());
+            } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
+                parents.push(node["node_id"].clone());
+            }
+        }
+    }
+    let set = |target: Value, name: &str, value_type: &str, values: Value| {
+        call(
+            &core,
+            Method::ProjectApply,
+            json!({"project":reference(),"edits":[{
+                "kind":"set_parameter","target":target,"name":name,"value_type":value_type,
+                "value":{"name":name,"value_type":value_type,"values":{"kind":"floats","value":values}}
+            }]}),
+        );
+    };
+    let mut applied = ids;
+    let mut request = 1;
+    let mut appearance_update = |step: &str, applied: &mut AppliedIds| {
+        request += 1;
+        let PreviewUpdate::UpdateAppearance { ids, resources, .. } = resolve(request, *applied)
+        else {
+            panic!("{step}: expected an appearance update")
+        };
+        assert_eq!(resources.base, first.base, "{step}");
+        assert_eq!(resources.editions, first.editions, "{step}");
+        assert_eq!(misses(), tessellated, "{step}: no re-tessellation");
+        for (name, bytes) in first.blobs.iter() {
+            if let Some(now) = resources.blobs.get(name) {
+                assert!(
+                    Arc::ptr_eq(bytes, now),
+                    "{step}: blob {name} was read again"
+                );
+            }
+        }
+        *applied = ids;
+    };
+    set(
+        json!({"kind":"resource","id":paint.clone().unwrap()}),
+        "reflectance",
+        "rgb",
+        json!([0.0, 1.0, 0.0]),
+    );
+    appearance_update("edit", &mut applied);
+    call(&core, Method::ProjectUndo, json!({"project":reference()}));
+    appearance_update("undo", &mut applied);
+    call(&core, Method::ProjectRedo, json!({"project":reference()}));
+    appearance_update("redo", &mut applied);
+
+    set(
+        json!({"kind":"node","id":sphere.unwrap()}),
+        "radius",
+        "float",
+        json!([2.0]),
+    );
+    let PreviewUpdate::InstallBase { resources, .. } = resolve(request + 1, applied) else {
+        panic!("a radius change needs a new base")
+    };
+    assert_ne!(resources.base, first.base);
+    assert!(misses() > tessellated, "the new radius is tessellated");
+}
