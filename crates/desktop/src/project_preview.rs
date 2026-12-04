@@ -42,6 +42,7 @@ pub fn selected_bounds(
 /// install replaces the whole record wholesale (an override install —
 /// the fast path's own light move — keeps it.
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct TransformBase {
     /// The revision `project.preview_transforms` diffs against.
     pub revision: String,

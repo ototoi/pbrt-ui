@@ -21,6 +21,9 @@ pub(super) fn run(
         preview_sweep::remove_own_slots(&temp_dir, pid);
     }
     let mut display = Display {
+        applied_preview_ids: scene_view::preview::update::AppliedIds::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core,
         tx,
         frames,
@@ -116,6 +119,7 @@ pub(super) fn run(
             break;
         }
         display.sync_state();
+        display.poll_preview_update();
         display.poll_import_report();
         display.poll_save_job();
         display.poll_export_warnings();

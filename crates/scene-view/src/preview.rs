@@ -334,7 +334,7 @@ mod renderer;
 mod targets;
 pub use renderer::{
     MAX_PREVIEW_PIXELS, PreviewRenderer, PreviewRendererStats, RenderedLitTextures,
-    SceneUpdateTimings, supports_light_placement,
+    SceneUpdateTimings,
 };
 
 /// One-shot capture. Interactive callers retain a PreviewRenderer and upload

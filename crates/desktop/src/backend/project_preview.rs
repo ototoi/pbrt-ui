@@ -126,31 +126,7 @@ impl Display {
         self.log_preview_warnings(&diagnostics);
         self.install_pick_nodes(bindings);
         self.project_object_bounds = bounds;
-        let owner_ref = &self.last_project["context"]["project"];
-        let owner = camera_preservation::ProjectOwner::from_ref(owner_ref);
-        let owner_key = owner.as_ref().map(|owner| owner.key()).unwrap_or_default();
-        let manifest_camera = ViewerCamera::from_manifest_up(
-            &manifest,
-            self.size[0] as f64 / self.size[1].max(1) as f64,
-            self.scene_up(),
-        );
-        self.scene_camera = Some(manifest_camera);
-        if self.project_camera_owner.as_deref() != Some(&owner_key) {
-            // Reload Source keeps the camera the user was looking through
-            // across the new activation; a freshly opened document frames
-            // its manifest camera.
-            if let Some(owner) = owner.as_ref() {
-                self.choose_camera_for_preview(owner, manifest_camera);
-            } else {
-                self.camera = manifest_camera;
-            }
-            self.camera.mirror = self.scene_mirror();
-            self.project_camera_owner = Some(owner_key);
-            // The shared view pins to the exact activation, so every freshly
-            // displayed project must schedule a
-            // sync or external captures keep the manifest framing.
-            self.view_due = Some(Instant::now() + Duration::from_millis(300));
-        }
+        self.set_preview_camera(&manifest);
         if !manifest.supported_times.contains(&self.project_time) {
             self.project_time = manifest.supported_times.first().copied().unwrap_or(0.);
             self.view_due = Some(Instant::now() + Duration::from_millis(300));
@@ -168,17 +144,7 @@ impl Display {
                 .count();
         let base_draws = manifest.draws.clone();
         let base_lights = manifest.lights.clone();
-        let optical_depth = camera_medium_optical_depth(&self.project_tree_snapshot, &manifest);
-        if let Some(tree) = self.project_tree_snapshot.as_object_mut() {
-            if let Some(value) = optical_depth {
-                tree.insert("camera_medium_optical_depth".into(), json!(value));
-            } else {
-                tree.remove("camera_medium_optical_depth");
-            }
-            let _ = self
-                .tx
-                .send(Update::ProjectTree(self.project_tree_snapshot.clone()));
-        }
+        self.update_preview_camera_medium(&manifest);
         self.project_geometry = Some(manifest);
         // The transform fast path compares
         // against this install — the untouched draws AND lights, the
@@ -209,6 +175,55 @@ impl Display {
         let _ = self.tx.send(Update::Status(format!(
             "Project preview: {draws} draws · {unsupported} unsupported"
         )));
+    }
+
+    pub(super) fn update_preview_camera_medium(
+        &mut self,
+        manifest: &protocol::geometry::GeometryManifest,
+    ) {
+        let optical_depth = camera_medium_optical_depth(&self.project_tree_snapshot, manifest);
+        if let Some(tree) = self.project_tree_snapshot.as_object_mut() {
+            let field = "camera_medium_optical_depth";
+            let value = optical_depth.map(|value| json!(value));
+            if tree.get(field) == value.as_ref() {
+                return;
+            }
+            match value {
+                Some(value) => tree.insert(field.into(), value),
+                None => tree.remove(field),
+            };
+            let _ = self
+                .tx
+                .send(Update::ProjectTree(self.project_tree_snapshot.clone()));
+        }
+    }
+
+    pub(super) fn set_preview_camera(&mut self, manifest: &protocol::geometry::GeometryManifest) {
+        let owner_ref = &self.last_project["context"]["project"];
+        let owner = camera_preservation::ProjectOwner::from_ref(owner_ref);
+        let owner_key = owner.as_ref().map(|owner| owner.key()).unwrap_or_default();
+        let manifest_camera = ViewerCamera::from_manifest_up(
+            manifest,
+            self.size[0] as f64 / self.size[1].max(1) as f64,
+            self.scene_up(),
+        );
+        self.scene_camera = Some(manifest_camera);
+        if self.project_camera_owner.as_deref() != Some(&owner_key) {
+            // Reload Source keeps the camera the user was looking through
+            // across the new activation; a freshly opened document frames
+            // its manifest camera.
+            if let Some(owner) = owner.as_ref() {
+                self.choose_camera_for_preview(owner, manifest_camera);
+            } else {
+                self.camera = manifest_camera;
+            }
+            self.camera.mirror = self.scene_mirror();
+            self.project_camera_owner = Some(owner_key);
+            // The shared view pins to the exact activation, so every freshly
+            // displayed project must schedule a
+            // sync or external captures keep the manifest framing.
+            self.view_due = Some(Instant::now() + Duration::from_millis(300));
+        }
     }
 
     /// Send the uploaded scene's Lit notes to the Console, skipping those
@@ -251,12 +266,20 @@ impl Display {
     /// Informational notes about media the preview cannot draw print the same way,
     /// without counting as unsupported.
     pub(super) fn log_preview_warnings(&mut self, diagnostics: &[scene_parse::Diagnostic]) {
+        self.log_preview_diagnostic_lines(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.is_warning() || diagnostic.is_info())
+                .map(|diagnostic| format!("Preview: {}: {}", diagnostic.code, diagnostic.message)),
+        );
+    }
+
+    pub(super) fn log_preview_diagnostic_lines(
+        &mut self,
+        diagnostics: impl IntoIterator<Item = String>,
+    ) {
         let mut lines = Vec::new();
-        for diagnostic in diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.is_warning() || diagnostic.is_info())
-        {
-            let line = format!("Preview: {}: {}", diagnostic.code, diagnostic.message);
+        for line in diagnostics {
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -376,36 +399,22 @@ impl Display {
             if let Some(bounds) = crate::project_preview::draws_world_bounds(&manifest.draws) {
                 manifest.bounds = Some(bounds);
             }
-            let current_lights = &self.project_geometry.as_ref().unwrap().lights;
-            let can_update_lights = self.animation_pose_generation != 0
-                && current_lights.len() == manifest.lights.len()
-                && current_lights
-                    .iter()
-                    .zip(&manifest.lights)
-                    .all(|(before, after)| {
-                        before == after || scene_view::preview::supports_light_placement(after)
-                    });
-            if can_update_lights {
-                if self
-                    .gpu
-                    .requests
-                    .send(gpu::GpuRequest::UpdatePlacements {
-                        key: installed,
-                        adopt: key.to_owned(),
-                        draws: manifest.draws.clone(),
-                        lights: manifest.lights.clone(),
-                    })
-                    .is_err()
-                {
-                    return false;
-                }
-            } else {
-                self.enqueue_install(
-                    key.to_owned(),
-                    "transform-fast-path".to_owned(),
-                    base.slot.clone(),
-                    Some(Box::new(manifest.clone())),
-                );
+            // One placement contract for every light kind (stage 3): no
+            // per-light workaround, no manifest-override reinstall. The
+            // scene-view worker re-evaluates prepared light resources +
+            // pose; nothing is re-published.
+            if self
+                .gpu
+                .requests
+                .send(gpu::GpuRequest::UpdatePlacements {
+                    key: installed,
+                    adopt: key.to_owned(),
+                    draws: manifest.draws.clone(),
+                    lights: manifest.lights.clone(),
+                })
+                .is_err()
+            {
+                return false;
             }
             self.gizmo_delta = None;
             self.project_preview_key = Some(key.to_owned());

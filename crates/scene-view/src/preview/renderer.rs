@@ -228,12 +228,6 @@ struct EnvironmentWork {
     bakes: u64,
 }
 
-/// Light types the desktop may still move without a reinstall; removed once
-/// the desktop applies every light through the update transaction.
-pub fn supports_light_placement(light: &protocol::geometry::LightRecord) -> bool {
-    matches!(light.implementation.as_str(), "point" | "spot" | "distant")
-}
-
 struct Scene {
     meshes: BTreeMap<u64, Mesh>,
     draws: Vec<DrawRecord>,
