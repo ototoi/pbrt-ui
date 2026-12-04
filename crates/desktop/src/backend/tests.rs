@@ -2260,6 +2260,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2302,6 +2303,8 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2360,6 +2363,7 @@ fn a_settled_save_logs_one_console_line() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2402,6 +2406,8 @@ fn a_settled_save_logs_one_console_line() {
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2493,6 +2499,7 @@ fn a_refused_job_submission_settles_its_form() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2535,6 +2542,8 @@ fn a_refused_job_submission_settles_its_form() {
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2587,6 +2596,7 @@ fn parallel_imports_each_deliver_their_reports() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2629,6 +2639,8 @@ fn parallel_imports_each_deliver_their_reports() {
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2796,6 +2808,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2838,6 +2851,8 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4743,6 +4758,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -4785,6 +4801,8 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
+        animation_pose_generation: 0,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4819,4 +4837,737 @@ fn a_refused_render_carries_its_reason() {
         })
         .expect("the refusal reaches the window");
     assert!(reason.contains("--renderer-path"), "{reason}");
+}
+
+// ----------------------------------------------------------------------
+// Animation pose events: matrix-only updates against the same base preview.
+
+struct AnimationDisplay {
+    _temp: tempfile::TempDir,
+    _host: app_core::CoreHost,
+    display: Display,
+    updates: mpsc::Receiver<Update>,
+    _gpu_results: mpsc::Sender<gpu::GpuResult>,
+    gpu_requests: mpsc::Receiver<gpu::GpuRequest>,
+    project: Value,
+    timeline_id: project::AssetId,
+    original_draws: Vec<protocol::geometry::DrawRecord>,
+    original_base_revision: String,
+    original_preview_key: String,
+}
+
+fn animation_ready_display() -> AnimationDisplay {
+    animation_ready_display_from("WorldBegin\nShape \"sphere\"\nWorldEnd\n")
+}
+
+fn animation_ready_display_from(source: &str) -> AnimationDisplay {
+    let (temp, host, project) = native_project(source);
+    let core = host.handle();
+    request(
+        &core,
+        Method::ProjectSave,
+        json!({"project":project.clone()}),
+    )
+    .unwrap();
+    let current = request(&core, Method::AppGetState, json!({})).unwrap();
+    let root = current["project"]["path"].as_str().unwrap().to_owned();
+    request(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":current["project"]["context"].clone(),"discard_unsaved":true}),
+    )
+    .unwrap();
+    drop(host);
+
+    let (mut store, mut session) =
+        project::FolderStore::open_project(std::path::Path::new(&root)).unwrap();
+    session
+        .enable_temporary_payload_staging(&std::path::Path::new(&root).join("Assets"))
+        .unwrap();
+    let scene_id = session.document().default_scene.unwrap();
+    let shape_id = session
+        .document()
+        .scenes
+        .get(&scene_id)
+        .unwrap()
+        .nodes
+        .values()
+        .find(|node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Shape,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id;
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[project::Edit::SetAnimator {
+                node: shape_id,
+                animator: Some(project::Animator {
+                    binding: "Actor".into(),
+                }),
+                binding_override: None,
+            }],
+        )
+        .unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    drop(session);
+    drop(store);
+
+    let clip_id = project::AssetId::new();
+    let timeline_id = project::AssetId::new();
+    let clip = project::AnimationClip {
+        format: 1,
+        duration_seconds: 1.0,
+        channels: vec![project::AnimationChannel {
+            target_path: vec![],
+            property: project::AnimationProperty::Translation,
+            interpolation: project::AnimationInterpolation::Linear,
+            keys: vec![
+                project::AnimationKey {
+                    time_seconds: 0.0,
+                    value: vec![0.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+                project::AnimationKey {
+                    time_seconds: 1.0,
+                    value: vec![5.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+            ],
+        }],
+    };
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![project::AnimationTrack {
+            binding: "Actor".into(),
+            placements: vec![project::AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let assets = std::path::Path::new(&root).join("Assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let clip_bytes = serde_json::to_vec(&clip).unwrap();
+    let timeline_bytes = serde_json::to_vec(&timeline).unwrap();
+    let write_asset = |path: std::path::PathBuf,
+                       id: project::AssetId,
+                       _location: &str,
+                       media_type: &str,
+                       bytes: &[u8],
+                       references: &[project::AssetId]| {
+        use sha2::Digest as _;
+        std::fs::write(&path, bytes).unwrap();
+        let meta = json!({
+            "format":"pbrt-ui.meta/2",
+            "id":id.0,
+            "kind":"asset",
+            "media_type":media_type,
+            "sha256":format!("{:x}", sha2::Sha256::digest(bytes)),
+            "size":bytes.len(),
+            "references":references,
+        });
+        std::fs::write(
+            path.with_file_name(format!(
+                "{}.meta",
+                path.file_name().unwrap().to_string_lossy()
+            )),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+    };
+    write_asset(
+        assets.join("Walk.animclip"),
+        clip_id,
+        "Walk.animclip",
+        project::CLIP_MEDIA_TYPE,
+        &clip_bytes,
+        &[],
+    );
+    write_asset(
+        assets.join("Shot.timeline"),
+        timeline_id,
+        "Shot.timeline",
+        project::TIMELINE_MEDIA_TYPE,
+        &timeline_bytes,
+        &[clip_id],
+    );
+
+    let host = app_core::CoreHost::start(protocol::commands::Limits::default());
+    let core = host.handle();
+    let current = request(&core, Method::AppGetState, json!({})).unwrap();
+    let job = request(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":root,"expected_current":current["project"]["context"].clone(),"discard_unsaved":true}),
+    )
+    .unwrap();
+    let opened = wait_job(&core, job);
+    assert_eq!(opened["state"], "succeeded", "{opened}");
+    let project =
+        request(&core, Method::AppGetState, json!({})).unwrap()["project"]["context"]["project"]
+            .clone();
+
+    let (mut display, updates, gpu_results, gpu_requests) = display_with_gpu_channels(core.clone());
+    display.sync_state();
+    let job_id = display.project_preview_job.as_ref().unwrap().0.clone();
+    assert_eq!(
+        wait_job(&core, json!({"job_id":job_id}))["state"],
+        "succeeded"
+    );
+    display.poll_project_preview();
+    let (key, slot) = loop {
+        match gpu_requests.try_recv() {
+            Ok(gpu::GpuRequest::Install { key, slot, .. }) => break (key, slot),
+            Ok(gpu::GpuRequest::Clear) => continue,
+            _other => panic!("the initial preview must install its package"),
+        }
+    };
+    let manifest = scene_parse::read_preview_manifest(&slot).unwrap();
+    let bindings = manifest
+        .draws
+        .iter()
+        .filter_map(|draw| {
+            draw.entity_id
+                .as_ref()
+                .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
+        })
+        .collect();
+    let installed_key = key.clone();
+    gpu_results
+        .send(gpu::GpuResult::Installed(Box::new(gpu::InstalledData {
+            key,
+            bindings,
+            bounds: BTreeMap::new(),
+            lit_notes: vec![],
+            diagnostics: vec![],
+            keeps_transform_base: false,
+            slot,
+            manifest,
+        })))
+        .unwrap();
+    display.poll_gpu();
+    while updates.try_recv().is_ok() {}
+    while gpu_requests.try_recv().is_ok() {}
+
+    let original_draws = display.project_preview_base.as_ref().unwrap().draws.clone();
+    let original_base_revision = display
+        .project_preview_base
+        .as_ref()
+        .unwrap()
+        .revision
+        .clone();
+    assert_eq!(
+        display.project_preview_key.as_deref(),
+        Some(installed_key.as_str())
+    );
+    AnimationDisplay {
+        _temp: temp,
+        _host: host,
+        display,
+        updates,
+        _gpu_results: gpu_results,
+        gpu_requests,
+        project,
+        timeline_id,
+        original_draws,
+        original_base_revision,
+        original_preview_key: installed_key,
+    }
+}
+
+fn animation_select(animation: &mut AnimationDisplay, timeline: Option<project::AssetId>) {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationSelectTimeline,
+        json!({"project":animation.project.clone(),"timeline":timeline.map(|id| id.0)}),
+    )
+    .unwrap();
+}
+
+fn animation_seek(animation: &mut AnimationDisplay, time_seconds: f64) {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationSeek,
+        json!({"project":animation.project.clone(),"time_seconds":time_seconds}),
+    )
+    .unwrap();
+}
+
+fn drain_gpu(requests: &mpsc::Receiver<gpu::GpuRequest>) -> Vec<gpu::GpuRequest> {
+    requests.try_iter().collect()
+}
+
+fn only_update_draws(
+    requests: Vec<gpu::GpuRequest>,
+) -> (String, Option<String>, Vec<protocol::geometry::DrawRecord>) {
+    assert!(
+        requests
+            .iter()
+            .all(|request| !matches!(request, gpu::GpuRequest::Install { .. })),
+        "no geometry install"
+    );
+    let mut updates = requests
+        .into_iter()
+        .filter_map(|request| match request {
+            gpu::GpuRequest::UpdateDraws { key, draws, adopt } => Some((key, adopt, draws)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1, "exactly one matrix-only update");
+    updates.pop().unwrap()
+}
+
+#[test]
+fn animation_changed_applies_matrix_only_update_to_identical_base_geometry() {
+    let mut animation = animation_ready_display();
+    let revision = animation.project["revision"].clone();
+    let base_before = animation.display.project_preview_base.clone().unwrap();
+    let geometry_before = animation.display.project_geometry.clone().unwrap();
+
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    drain_gpu(&animation.gpu_requests);
+    while animation.updates.try_recv().is_ok() {}
+
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+
+    let (key, adopt, draws) = only_update_draws(drain_gpu(&animation.gpu_requests));
+    assert_eq!(key, animation.original_preview_key);
+    assert_eq!(
+        adopt.as_deref(),
+        Some(animation.original_preview_key.as_str())
+    );
+    assert_eq!(draws.len(), animation.original_draws.len());
+    assert!(
+        (draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9,
+        "{:?}",
+        draws[0].world_from_object
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .clone()
+            .unwrap()
+            .draws,
+        base_before.draws
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .clone()
+            .unwrap()
+            .revision,
+        base_before.revision
+    );
+    assert_eq!(
+        animation.display.project_preview_key.as_deref(),
+        Some(animation.original_preview_key.as_str())
+    );
+    assert_eq!(animation.project["revision"], revision);
+    assert!(animation.display.project_preview_job.is_none());
+    assert!(!animation.display.install_in_flight);
+    assert_eq!(
+        geometry_before.meshes,
+        animation.display.project_geometry.as_ref().unwrap().meshes
+    );
+}
+
+#[test]
+fn animation_seek_then_clear_restores_base_draw_matrix() {
+    let mut animation = animation_ready_display();
+    let original_draws = animation.original_draws.clone();
+    let original_revision = animation.original_base_revision.clone();
+
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    drain_gpu(&animation.gpu_requests);
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    drain_gpu(&animation.gpu_requests);
+    assert!(
+        (animation.display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0][3]
+            - 2.5)
+            .abs()
+            < 1e-9
+    );
+
+    animation_select(&mut animation, None);
+    animation.display.sync_state();
+
+    let (_, _, draws) = only_update_draws(drain_gpu(&animation.gpu_requests));
+    assert_eq!(draws, original_draws);
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        original_draws
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .as_ref()
+            .unwrap()
+            .draws,
+        original_draws
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .as_ref()
+            .unwrap()
+            .revision,
+        original_revision
+    );
+    assert!(animation.display.project_preview_job.is_none());
+    assert!(!animation.display.install_in_flight);
+}
+
+#[test]
+fn animation_pose_generation_mismatch_discards_matrix_update() {
+    let mut animation = animation_ready_display();
+    let original_draws = animation.original_draws.clone();
+    let key = animation.original_preview_key.clone();
+    let project = animation.project.clone();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+
+    let core = animation._host.handle();
+    let core_generation = request(
+        &core,
+        Method::AnimationState,
+        json!({"project":project.clone()}),
+    )
+    .unwrap()["pose_generation"]
+        .as_u64()
+        .unwrap();
+    animation.display.animation_pose_generation = core_generation + 1;
+    let geometry_before = animation.display.project_geometry.clone().unwrap();
+    let base_before = animation.display.project_preview_base.clone().unwrap();
+
+    assert!(
+        !animation
+            .display
+            .try_transform_fast_path(&key, &project, false, false)
+    );
+    assert!(
+        drain_gpu(&animation.gpu_requests)
+            .iter()
+            .all(|request| !matches!(request, gpu::GpuRequest::UpdateDraws { .. }))
+    );
+    assert_eq!(
+        animation.display.project_geometry.clone().unwrap(),
+        geometry_before
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .clone()
+            .unwrap()
+            .draws,
+        base_before.draws
+    );
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        original_draws
+    );
+    assert!(animation.display.project_preview_job.is_none());
+    assert!(!animation.display.install_in_flight);
+}
+
+#[test]
+fn animation_pose_events_do_not_queue_project_preview_jobs() {
+    let mut animation = animation_ready_display();
+    let key = animation.original_preview_key.clone();
+    let base_revision = animation.original_base_revision.clone();
+
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    assert_eq!(
+        animation.display.project_time, 0.0,
+        "timeline seek must not replace the PBRT shutter sample"
+    );
+    animation_select(&mut animation, None);
+    animation.display.sync_state();
+
+    assert!(animation.display.project_preview_job.is_none());
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.queued_install.is_none());
+    assert_eq!(
+        animation.display.project_preview_key.as_deref(),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .as_ref()
+            .unwrap()
+            .revision,
+        base_revision
+    );
+    assert!(
+        drain_gpu(&animation.gpu_requests)
+            .iter()
+            .all(|request| !matches!(request, gpu::GpuRequest::Install { .. }))
+    );
+}
+
+#[test]
+fn latest_animation_pose_is_retried_after_an_install_finishes() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+
+    assert!(animation.display.pose_needs_sync);
+    assert_eq!(animation.display.project_time, 0.0);
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(animation.display.animation_pose_generation, 2);
+
+    animation.display.install_in_flight = false;
+    animation.display.sync_preview_pose();
+
+    assert!(!animation.display.pose_needs_sync);
+    assert!(animation.display.project_preview_job.is_none());
+    let moved = animation.display.project_geometry.as_ref().unwrap();
+    assert_ne!(moved.draws, animation.original_draws);
+}
+
+#[test]
+fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() {
+    check_pose_after_preview_edit(false);
+}
+
+#[test]
+fn material_edit_preserves_animation_pose_and_mesh_content() {
+    check_pose_after_preview_edit(true);
+}
+
+fn check_pose_after_preview_edit(material_edit: bool) {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nMakeNamedMaterial \"wall\" \"string type\" \"diffuse\" \"rgb reflectance\" [0.25 0.5 0.75]\nNamedMaterial \"wall\"\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let original = animation.display.project_geometry.clone().unwrap();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    assert_ne!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws,
+        "the seek should be visible before the edit"
+    );
+
+    let shape_id = animation.original_draws[0]
+        .entity_id
+        .as_ref()
+        .expect("preview draw has an entity id")
+        .clone();
+    let core = animation._host.handle();
+    let project =
+        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    let edit = if material_edit {
+        let mut pending = vec![String::new()];
+        let mut material = None;
+        while let Some(folder) = pending.pop() {
+            let page = project_contents_page(&core, &project, &folder, 0, 256).unwrap();
+            for entry in page["entries"].as_array().unwrap() {
+                if entry["kind"] == "folder" {
+                    pending.push(entry["location"].as_str().unwrap().to_owned());
+                } else if entry["name"] == "wall" {
+                    material = Some(entry["id"].clone());
+                }
+            }
+        }
+        json!({
+            "kind":"set_parameter", "target":{"kind":"resource","id":material.unwrap()},
+            "name":"reflectance", "value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.8,0.2,0.1]}}
+        })
+    } else {
+        json!({
+            "kind":"set_parameter", "target":{"kind":"node","id":shape_id},
+            "name":"radius", "value_type":"float",
+            "value":{"name":"radius","value_type":"float","values":{"kind":"floats","value":[2.0]}}
+        })
+    };
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[edit]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    assert!(
+        animation.display.pose_needs_sync,
+        "the selected timeline pose must wait for the replacement preview"
+    );
+    let job_id = animation
+        .display
+        .project_preview_job
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(
+        wait_job(&core, json!({"job_id":job_id}))["state"],
+        "succeeded"
+    );
+    while animation.gpu_requests.try_recv().is_ok() {}
+    animation.display.poll_project_preview();
+    let (key, _job_id, slot) = loop {
+        match animation.gpu_requests.try_recv() {
+            Ok(gpu::GpuRequest::Install {
+                key,
+                job_id,
+                slot,
+                manifest: None,
+            }) => break (key, job_id, slot),
+            Ok(gpu::GpuRequest::Clear) => continue,
+            _ => panic!("replacement preview must enqueue an install"),
+        }
+    };
+    let manifest = scene_parse::read_preview_manifest(&slot).unwrap();
+    if material_edit {
+        assert_eq!(manifest.meshes, original.meshes);
+        assert_eq!(manifest.draws[0].pick_id, original.draws[0].pick_id);
+        assert_ne!(manifest.materials, original.materials);
+    }
+    let base_x = manifest.draws[0].world_from_object[0][3];
+    let bindings = manifest
+        .draws
+        .iter()
+        .filter_map(|draw| {
+            draw.entity_id
+                .as_ref()
+                .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
+        })
+        .collect();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::Installed(Box::new(gpu::InstalledData {
+            key,
+            bindings,
+            bounds: BTreeMap::new(),
+            lit_notes: vec![],
+            diagnostics: vec![],
+            keeps_transform_base: false,
+            slot,
+            manifest,
+        })))
+        .unwrap();
+    animation.display.poll_gpu();
+
+    assert!(!animation.display.pose_needs_sync);
+    let posed_x =
+        animation.display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0][3];
+    assert!((posed_x - base_x - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn animation_selected_before_initial_sync_waits_for_the_first_install() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    let (mut fresh, _updates, _results, _requests) =
+        display_with_gpu_channels(animation._host.handle());
+
+    fresh.sync_state();
+    assert!(fresh.project_preview_job.is_some());
+    assert!(fresh.pose_needs_sync);
+    assert_eq!(fresh.animation_pose_generation, 2);
+}
+
+#[test]
+fn scrubbing_a_shape_with_a_static_light_updates_draws_without_installing() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nLightSource \"point\"\nShape \"sphere\"\nWorldEnd\n",
+    );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .as_ref()
+            .unwrap()
+            .lights
+            .len(),
+        1
+    );
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.project_preview_job.is_none());
+    let (_, _, draws) = only_update_draws(drain_gpu(&animation.gpu_requests));
+    assert!((draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn light_transform_during_animation_updates_resident_placements() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nLightSource \"point\"\nAttributeEnd\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    drain_gpu(&animation.gpu_requests);
+
+    let core = animation._host.handle();
+    let light = searched_hit(&core, &animation.project, "lightsource");
+    let translate = translate_beside(&core, &animation.project, &light);
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":animation.project,"edits":[{
+            "kind":"set_transform","node_id":translate,
+            "value":{"kind":"translate","value":[4.0,2.0,3.0]}
+        }]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.project_preview_job.is_none());
+    let commands = drain_gpu(&animation.gpu_requests);
+    let [gpu::GpuRequest::UpdatePlacements { draws, lights, .. }] = commands.as_slice() else {
+        panic!("expected a placement update for the moving light");
+    };
+    assert!((draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert!((lights[0].world_from_light[3] - 4.0).abs() < 1e-9);
 }

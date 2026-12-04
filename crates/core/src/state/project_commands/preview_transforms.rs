@@ -26,6 +26,9 @@ use super::*;
 pub(crate) struct PreviewBase {
     pub(crate) activation: u64,
     pub(crate) snapshot: ProjectSnapshot,
+    pub(crate) root: Option<std::path::PathBuf>,
+    pub(crate) animation_base: std::cell::OnceCell<Option<project::PreparedAnimation>>,
+    pub(crate) compatible_revision: std::cell::RefCell<Option<(protocol::Revision, bool)>>,
 }
 
 /// The wire's `{ "fast": false, "reason": … }`; the caller rebuilds the
@@ -43,7 +46,15 @@ impl CoreState {
         p: &dto::ProjectPreviewTransformsParams,
     ) -> Value {
         let started = std::time::Instant::now();
-        let answer = self.preview_transforms_answer(p);
+        let mut answer = self.preview_transforms_answer(p);
+        if p.pose_generation.is_some()
+            && let Some(object) = answer.as_object_mut()
+        {
+            object.insert(
+                "pose_generation".into(),
+                serde_json::json!(self.projects.animation.pose_generation),
+            );
+        }
         crate::preview_timing::record_method("preview_transforms", started);
         answer
     }
@@ -68,8 +79,26 @@ impl CoreState {
             return fallback("base_revision_mismatch");
         }
         let current = active.session.document();
-        if !transform_only(base.snapshot.document(), current) {
+        // A sampled pose can reuse the installed base only while its geometry,
+        // materials, and bindings still describe this revision.
+        let compatible = if std::ptr::eq(base.snapshot.document(), current) {
+            true
+        } else {
+            let mut cached = base.compatible_revision.borrow_mut();
+            match cached.as_ref() {
+                Some((revision, compatible)) if revision == &p.project.revision => *compatible,
+                _ => {
+                    let compatible = transform_only(base.snapshot.document(), current);
+                    *cached = Some((p.project.revision.clone(), compatible));
+                    compatible
+                }
+            }
+        };
+        if !compatible {
             return fallback("non_transform_change");
+        }
+        if self.projects.animation.timeline.is_some() {
+            return animation_transform_deltas(&self.projects.animation, base, p);
         }
         // Evaluate the ORIGINAL base scene and the current one: the probe
         // above is only the validity check, and the deltas come from the
@@ -167,6 +196,69 @@ impl CoreState {
 /// the transform times, and a light record carries one sample — either
 /// way endpoint deltas cannot retarget exactly. A non-invertible base
 /// matrix is a fallback too.
+fn animation_transform_deltas(
+    animation: &crate::state::project_commands::AnimationSession,
+    base: &PreviewBase,
+    p: &dto::ProjectPreviewTransformsParams,
+) -> Value {
+    let Some(prepared) = animation.prepared.as_ref() else {
+        return fallback("no_animation");
+    };
+    // The displayed package is still `base.snapshot`, even when the project
+    // has since changed only by transforms. Evaluate its matrices separately
+    // so every animation delta is relative to the matrices the GPU installed.
+    let installed_base = base.animation_base.get_or_init(|| {
+        let base_view = base.snapshot.scene_view().ok()?;
+        Some(project::PreparedAnimation::prepare(
+            &base_view,
+            &project::AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            },
+            &std::collections::BTreeMap::new(),
+        ))
+    });
+    let Some(installed_base) = installed_base else {
+        return fallback("base_evaluation_failed");
+    };
+    let frame = prepared.sample(animation.time_seconds);
+    let mut deltas = serde_json::Map::new();
+    for (id, world) in &frame.world_from_node {
+        // Only real draw/light targets may enter the preview patch.
+        if !prepared.is_preview_target(*id) {
+            continue;
+        }
+        if installed_base.base_world().get(id) == Some(world) {
+            continue;
+        }
+        let Some(delta) = project::animation_delta(installed_base, *id, *world, false) else {
+            continue;
+        };
+        deltas.insert(id.to_string(), json!([delta.0, delta.0]));
+    }
+    for (id, world) in &frame.world_from_light {
+        if !prepared.is_preview_light_target(*id) {
+            continue;
+        }
+        if installed_base.base_frame().world_from_light.get(id) == Some(world) {
+            continue;
+        }
+        let Some(delta) = project::animation_delta(installed_base, *id, *world, true) else {
+            continue;
+        };
+        deltas.insert(id.to_string(), json!([delta.0, delta.0]));
+    }
+    json!({
+        "fast": true,
+        "base_revision": base.snapshot.revision(),
+        "revision": p.project.revision,
+        "pose_generation": animation.pose_generation,
+        "deltas": Value::Object(deltas),
+    })
+}
+
 fn delta_pair(
     before: &project::GraphicsState,
     after: &project::GraphicsState,
@@ -200,7 +292,10 @@ fn delta_pair(
 /// run under new node ids, take the fast path. Anything else that differs
 /// (parameters, resources, definition nodes, other nodes, TransformTimes,
 /// ActiveTransform, …) is a full rebuild; a camera pose counts as a transform.
-fn transform_only(base: &project::ProjectDocument, current: &project::ProjectDocument) -> bool {
+pub(super) fn transform_only(
+    base: &project::ProjectDocument,
+    current: &project::ProjectDocument,
+) -> bool {
     let mut probe = base.clone();
     let mut current = current.clone();
     for document in [&mut probe, &mut current] {

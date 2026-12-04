@@ -117,7 +117,7 @@ pub fn apply_transform_deltas(
     let mut named = std::collections::BTreeSet::new();
     let mut draws = base.to_vec();
     for draw in &mut draws {
-        let Some(entity) = draw.entity_id.as_ref() else {
+        let Some(entity) = draw.instance_use_id.as_ref().or(draw.entity_id.as_ref()) else {
             continue;
         };
         let Some(delta) = deltas.get(entity.as_str()) else {

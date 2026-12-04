@@ -195,6 +195,8 @@ fn default_stage_assets() -> bool {
 pub struct ProjectPreviewTransformsParams {
     pub project: ProjectRef,
     pub base_revision: Revision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_generation: Option<u64>,
 }
 /// Pin an editable snapshot and render its scene camera or an explicit view.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -18,12 +18,15 @@ impl CoreState {
             Pending::Capture {
                 config,
                 reference,
+                scene,
                 view,
                 view_revision,
                 pick,
                 debug_albedo,
                 debug_ao,
                 camera,
+                animation,
+                package_lease,
             } => {
                 let prepared = match result {
                     // Capture consumes the direct-preview package itself; no
@@ -41,6 +44,12 @@ impl CoreState {
                 };
                 match prepared {
                     Ok(root) => {
+                        if package_lease.is_none()
+                            && self.projects.reference().as_ref() == Some(&reference)
+                        {
+                            self.projects.capture_base =
+                                Some((reference.clone(), scene, std::path::PathBuf::from(&root)));
+                        }
                         let record = &mut self.jobs[self.job_indices[&id]];
                         record.job.phase = "capturing".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
@@ -54,6 +63,8 @@ impl CoreState {
                                 debug_albedo,
                                 debug_ao,
                                 camera,
+                                animation,
+                                package_lease,
                             },
                             config,
                         });
@@ -593,12 +604,13 @@ impl CoreState {
                     // that crossed an activation switch (its reference was
                     // pinned at request time) published for a context the
                     // caller has already discarded, so it is not a base.
-                    if reference.activation == Revision::from_u64(self.projects.activation) {
-                        self.projects.record_preview_base(snapshot);
-                    }
                     // Counts come from the worker's typed manifest; the
                     // driver never reparses the published geometry.json.
                     let slot = std::path::Path::new(&path);
+                    if reference.activation == Revision::from_u64(self.projects.activation) {
+                        self.projects
+                            .record_preview_base_with_root(snapshot, slot.to_path_buf());
+                    }
                     Ok(json!({
                         "project":reference,
                         "geometry_path": slot.join("geometry.json").to_string_lossy(),

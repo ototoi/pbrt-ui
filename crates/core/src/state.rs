@@ -177,6 +177,8 @@ impl CoreState {
             event_sequence: Revision::from_u64(self.sequence),
             layout_revision: Revision::from_u64(self.layout_revision),
             ipr: self.ipr_status(),
+            animation_pose_generation: self.projects.animation.pose_generation,
+            animation_timeline_selected: self.projects.animation.timeline.is_some(),
             quit_requested: self.quit_requested,
         }
     }
@@ -287,7 +289,10 @@ impl CoreState {
             | Method::ProjectPreviewAsset
             | Method::ProjectApply
             | Method::ProjectUndo
-            | Method::ProjectRedo => self.handle_project(request),
+            | Method::ProjectRedo
+            | Method::AnimationState
+            | Method::AnimationSelectTimeline
+            | Method::AnimationSeek => self.handle_project(request),
             // Static information: the parameter
             // table does not depend on an open project.
             Method::ProjectGetParameterSchema => self.handle_parameter_schema(request),

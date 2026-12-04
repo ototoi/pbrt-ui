@@ -37,6 +37,9 @@ pub(super) fn preview_slot_path(
 impl Display {
     pub(super) fn sync_state(&mut self) {
         if let Ok(state) = request(&self.core, Method::AppGetState, json!({})) {
+            let generation = state["animation_pose_generation"].as_u64().unwrap_or(0);
+            let generation_changed = generation != self.animation_pose_generation;
+            self.animation_pose_generation = generation;
             let project = state.get("project").cloned().unwrap_or(Value::Null);
             if project != self.last_project {
                 let previous = self.last_project["context"]["project"].clone();
@@ -124,6 +127,9 @@ impl Display {
                 let activation_changed = previous["project_id"] != reference["project_id"]
                     || previous["activation"] != reference["activation"];
                 let scene_changed = previous_scene != self.last_project["active_scene"];
+                if previous != reference || scene_changed {
+                    self.pose_needs_sync = false;
+                }
                 if activation_changed || scene_changed {
                     // The kept scene camera belongs to the old scene; Align View
                     // to Scene Camera waits for the new preview to set it.
@@ -248,6 +254,9 @@ impl Display {
                             scene_changed,
                         );
                     if self.project_preview_key.as_deref() != Some(&key) && !transform_fast_path {
+                        if state["animation_timeline_selected"] == true {
+                            self.pose_needs_sync = true;
+                        }
                         self.foreground_preview_pending |=
                             should_foreground_project_preview(activation_changed, scene_changed);
                         self.preview_ready = false;
@@ -506,6 +515,9 @@ impl Display {
                     }
                 }
             }
+            self.pose_needs_sync |=
+                generation_changed && self.last_project["active_scene"].is_string();
+            self.sync_preview_pose();
             if state != self.last_state {
                 if !self.last_state.is_null()
                     && state["layout_revision"] != self.last_state["layout_revision"]
@@ -549,6 +561,22 @@ impl Display {
                 }
                 self.last_state = state;
             }
+        }
+    }
+
+    /// Bring the installed preview up to the current requested pose.
+    pub(super) fn sync_preview_pose(&mut self) {
+        if !self.pose_needs_sync {
+            return;
+        }
+        let reference = self.last_project["context"]["project"].clone();
+        if !reference.is_object() || self.last_project["active_scene"].is_null() {
+            self.pose_needs_sync = false;
+            return;
+        }
+        let key = project_preview_key(&reference, &self.last_project["active_scene"]);
+        if self.try_transform_fast_path(&key, &reference, false, false) {
+            self.pose_needs_sync = false;
         }
     }
 }

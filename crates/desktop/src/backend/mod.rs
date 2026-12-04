@@ -682,6 +682,7 @@ struct Display {
     /// A render request is with the GPU worker; the next dirty flag only
     /// reissues after its result arrives. `Command::Pick` gates on this.
     render_in_flight: bool,
+    render_pose_generation: u64,
     /// One install runs on the worker; a newer package waits in the slot.
     install_in_flight: bool,
     /// Latest-wins install slot: plus the
@@ -761,6 +762,8 @@ struct Display {
     project_tree_snapshot: Value,
     project_object_bounds: BTreeMap<u64, protocol::Bounds>,
     project_time: f64,
+    animation_pose_generation: u64,
+    pose_needs_sync: bool,
     /// Camera change queued a preview submit; fires once after the move settles.
     ipr_due: Option<Instant>,
     /// Debounced push of the live GUI view onto the project's shared native

@@ -448,6 +448,10 @@ pub struct Node {
     pub animator: Option<Animator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_override: Option<String>,
+    /// Optional original local TRS hint (glTF quaternion order x,y,z,w).
+    /// Used only when it still composes to the current local matrix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_trs: Option<crate::BaseTrs>,
     pub data: NodeKind,
 }
 
@@ -469,6 +473,7 @@ impl Node {
             active: true,
             animator: None,
             binding_override: None,
+            base_trs: None,
             data,
         }
     }

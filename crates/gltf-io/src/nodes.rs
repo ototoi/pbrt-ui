@@ -183,6 +183,19 @@ fn build_node_below(
     }
     state.ancestors.pop();
     let id = finish_node(&source, children, state.nodes);
+    if let gltf::scene::Transform::Decomposed {
+        translation,
+        rotation,
+        scale,
+    } = source.transform()
+        && let Some(node) = state.nodes.get_mut(&id)
+    {
+        node.base_trs = Some(project::BaseTrs {
+            translation: translation.map(|v| v as f64),
+            rotation: rotation.map(|v| v as f64),
+            scale: scale.map(|v| v as f64),
+        });
+    }
     state.node_map.insert(index, id);
     Some(id)
 }
@@ -200,7 +213,20 @@ fn own_children(
     nodes: &mut BTreeMap<NodeId, Node>,
 ) -> Vec<Node> {
     let mut children = Vec::new();
-    let transform = source.transform().matrix();
+    let transform = source.transform();
+    let base_trs = match &transform {
+        gltf::scene::Transform::Matrix { matrix: _ } => None,
+        gltf::scene::Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => Some(project::BaseTrs {
+            translation: translation.map(|v| v as f64),
+            rotation: rotation.map(|v| v as f64),
+            scale: scale.map(|v| v as f64),
+        }),
+    };
+    let transform = transform.matrix();
     let matrix = [
         transform[0][0] as f64,
         transform[1][0] as f64,
@@ -220,12 +246,14 @@ fn own_children(
         transform[3][3] as f64,
     ];
     if matrix != identity() {
-        children.push(Node::new(
+        let mut transform = Node::new(
             "Transform",
             NodeKind::State {
                 operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
             },
-        ));
+        );
+        transform.base_trs = base_trs;
+        children.push(transform);
     }
     if let Some(camera) = source.camera() {
         let (implementation, parameters) = match camera.projection() {
@@ -482,4 +510,38 @@ pub fn object_definition(
         origin: None,
     };
     (resource, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_trs_hint_survives_without_an_emitted_transform_node() {
+        let gltf =
+            gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"nodes":[{"name":"Animated"}]}"#)
+                .unwrap();
+        let mut nodes = BTreeMap::new();
+        let id = build_node(
+            &gltf.document,
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut Vec::new(),
+            &mut nodes,
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            nodes[&id].base_trs,
+            Some(project::BaseTrs {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            })
+        );
+        assert!(
+            matches!(nodes[&id].data, NodeKind::Scope { ref children, .. } if children.is_empty())
+        );
+    }
 }

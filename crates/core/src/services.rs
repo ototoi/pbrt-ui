@@ -100,6 +100,7 @@ pub enum Work {
     },
     ProjectCapture {
         root: String,
+        package_lease: Option<Arc<CapturePreviewLease>>,
         project: protocol::project::ProjectRef,
         view: Option<protocol::view::ViewState>,
         /// View revision pinned with the request, reported in the frame key.
@@ -109,6 +110,9 @@ pub enum Work {
         debug_ao: bool,
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
+        /// Prepared at job acceptance; later seeks cannot change this job.
+        /// Prepared pose and accepted timeline time; `view.time` stays the PBRT shutter sample.
+        animation: Option<(Box<project::PreparedAnimation>, f64)>,
     },
     Export {
         artifact: Artifact,
@@ -121,6 +125,57 @@ pub struct ServiceTask {
     pub work: Work,
     pub config: ServiceConfig,
 }
+
+/// Hard-linked capture snapshot of a reusable preview package. The directory
+/// survives preview-slot retirement and is removed when the final pending or
+/// service-work reference drops.
+#[derive(Debug)]
+pub struct CapturePreviewLease {
+    root: PathBuf,
+}
+
+impl CapturePreviewLease {
+    pub(crate) fn pin(source: &Path, root: PathBuf) -> std::io::Result<Self> {
+        fs::create_dir(&root)?;
+        if let Err(error) = hard_link_tree(source, &root) {
+            let _ = fs::remove_dir_all(&root);
+            return Err(error);
+        }
+        Ok(Self { root })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for CapturePreviewLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn hard_link_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            fs::create_dir(&to)?;
+            hard_link_tree(&from, &to)?;
+        } else if kind.is_file() || kind.is_symlink() {
+            fs::hard_link(&from, &to)?;
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "preview package contains an unsupported file type",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn fail(error: impl ToString) -> ErrorPayload {
     ErrorPayload::new(ErrorCode::IoError, error.to_string())
 }
@@ -158,6 +213,39 @@ pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod directory_tests {
     use super::*;
+
+    #[test]
+    fn pinned_capture_preview_survives_source_removal_and_cleans_up_on_drop() {
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("geometry.json"), b"manifest").unwrap();
+        fs::write(source.join("mesh.bin"), b"mesh-bytes").unwrap();
+        let destination = parent.path().join("capture");
+        {
+            let lease = CapturePreviewLease::pin(&source, destination.clone()).unwrap();
+            fs::remove_dir_all(source).unwrap();
+            assert_eq!(
+                fs::read(lease.root().join("geometry.json")).unwrap(),
+                b"manifest"
+            );
+            assert_eq!(
+                fs::read(lease.root().join("mesh.bin")).unwrap(),
+                b"mesh-bytes"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(
+                    fs::metadata(lease.root().join("mesh.bin")).unwrap().ino(),
+                    fs::metadata(parent.path().join("capture/mesh.bin"))
+                        .unwrap()
+                        .ino()
+                );
+            }
+        }
+        assert!(!destination.exists());
+    }
 
     #[test]
     fn project_jobs_are_created_under_library_jobs_and_cache_is_retained_without_project() {
