@@ -653,6 +653,18 @@ impl CoreState {
                 let p: protocol::commands::AnimationSeekParams = params(request)?;
                 Ok(json!(self.animation_seek(&p.project, p.time_seconds)?))
             }
+            Method::AnimationPlay => {
+                let p: protocol::commands::AnimationPlayParams = params(request)?;
+                Ok(json!(self.animation_play(&p.project)?))
+            }
+            Method::AnimationPause => {
+                let p: protocol::commands::AnimationPauseParams = params(request)?;
+                Ok(json!(self.animation_pause(&p.project)?))
+            }
+            Method::AnimationAdvance => {
+                let p: protocol::commands::AnimationAdvanceParams = params(request)?;
+                Ok(json!(self.animation_advance(&p.project, p.from_frame)?))
+            }
             Method::ProjectGetView => {
                 let p: dto::GetProjectViewParams = params(request)?;
                 self.projects.check(&p.project)?;
@@ -753,6 +765,7 @@ impl CoreState {
                         edit,
                         dto::ProjectEdit::CopyBuiltinAsset { .. }
                             | dto::ProjectEdit::CreateAnimationTimeline { .. }
+                            | dto::ProjectEdit::EditAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -968,6 +981,7 @@ impl CoreState {
                             item: project::ItemId::Asset(_)
                         } | project::Edit::CopyBuiltinAsset { .. }
                             | project::Edit::CreateAnimationTimeline { .. }
+                            | project::Edit::EditAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {

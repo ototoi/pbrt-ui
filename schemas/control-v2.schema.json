@@ -612,6 +612,101 @@
       ],
       "additionalProperties": false
     },
+    "params.animation.play": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "additionalProperties": false
+    },
+    "params.animation.pause": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "additionalProperties": false
+    },
+    "params.animation.advance": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "from_frame": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "project",
+        "from_frame"
+      ],
+      "additionalProperties": false
+    },
     "params.project.get_state": {
       "anyOf": [
         {
@@ -1678,6 +1773,169 @@
                 "required": [
                   "kind",
                   "location"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "edit_animation_timeline"
+                  },
+                  "timeline": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "add_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "rename_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding",
+                          "to"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "remove_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "place_clip"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "clip": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "start_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding",
+                          "clip",
+                          "start_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "move_placement"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "start_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement",
+                          "binding",
+                          "start_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "remove_placement"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "set_timing"
+                          },
+                          "fps": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "duration_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "timeline",
+                  "operation"
                 ],
                 "additionalProperties": false
               },
@@ -5579,6 +5837,84 @@
             },
             "params": {
               "$ref": "#/$defs/params.animation.seek"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.play"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.play"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.pause"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.pause"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.advance"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.advance"
             }
           },
           "required": [

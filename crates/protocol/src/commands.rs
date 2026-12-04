@@ -172,6 +172,15 @@ pub struct AnimationState {
     pub pose_generation: u64,
     pub playing: bool,
     pub diagnostics: Vec<AnimationDiagnostic>,
+    /// Why a playback request was a no-op (`stale_frame` / `not_playing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<AnimationStateDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationStateDetails {
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -207,4 +216,23 @@ pub struct AnimationSeekParams {
 #[serde(deny_unknown_fields)]
 pub struct AnimationStateParams {
     pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationPlayParams {
+    pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationPauseParams {
+    pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationAdvanceParams {
+    pub project: crate::project::ProjectRef,
+    pub from_frame: u64,
 }

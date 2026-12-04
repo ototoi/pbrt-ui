@@ -474,6 +474,47 @@ fn encode_window(encoding: project::ArrayEncoding, values: &V) -> Result<Vec<u8>
     }
     Ok(bytes)
 }
+fn animation_timeline_operation(
+    operation: dto::AnimationTimelineOperation,
+) -> project::AnimationTimelineOperation {
+    use project::AnimationTimelineOperation as To;
+    match operation {
+        dto::AnimationTimelineOperation::AddTrack { binding } => To::AddTrack { binding },
+        dto::AnimationTimelineOperation::RenameTrack { binding, to } => {
+            To::RenameTrack { binding, to }
+        }
+        dto::AnimationTimelineOperation::RemoveTrack { binding } => To::RemoveTrack { binding },
+        dto::AnimationTimelineOperation::PlaceClip {
+            binding,
+            clip,
+            start_seconds,
+        } => To::PlaceClip {
+            binding,
+            clip: project::AssetId(clip),
+            start_seconds,
+        },
+        dto::AnimationTimelineOperation::MovePlacement {
+            placement,
+            binding,
+            start_seconds,
+        } => To::MovePlacement {
+            placement,
+            binding,
+            start_seconds,
+        },
+        dto::AnimationTimelineOperation::RemovePlacement { placement } => {
+            To::RemovePlacement { placement }
+        }
+        dto::AnimationTimelineOperation::SetTiming {
+            fps,
+            duration_seconds,
+        } => To::SetTiming {
+            fps,
+            duration_seconds,
+        },
+    }
+}
+
 pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
     Ok(match edit {
         dto::ProjectEdit::CreateCamera { scene } => Edit::CreateCamera {
@@ -539,6 +580,13 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
         dto::ProjectEdit::CreateAnimationTimeline { location } => {
             Edit::CreateAnimationTimeline { location }
         }
+        dto::ProjectEdit::EditAnimationTimeline {
+            timeline,
+            operation,
+        } => Edit::EditAnimationTimeline {
+            timeline: project::AssetId(timeline),
+            operation: animation_timeline_operation(operation),
+        },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {

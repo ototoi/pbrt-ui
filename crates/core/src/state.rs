@@ -292,7 +292,10 @@ impl CoreState {
             | Method::ProjectRedo
             | Method::AnimationState
             | Method::AnimationSelectTimeline
-            | Method::AnimationSeek => self.handle_project(request),
+            | Method::AnimationSeek
+            | Method::AnimationPlay
+            | Method::AnimationPause
+            | Method::AnimationAdvance => self.handle_project(request),
             // Static information: the parameter
             // table does not depend on an open project.
             Method::ProjectGetParameterSchema => self.handle_parameter_schema(request),

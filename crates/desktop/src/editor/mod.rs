@@ -49,6 +49,9 @@ mod session;
 mod spectrum_editor;
 mod start_screen;
 mod status;
+mod timeline;
+#[cfg(test)]
+mod timeline_tests;
 mod toolbar;
 mod transform_form;
 mod workspace;
@@ -149,6 +152,19 @@ struct Session {
     thumbnail_slot_active: bool,
     thumbnail_done_pending: Option<String>,
     thumbnail_visible_at: Option<std::time::Instant>,
+    /// Session-only animation state, timeline list and the selected payload
+    /// the Timeline panel draws.
+    pub(super) animation_state: Option<protocol::commands::AnimationState>,
+    pub(super) animation_timelines: Vec<serde_json::Value>,
+    /// Clip id → file name for the selected timeline's bands.
+    pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,
+    pub(super) animation_timeline: Option<project::AnimationTimeline>,
+    pub(super) animation_timeline_id: Option<String>,
+    pub(super) animation_timeline_error: Option<String>,
+    pub(super) animation_timeline_revision: Option<protocol::Revision>,
+    /// Latest-only ruler scrub: at most one seek is in flight.
+    pub(super) animation_scrub_pending: Option<f64>,
+    pub(super) animation_scrub_in_flight: bool,
     /// `project.list_scenes` for the current revision.
     project_scenes: serde_json::Value,
     /// `project.list_presets` for the current activation.
@@ -250,10 +266,11 @@ pub(super) enum PanelKind {
     Console,
     Render,
     Jobs,
+    Timeline,
 }
 impl PanelKind {
     /// Every panel, in the order `Workspace.panels` holds them.
-    const ALL: [PanelKind; 7] = [
+    const ALL: [PanelKind; 8] = [
         Self::Hierarchy,
         Self::Scene,
         Self::Render,
@@ -261,6 +278,7 @@ impl PanelKind {
         Self::Contents,
         Self::Console,
         Self::Jobs,
+        Self::Timeline,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -271,6 +289,7 @@ impl PanelKind {
             Self::Console => "Console",
             Self::Render => "Render",
             Self::Jobs => "Jobs",
+            Self::Timeline => "Timeline",
         }
     }
 }
@@ -334,6 +353,7 @@ struct EditorPanel {
     overlays_path: Option<std::path::PathBuf>,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
+    timeline: timeline::TimelinePanel,
 }
 struct Workspace {
     layout_revision: u64,

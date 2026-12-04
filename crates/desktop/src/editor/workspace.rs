@@ -874,6 +874,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel = self.panel(kind).clone();
+        if kind == PanelKind::Timeline {
+            panel.update(cx, |panel, cx| panel.refresh_timeline(cx));
+        }
         let id = PanelId::from(panel.entity_id());
         let ids: Vec<PanelId> = PanelKind::ALL
             .iter()
@@ -987,9 +990,12 @@ impl Workspace {
                 tabs.panel_view(panel_handle(panels[index].clone()), cx)
             })
         };
-        let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::h_split()
+        let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
+        let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
+            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+        let center = DockLayout::h_split()
+            .child(left, None)
             .child(tabs(render, cx), None);
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),

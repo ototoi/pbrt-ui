@@ -24,6 +24,10 @@ pub(super) fn same_preview_owner(
     })
 }
 
+fn same_project_activation(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    a["project_id"] == b["project_id"] && a["activation"] == b["activation"]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -1227,6 +1231,45 @@ impl Session {
                                     this.render_request_error = Some(error);
                                 }
                                 Update::Project(project) => {
+                                    let old_scope = this
+                                        .project
+                                        .context
+                                        .project
+                                        .as_ref()
+                                        .map(|project| (project.project_id, project.activation.clone()));
+                                    let new_scope = project
+                                        .context
+                                        .project
+                                        .as_ref()
+                                        .map(|project| (project.project_id, project.activation.clone()));
+                                    if old_scope != new_scope
+                                        || this.project.active_scene != project.active_scene
+                                    {
+                                        this.animation_scrub_in_flight = false;
+                                        this.animation_scrub_pending = None;
+                                    }
+                                    if let Some(reference) = project.context.project.clone() {
+                                        let value = serde_json::to_value(reference).unwrap_or_default();
+                                        if let Some(timeline) = this.animation_timeline_id.clone() {
+                                            this.send(
+                                                Command::AnimationTimeline {
+                                                    project: value,
+                                                    timeline,
+                                                },
+                                                cx,
+                                            );
+                                        }
+                                    } else {
+                                        this.animation_scrub_in_flight = false;
+                                        this.animation_scrub_pending = None;
+                                        this.animation_state = None;
+                                        this.animation_timelines.clear();
+                                        this.animation_clip_names.clear();
+                                        this.animation_timeline = None;
+                                        this.animation_timeline_id = None;
+                                        this.animation_timeline_error = None;
+                                        this.animation_timeline_revision = None;
+                                    }
                                     let old = &this.project.context.project;
                                     let new = &project.context.project;
                                     let activation_changed = match (old, new) {
@@ -1715,6 +1758,97 @@ impl Session {
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = None;
                                 }
+                                Update::AnimationState {
+                                    project,
+                                    state,
+                                    seek,
+                                } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current) {
+                                        if let Ok(parsed) =
+                                            serde_json::from_value::<protocol::commands::AnimationState>(
+                                                state.clone(),
+                                            )
+                                        {
+                                            let new_id =
+                                                parsed.timeline.map(|timeline| timeline.to_string());
+                                            let revision = parsed.project.revision.clone();
+                                            let refresh = new_id != this.animation_timeline_id
+                                                || (new_id.is_some()
+                                                    && this.animation_timeline_revision.as_ref()
+                                                        != Some(&revision));
+                                            this.animation_state = Some(parsed);
+                                            if refresh {
+                                                // A revision-only change keeps the shown
+                                                // timeline until the re-read arrives.
+                                                if new_id != this.animation_timeline_id {
+                                                    this.animation_timeline = None;
+                                                    this.animation_clip_names.clear();
+                                                    this.animation_timeline_error = None;
+                                                }
+                                                this.animation_timeline_id = new_id.clone();
+                                                // Asked once per revision, not on every poll.
+                                                this.animation_timeline_revision = Some(revision);
+                                                if let Some(timeline) = new_id {
+                                                    this.send(
+                                                        Command::AnimationTimeline {
+                                                            project: project.clone(),
+                                                            timeline,
+                                                        },
+                                                        cx,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        if seek {
+                                            this.animation_scrub_in_flight = false;
+                                            if let Some(time) =
+                                                this.animation_scrub_pending.take()
+                                            {
+                                                this.animation_scrub_in_flight = true;
+                                                this.send(
+                                                    Command::AnimationSeek {
+                                                        project: project.clone(),
+                                                        time_seconds: time,
+                                                    },
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                Update::AnimationTimelines { project, timelines } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current) {
+                                        this.animation_timelines = timelines;
+                                    }
+                                }
+                                Update::AnimationTimeline {
+                                    project,
+                                    timeline,
+                                    payload,
+                                } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current)
+                                        && this.animation_timeline_id.as_deref()
+                                            == Some(timeline.as_str())
+                                    {
+                                        match payload {
+                                            Ok((payload, names)) => {
+                                                this.animation_timeline = Some(payload);
+                                                this.animation_clip_names = names;
+                                                this.animation_timeline_error = None;
+                                            }
+                                            Err(error) => {
+                                                this.animation_timeline = None;
+                                                this.animation_timeline_error = Some(error);
+                                            }
+                                        }
+                                        this.animation_timeline_revision =
+                                            serde_json::from_value(project["revision"].clone())
+                                                .ok();
+                                    }
+                                }
                                 Update::Log(message) => {
                                     this.messages.push(message);
                                     if this.messages.len() > 200 {
@@ -2163,6 +2297,15 @@ impl Session {
             supported_times: vec![0.],
             view_time: 0.,
             project: super::document::empty_project_state(),
+            animation_state: None,
+            animation_timelines: Vec::new(),
+            animation_clip_names: Default::default(),
+            animation_timeline: None,
+            animation_timeline_id: None,
+            animation_timeline_error: None,
+            animation_timeline_revision: None,
+            animation_scrub_pending: None,
+            animation_scrub_in_flight: false,
             project_tree: serde_json::json!({"nodes":[]}),
             tree_scope: String::new(),
             project_search_query: String::new(),

@@ -1,0 +1,51 @@
+use super::timeline::*;
+
+#[test]
+fn time_and_x_round_trip_at_fit_and_zoomed_scales() {
+    for zoom in [1.0, 2.0, 7.5] {
+        let x = time_to_x(1.25, 5.0, 800.0, zoom);
+        let time = x_to_time(x, 5.0, 800.0, zoom);
+        assert!((time - 1.25).abs() < 1e-4, "{time}");
+    }
+    assert_eq!(time_to_x(0.0, 0.0, 800.0, 1.0), 0.0);
+    assert_eq!(x_to_time(-10.0, 5.0, 800.0, 1.0), 0.0);
+}
+
+#[test]
+fn frames_round_and_truncate_like_the_core() {
+    assert_eq!(snap_time_to_frame(0.49, 24), 12.0 / 24.0);
+    assert_eq!(snap_time_to_frame(0.47, 24), 11.0 / 24.0);
+    assert_eq!(snap_time_to_frame(-1.0, 24), 0.0);
+    assert_eq!(frame_at_time(1.99, 24), 47);
+    assert_eq!(frame_at_time(-1.0, 24), 0);
+}
+
+#[test]
+fn seek_clamps_to_a_valid_time_below_the_duration() {
+    assert_eq!(clamp_seek_time(0.5, 0.0), 0.0);
+    assert_eq!(clamp_seek_time(-1.0, 1.0), 0.0);
+    let end = clamp_seek_time(2.0, 1.0);
+    assert!(end < 1.0 && end > 0.999);
+    assert_eq!(clamp_seek_time(0.25, 1.0), 0.25);
+}
+
+#[test]
+fn new_track_names_use_the_requested_suffix_rule() {
+    let existing = vec!["Track".into(), "Track_1".into(), "Walk".into()];
+    assert_eq!(unique_track_name(&existing, "Track"), "Track_2");
+    assert_eq!(unique_track_name(&existing, "Run"), "Run");
+    assert_eq!(unique_track_name(&existing, " "), "Track_2");
+    assert_eq!(clip_track_base("Walk.animclip"), "Walk");
+    assert_eq!(clip_track_base("no_extension"), "no_extension");
+    assert_eq!(clip_track_base(".animclip"), "Track");
+}
+
+#[test]
+fn drop_rows_and_tick_steps_are_bounded() {
+    assert_eq!(drop_row(-1.0, 3), None);
+    assert_eq!(drop_row(0.0, 3), Some(0));
+    assert_eq!(drop_row(ROW_HEIGHT * 2.5, 3), Some(2));
+    assert_eq!(drop_row(ROW_HEIGHT * 3.0, 3), None);
+    assert!(frame_step(24, 160.0, 80.0) >= 12);
+    assert!(frame_step(24, 0.0, 80.0) >= 1);
+}

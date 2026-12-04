@@ -112,6 +112,26 @@ pub enum Command {
         xy: [f64; 2],
     },
     Project(Method, Value),
+    /// Session-only animation methods (state/play/pause/advance/select).
+    Animation {
+        method: Method,
+        params: Value,
+    },
+    /// A coalesced Timeline-panel scrub; the window keeps at most one in
+    /// flight and replaces the pending position.
+    AnimationSeek {
+        project: Value,
+        time_seconds: f64,
+    },
+    /// List the project's `.timeline` assets for the Timeline picker.
+    AnimationTimelines {
+        project: Value,
+    },
+    /// Read one timeline payload for drawing tracks and placements.
+    AnimationTimeline {
+        project: Value,
+        timeline: String,
+    },
     /// Re-import the Viewer's source and keep the current camera.
     ReloadViewer(String),
     ProjectSelect {
@@ -538,6 +558,22 @@ pub enum Update {
         times: Vec<f64>,
         time: f64,
     },
+    AnimationState {
+        project: Value,
+        state: Value,
+        /// This answer completes a Timeline-panel scrub.
+        seek: bool,
+    },
+    AnimationTimelines {
+        project: Value,
+        timelines: Vec<Value>,
+    },
+    AnimationTimeline {
+        project: Value,
+        timeline: String,
+        /// The payload and the file names of the clips it places.
+        payload: Result<(project::AnimationTimeline, BTreeMap<String, String>), String>,
+    },
 }
 /// What the window opens at startup.
 pub enum Startup {
@@ -611,6 +647,7 @@ impl Drop for Backend {
     }
 }
 
+mod animation;
 mod camera_preservation;
 mod cleanup;
 mod commands;
@@ -769,6 +806,25 @@ struct Display {
     project_object_bounds: BTreeMap<u64, protocol::Bounds>,
     project_time: f64,
     animation_pose_generation: u64,
+    animation_timeline: Option<String>,
+    animation_time_seconds: f64,
+    animation_frame: u64,
+    animation_fps: Option<u32>,
+    animation_duration_seconds: Option<f64>,
+    animation_playing: bool,
+    /// The frame whose GPU apply completed most recently, the frame an
+    /// advance is waiting to display, and when the shown frame landed.
+    animation_shown_frame: Option<u64>,
+    /// The frame whose pose the GPU applied; the next render shows it.
+    animation_applied_frame: Option<u64>,
+    /// The frame the in-flight render draws, set when it is issued.
+    render_animation_frame: Option<u64>,
+    animation_awaiting_frame: Option<u64>,
+    animation_frame_shown_at: Option<Instant>,
+    /// When the next animation.state poll follows external ctl/MCP control.
+    animation_state_due: Option<Instant>,
+    /// Last state sent to the window, so idle polling does not repaint it.
+    animation_state_cache: Value,
     pose_needs_sync: bool,
     /// Camera change queued a preview submit; fires once after the move settles.
     ipr_due: Option<Instant>,

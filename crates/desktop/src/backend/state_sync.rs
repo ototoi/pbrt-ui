@@ -39,7 +39,32 @@ impl Display {
         if let Ok(state) = request(&self.core, Method::AppGetState, json!({})) {
             let generation = state["animation_pose_generation"].as_u64().unwrap_or(0);
             let generation_changed = generation != self.animation_pose_generation;
-            self.animation_pose_generation = generation;
+            if generation_changed {
+                // AppGetState only carries the generation; fetch the frame
+                // that belongs to it before a preview update is tagged.
+                let animation_project = state["project"]["context"]["project"].clone();
+                let refreshed = animation_project.is_object()
+                    && request(
+                        &self.core,
+                        Method::AnimationState,
+                        json!({"project":animation_project}),
+                    )
+                    .ok()
+                    .map(|animation_state| {
+                        self.apply_animation_state_value(&animation_state, Instant::now());
+                        self.publish_animation_state(
+                            animation_project.clone(),
+                            animation_state,
+                            false,
+                        );
+                    })
+                    .is_some();
+                if !refreshed {
+                    self.animation_pose_generation = generation;
+                }
+            } else {
+                self.animation_pose_generation = generation;
+            }
             let project = state.get("project").cloned().unwrap_or(Value::Null);
             if project != self.last_project {
                 let previous = self.last_project["context"]["project"].clone();
@@ -55,6 +80,12 @@ impl Display {
                 let current = &self.last_project["context"]["project"];
                 let same_activation = current["project_id"] == previous["project_id"]
                     && current["activation"] == previous["activation"];
+                if !same_activation {
+                    // An animation state published before this project update
+                    // was dropped by the window as belonging to another
+                    // project; forget it so the next poll sends it again.
+                    self.animation_state_cache = Value::Null;
+                }
                 if up != previous_up && same_activation {
                     self.camera.up = up.vector();
                     if !protocol::view::camera_is_valid(&self.camera.to_protocol()) {

@@ -74,6 +74,19 @@ pub(super) fn run(
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -109,7 +122,14 @@ pub(super) fn run(
         }
     }
     loop {
-        let first = match rx.recv_timeout(Duration::from_millis(100)) {
+        // Playback advances from the display thread, so poll the frame
+        // period promptly; an idle desktop keeps the low-power timeout.
+        let timeout = if display.animation_playing {
+            Duration::from_millis(4)
+        } else {
+            Duration::from_millis(100)
+        };
+        let first = match rx.recv_timeout(timeout) {
             Ok(command) => Some(command),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -118,6 +138,7 @@ pub(super) fn run(
         if display.stopping {
             break;
         }
+        display.poll_animation();
         display.sync_state();
         display.poll_preview_update();
         display.poll_import_report();
