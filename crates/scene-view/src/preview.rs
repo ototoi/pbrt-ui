@@ -318,6 +318,7 @@ fn rotate_axis(v: [f64; 3], axis: [f64; 3], sin: f64, cos: f64) -> [f64; 3] {
 pub mod gizmo;
 pub mod light_gizmo;
 mod lit;
+pub mod update;
 pub use lit::LitNote;
 pub use lit::blackbody_rgb;
 #[doc(hidden)]

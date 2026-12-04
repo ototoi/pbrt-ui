@@ -193,18 +193,43 @@ pub struct RenderedLitTextures {
     pub notes: Vec<super::LitNote>,
 }
 
-/// The environment the last successful refresh used, with the inputs it was
-/// made from: equal inputs reuse it without decoding or baking.
+/// Environment sources stay resident across changes to the baked cube.
+#[derive(Clone)]
+struct ResidentEnvironmentImage {
+    source: std::sync::Arc<lit::environment::EnvironmentSource>,
+    view: wgpu::TextureView,
+}
+
+#[derive(Clone)]
 struct CommittedEnvironment {
-    inputs: Vec<(usize, Option<String>, String)>,
+    inputs: Vec<lit::environment::EnvironmentInput>,
+    sources: BTreeMap<String, Result<ResidentEnvironmentImage, String>>,
     lights: Vec<usize>,
-    /// Irradiance and average; `None` when no image light contributed.
     summary: Option<([[f32; 4]; 9], [f32; 3])>,
     notes: Vec<lit::LitNote>,
     bind_group: wgpu::BindGroup,
 }
 
-/// Light types whose placement can reuse the compiled lighting resources.
+impl CommittedEnvironment {
+    fn summary(&self) -> Option<lit::environment::Environment> {
+        self.summary
+            .map(|(irradiance, average)| lit::environment::Environment {
+                images: Vec::new(),
+                irradiance,
+                average,
+            })
+    }
+}
+
+#[derive(Default)]
+struct EnvironmentWork {
+    decodes: u64,
+    uploads: u64,
+    bakes: u64,
+}
+
+/// Light types the desktop may still move without a reinstall; removed once
+/// the desktop applies every light through the update transaction.
 pub fn supports_light_placement(light: &protocol::geometry::LightRecord) -> bool {
     matches!(light.implementation.as_str(), "point" | "spot" | "distant")
 }
@@ -221,6 +246,9 @@ struct Scene {
     shadow_dirty: bool,
     /// The shadow passes' uniforms when the maps were last rendered.
     shadow_signature: Vec<Vec<u8>>,
+    /// Resource metadata and encoded light images used by the lighting cache.
+    manifest: protocol::geometry::GeometryManifest,
+    blobs: BTreeMap<String, Vec<u8>>,
 }
 
 /// Cumulative resource diagnostics; useful for measuring cache invalidation.
@@ -239,6 +267,8 @@ pub struct PreviewRendererStats {
     /// Environment cube bakes: unchanged image-based lights re-bake zero
     /// times.
     pub environment_bakes: u64,
+    /// Original environment images uploaded, excluding rebakes from resident images.
+    pub environment_source_uploads: u64,
     /// Lit image bytes the last successful update kept alive on the GPU
     /// The binding path's per-format texel bytes including all
     /// mip levels, the array path's layers at their fixed RGBA16Float
@@ -279,6 +309,8 @@ pub struct SceneUpdateTimings {
 /// One renderer per display thread. Load geometry once with `upload_scene`,
 /// then render camera/mode/time changes or call `update_draws` for placements.
 pub struct PreviewRenderer {
+    /// Last `(base, appearance_gen, request_id)` confirmed applied.
+    applied: crate::preview::update::AppliedIds,
     device: wgpu::Device,
     queue: wgpu::Queue,
     backend: String,
@@ -1256,6 +1288,7 @@ impl PreviewRenderer {
             return Err(format!("preview pipeline validation failed: {error}"));
         }
         Ok(Self {
+            applied: crate::preview::update::AppliedIds::default(),
             device,
             queue,
             backend,
@@ -1373,6 +1406,7 @@ impl PreviewRenderer {
     /// Release scene-owned geometry, keeping the device and viewport targets.
     pub fn clear_scene(&mut self) {
         self.scene = None;
+        self.applied = Default::default();
         self.last_instances.clear();
         // The lit and environment caches are scene-derived; release
         // them with the scene, mesh buffers with the scene. The bind groups
@@ -1391,8 +1425,7 @@ impl PreviewRenderer {
     /// bytes? The question is asked for `texture/` and `light/` blob
     /// names only; a geometry name answers false (its read is the
     /// editions' and bounds' decision, never this one). True when
-    /// · the blob feeds an unchanged environment input — the committed
-    ///   environment is reused whole, no decode, no bake;
+    /// · the blob feeds a resident environment image, or a memoized decode failure;
     /// · the identity the blob resolves to (content sha plus decode
     ///   settings) is committed on the GPU — in the array's layers or the
     ///   binding images — so the layer survives without its bytes, or its
@@ -1407,15 +1440,18 @@ impl PreviewRenderer {
     /// arrive with the pending stage (the next upload re-probes their
     /// headers), so they are no read either.
     pub fn resident_blob(&self, key: &str, manifest: &GeometryManifest) -> bool {
-        let environment_inputs = lit::environment::inputs(manifest);
-        if environment_inputs
-            .iter()
-            .any(|(index, _, _)| key == format!("light/{index}"))
+        if let Some(index) = key
+            .strip_prefix("light/")
+            .and_then(|index| index.parse::<usize>().ok())
+            && let Some(record) = manifest.lights.get(index)
+            && record.implementation.eq_ignore_ascii_case("infinite")
+            && lit::environment::image_name(record).is_some()
         {
-            return self
-                .environment_committed
-                .as_ref()
-                .is_some_and(|committed| committed.inputs == environment_inputs);
+            return manifest.blobs.get(key).is_some_and(|file| {
+                self.environment_committed
+                    .as_ref()
+                    .is_some_and(|committed| committed.sources.contains_key(&file.sha256))
+            });
         }
         let Some(identity) = lit::image_identity(key, manifest, &manifest.textures) else {
             return false;
@@ -1476,7 +1512,9 @@ impl PreviewRenderer {
         manifest: &GeometryManifest,
         blobs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), String> {
-        self.set_scene(manifest, blobs, &BTreeMap::new(), false)
+        self.set_scene(manifest, blobs, &BTreeMap::new(), false)?;
+        self.applied = Default::default();
+        Ok(())
     }
 
     /// Refresh an existing scene. Unchanged mesh editions reuse vertex and both
@@ -1488,7 +1526,100 @@ impl PreviewRenderer {
         blobs: &BTreeMap<String, Vec<u8>>,
         editions: &BTreeMap<u64, u64>,
     ) -> Result<(), String> {
-        self.set_scene(manifest, blobs, editions, true)
+        self.set_scene(manifest, blobs, editions, true)?;
+        self.applied = Default::default();
+        Ok(())
+    }
+
+    /// Apply a frame to the expected resident scene, committing its IDs only on success.
+    pub fn apply_update(
+        &mut self,
+        update: &crate::preview::update::PreviewUpdate,
+    ) -> crate::preview::update::ApplyResult {
+        use crate::preview::update::{ApplyResult, PreviewUpdate};
+        let stale = |reason: &str| ApplyResult::OutOfDate {
+            reason: reason.into(),
+            ids: self.applied,
+        };
+        if update.request_id() <= self.applied.request_id {
+            return stale("preview request is older than the applied frame");
+        }
+        let (ids, frame, resources) = match update {
+            PreviewUpdate::UpToDate { ids } => {
+                if ids.base != self.applied.base
+                    || ids.appearance_gen != self.applied.appearance_gen
+                {
+                    return stale("preview resources differ");
+                }
+                self.applied = *ids;
+                return ApplyResult::Applied { ids: *ids };
+            }
+            PreviewUpdate::Waiting { .. } => return stale("waiting for resource preparation"),
+            PreviewUpdate::InstallBase {
+                ids,
+                base_ids,
+                resources,
+                frame,
+            }
+            | PreviewUpdate::UpdateAppearance {
+                ids,
+                base_ids,
+                resources,
+                frame,
+            } => {
+                if *base_ids != self.applied {
+                    return stale("preview resources no longer match the expected base");
+                }
+                if resources.base != ids.base || resources.appearance_gen != ids.appearance_gen {
+                    return ApplyResult::Error {
+                        reason: "preview resource identity mismatch".into(),
+                    };
+                }
+                (*ids, frame, Some(resources))
+            }
+            PreviewUpdate::ApplyFrame { ids, frame } => {
+                if ids.base != self.applied.base
+                    || ids.appearance_gen != self.applied.appearance_gen
+                {
+                    return stale("preview frame targets a different resource generation");
+                }
+                (*ids, frame, None)
+            }
+        };
+        if frame.base != ids.base
+            || frame.appearance_gen != ids.appearance_gen
+            || frame.request_id != ids.request_id
+        {
+            return ApplyResult::Error {
+                reason: "preview frame identity mismatch".into(),
+            };
+        }
+        let result = if let Some(resources) = resources {
+            // The candidate manifest already carries its first frame. Validate
+            // and commit together, so no placement failure can follow an install.
+            let mut manifest = resources.manifest.as_ref().clone();
+            frame.apply_to(&mut manifest);
+            let blobs = resources
+                .blobs
+                .iter()
+                .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+                .collect();
+            self.set_scene(&manifest, &blobs, &resources.editions, true)
+        } else {
+            self.update_placements(&frame.draws, Some(&frame.lights))
+        };
+        match result {
+            Ok(()) => {
+                self.applied = ids;
+                ApplyResult::Applied { ids }
+            }
+            Err(reason) => ApplyResult::Error { reason },
+        }
+    }
+
+    /// Last resource and frame IDs confirmed applied.
+    pub fn applied_ids(&self) -> crate::preview::update::AppliedIds {
+        self.applied
     }
 
     fn set_scene(
@@ -1556,78 +1687,34 @@ impl PreviewRenderer {
         }
         timings.mesh = mesh_started.elapsed();
         let started = Instant::now();
-        // Unchanged image-light inputs reuse the committed environment: no
-        // decode here and no bake below.
-        let environment_inputs = lit::environment::inputs(manifest);
-        let reused = self
-            .environment_committed
-            .as_ref()
-            .filter(|committed| committed.inputs == environment_inputs);
-        let (image_lights, environment, environment_notes) = match reused {
-            Some(committed) => (
-                committed.lights.clone(),
-                committed
-                    .summary
-                    .map(|(irradiance, average)| lit::environment::Environment {
-                        images: Vec::new(),
-                        irradiance,
-                        average,
-                    }),
-                committed.notes.clone(),
-            ),
-            None => {
-                for _ in environment_inputs.iter().filter(|input| input.1.is_some()) {
-                    self.image_memos.count_decode();
-                }
-                let mut notes = Vec::new();
-                let (lights, environment) =
-                    lit::environment::from_manifest(manifest, blobs, &mut notes);
-                (lights, environment, notes)
-            }
-        };
-        let reused = reused.map(|committed| committed.bind_group.clone());
-        let mut lit = lit::evaluate_with_lit_environment(
+        let (environment, environment_work) =
+            self.prepare_environment(&manifest.lights, &manifest.blobs, blobs)?;
+        timings.environment = started.elapsed();
+        let started = Instant::now();
+        let lit = lit::evaluate_with_lit_environment(
             manifest,
             blobs,
             lit::MAX_TEXTURES,
             &mut self.image_memos,
-            &image_lights,
-            environment,
-            environment_notes.clone(),
+            &environment.lights,
+            environment.summary(),
+            environment.notes.clone(),
         );
         timings.lit_evaluate = started.elapsed();
-        // The lit texture stage defers to the first render that
-        // needs it — a Solid update decodes no images. The pending stage
-        // holds what that run needs: the manifest slice its lookups read,
-        // and the bytes for slots neither the memos nor the committed GPU
-        // state answer. Its own report (durations, notes) arrives when a
-        // render runs it.
+        // Lit texture uploads run when a render first needs them.
         let pending = self.pending_lit_stage(&lit, manifest, blobs);
-        let started = Instant::now();
-        let summary = lit
-            .environment
-            .as_ref()
-            .map(|environment| (environment.irradiance, environment.average));
-        match reused {
-            Some(bind_group) => self.environment_bind_group = bind_group,
-            None => {
-                self.bake_environment(lit.environment.as_ref());
-                if lit.environment.is_some() {
-                    self.stats.environment_bakes += 1;
-                }
-            }
-        }
-        // The cube and the harmonics hold what the source images gave.
-        if let Some(environment) = &mut lit.environment {
-            environment.images = Vec::new();
-        }
-        timings.environment = started.elapsed();
         self.scene = Some(Scene {
             meshes,
             draws: manifest.draws.clone(),
             times: manifest.supported_times.clone(),
             lit,
             light_records: manifest.lights.clone(),
+            manifest: manifest.clone(),
+            blobs: blobs
+                .iter()
+                .filter(|(name, _)| name.starts_with("light/"))
+                .map(|(name, bytes)| (name.clone(), bytes.clone()))
+                .collect(),
             film_exposure: manifest
                 .camera
                 .as_ref()
@@ -1643,13 +1730,7 @@ impl PreviewRenderer {
         self.stats.mesh_uploads += uploaded;
         self.stats.mesh_upload_bytes += uploaded_bytes;
         // Everything below commits only now — the refresh succeeded.
-        self.environment_committed = Some(CommittedEnvironment {
-            inputs: environment_inputs,
-            lights: image_lights,
-            summary,
-            notes: environment_notes,
-            bind_group: self.environment_bind_group.clone(),
-        });
+        self.commit_environment(environment, environment_work);
         self.stats.image_decodes += self.image_memos.take_decodes();
         self.last_update_timings = timings;
         // The pending stage replaces the previous one — a second
@@ -1761,6 +1842,7 @@ impl PreviewRenderer {
             lit.light_frames.clone(),
             lit.lights.clone(),
             lit.analytic.clone(),
+            lit.analytic_resources.clone(),
             lit.notes.clone(),
         );
         let staged = self.upload_lit_textures(&mut scene.lit, &pending.manifest, &pending.blobs);
@@ -1774,6 +1856,7 @@ impl PreviewRenderer {
                     lit.light_frames,
                     lit.lights,
                     lit.analytic,
+                    lit.analytic_resources,
                     lit.notes,
                 ) = before;
                 self.scene = Some(scene);
@@ -1871,26 +1954,7 @@ impl PreviewRenderer {
                 instruction.a = *slot;
             }
         }
-        // The framed lights' slot words ride the old linker slots; remap
-        // them after the compaction, before any path reads them back.
-        let vertices = lit.emitter_vertices.len() as u32;
-        for index in 0..lit.lights.len() {
-            let (light, frames) = (&lit.lights[index], &mut lit.light_frames);
-            if !matches!(
-                light.kind[0],
-                lit::LIGHT_GONIOMETRIC | lit::LIGHT_PROJECTION
-            ) || light.kind[3] == 0
-            {
-                continue;
-            }
-            let frame = light.kind[2].saturating_sub(vertices) as usize;
-            let Some(word) = frames.get_mut(frame) else {
-                continue;
-            };
-            if let Some(mapped) = remap.get(&(word[3] as u32)) {
-                word[3] = *mapped as f32;
-            }
-        }
+        lit.remap_control_images(&remap);
         lit.image_slots = compact;
         if self.binding_array_capacity.is_some() {
             return self.upload_binding_array(lit, manifest, blobs);
@@ -1912,7 +1976,7 @@ impl PreviewRenderer {
         let capacity = self.image_capacity();
         // Framed light maps beyond the array's layers fold to their uniform
         // averages, the same treatment the texture instructions below get.
-        for slot in framed_light_slots(lit) {
+        for slot in lit.control_image_slots() {
             if slot >= capacity as u32 {
                 lit::demote_slot(lit, slot, self.array_limit_reason(capacity));
             }
@@ -2846,26 +2910,7 @@ impl PreviewRenderer {
         for (slot, reason) in &rejected_light_slots {
             lit::demote_slot(lit, *slot, reason);
         }
-        // The light frames index this binding array, so their slot words
-        // take the same remap the image instructions got. The words are
-        // static, keeping the remap across later rebinds.
-        let vertices = lit.emitter_vertices.len() as u32;
-        for light in &lit.lights {
-            if !matches!(
-                light.kind[0],
-                lit::LIGHT_GONIOMETRIC | lit::LIGHT_PROJECTION
-            ) || light.kind[3] == 0
-            {
-                continue;
-            }
-            let frame = light.kind[2].saturating_sub(vertices) as usize;
-            let Some(slot) = lit.light_frames.get(frame).map(|word| word[3] as u32) else {
-                continue;
-            };
-            if let Some(view) = slots.get(&slot) {
-                lit.light_frames[frame][3] = *view as f32;
-            }
-        }
+        lit.remap_control_images(&slots);
         // One submit runs this update's staged uploads, downscale
         // passes and mip chains together — the queue's pending writes flush
         // in front of it — and the temporaries drop with it; wgpu keeps
@@ -3044,46 +3089,60 @@ impl PreviewRenderer {
         draws: &[DrawRecord],
         lights: Option<&[protocol::geometry::LightRecord]>,
     ) -> Result<(), String> {
-        let scene = self.scene.as_mut().ok_or("no preview scene uploaded")?;
+        let scene = self.scene.as_ref().ok_or("no preview scene uploaded")?;
         validate_draws(
             draws,
             &scene.meshes.keys().copied().collect(),
             scene.times.len(),
         )?;
-        if let Some(lights) = lights {
+        let moved_lights = lights.filter(|lights| *lights != scene.light_records);
+        if moved_lights.is_none() && draws == scene.draws {
+            return Ok(());
+        }
+        let staged_environment = if let Some(lights) = moved_lights {
             if lights.len() != scene.light_records.len() {
                 return Err("preview light layout changed".into());
             }
-            let mut updates = Vec::new();
-            for (index, (before, after)) in scene.light_records.iter().zip(lights).enumerate() {
-                if before == after {
-                    continue;
-                }
-                let mut expected = before.clone();
-                expected.world_from_light = after.world_from_light;
-                if &expected != after || !supports_light_placement(after) {
-                    return Err("preview light requires scene installation".into());
-                }
-                if let Some(&slot) = scene.lit.analytic_slots.get(&index) {
-                    let light = lit::light_entry(after, &mut Vec::new())
-                        .ok_or("preview analytic light is unavailable")?;
-                    updates.push((slot, light, lit::light_world_position(after)));
+            for (before, after) in scene.light_records.iter().zip(lights) {
+                if before.implementation != after.implementation
+                    || before.entity_id != after.entity_id
+                    || before.parameters != after.parameters
+                {
+                    return Err("preview light requires appearance update".into());
                 }
             }
-            for (slot, light, position) in updates {
-                scene.lit.analytic[slot] = light;
-                scene.lit.analytic_positions[slot] = position;
-            }
+            let started = Instant::now();
+            let staged = self.prepare_environment(lights, &scene.manifest.blobs, &scene.blobs)?;
+            Some((staged, started.elapsed()))
+        } else {
+            None
+        };
+        let scene = self.scene.as_mut().expect("checked above");
+        if let (Some(lights), Some(((environment, _), _))) = (moved_lights, &staged_environment) {
             scene.light_records.clone_from_slice(lights);
+            scene.manifest.lights = lights.to_vec();
+            lit::rebuild_analytic(
+                &mut scene.lit,
+                lights,
+                &environment.lights,
+                environment.summary(),
+                environment.notes.clone(),
+            );
         }
         lit::rebind(draws, &mut scene.lit);
         scene.draws = draws.to_vec();
+        scene.manifest.draws = draws.to_vec();
         // Moved geometry can leave the uploaded bounds; shadow maps size
         // their far distance and distant-light extent from them.
         if let Some(bounds) = draws_bounds(draws) {
             scene.bounds = Some(bounds);
+            scene.manifest.bounds = scene.bounds.clone();
         }
         scene.shadow_dirty = true;
+        if let Some(((environment, work), duration)) = staged_environment {
+            self.commit_environment(environment, work);
+            self.last_update_timings.environment = duration;
+        }
         Ok(())
     }
 
@@ -4488,26 +4547,6 @@ const ENVIRONMENT_ADD: wgpu::BlendState = wgpu::BlendState {
 /// the lighting integrates them regardless.
 const ENVIRONMENT_FACE: u32 = 512;
 
-/// Distinct image slots the framed goniometric/projection lights carry in
-/// their frame words (the slot rides the first row's w component).
-fn framed_light_slots(lit: &lit::LitScene) -> Vec<u32> {
-    let vertices = lit.emitter_vertices.len() as u32;
-    let mut slots = std::collections::BTreeSet::new();
-    for light in &lit.lights {
-        if matches!(
-            light.kind[0],
-            lit::LIGHT_GONIOMETRIC | lit::LIGHT_PROJECTION
-        ) && light.kind[3] > 0
-        {
-            let frame = light.kind[2].saturating_sub(vertices) as usize;
-            if let Some(word) = lit.light_frames.get(frame) {
-                slots.insert(word[3] as u32);
-            }
-        }
-    }
-    slots.into_iter().collect()
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct EnvironmentFace {
@@ -4576,21 +4615,122 @@ fn environment_bindings(
 }
 
 impl PreviewRenderer {
-    /// Bake the scene's image-based lights into a world-space cube. A scene
-    /// without any keeps a one-texel cube and zero harmonics.
-    fn bake_environment(&mut self, environment: Option<&lit::environment::Environment>) {
-        let Some(environment) = environment else {
-            self.environment_bind_group = environment_bindings(
-                &self.device,
-                &self.environment_layout,
-                &self.environment_sampler,
-                1,
-                1,
-                &[[0.; 4]; 9],
-            )
-            .1;
-            return;
+    fn prepare_environment(
+        &self,
+        lights: &[protocol::geometry::LightRecord],
+        files: &BTreeMap<String, protocol::package::PackageFile>,
+        blobs: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(CommittedEnvironment, EnvironmentWork), String> {
+        let inputs = lit::environment::inputs(lights, files, blobs);
+        let previous = self.environment_committed.as_ref();
+        if let Some(committed) = previous.filter(|committed| {
+            committed.inputs == inputs
+                && inputs.iter().all(|input| {
+                    input
+                        .sha256
+                        .as_ref()
+                        .is_none_or(|sha| committed.sources.contains_key(sha))
+                })
+        }) {
+            return Ok((committed.clone(), EnvironmentWork::default()));
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let mut sources = BTreeMap::new();
+        let mut work = EnvironmentWork::default();
+        let mut notes = Vec::new();
+        let (lights, environment) = lit::environment::evaluate(&inputs, &mut notes, |input| {
+            let missing = || "its file was not found".to_owned();
+            let sha = input.sha256.as_ref().ok_or_else(missing)?;
+            if !sources.contains_key(sha) {
+                let source = if let Some(resident) =
+                    previous.and_then(|previous| previous.sources.get(sha))
+                {
+                    resident.clone()
+                } else {
+                    let bytes = blobs
+                        .get(&lit::environment::blob_name(input.index))
+                        .or_else(|| {
+                            inputs
+                                .iter()
+                                .filter(|candidate| candidate.sha256.as_ref() == Some(sha))
+                                .find_map(|candidate| {
+                                    blobs.get(&lit::environment::blob_name(candidate.index))
+                                })
+                        })
+                        .ok_or_else(missing)?;
+                    work.decodes += 1;
+                    lit::environment::EnvironmentSource::decode(bytes).map(|source| {
+                        let view = self.environment_source_view(&source);
+                        work.uploads += 1;
+                        ResidentEnvironmentImage { source, view }
+                    })
+                };
+                sources.insert(sha.clone(), source);
+            }
+            sources[sha]
+                .as_ref()
+                .map(|resident| resident.source.clone())
+                .map_err(Clone::clone)
+        });
+        let bind_group = match &environment {
+            Some(environment) => {
+                let views: Vec<_> = lights
+                    .iter()
+                    .map(|index| {
+                        let input = inputs
+                            .iter()
+                            .find(|input| input.index == *index)
+                            .expect("evaluated input");
+                        let sha = input.sha256.as_ref().expect("evaluated image");
+                        &sources[sha].as_ref().expect("resident image").view
+                    })
+                    .collect();
+                work.bakes += 1;
+                self.bake_environment(environment, &views)
+            }
+            None => {
+                environment_bindings(
+                    &self.device,
+                    &self.environment_layout,
+                    &self.environment_sampler,
+                    1,
+                    1,
+                    &[[0.; 4]; 9],
+                )
+                .1
+            }
         };
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(format!("preview environment allocation failed: {error}"));
+        }
+        let summary = environment.map(|environment| (environment.irradiance, environment.average));
+        Ok((
+            CommittedEnvironment {
+                inputs,
+                sources,
+                lights,
+                summary,
+                notes,
+                bind_group,
+            },
+            work,
+        ))
+    }
+
+    fn commit_environment(&mut self, environment: CommittedEnvironment, work: EnvironmentWork) {
+        self.environment_bind_group = environment.bind_group.clone();
+        self.environment_committed = Some(environment);
+        self.stats.image_decodes += work.decodes;
+        self.stats.environment_source_uploads += work.uploads;
+        self.stats.environment_bakes += work.bakes;
+    }
+
+    /// Bake the resident environment images into a world-space cube.
+    fn bake_environment(
+        &self,
+        environment: &lit::environment::Environment,
+        sources: &[&wgpu::TextureView],
+    ) -> wgpu::BindGroup {
         let (cube, bind_group) = environment_bindings(
             &self.device,
             &self.environment_layout,
@@ -4599,7 +4739,6 @@ impl PreviewRenderer {
             lit::ENVIRONMENT_LEVELS,
             &environment.irradiance,
         );
-        self.environment_bind_group = bind_group;
         // The radiance, with its own full mip chain for the prefilter to read.
         let source_levels = ENVIRONMENT_FACE.ilog2() + 1;
         let radiance = environment_cube(
@@ -4622,12 +4761,6 @@ impl PreviewRenderer {
             ([0., 0., 1.], [1., 0., 0.], [0., -1., 0.]),
             ([0., 0., -1.], [-1., 0., 0.], [0., -1., 0.]),
         ];
-        // One upload per map: only the face uniform changes between faces.
-        let sources = environment
-            .images
-            .iter()
-            .map(|image| self.environment_source_view(image))
-            .collect::<Vec<_>>();
         for (layer, (forward, s, t)) in FACES.into_iter().enumerate() {
             let target = radiance.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -4640,7 +4773,7 @@ impl PreviewRenderer {
             let groups = environment
                 .images
                 .iter()
-                .zip(&sources)
+                .zip(sources)
                 .map(|(image, view)| self.environment_face_bindings(image, view, forward, s, t))
                 .collect::<Vec<_>>();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4707,6 +4840,7 @@ impl PreviewRenderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        bind_group
     }
 
     /// Draw one level of one cube face from `source`.
@@ -4777,7 +4911,7 @@ impl PreviewRenderer {
 
     fn environment_source_view(
         &self,
-        image: &lit::environment::EnvironmentImage,
+        image: &lit::environment::EnvironmentSource,
     ) -> wgpu::TextureView {
         self.device
             .create_texture_with_data(

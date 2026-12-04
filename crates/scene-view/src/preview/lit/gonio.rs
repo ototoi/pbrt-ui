@@ -240,23 +240,50 @@ pub(crate) fn summarize_control_map(
     })
 }
 
-/// A goniometric light: I(w) = scale * I * Y(equalAreaSphereToSquare(w_light))
-/// with light space = world_from_light x swapYZ.
-pub(crate) fn goniometric(
+/// Prepared, reusable goniometric-light resource: everything read from the
+/// light's *configuration* — local color, scale, power, the decoded control
+/// map summary and its GPU image slot. Frame evaluation
+/// ([`evaluate_goniometric`]) needs only the light's world placement, so a
+/// placement-only move rebuilds no resource and re-reads no image. This is
+/// the stage-3 resource/frame split: [`prepare_goniometric`] runs once when
+/// the light's configuration changes, [`evaluate_goniometric`] runs every
+/// frame, exactly like initial rendering.
+#[derive(Clone, Debug)]
+pub(crate) struct GonioResource {
+    /// Local color (`I`) resolved through `light_color`.
+    pub rgb: [f64; 3],
+    /// `scale`, already multiplied by the power/mean-Y factor when `power > 0`.
+    pub scale: f64,
+    /// Whether a readable square control map is in use.
+    pub has_image: bool,
+    /// Whether the control map received a shared image slot. Without it the
+    /// light turns uniform and `mean_y` folds into color.
+    pub slotted: bool,
+    pub slot: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Mean Y of the control map (1.0 uniform).
+    pub mean_y: f64,
+}
+
+/// Read configuration + control image + slot for a goniometric light. Runs
+/// only when the light's appearance inputs change, never on placement.
+pub(crate) fn prepare_goniometric(
     record: &LightRecord,
     slot_key: &str,
     linker: &mut ProgramLinker<'_>,
     notes: &mut Vec<LitNote>,
-) -> Option<LightFrame> {
+) -> GonioResource {
     let params = &record.parameters;
     let mut scale = scalar(params, "scale", 1.);
     let rgb = intensity_color(record, notes);
     let mut mean_y = 1f64;
-    let mut words = Vec::new();
     let name = image_name(record).unwrap_or_default();
-    // The map's means come from the identity-keyed memo, so an unchanged
-    // map never re-decodes inside evaluate.
-    let mut decoded = None;
+    let mut has_image = false;
+    let mut slotted = false;
+    let mut slot = NO_IMAGE;
+    let mut width = 0;
+    let mut height = 0;
     if let Some(name) = (!name.is_empty()).then_some(name.clone()) {
         match linker.memos.control_map(
             slot_key,
@@ -274,7 +301,24 @@ pub(crate) fn goniometric(
                         ),
                     );
                 } else {
-                    decoded = Some(summary);
+                    has_image = true;
+                    mean_y = summary.mean_y;
+                    width = summary.width;
+                    height = summary.height;
+                    match linker.link_light_image(slot_key) {
+                        Some(allocated) => {
+                            slotted = true;
+                            slot = allocated;
+                        }
+                        None => {
+                            note(
+                                notes,
+                                format!(
+                                    "image slot budget exceeded: light control map {slot_key} replaced by its average"
+                                ),
+                            );
+                        }
+                    }
                 }
             }
             Err(error) => {
@@ -285,11 +329,32 @@ pub(crate) fn goniometric(
             }
         }
     }
-    if let Some(summary) = &decoded {
-        mean_y = summary.mean_y;
-        let width = summary.width;
-        let height = summary.height;
-        let light_from_world = match texture_vm::invert(&mul(record.world_from_light, SWAP_YZ)) {
+    let power = scalar(params, "power", 0.);
+    if power > 0. {
+        scale *= goniometric_power_mean(mean_y, power);
+    }
+    GonioResource {
+        rgb,
+        scale,
+        has_image,
+        slotted,
+        slot,
+        width,
+        height,
+        mean_y,
+    }
+}
+
+/// Build this frame's light from the prepared resource and the light's
+/// *current* world placement. Pure: no image read, no slot allocation.
+pub(crate) fn evaluate_goniometric(
+    resource: &GonioResource,
+    world_from_light: [f64; 16],
+    notes: &mut Vec<LitNote>,
+) -> LightFrame {
+    let mut words = Vec::new();
+    if resource.slotted {
+        let light_from_world = match texture_vm::invert(&mul(world_from_light, SWAP_YZ)) {
             Some(inverse) => inverse,
             None => {
                 note(
@@ -299,48 +364,32 @@ pub(crate) fn goniometric(
                 IDENTITY
             }
         };
-        match linker.link_light_image(slot_key) {
-            Some(slot) => {
-                for row in 0..3 {
-                    let mut word = [
-                        light_from_world[row * 4] as f32,
-                        light_from_world[row * 4 + 1] as f32,
-                        light_from_world[row * 4 + 2] as f32,
-                        0.,
-                    ];
-                    word[3] = match row {
-                        0 => slot as f32,
-                        1 => width as f32,
-                        _ => height as f32,
-                    };
-                    words.push(word);
-                }
-                words.push([mean_y as f32, 0., 0., 0.]);
-                debug_assert_eq!(words.len(), GONIOMETRIC_WORDS);
-            }
-            None => {
-                note(
-                    notes,
-                    format!(
-                        "image slot budget exceeded: light control map {slot_key} replaced by its average"
-                    ),
-                );
-            }
+        for row in 0..3 {
+            let mut word = [
+                light_from_world[row * 4] as f32,
+                light_from_world[row * 4 + 1] as f32,
+                light_from_world[row * 4 + 2] as f32,
+                0.,
+            ];
+            word[3] = match row {
+                0 => resource.slot as f32,
+                1 => resource.width as f32,
+                _ => resource.height as f32,
+            };
+            words.push(word);
         }
-    }
-    let power = scalar(params, "power", 0.);
-    if power > 0. {
-        scale *= goniometric_power_mean(mean_y, power);
+        words.push([resource.mean_y as f32, 0., 0., 0.]);
+        debug_assert_eq!(words.len(), GONIOMETRIC_WORDS);
     }
     // Slot overflow: Y collapses to its mean; fold that into the intensity
     // and drop the words, leaving a plain positional light.
-    let color = if decoded.is_some() && words.is_empty() {
-        rgb.map(|v| v * scale * mean_y)
+    let color = if resource.has_image && !resource.slotted {
+        resource.rgb.map(|v| v * resource.scale * resource.mean_y)
     } else {
-        rgb.map(|v| v * scale)
+        resource.rgb.map(|v| v * resource.scale)
     };
-    let position = transform_point(record.world_from_light, [0.; 3]);
-    Some(LightFrame {
+    let position = transform_point(world_from_light, [0.; 3]);
+    LightFrame {
         light: GpuLight {
             position: [
                 position[0] as f32,
@@ -348,25 +397,84 @@ pub(crate) fn goniometric(
                 position[2] as f32,
                 0.,
             ],
-            direction: [0., 0., 0., mean_y as f32],
+            direction: [0., 0., 0., resource.mean_y as f32],
             color: [color[0] as f32, color[1] as f32, color[2] as f32, 0.],
             kind: [LIGHT_GONIOMETRIC, 0, 0, words.len() as u32],
         },
         position,
         words,
-    })
+    }
+}
+
+/// A goniometric light: I(w) = scale * I * Y(equalAreaSphereToSquare(w_light))
+/// with light space = world_from_light x swapYZ. Resource preparation and
+/// frame evaluation are separable; this convenience runs both.
+#[allow(dead_code)]
+pub(crate) fn goniometric(
+    record: &LightRecord,
+    slot_key: &str,
+    linker: &mut ProgramLinker<'_>,
+    notes: &mut Vec<LitNote>,
+) -> Option<LightFrame> {
+    let resource = prepare_goniometric(record, slot_key, linker, notes);
+    Some(evaluate_goniometric(
+        &resource,
+        record.world_from_light,
+        notes,
+    ))
 }
 
 /// A projection light: I(w) = scale * rgb(nearest image texel at the screen
 /// point the direction projects onto), light space = world_from_light x
 /// Scale(1, -1, 1). Without a readable image r4 errors, so Lit notes and does
 /// not draw the light.
+#[allow(dead_code)]
 pub(crate) fn projection(
     record: &LightRecord,
     slot_key: &str,
     linker: &mut ProgramLinker<'_>,
     notes: &mut Vec<LitNote>,
 ) -> Option<LightFrame> {
+    let resource = prepare_projection(record, slot_key, linker, notes)?;
+    evaluate_projection(&resource, record.world_from_light, notes)
+}
+
+/// Prepared, reusable projection-light resource: local scale, FOV, the
+/// decoded control-map statistics and GPU image slot, and the (FOV-derived)
+/// screen geometry. Frame evaluation needs only the light's world placement,
+/// so a placement-only move rebuilds no resource and re-reads no image.
+/// `None` when the light is not drawn (no readable map). Stage-3 split:
+/// [`prepare_projection`] runs when configuration changes, [`evaluate_projection`]
+/// runs every frame, exactly like initial rendering.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectionResource {
+    /// `scale`, already multiplied by the power/mean-cos-weighted factor when `power > 0`.
+    pub scale: f64,
+    pub width: u32,
+    pub height: u32,
+    /// r4 `projection_frame` screen bounds `[xmin, ymin, xmax, ymax]`.
+    pub bounds: [f32; 4],
+    /// `4 * tan(fov/2)^2 * max(aspect, 1/aspect)`.
+    pub a: f64,
+    pub tan_half: f64,
+    /// Luminance × cos³ weighted mean (shadow selection + power matching).
+    pub mean_cos_weighted: f64,
+    /// Per-channel mean rgb (slotless fallback + slotted passthrough).
+    pub mean_rgb: [f64; 3],
+    /// Whether the control map received a shared image slot.
+    pub slotted: bool,
+    pub slot: u32,
+}
+
+/// Read configuration + control image + slot + screen geometry for a
+/// projection light. Runs only when configuration changes, never on
+/// placement. `None` (light not drawn) mirrors [`projection`].
+pub(crate) fn prepare_projection(
+    record: &LightRecord,
+    slot_key: &str,
+    linker: &mut ProgramLinker<'_>,
+    notes: &mut Vec<LitNote>,
+) -> Option<ProjectionResource> {
     let params = &record.parameters;
     let mut scale = scalar(params, "scale", 1.);
     let power = scalar(params, "power", 0.);
@@ -414,9 +522,12 @@ pub(crate) fn projection(
     }
     let mean_rgb = summary.mean_rgb;
     let mut slot = NO_IMAGE;
-    let mut warn_slot = false;
+    let mut slotted = false;
     match linker.link_light_image(slot_key) {
-        Some(allocated) => slot = allocated,
+        Some(allocated) => {
+            slot = allocated;
+            slotted = true;
+        }
         None => {
             note(
                 notes,
@@ -424,10 +535,31 @@ pub(crate) fn projection(
                     "image slot budget exceeded: light control map {slot_key} replaced by its average"
                 ),
             );
-            warn_slot = true;
         }
     }
-    let light_from_world = match texture_vm::invert(&mul(record.world_from_light, FLIP_Y)) {
+    Some(ProjectionResource {
+        scale,
+        width,
+        height,
+        bounds,
+        a,
+        tan_half,
+        mean_cos_weighted,
+        mean_rgb,
+        slotted,
+        slot,
+    })
+}
+
+/// Build this frame's light from the prepared resource and the light's
+/// *current* world placement. Pure: no image read, no slot allocation.
+/// `None` (light not drawn) when the live transform is singular.
+pub(crate) fn evaluate_projection(
+    resource: &ProjectionResource,
+    world_from_light: [f64; 16],
+    notes: &mut Vec<LitNote>,
+) -> Option<LightFrame> {
+    let light_from_world = match texture_vm::invert(&mul(world_from_light, FLIP_Y)) {
         Some(inverse) => inverse,
         None => {
             note(
@@ -441,7 +573,7 @@ pub(crate) fn projection(
     // the intensity and the frame words drop, so kind.w 0 shades uniform
     // instead of reading a slot the array does not hold.
     let mut words = Vec::with_capacity(PROJECTION_WORDS);
-    if !warn_slot {
+    if resource.slotted {
         for row in 0..3 {
             let mut word = [
                 light_from_world[row * 4] as f32,
@@ -450,29 +582,29 @@ pub(crate) fn projection(
                 0.,
             ];
             word[3] = match row {
-                0 => slot as f32,
-                1 => width as f32,
-                _ => height as f32,
+                0 => resource.slot as f32,
+                1 => resource.width as f32,
+                _ => resource.height as f32,
             };
             words.push(word);
         }
-        words.push(bounds);
-        words.push([tan_half as f32, a as f32, 0., 0.]);
+        words.push(resource.bounds);
+        words.push([resource.tan_half as f32, resource.a as f32, 0., 0.]);
         words.push([
-            mean_rgb[0] as f32,
-            mean_rgb[1] as f32,
-            mean_rgb[2] as f32,
+            resource.mean_rgb[0] as f32,
+            resource.mean_rgb[1] as f32,
+            resource.mean_rgb[2] as f32,
             0.,
         ]);
     }
     // Slot overflow folds the mean into the intensity and drops the map's
     // own colours, exactly like goniometric carries its mean Y.
-    let color = if warn_slot {
-        mean_rgb.map(|v| v * scale)
+    let color = if !resource.slotted {
+        resource.mean_rgb.map(|v| v * resource.scale)
     } else {
-        [scale, scale, scale]
+        [resource.scale, resource.scale, resource.scale]
     };
-    let position = transform_point(record.world_from_light, [0.; 3]);
+    let position = transform_point(world_from_light, [0.; 3]);
     Some(LightFrame {
         light: GpuLight {
             position: [
@@ -482,7 +614,7 @@ pub(crate) fn projection(
                 0.,
             ],
             // A * mean(lum * cos^3) rides direction.w for choose_shadowed.
-            direction: [0., 0., 0., (a * mean_cos_weighted) as f32],
+            direction: [0., 0., 0., (resource.a * resource.mean_cos_weighted) as f32],
             color: [color[0] as f32, color[1] as f32, color[2] as f32, 0.],
             kind: [LIGHT_PROJECTION, 0, 0, words.len() as u32],
         },
@@ -534,54 +666,33 @@ pub(crate) fn demote_slot(lit: &mut super::LitScene, slot: u32, reason: &str) ->
         light.kind[3] = 0;
         true
     };
-    // `analytic` indexes `light_frames` directly; only the live `lights`
-    // carry rebind's shift past the emitter vertices.
-    let demoted_kind = lit.analytic.iter_mut().find_map(|light| {
-        fold(light, &lit.light_frames, 0).then(|| {
-            if light.kind[0] == LIGHT_GONIOMETRIC {
-                "goniometric"
-            } else {
-                "projection"
-            }
-        })
-    });
-    // A later rebind copies `analytic` into `lights`, so both take the
-    // fold; the note goes out once.
+    let mut demoted_kind = None;
+    for (_, resource) in &mut lit.analytic_resources {
+        if resource.image_slot() == Some(slot) {
+            resource.set_image_slot(None);
+            demoted_kind = Some(match resource {
+                super::light_resource::LightResource::Goniometric(_) => "goniometric",
+                super::light_resource::LightResource::Projection(_) => "projection",
+                super::light_resource::LightResource::Simple(_) => unreachable!(),
+            });
+        }
+    }
+    let Some(name) = demoted_kind else {
+        return false;
+    };
+    // Only the live list has the shift past the emitter vertices. Fold all
+    // copies, including duplicates that share the same GPU image.
+    for light in &mut lit.analytic {
+        fold(light, &lit.light_frames, 0);
+    }
     for light in &mut lit.lights {
         fold(light, &lit.light_frames, lit.emitter_vertices.len() as u32);
     }
-    match demoted_kind {
-        Some(name) => {
-            note(
-                &mut lit.notes,
-                format!("{reason}: {name} light map replaced by its average"),
-            );
-            true
-        }
-        // analytic can be empty in mid-construction states; lights alone
-        // still count (and note through the demoted light's own kind).
-        None => {
-            let demoted = lit.lights.iter_mut().find_map(|light| {
-                fold(light, &lit.light_frames, lit.emitter_vertices.len() as u32).then(|| {
-                    if light.kind[0] == LIGHT_GONIOMETRIC {
-                        "goniometric"
-                    } else {
-                        "projection"
-                    }
-                })
-            });
-            match demoted {
-                Some(name) => {
-                    note(
-                        &mut lit.notes,
-                        format!("{reason}: {name} light map replaced by its average"),
-                    );
-                    true
-                }
-                None => false,
-            }
-        }
-    }
+    note(
+        &mut lit.notes,
+        format!("{reason}: {name} light map replaced by its average"),
+    );
+    true
 }
 
 #[cfg(test)]
@@ -1041,6 +1152,54 @@ mod tests {
         assert_eq!(lit.analytic[1].kind[3], 0, "analytic copy demoted");
         assert_eq!(lit.lights[1].kind[3], 0, "live copy demoted");
         assert_eq!(lit.analytic[0].kind[3], GONIOMETRIC_WORDS as u32);
+    }
+
+    #[test]
+    fn projection_frames_use_resident_slots_after_singular_placements() {
+        use crate::preview::lit::{evaluate, rebuild_analytic};
+
+        let map = png([[10, 10, 10], [100, 100, 100], [250, 250, 250], [37, 37, 37]]);
+        let blobs = (0..3)
+            .map(|index| (format!("light/{index}"), map.clone()))
+            .collect();
+        let mut manifest = protocol::geometry::GeometryManifest::default();
+        let projection = light_record("projection", vec![text("filename", "map.png")]);
+        let mut singular = projection.clone();
+        singular.world_from_light[0] = 0.;
+        manifest.lights = vec![projection.clone(), singular.clone(), projection.clone()];
+
+        let mut lit = evaluate(&manifest, &blobs);
+        assert_eq!(lit.analytic.len(), 2);
+        assert_eq!(lit.light_frames.len(), 2 * PROJECTION_WORDS);
+        // Two lights share one uploaded map. The third loses its binding.
+        // The middle light is singular while the bindings are assigned.
+        lit.remap_control_images(&BTreeMap::from([(0, 0), (1, 0), (2, 1)]));
+        assert!(demote_slot(&mut lit, 1, "test budget"));
+        let fallback = lit.analytic[1].color;
+        lit.remap_control_images(&BTreeMap::from([(0, 4)]));
+
+        let mut moved = projection.clone();
+        moved.world_from_light[3] = 8.;
+        let lights = [singular, moved, projection.clone()];
+        rebuild_analytic(&mut lit, &lights, &[], None, Vec::new());
+        assert_eq!(lit.analytic.len(), 2);
+        assert_eq!(lit.analytic_positions[0], [8., 0., 0.]);
+        assert_eq!(lit.light_frames.len(), PROJECTION_WORDS);
+        assert_eq!(lit.light_frames[0][3], 4.);
+        assert_eq!(lit.analytic[1].kind[3], 0);
+        assert_eq!(lit.analytic[1].color, fallback);
+
+        let lights = [projection.clone(), projection.clone(), projection];
+        rebuild_analytic(&mut lit, &lights, &[], None, Vec::new());
+        assert_eq!(lit.analytic.len(), 3);
+        assert_eq!(lit.light_frames[0][3], 4.);
+        assert_eq!(lit.light_frames[PROJECTION_WORDS][3], 4.);
+        assert_eq!(lit.analytic[2].kind[3], 0);
+        assert!(
+            !lit.notes
+                .iter()
+                .any(|note| note.reason.contains("singular"))
+        );
     }
 
     /// A projection light that misses the slot budget folds its mean into
