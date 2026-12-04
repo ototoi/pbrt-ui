@@ -124,11 +124,21 @@ impl Display {
                     camera,
                 } => {
                     self.render_in_flight = false;
+                    let shows_frame = self.render_animation_frame.take();
                     if Some(&key) != self.project_preview_key.as_ref()
                         || self.preview_update.is_some()
                         || self.render_pose_generation != self.animation_pose_generation
                     {
                         continue;
+                    }
+                    if let Some(shown) = shows_frame
+                        && self.animation_timeline.is_some()
+                    {
+                        // Playback's frame period starts when the frame is
+                        // on screen, not when its pose reached the GPU.
+                        self.animation_shown_frame = Some(shown);
+                        self.animation_awaiting_frame = None;
+                        self.animation_frame_shown_at = Some(Instant::now());
                     }
                     self.frame_id = id;
                     // One pick buffer is retained; RGBA is sent once to GPUI.
@@ -150,6 +160,15 @@ impl Display {
                 }
                 gpu::GpuResult::RenderFailed { message } => {
                     self.render_in_flight = false;
+                    // A failed render still releases playback rather than
+                    // stalling it on a frame that will never appear.
+                    if let Some(shown) = self.render_animation_frame.take()
+                        && self.animation_timeline.is_some()
+                    {
+                        self.animation_shown_frame = Some(shown);
+                        self.animation_awaiting_frame = None;
+                        self.animation_frame_shown_at = Some(Instant::now());
+                    }
                     self.last_frame = None;
                     let _ = self.tx.send(Update::Status(format!("Preview: {message}")));
                 }
@@ -211,6 +230,7 @@ impl Display {
         {
             self.render_in_flight = true;
             self.render_pose_generation = self.animation_pose_generation;
+            self.render_animation_frame = self.animation_applied_frame.take();
             self.dirty = false;
         }
     }

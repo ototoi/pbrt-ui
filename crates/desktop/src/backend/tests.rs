@@ -2320,6 +2320,8 @@ fn an_export_puts_its_warnings_in_the_console() {
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -2437,6 +2439,8 @@ fn a_settled_save_logs_one_console_line() {
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -2587,6 +2591,8 @@ fn a_refused_job_submission_settles_its_form() {
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -2698,6 +2704,8 @@ fn parallel_imports_each_deliver_their_reports() {
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -2924,6 +2932,8 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -4297,6 +4307,8 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
@@ -4574,11 +4586,38 @@ fn animation_seek(animation: &mut AnimationDisplay, time_seconds: f64) {
 fn accept_animation_update(
     animation: &mut AnimationDisplay,
 ) -> protocol::preview_update::PreviewUpdate {
-    accept_resource_update(
+    let update = accept_resource_update(
         &mut animation.display,
         &animation.gpu_requests,
         &animation._gpu_results,
-    )
+    );
+    publish_animation_render(animation);
+    update
+}
+
+/// Answer the render that draws the applied pose, as the GPU worker would.
+fn publish_animation_render(animation: &mut AnimationDisplay) {
+    animation.display.issue_gpu();
+    let render = animation
+        .gpu_requests
+        .try_iter()
+        .find_map(|request| match request {
+            gpu::GpuRequest::Render { id, key, .. } => Some((id, key)),
+            _ => None,
+        });
+    let Some((id, key)) = render else {
+        return;
+    };
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::RenderedOk {
+            id,
+            key,
+            frame: tiny_frame(),
+            camera: animation.display.camera,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
 }
 
 #[test]
@@ -5345,3 +5384,23 @@ fn switching_projects_redelivers_the_new_animation_state() {
     assert!(resent, "the new project's animation state was not re-sent");
 }
 
+#[test]
+fn playback_waits_for_the_render_not_just_the_applied_pose() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    // The pose reached the GPU, but no render has shown it yet.
+    accept_resource_update(
+        &mut animation.display,
+        &animation.gpu_requests,
+        &animation._gpu_results,
+    );
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    publish_animation_render(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(1));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 2);
+}

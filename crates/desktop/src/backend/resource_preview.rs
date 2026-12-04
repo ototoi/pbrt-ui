@@ -182,9 +182,8 @@ impl Display {
         self.foreground_preview_pending = false;
         self.preview_ready = true;
         if self.animation_timeline.is_some() {
-            self.animation_shown_frame = Some(shown_frame);
-            self.animation_awaiting_frame = None;
-            self.animation_frame_shown_at = Some(Instant::now());
+            // Shown only once a render with this pose is published.
+            self.animation_applied_frame = Some(shown_frame);
         }
         let times = self
             .project_geometry

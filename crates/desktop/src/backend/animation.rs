@@ -191,11 +191,13 @@ impl Display {
         self.animation_pose_generation = generation;
         if previous_timeline != self.animation_timeline {
             self.animation_shown_frame = None;
+            self.animation_applied_frame = None;
             self.animation_awaiting_frame = None;
             self.animation_frame_shown_at = None;
         }
         if generation_changed {
             self.animation_shown_frame = None;
+            self.animation_applied_frame = None;
             self.animation_awaiting_frame = self
                 .animation_timeline
                 .as_ref()

@@ -815,6 +815,10 @@ struct Display {
     /// The frame whose GPU apply completed most recently, the frame an
     /// advance is waiting to display, and when the shown frame landed.
     animation_shown_frame: Option<u64>,
+    /// The frame whose pose the GPU applied; the next render shows it.
+    animation_applied_frame: Option<u64>,
+    /// The frame the in-flight render draws, set when it is issued.
+    render_animation_frame: Option<u64>,
     animation_awaiting_frame: Option<u64>,
     animation_frame_shown_at: Option<Instant>,
     /// When the next animation.state poll follows external ctl/MCP control.

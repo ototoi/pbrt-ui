@@ -81,6 +81,8 @@ pub(super) fn run(
         animation_duration_seconds: None,
         animation_playing: false,
         animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
         animation_state_due: None,
