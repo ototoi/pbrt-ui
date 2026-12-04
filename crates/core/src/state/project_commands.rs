@@ -222,7 +222,8 @@ enum Pending {
         debug_ao: bool,
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
-        animation: Option<Box<project::PreparedAnimation>>,
+        animation: Option<(Box<project::PreparedAnimation>, f64)>,
+        package_lease: Option<std::sync::Arc<crate::services::CapturePreviewLease>>,
     },
     Render {
         config: crate::services::ServiceConfig,

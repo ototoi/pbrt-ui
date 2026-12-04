@@ -71,6 +71,7 @@ pub(super) fn run(
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),

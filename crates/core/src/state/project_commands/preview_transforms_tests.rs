@@ -811,3 +811,20 @@ fn a_singular_base_matrix_falls_back() {
         "{answer}"
     );
 }
+
+#[test]
+fn non_transform_edits_are_not_compatible_with_an_animation_preview_base() {
+    let sphere = shape("Sphere");
+    let base = document(&[&sphere], &[]);
+    let mut changed = base.clone();
+    let scene_id = changed.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(changed.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Entity { parameters, .. } = &mut scene.nodes.get_mut(&sphere.id).unwrap().data
+    else {
+        unreachable!()
+    };
+    parameters[0] = Parameter::floats("radius", [2.]);
+
+    assert!(super::preview_transforms::transform_only(&base, &base));
+    assert!(!super::preview_transforms::transform_only(&base, &changed));
+}

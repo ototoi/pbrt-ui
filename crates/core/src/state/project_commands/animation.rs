@@ -243,7 +243,7 @@ impl CoreState {
         &mut self,
         scene: protocol::SceneId,
         snapshot: &project::ProjectSnapshot,
-    ) -> Result<Option<Box<project::PreparedAnimation>>, ErrorPayload> {
+    ) -> Result<Option<(Box<project::PreparedAnimation>, f64)>, ErrorPayload> {
         let Some(timeline_id) = self.projects.animation.timeline else {
             return Ok(None);
         };
@@ -252,7 +252,10 @@ impl CoreState {
             && self.projects.animation.prepare_error.is_none()
             && let Some(prepared) = self.projects.animation.prepared.clone()
         {
-            return Ok(Some(Box::new(prepared)));
+            return Ok(Some((
+                Box::new(prepared),
+                self.projects.animation.time_seconds,
+            )));
         }
         let asset_root = self
             .projects
@@ -274,9 +277,12 @@ impl CoreState {
                 "causes": legacy.iter().map(wire_diagnostic).collect::<Vec<_>>(),
             })));
         }
-        Ok(Some(Box::new(project::PreparedAnimation::prepare(
-            &view, &timeline, &clips,
-        ))))
+        Ok(Some((
+            Box::new(project::PreparedAnimation::prepare(
+                &view, &timeline, &clips,
+            )),
+            self.projects.animation.time_seconds,
+        )))
     }
 }
 

@@ -176,6 +176,77 @@ mod evaluation_tests {
         assert_eq!(recovered.translation, base.translation);
     }
 
+    #[test]
+    fn pose_injections_keep_original_positions_after_multiple_transform_runs_are_removed() {
+        let first_transform = NodeId(uuid::Uuid::from_u128(1));
+        let second_transform = NodeId(uuid::Uuid::from_u128(2));
+        let first_object = NodeId(uuid::Uuid::from_u128(3));
+        let second_object = NodeId(uuid::Uuid::from_u128(4));
+        let children = [
+            first_transform,
+            NodeId(uuid::Uuid::from_u128(5)),
+            first_object,
+            second_transform,
+            second_object,
+        ];
+        let ordered = ordered_pose_children(
+            &children,
+            &BTreeSet::from([
+                first_transform,
+                NodeId(uuid::Uuid::from_u128(5)),
+                second_transform,
+            ]),
+            &[(0, first_object), (3, second_object)],
+        );
+        assert_eq!(
+            ordered,
+            vec![
+                PoseChild::Target(first_object),
+                PoseChild::Node(first_object),
+                PoseChild::Target(second_object),
+                PoseChild::Node(second_object),
+            ]
+        );
+    }
+
+    #[test]
+    fn area_light_declarations_are_not_preview_delta_targets() {
+        let mut document = ProjectDocument::new("area light preview");
+        let scene_id = document.default_scene.unwrap();
+        let mut scene = document.scenes[&scene_id].as_ref().clone();
+        let area_light = Node::new(
+            "AreaLight",
+            NodeKind::Entity {
+                entity: EntityKind::AreaLight,
+                implementation: "diffuse".into(),
+                parameters: Vec::new(),
+                pose: None,
+            },
+        );
+        let area_light_id = area_light.id;
+        scene.nodes.insert(area_light_id, area_light);
+        if let NodeKind::Scope { children, .. } =
+            &mut scene.nodes.get_mut(&scene.world).unwrap().data
+        {
+            children.push(area_light_id);
+        }
+        document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let prepared = PreparedAnimation::prepare(
+            &view,
+            &AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            },
+            &BTreeMap::new(),
+        );
+
+        assert!(!prepared.is_preview_target(area_light_id));
+        assert!(!prepared.is_preview_light_target(area_light_id));
+    }
+
     fn key(time: f64, value: &[f64], in_tangent: &[f64], out_tangent: &[f64]) -> AnimationKey {
         AnimationKey {
             time_seconds: time,

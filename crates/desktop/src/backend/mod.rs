@@ -763,6 +763,7 @@ struct Display {
     project_time: f64,
     animation_pose_generation: u64,
     animation_event_sequence: u64,
+    pending_animation_pose: Option<(String, Value)>,
     /// Camera change queued a preview submit; fires once after the move settles.
     ipr_due: Option<Instant>,
     /// Debounced push of the live GUI view onto the project's shared native

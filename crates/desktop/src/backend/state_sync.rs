@@ -72,12 +72,13 @@ impl Display {
                     continue;
                 }
                 self.animation_pose_generation = generation;
-                self.project_time = payload["time_seconds"]
-                    .as_f64()
-                    .unwrap_or(self.project_time);
                 if let Some(reference) = project.is_object().then_some(project.clone()) {
                     let key = project_preview_key(&reference, &self.last_project["active_scene"]);
-                    let _ = self.try_transform_fast_path(&key, &reference, false, false);
+                    if self.try_transform_fast_path(&key, &reference, false, false) {
+                        self.pending_animation_pose = None;
+                    } else {
+                        self.pending_animation_pose = Some((key, reference));
+                    }
                 }
             }
         }
@@ -169,6 +170,17 @@ impl Display {
                 let activation_changed = previous["project_id"] != reference["project_id"]
                     || previous["activation"] != reference["activation"];
                 let scene_changed = previous_scene != self.last_project["active_scene"];
+                if activation_changed || scene_changed {
+                    self.pending_animation_pose = None;
+                    self.animation_pose_generation = request(
+                        &self.core,
+                        Method::AnimationState,
+                        json!({"project":reference}),
+                    )
+                    .ok()
+                    .and_then(|animation| animation["pose_generation"].as_u64())
+                    .unwrap_or(0);
+                }
                 if activation_changed || scene_changed {
                     // The kept scene camera belongs to the old scene; Align View
                     // to Scene Camera waits for the new preview to set it.
@@ -594,6 +606,24 @@ impl Display {
                 }
                 self.last_state = state;
             }
+        }
+    }
+
+    /// Retry the latest accepted pose after a preview install supersedes the
+    /// in-flight operation that prevented its matrix patch from applying.
+    pub(super) fn flush_pending_animation_pose(&mut self) {
+        let Some((key, reference)) = self.pending_animation_pose.take() else {
+            return;
+        };
+        let current = &self.last_project["context"]["project"];
+        if reference["project_id"] != current["project_id"]
+            || reference["activation"] != current["activation"]
+            || reference["revision"] != current["revision"]
+        {
+            return;
+        }
+        if !self.try_transform_fast_path(&key, &reference, false, false) {
+            self.pending_animation_pose = Some((key, reference));
         }
     }
 }

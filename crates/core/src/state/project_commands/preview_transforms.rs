@@ -77,11 +77,13 @@ impl CoreState {
             return fallback("base_revision_mismatch");
         }
         let current = active.session.document();
-        if self.projects.animation.timeline.is_some() {
-            return animation_transform_deltas(&self.projects.animation, base, p);
-        }
+        // A sampled pose can reuse the installed base only while its geometry,
+        // materials, and bindings still describe this revision.
         if !transform_only(base.snapshot.document(), current) {
             return fallback("non_transform_change");
+        }
+        if self.projects.animation.timeline.is_some() {
+            return animation_transform_deltas(&self.projects.animation, base, p);
         }
         // Evaluate the ORIGINAL base scene and the current one: the probe
         // above is only the validity check, and the deltas come from the
@@ -200,6 +202,9 @@ fn animation_transform_deltas(
         deltas.insert(id.to_string(), json!([delta.0, delta.0]));
     }
     for (id, world) in &frame.world_from_light {
+        if !prepared.is_preview_light_target(*id) {
+            continue;
+        }
         let Some(delta) = project::animation_delta(prepared, *id, *world, true) else {
             continue;
         };
@@ -247,7 +252,10 @@ fn delta_pair(
 /// run under new node ids, take the fast path. Anything else that differs
 /// (parameters, resources, definition nodes, other nodes, TransformTimes,
 /// ActiveTransform, …) is a full rebuild; a camera pose counts as a transform.
-fn transform_only(base: &project::ProjectDocument, current: &project::ProjectDocument) -> bool {
+pub(super) fn transform_only(
+    base: &project::ProjectDocument,
+    current: &project::ProjectDocument,
+) -> bool {
     let mut probe = base.clone();
     let mut current = current.clone();
     for document in [&mut probe, &mut current] {

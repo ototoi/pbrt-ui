@@ -1285,15 +1285,12 @@ impl CoreState {
         let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
         let mut view = view;
         if self.projects.animation.timeline.is_some() {
-            let time = self.projects.animation.time_seconds;
             // A view-less capture still needs a concrete accepted-time view;
-            // service scene-camera fallback must not reset it to time zero.
+            // this is the PBRT shutter sample, independent from the animation
+            // playhead pinned in `animation`.
             view = view
                 .or_else(|| self.stored_project_view().map(|(view, _)| view.clone()))
                 .or_else(|| Some(crate::view::initial(None)));
-            if let Some(view) = view.as_mut() {
-                view.time = time;
-            }
         }
         let reusable_base_root = self.projects.preview_base.as_ref().and_then(|base| {
             (base.activation == self.projects.activation
@@ -1306,6 +1303,22 @@ impl CoreState {
             .then(|| base.root.clone())
             .flatten()
         });
+        let package_lease = reusable_base_root
+            .as_ref()
+            .map(|root| {
+                crate::services::CapturePreviewLease::pin(
+                    root,
+                    std::path::PathBuf::from(&destination),
+                )
+                .map(std::sync::Arc::new)
+                .map_err(|error| {
+                    ErrorPayload::new(
+                        ErrorCode::IoError,
+                        format!("cannot pin capture preview package: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
         let active = self.projects.active.as_mut().unwrap();
         let work = Work::Preview {
             store_id: active.store_id,
@@ -1335,6 +1348,7 @@ impl CoreState {
             debug_ao,
             camera,
             animation,
+            package_lease: package_lease.clone(),
         };
         let result = self.project_job(
             if pick.is_some() { "pick" } else { "capture" },
@@ -1343,15 +1357,16 @@ impl CoreState {
             work,
             pending,
         );
-        if let Some(root) = reusable_base_root {
+        if let Some(package_lease) = package_lease {
             // Reuse an already-published same-revision base package. Do not
-            // rebuild preview or copy blobs; only capture service work runs.
+            // rebuild preview or copy blobs. Hard links pin the package
+            // against concurrent slot retirement until capture finishes.
             let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
             self.projects.queue.pop_back();
             self.project_io_finished(
                 id,
                 Ok(IoOutput::Previewed {
-                    path: root.to_string_lossy().into_owned(),
+                    path: package_lease.root().to_string_lossy().into_owned(),
                     draws: 0,
                     unsupported: 0,
                     warnings: Vec::new(),

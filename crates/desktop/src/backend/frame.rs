@@ -70,6 +70,7 @@ impl Display {
                         self.apply_installed(*data);
                     }
                     self.flush_queued_install();
+                    self.flush_pending_animation_pose();
                 }
                 gpu::GpuResult::InstallFailed {
                     key,

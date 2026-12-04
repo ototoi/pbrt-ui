@@ -25,6 +25,7 @@ impl CoreState {
                 debug_ao,
                 camera,
                 animation,
+                package_lease,
             } => {
                 let prepared = match result {
                     // Capture consumes the direct-preview package itself; no
@@ -56,6 +57,7 @@ impl CoreState {
                                 debug_ao,
                                 camera,
                                 animation,
+                                package_lease,
                             },
                             config,
                         });

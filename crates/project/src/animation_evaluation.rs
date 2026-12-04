@@ -428,10 +428,31 @@ impl PreparedAnimation {
                     node.data,
                     NodeKind::Instance { .. }
                         | NodeKind::Entity {
-                            entity: EntityKind::Shape | EntityKind::Light | EntityKind::AreaLight,
+                            entity: EntityKind::Shape | EntityKind::Light,
                             ..
                         }
                 )
+            })
+    }
+
+    pub fn is_preview_light_target(&self, id: NodeId) -> bool {
+        self.document
+            .scene(Some(self.scene_id))
+            .and_then(|scene| scene.nodes.get(&id))
+            .is_some_and(|node| {
+                matches!(
+                    node.data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Light,
+                        ..
+                    }
+                ) || (matches!(
+                    node.data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        ..
+                    }
+                ) && self.base_frame.world_from_light.contains_key(&id))
             })
     }
 
@@ -582,6 +603,12 @@ struct PoseEval {
     coordinates: BTreeMap<String, (Mat4, Mat4)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoseChild {
+    Node(NodeId),
+    Target(NodeId),
+}
+
 struct PoseOverrides<'a> {
     replacements: &'a BTreeMap<NodeId, Replacements>,
     targets: &'a [PreparedTarget],
@@ -687,21 +714,15 @@ fn apply_pose_node(
                 state.end = end;
             }
             eval.nodes.insert(id, state.clone());
-            #[derive(Clone, Copy)]
-            enum PoseChild {
-                Node(NodeId),
-                Target(NodeId),
-            }
-            let mut ordered = children
-                .iter()
-                .copied()
-                .filter(|child| !overrides.removed_transforms.contains(child))
-                .map(PoseChild::Node)
-                .collect::<Vec<_>>();
-            for (position, target) in overrides.injections.get(&id).cloned().unwrap_or_default() {
-                ordered.insert(position.min(ordered.len()), PoseChild::Target(target));
-            }
-            // Stable target order is the project order; injected targets sit at prepared run_start.
+            let ordered = ordered_pose_children(
+                children,
+                &overrides.removed_transforms,
+                overrides
+                    .injections
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            );
             for child in ordered {
                 match child {
                     PoseChild::Node(child) => {
@@ -788,6 +809,29 @@ fn apply_pose_node(
     }
     eval.nodes.insert(id, state.clone());
     Ok(())
+}
+
+fn ordered_pose_children(
+    children: &[NodeId],
+    removed: &BTreeSet<NodeId>,
+    injection_points: &[(usize, NodeId)],
+) -> Vec<PoseChild> {
+    let mut injections = injection_points.to_vec();
+    injections.sort_by_key(|(position, _)| *position);
+    let mut injections = injections.into_iter().peekable();
+    let mut ordered = Vec::with_capacity(children.len() + injection_points.len());
+    for position in 0..=children.len() {
+        while injections.peek().is_some_and(|(at, _)| *at <= position) {
+            let (_, target) = injections.next().unwrap();
+            ordered.push(PoseChild::Target(target));
+        }
+        if let Some(child) = children.get(position)
+            && !removed.contains(child)
+        {
+            ordered.push(PoseChild::Node(*child));
+        }
+    }
+    ordered
 }
 
 fn pose_camera_to_world(

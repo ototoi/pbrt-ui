@@ -2304,6 +2304,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2406,6 +2407,7 @@ fn a_settled_save_logs_one_console_line() {
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2541,6 +2543,7 @@ fn a_refused_job_submission_settles_its_form() {
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2637,6 +2640,7 @@ fn parallel_imports_each_deliver_their_reports() {
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2848,6 +2852,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4797,6 +4802,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_time: 0.0,
         animation_pose_generation: 0,
         animation_event_sequence: 0,
+        pending_animation_pose: None,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -5300,6 +5306,10 @@ fn animation_pose_events_do_not_queue_project_preview_jobs() {
     animation.display.sync_state();
     animation_seek(&mut animation, 0.5);
     animation.display.sync_state();
+    assert_eq!(
+        animation.display.project_time, 0.0,
+        "timeline seek must not replace the PBRT shutter sample"
+    );
     animation_select(&mut animation, None);
     animation.display.sync_state();
 
@@ -5324,4 +5334,27 @@ fn animation_pose_events_do_not_queue_project_preview_jobs() {
             .iter()
             .all(|request| !matches!(request, gpu::GpuRequest::Install { .. }))
     );
+}
+
+#[test]
+fn latest_animation_pose_is_retried_after_an_install_finishes() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+
+    assert!(animation.display.pending_animation_pose.is_some());
+    assert_eq!(animation.display.project_time, 0.0);
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(animation.display.animation_pose_generation, 2);
+
+    animation.display.install_in_flight = false;
+    animation.display.flush_pending_animation_pose();
+
+    assert!(animation.display.pending_animation_pose.is_none());
+    assert!(animation.display.project_preview_job.is_none());
+    let moved = animation.display.project_geometry.as_ref().unwrap();
+    assert_ne!(moved.draws, animation.original_draws);
 }
