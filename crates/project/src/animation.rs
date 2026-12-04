@@ -14,6 +14,7 @@ pub enum AnimationProperty {
     Translation,
     Rotation,
     Scale,
+    Fov,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,10 +302,10 @@ impl AnimationClip {
             {
                 return Err(invalid("animation channel is empty or duplicated"));
             }
-            let dimension = if channel.property == AnimationProperty::Rotation {
-                4
-            } else {
-                3
+            let dimension = match channel.property {
+                AnimationProperty::Rotation => 4,
+                AnimationProperty::Fov => 1,
+                AnimationProperty::Translation | AnimationProperty::Scale => 3,
             };
             let mut previous = None;
             for key in &channel.keys {

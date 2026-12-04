@@ -50,6 +50,16 @@ fn clip_rejects_duplicate_times_and_zero_rotation_quaternions() {
 }
 
 #[test]
+fn fov_channels_have_one_component() {
+    let mut value = clip();
+    value.channels[0].property = AnimationProperty::Fov;
+    value.channels[0].keys[0].value = vec![45.0];
+    assert!(value.validate().is_ok());
+    value.channels[0].keys[0].value = vec![45.0, 50.0];
+    assert!(value.validate().is_err());
+}
+
+#[test]
 fn timeline_rejects_overlapping_placements() {
     let clip_id = AssetId::new();
     let clips = BTreeMap::from([(clip_id, clip())]);

@@ -293,6 +293,44 @@ impl PreparedAnimation {
                         )) {
                             // Same channel reached twice is checked by `conflicts`.
                         }
+                        if channel.property == AnimationProperty::Fov {
+                            let camera_implementation =
+                                scene_nodes.get(&target).and_then(|node| match &node.data {
+                                    NodeKind::Entity {
+                                        entity: EntityKind::Camera,
+                                        implementation,
+                                        ..
+                                    } => Some(implementation.as_str()),
+                                    _ => None,
+                                });
+                            match camera_implementation {
+                                Some("perspective") => {}
+                                Some(_) => {
+                                    diagnostics.push(diag(
+                                        "animation_fov_non_perspective",
+                                        "fov channel targets a non-perspective camera; the channel is ignored"
+                                            .into(),
+                                        Some(target),
+                                        Some(track.binding.clone()),
+                                        channel.target_path.clone(),
+                                        Some(channel.property),
+                                    ));
+                                    continue;
+                                }
+                                None => {
+                                    diagnostics.push(diag(
+                                        "animation_fov_target_not_camera",
+                                        "fov channel target is not a camera; the channel is ignored"
+                                            .into(),
+                                        Some(target),
+                                        Some(track.binding.clone()),
+                                        channel.target_path.clone(),
+                                        Some(channel.property),
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
                         let source = PreparedSource {
                             track_index,
                             placement_index,
@@ -397,11 +435,12 @@ impl PreparedAnimation {
         };
         self.tracks.iter().any(|track| {
             track.placements.iter().any(|placement| {
-                placement
-                    .clip
-                    .channels
-                    .iter()
-                    .any(|channel| channel.property != AnimationProperty::Translation)
+                placement.clip.channels.iter().any(|channel| {
+                    matches!(
+                        channel.property,
+                        AnimationProperty::Rotation | AnimationProperty::Scale
+                    )
+                })
             }) && matching_animators_from_scene(scene, &self.document, &track.binding)
                 .into_iter()
                 .any(|animator| {
@@ -517,7 +556,12 @@ impl PreparedAnimation {
                 if conflicted {
                     continue;
                 }
-                if target.invalid_rotation_scale && property != AnimationProperty::Translation {
+                if target.invalid_rotation_scale
+                    && matches!(
+                        property,
+                        AnimationProperty::Rotation | AnimationProperty::Scale
+                    )
+                {
                     continue;
                 }
                 let component = match sample_channel(channel, local_time) {
@@ -562,6 +606,7 @@ impl PreparedAnimation {
                     AnimationProperty::Scale => {
                         replacement.scale = Some([component[0], component[1], component[2]])
                     }
+                    AnimationProperty::Fov => replacement.fov = Some(component[0]),
                 }
             }
         }
@@ -964,7 +1009,12 @@ fn frame_from_pose(
                 camera_to_world.insert(*id, matrix);
                 fov_degrees.insert(
                     *id,
-                    camera_fov(implementation, parameters, evaluated.nodes.get(id)),
+                    replacements
+                        .get(id)
+                        .and_then(|replacement| replacement.fov)
+                        .unwrap_or_else(|| {
+                            camera_fov(implementation, parameters, evaluated.nodes.get(id))
+                        }),
                 );
             }
             _ => {}
@@ -1033,6 +1083,7 @@ struct Replacements {
     translation: Option<[f64; 3]>,
     rotation: Option<[f64; 4]>,
     scale: Option<[f64; 3]>,
+    fov: Option<f64>,
 }
 
 fn animation_target_kind(kind: &NodeKind) -> bool {
@@ -1709,16 +1760,22 @@ fn camera_fov(
     if implementation != "perspective" {
         return 0.0;
     }
-    parameters
-        .iter()
-        .find(|p| p.name == "fov")
-        .and_then(|p| match &p.values {
-            ParameterValues::Floats(values) => values.first().and_then(|v| match v {
-                FloatValue::Finite(v) => Some(*v),
+    let declared = |name: &str| {
+        parameters
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| match &p.values {
+                ParameterValues::Floats(values) => values.first().and_then(|v| match v {
+                    FloatValue::Finite(v) => Some(*v),
+                    _ => None,
+                }),
                 _ => None,
-            }),
-            _ => None,
-        })
+            })
+    };
+    declared("halffov")
+        .filter(|half| *half > 0.0)
+        .map(|half| half * 2.0)
+        .or_else(|| declared("fov"))
         .unwrap_or(45.0)
 }
 
