@@ -202,6 +202,11 @@ impl Render for EditorPanel {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .when(matches!(self.kind, PanelKind::Timeline), |panel| {
+                panel.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    this.timeline_key_down(event, cx);
+                }))
+            })
             .when(matches!(self.kind, PanelKind::Scene), |panel| {
                 panel
                     .key_context("SceneViewport")

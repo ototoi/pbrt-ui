@@ -277,6 +277,19 @@ impl EditorPanel {
         });
     }
 
+    /// Delete removes the selected band. Bound on the panel wrapper because
+    /// that element holds the panel's focus handle.
+    pub(super) fn timeline_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.timeline.renaming.is_some() {
+            return;
+        }
+        if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
+            && let Some(placement) = self.timeline.selected_placement
+        {
+            self.remove_placement(placement, cx);
+        }
+    }
+
     pub(super) fn timeline_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !cx.has_active_drag() {
             self.timeline.drag_preview = None;
@@ -530,16 +543,6 @@ impl EditorPanel {
                     this.timeline.scrub_held = false;
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.timeline.renaming.is_some() {
-                    return;
-                }
-                if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
-                    && let Some(placement) = this.timeline.selected_placement
-                {
-                    this.remove_placement(placement, cx);
-                }
-            }))
             .child(panel_canvas)
             .child(header)
             .child(body)
@@ -748,7 +751,9 @@ impl EditorPanel {
                 .child(clip_name.clone())
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        // Delete reaches the panel only while it holds focus.
+                        this.focus.focus(window, cx);
                         this.timeline.selected_placement = Some(placement_id);
                         let bounds = this.timeline.content_bounds.get();
                         let x = f32::from(event.position.x - bounds.origin.x);
