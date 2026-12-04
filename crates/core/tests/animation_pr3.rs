@@ -422,3 +422,19 @@ fn play_pause_and_advance_emit_animation_changed_events() {
     assert_eq!(animation[1]["payload"]["frame"], 1);
     assert_eq!(animation[2]["payload"]["playing"], false);
 }
+
+#[test]
+fn playback_reaches_the_end_at_fps_where_frame_times_round_down() {
+    // 29 / 25 * 25 is 28.999…, which must still read back as frame 29.
+    let fixture = fixture();
+    edit(
+        &fixture,
+        json!({"kind":"set_timing","fps":25,"duration_seconds":2.0}),
+    );
+    play(&fixture);
+    for frame in 1..50 {
+        let state = advance(&fixture, frame - 1);
+        assert_eq!(state["frame"], frame, "advance from {}", frame - 1);
+    }
+    assert_eq!(advance(&fixture, 49)["playing"], false);
+}

@@ -31,9 +31,7 @@ impl CoreState {
         let duration = session.duration_seconds;
         let fps = session.fps;
         let frame = if duration.is_some() {
-            (session.time_seconds * fps.unwrap_or(24) as f64)
-                .floor()
-                .max(0.0) as u64
+            Self::animation_frame_at(session.time_seconds, fps.unwrap_or(24))
         } else {
             0
         };
@@ -58,8 +56,20 @@ impl CoreState {
         })
     }
 
+    /// Frame times are stored as `frame / fps`, which can multiply back to
+    /// just under the integer (29 / 25 * 25 = 28.999…); the tolerance keeps
+    /// the frame number stable across that round trip.
+    fn animation_frame_at(time_seconds: f64, fps: u32) -> u64 {
+        (time_seconds * f64::from(fps.max(1)) + 1e-6)
+            .floor()
+            .max(0.0) as u64
+    }
+
     fn animation_last_frame(duration_seconds: f64, fps: u32) -> u64 {
-        ((duration_seconds * f64::from(fps.max(1))).ceil() as u64).saturating_sub(1)
+        ((duration_seconds * f64::from(fps.max(1)) - 1e-6)
+            .ceil()
+            .max(0.0) as u64)
+            .saturating_sub(1)
     }
 
     fn no_op_state(state: &mut protocol::commands::AnimationState, reason: &str) {
@@ -188,7 +198,7 @@ impl CoreState {
         }
         let fps = session.fps.unwrap_or(24).max(1);
         let last_frame = Self::animation_last_frame(duration, fps);
-        let current_frame = (session.time_seconds * f64::from(fps)).floor().max(0.0) as u64;
+        let current_frame = Self::animation_frame_at(session.time_seconds, fps);
         let mut changed = false;
         if current_frame >= last_frame {
             if session.time_seconds != 0.0 {
@@ -235,7 +245,7 @@ impl CoreState {
             return Ok(state);
         }
         let fps = session.fps.unwrap_or(24).max(1);
-        let current_frame = (session.time_seconds * f64::from(fps)).floor().max(0.0) as u64;
+        let current_frame = Self::animation_frame_at(session.time_seconds, fps);
         if current_frame != from_frame {
             let mut state = self.animation_state(project)?;
             Self::no_op_state(&mut state, "stale_frame");
@@ -337,8 +347,7 @@ impl CoreState {
                             self.projects.animation.pose_generation.saturating_add(1);
                     }
                 } else if !time.is_finite() || time >= duration {
-                    let last_frame =
-                        ((duration * f64::from(fps.max(1))).ceil() as u64).saturating_sub(1);
+                    let last_frame = Self::animation_last_frame(duration, fps);
                     self.projects.animation.time_seconds =
                         last_frame as f64 / f64::from(fps.max(1));
                     self.projects.animation.pose_generation =
