@@ -74,15 +74,6 @@ fn scene_capture_view(
     view
 }
 
-/// Read the direct-preview package a `Work::Preview` job published. Capture
-/// and pick never parse scene text or an export manifest.
-pub(super) fn read_project_preview(
-    root: &Path,
-) -> Result<scene_parse::PreviewGeometry, ErrorPayload> {
-    scene_parse::read_preview_package(root)
-        .map_err(|error| ErrorPayload::new(ErrorCode::OutputInvalid, error.to_string()))
-}
-
 /// Run one capture through the resident daemon when possible; spawn, break
 /// or timeout fall back to the historical one-shot `--spec` adapter run.
 pub(super) fn run_capture(
@@ -145,7 +136,7 @@ pub(super) fn execute(
 ) -> Result<Value, ErrorPayload> {
     match &work.work {
         Work::ProjectCapture {
-            root,
+            destination,
             project,
             view,
             view_revision,
@@ -154,7 +145,7 @@ pub(super) fn execute(
             debug_ao,
             camera,
             animation,
-            package_lease: _,
+            resources,
         } => {
             if work.config.capture.is_none() {
                 return Err(ErrorPayload::new(
@@ -162,13 +153,34 @@ pub(super) fn execute(
                     "capture adapter unavailable",
                 ));
             }
-            let preview = read_project_preview(Path::new(root))?;
+            let package_root = destination
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| directory.join("geometry"));
+            let preview = scene_parse::PreviewGeometry {
+                manifest: resources.manifest.as_ref().clone(),
+                blobs: resources
+                    .blobs
+                    .iter()
+                    .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+                    .collect(),
+                diagnostics: Vec::new(),
+            };
+            let blob_store = work.config.directory.path().join("capture-blobs");
+            scene_parse::export::write_preview_with_store(
+                &preview,
+                &package_root,
+                false,
+                Some(&blob_store),
+            )
+            .map_err(fail)?;
             let animated_geometry = if let Some((prepared, animation_time)) = animation {
                 Some(stage_animated_preview(
                     &preview,
                     prepared,
                     *animation_time,
-                    Path::new(root),
+                    &resources.object_bounds,
+                    &package_root,
                 )?)
             } else {
                 None
@@ -194,7 +206,7 @@ pub(super) fn execute(
                 geometry_path: animated_geometry
                     .as_ref()
                     .map(|geometry| geometry.path.clone())
-                    .unwrap_or_else(|| Path::new(root).join("geometry.json"))
+                    .unwrap_or_else(|| package_root.join("geometry.json"))
                     .to_str()
                     .ok_or_else(|| fail("non UTF-8 geometry path"))?
                     .into(),
@@ -242,7 +254,7 @@ pub(super) fn execute(
                     "node_id": node_id,
                 }));
             }
-            let unsupported = preview.manifest.unsupported.len() + preview.warning_count();
+            let unsupported = preview.manifest.unsupported.len() + resources.warning_count;
             let result = artifact(
                 &output,
                 "image/png",
@@ -269,31 +281,11 @@ fn stage_animated_preview(
     preview: &scene_parse::PreviewGeometry,
     prepared: &project::PreparedAnimation,
     time_seconds: f64,
+    object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
     root: &Path,
 ) -> Result<StagedAnimationGeometry, ErrorPayload> {
-    let mut object_bounds = std::collections::BTreeMap::new();
-    for mesh in &preview.manifest.meshes {
-        if let Some(bytes) = preview.blobs.get(&mesh.blob)
-            && let Ok(positions) = protocol::geometry::read_f32x3_array(bytes, &mesh.positions)
-        {
-            let mut bounds = protocol::Bounds {
-                min: [f64::INFINITY; 3],
-                max: [f64::NEG_INFINITY; 3],
-            };
-            for point in &positions {
-                for (axis, value) in point.iter().enumerate() {
-                    let value = *value as f64;
-                    bounds.min[axis] = bounds.min[axis].min(value);
-                    bounds.max[axis] = bounds.max[axis].max(value);
-                }
-            }
-            if !positions.is_empty() {
-                object_bounds.insert(mesh.mesh_id, bounds);
-            }
-        }
-    }
     let mut manifest = preview.manifest.clone();
-    project::apply_pose_to_preview(prepared, &mut manifest, time_seconds, &object_bounds);
+    project::apply_pose_to_preview(prepared, &mut manifest, time_seconds, object_bounds);
     // Reuse the already-published base package. Write only an adjusted
     // geometry manifest beside it; blobs are neither rebuilt nor copied.
     let geometry = serde_json::to_vec(&manifest).map_err(fail)?;

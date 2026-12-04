@@ -15,6 +15,7 @@ pub use spectrum::blackbody_rgb;
 /// World position of a positional light in f64. `GpuLight::position` is
 /// f32 and loses precision far from the origin; the renderer subtracts the
 /// eye from this value instead.
+#[allow(dead_code)]
 pub(crate) fn light_world_position(record: &LightRecord) -> [f64; 3] {
     match record.implementation.to_ascii_lowercase().as_str() {
         "point" | "spot" => transform_point(
@@ -156,7 +157,47 @@ pub(super) fn intensity_color(record: &LightRecord, notes: &mut Vec<LitNote>) ->
     resolved.rgb
 }
 
+#[allow(dead_code)]
 pub(crate) fn light_entry(record: &LightRecord, notes: &mut Vec<LitNote>) -> Option<GpuLight> {
+    let resource = prepare_simple(record, notes)?;
+    Some(evaluate_simple(&resource, record.world_from_light))
+}
+
+/// A prepared simple (non-image) analytic light: everything read from the
+/// light's *configuration* — resolved color, scale, local placement, cone
+/// angles — independent of its world placement. Frame evaluation
+/// ([`evaluate_simple`]) needs only `world_from_light`, so a placement-only
+/// move rebuilds no resource. Stage-3 split for point/spot/distant/infinite.
+#[derive(Clone, Debug)]
+pub(crate) enum SimpleLight {
+    Point {
+        rgb: [f64; 3],
+        local_from: [f64; 3],
+    },
+    Spot {
+        rgb: [f64; 3],
+        local_from: [f64; 3],
+        local_to: [f64; 3],
+        cos_start: f64,
+        cos_end: f64,
+    },
+    Distant {
+        rgb: [f64; 3],
+        local_from: [f64; 3],
+        local_to: [f64; 3],
+    },
+    Infinite {
+        rgb: [f64; 3],
+    },
+}
+
+/// Read configuration (color/scale/power/local direction/cone) for a simple
+/// analytic light. `None` for unknown implementations. Runs only when
+/// configuration changes, never on placement.
+pub(crate) fn prepare_simple(
+    record: &LightRecord,
+    notes: &mut Vec<LitNote>,
+) -> Option<SimpleLight> {
     let params = &record.parameters;
     let scale = scalar(params, "scale", 1.);
     let name = record.implementation.to_ascii_lowercase();
@@ -175,18 +216,18 @@ pub(crate) fn light_entry(record: &LightRecord, notes: &mut Vec<LitNote>) -> Opt
     }
     let mut rgb = resolved.rgb;
     let power = scalar(params, "power", 0.);
-    let mut position = [0.; 3];
-    let mut direction = [0.; 3];
-    let kind = match name.as_str() {
+    match name.as_str() {
         "point" => {
-            position = transform_point(record.world_from_light, color(params, "from", [0.; 3]));
             if power > 0. {
                 rgb = rgb.map(|v| v * power / (4. * PI));
             }
-            LIGHT_POINT
+            rgb = rgb.map(|v| v * scale);
+            Some(SimpleLight::Point {
+                rgb,
+                local_from: color(params, "from", [0.; 3]),
+            })
         }
         "spot" => {
-            position = transform_point(record.world_from_light, color(params, "from", [0.; 3]));
             let cone = scalar(params, "coneangle", 30.).to_radians();
             let delta = scalar(params, "conedelta", 5.).to_radians();
             let cos_end = cone.cos();
@@ -195,13 +236,72 @@ pub(crate) fn light_entry(record: &LightRecord, notes: &mut Vec<LitNote>) -> Opt
             if power > 0. && ke > 0. {
                 rgb = rgb.map(|v| v * power / ke);
             }
-            let from = color(params, "from", [0.; 3]);
-            let to = color(params, "to", [0., 0., 1.]);
-            let axis = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-            direction = normalize(transform_vector(record.world_from_light, axis));
-            let kind = LIGHT_SPOT;
             rgb = rgb.map(|v| v * scale);
-            return Some(GpuLight {
+            Some(SimpleLight::Spot {
+                rgb,
+                local_from: color(params, "from", [0.; 3]),
+                local_to: color(params, "to", [0., 0., 1.]),
+                cos_start,
+                cos_end,
+            })
+        }
+        "distant" => {
+            let illum = scalar(params, "illuminance", 0.);
+            if illum > 0. {
+                rgb = rgb.map(|v| v * illum);
+            }
+            rgb = rgb.map(|v| v * scale);
+            Some(SimpleLight::Distant {
+                rgb,
+                local_from: color(params, "from", [0.; 3]),
+                local_to: color(params, "to", [0., 0., 1.]),
+            })
+        }
+        "infinite" => {
+            let illum = scalar(params, "illuminance", 0.);
+            if illum > 0. {
+                rgb = rgb.map(|v| v * illum / PI);
+            }
+            rgb = rgb.map(|v| v * scale);
+            Some(SimpleLight::Infinite { rgb })
+        }
+        _ => None,
+    }
+}
+
+/// Build this frame's `GpuLight` from the prepared resource and the light's
+/// *current* world placement. Pure.
+pub(crate) fn evaluate_simple(resource: &SimpleLight, world_from_light: [f64; 16]) -> GpuLight {
+    match *resource {
+        SimpleLight::Point { rgb, local_from } => {
+            let position = transform_point(world_from_light, local_from);
+            GpuLight {
+                position: [
+                    position[0] as f32,
+                    position[1] as f32,
+                    position[2] as f32,
+                    0.,
+                ],
+                direction: [0.; 4],
+                color: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 0.],
+                kind: [LIGHT_POINT, 0, 0, 0],
+            }
+        }
+        SimpleLight::Spot {
+            rgb,
+            local_from,
+            local_to,
+            cos_start,
+            cos_end,
+        } => {
+            let position = transform_point(world_from_light, local_from);
+            let axis = [
+                local_to[0] - local_from[0],
+                local_to[1] - local_from[1],
+                local_to[2] - local_from[2],
+            ];
+            let direction = normalize(transform_vector(world_from_light, axis));
+            GpuLight {
                 position: [
                     position[0] as f32,
                     position[1] as f32,
@@ -215,48 +315,41 @@ pub(crate) fn light_entry(record: &LightRecord, notes: &mut Vec<LitNote>) -> Opt
                     cos_start as f32,
                 ],
                 color: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, cos_end as f32],
-                kind: [kind, 0, 0, 0],
-            });
+                kind: [LIGHT_SPOT, 0, 0, 0],
+            }
         }
-        "distant" => {
-            let from = color(params, "from", [0.; 3]);
-            let to = color(params, "to", [0., 0., 1.]);
-            direction = normalize(transform_vector(
-                record.world_from_light,
-                [from[0] - to[0], from[1] - to[1], from[2] - to[2]],
+        SimpleLight::Distant {
+            rgb,
+            local_from,
+            local_to,
+        } => {
+            let direction = normalize(transform_vector(
+                world_from_light,
+                [
+                    local_from[0] - local_to[0],
+                    local_from[1] - local_to[1],
+                    local_from[2] - local_to[2],
+                ],
             ));
-            let illum = scalar(params, "illuminance", 0.);
-            if illum > 0. {
-                rgb = rgb.map(|v| v * illum);
+            GpuLight {
+                position: [0.; 4],
+                direction: [
+                    direction[0] as f32,
+                    direction[1] as f32,
+                    direction[2] as f32,
+                    0.,
+                ],
+                color: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 0.],
+                kind: [LIGHT_DISTANT, 0, 0, 0],
             }
-            LIGHT_DISTANT
         }
-        "infinite" => {
-            let illum = scalar(params, "illuminance", 0.);
-            if illum > 0. {
-                rgb = rgb.map(|v| v * illum / PI);
-            }
-            LIGHT_INFINITE
-        }
-        _ => return None,
-    };
-    rgb = rgb.map(|v| v * scale);
-    Some(GpuLight {
-        position: [
-            position[0] as f32,
-            position[1] as f32,
-            position[2] as f32,
-            0.,
-        ],
-        direction: [
-            direction[0] as f32,
-            direction[1] as f32,
-            direction[2] as f32,
-            0.,
-        ],
-        color: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 0.],
-        kind: [kind, 0, 0, 0],
-    })
+        SimpleLight::Infinite { rgb } => GpuLight {
+            position: [0.; 4],
+            direction: [0.; 4],
+            color: [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 0.],
+            kind: [LIGHT_INFINITE, 0, 0, 0],
+        },
+    }
 }
 
 pub(super) fn scalar(p: &[PreviewParameter], name: &str, default: f64) -> f64 {

@@ -32,7 +32,7 @@ pub struct LoadTask {
     pub scene_revision: Revision,
     pub job_id: JobId,
     pub absolute_path: String,
-    cancelled: Arc<AtomicBool>,
+    pub(crate) cancelled: Arc<AtomicBool>,
 }
 impl LoadTask {
     pub fn is_cancelled(&self) -> bool {
@@ -47,7 +47,7 @@ struct JobRecord {
     task: LoadTask,
 }
 pub struct CoreState {
-    projects: project_commands::Projects,
+    pub(crate) projects: project_commands::Projects,
     layout_revision: u64,
     pub(crate) service_config: Option<ServiceConfig>,
     service_tasks: VecDeque<ServiceTask>,

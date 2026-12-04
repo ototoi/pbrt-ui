@@ -4,6 +4,7 @@ mod emitters;
 pub(crate) mod environment;
 mod gonio;
 pub(crate) mod image_store;
+mod light_resource;
 mod lights;
 mod lobe;
 pub(crate) mod ltc;
@@ -20,7 +21,7 @@ pub(crate) mod shadow;
 mod named_metals;
 
 use protocol::geometry::{DrawRecord, GeometryManifest, TextureRecord};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 pub(crate) use emitters::{EmitterGeometry, emitter_geometry, frame_emitters};
 use emitters::{FrameEmitters, surface_radiance};
@@ -112,7 +113,10 @@ pub(crate) struct LitScene {
     /// World-to-texture rows the programs' map instructions index.
     pub texture_mappings: Vec<texture_vm::MappingRows>,
     pub analytic: Vec<GpuLight>,
-    pub analytic_slots: BTreeMap<usize, usize>,
+    /// Prepared resources keyed by manifest index, including lights that
+    /// are temporarily absent from the current frame.
+    pub(super) analytic_resources: Vec<(usize, light_resource::LightResource)>,
+    light_frame_notes: Vec<LitNote>,
     /// World positions of `analytic`, in f64.
     pub analytic_positions: Vec<[f64; 3]>,
     pub emitter_geometry: BTreeMap<u64, EmitterGeometry>,
@@ -141,6 +145,31 @@ pub(crate) struct LitScene {
 }
 
 impl LitScene {
+    pub(super) fn control_image_slots(&self) -> BTreeSet<u32> {
+        self.analytic_resources
+            .iter()
+            .filter_map(|(_, resource)| resource.image_slot())
+            .collect()
+    }
+
+    /// Apply one stage of the GPU slot layout to both resident resources and
+    /// the frame that was already evaluated from them.
+    pub(super) fn remap_control_images(&mut self, slots: &BTreeMap<u32, u32>) {
+        for (_, resource) in &mut self.analytic_resources {
+            if let Some(mapped) = resource.image_slot().and_then(|slot| slots.get(&slot)) {
+                resource.set_image_slot(Some(*mapped));
+            }
+        }
+        for light in &self.analytic {
+            if matches!(light.kind[0], LIGHT_GONIOMETRIC | LIGHT_PROJECTION) && light.kind[3] > 0 {
+                let slot = &mut self.light_frames[light.kind[2] as usize][3];
+                if let Some(mapped) = slots.get(&(*slot as u32)) {
+                    *slot = *mapped as f32;
+                }
+            }
+        }
+    }
+
     /// The mappings' rows for positions measured from `origin`, in f64 up to
     /// here so that a scene far from the world's origin keeps its pattern.
     pub(crate) fn mapping_rows(&self, origin: [f64; 3]) -> Vec<[f32; 4]> {
@@ -315,8 +344,6 @@ pub(crate) fn evaluate_with_lit_environment(
             draws: 0,
         });
     }
-    let image_lights: Vec<usize> = image_lights.to_vec();
-    notes.extend(environment_notes);
     let mut linker = ProgramLinker {
         manifest,
         memos,
@@ -330,54 +357,23 @@ pub(crate) fn evaluate_with_lit_environment(
         linked: BTreeMap::new(),
         notes: Vec::new(),
     };
-    // Analytic lights, goniometric/projection first-allocated image slots
-    // sharing the texture budget, then the classic kinds.
-    let mut analytic: Vec<GpuLight> = Vec::new();
-    let mut analytic_slots = BTreeMap::new();
-    let mut analytic_positions: Vec<[f64; 3]> = Vec::new();
-    let mut light_frames: Vec<[f32; 4]> = Vec::new();
+    // Control maps receive linker slots before material images.
+    let mut analytic_resources = Vec::new();
     for (index, record) in manifest.lights.iter().enumerate() {
-        if image_lights.contains(&index) {
-            continue;
-        }
-        if analytic.len() + usize::from(environment.is_some()) >= MAX_LIGHTS {
-            break;
-        }
-        let name = record.implementation.to_ascii_lowercase();
         let blob_key = format!("light/{index}");
-        let frame = match name.as_str() {
-            "goniometric" => gonio::goniometric(record, &blob_key, &mut linker, &mut notes),
-            "projection" => gonio::projection(record, &blob_key, &mut linker, &mut notes),
-            _ => None,
-        };
-        if let Some(frame) = frame {
-            let mut light = frame.light;
-            light.kind[2] = light_frames.len() as u32;
-            light_frames.extend(frame.words);
-            analytic.push(light);
-            analytic_positions.push(frame.position);
-            continue;
-        }
-        if let Some(entry) = light_entry(record, &mut notes) {
-            analytic_slots.insert(index, analytic.len());
-            analytic.push(entry);
-            analytic_positions.push(light_world_position(record));
+        if let Some(resource) =
+            light_resource::LightResource::prepare(record, &blob_key, &mut linker, &mut notes)
+        {
+            analytic_resources.push((index, resource));
         }
     }
-    let background_lights = analytic.clone();
-    if let Some(environment) = &environment {
-        analytic.push(lights::environment_entry(environment.average));
-        analytic_positions.push([0.; 3]);
-    }
-    let background = background_lights
-        .iter()
-        .filter(|l| l.kind[0] == LIGHT_INFINITE)
-        .fold([0.; 3], |mut sum, l| {
-            for i in 0..3 {
-                sum[i] += l.color[i];
-            }
-            sum
-        });
+    let analytic_frame = frame_analytic(
+        &analytic_resources,
+        &manifest.lights,
+        image_lights,
+        environment.as_ref(),
+        environment_notes,
+    );
     let material_count = manifest.materials.len();
     for (material_id, record) in manifest.materials.iter().enumerate() {
         let draws = draws_of[material_id];
@@ -399,7 +395,12 @@ pub(crate) fn evaluate_with_lit_environment(
     }
     // Glass stays out of PreZ, so it neither casts nor receives the
     // environment light's AO.
-    if environment.is_some() || analytic.iter().any(|l| l.kind[0] == LIGHT_INFINITE) {
+    if environment.is_some()
+        || analytic_frame
+            .lights
+            .iter()
+            .any(|l| l.kind[0] == LIGHT_INFINITE)
+    {
         let draws: usize = (0..material_count)
             .filter(|id| {
                 (appearances[*id].transmission > 0.
@@ -431,20 +432,22 @@ pub(crate) fn evaluate_with_lit_environment(
         image_slots,
         texture_instructions,
         texture_mappings,
-        analytic,
-        analytic_slots,
-        analytic_positions,
+        analytic: analytic_frame.lights,
+        analytic_resources,
+        light_frame_notes: analytic_frame.notes.clone(),
+        analytic_positions: analytic_frame.positions,
         emitter_geometry: geometry_cache,
         emitter_palette: palette,
         emitter_base,
         emitter_vertices: Vec::new(),
-        light_frames,
+        light_frames: analytic_frame.words,
         draw_of_light: Vec::new(),
         lights: Vec::new(),
         positions: Vec::new(),
-        background,
+        background: analytic_frame.background,
         environment,
         notes: {
+            notes.extend(analytic_frame.notes);
             notes.extend(texture_vm_notes);
             notes
         },
@@ -526,7 +529,7 @@ const INSTRUCTION_BUDGET_NOTE: &str =
     "texture instruction buffer budget exceeded: input left at its literal value";
 
 /// Links texture roots into the shared instruction buffer and image slots.
-struct ProgramLinker<'a> {
+pub(crate) struct ProgramLinker<'a> {
     manifest: &'a GeometryManifest,
     /// Per-identity memos shared with the renderer: a budget-exceeded
     /// image reads its average through this instead of re-decoding.
@@ -1638,6 +1641,92 @@ fn normalize_encoding(encoding: &str) -> Result<String, String> {
         return Ok(format!("gamma {gamma}"));
     }
     Err(format!("unsupported imagemap encoding {encoding:?}"))
+}
+
+struct AnalyticFrame {
+    lights: Vec<GpuLight>,
+    positions: Vec<[f64; 3]>,
+    words: Vec<[f32; 4]>,
+    background: [f32; 3],
+    notes: Vec<LitNote>,
+}
+
+fn frame_analytic(
+    resources: &[(usize, light_resource::LightResource)],
+    records: &[protocol::geometry::LightRecord],
+    image_lights: &[usize],
+    environment: Option<&environment::Environment>,
+    notes: Vec<LitNote>,
+) -> AnalyticFrame {
+    let mut output = AnalyticFrame {
+        lights: Vec::new(),
+        positions: Vec::new(),
+        words: Vec::new(),
+        background: [0.; 3],
+        notes,
+    };
+    let capacity = MAX_LIGHTS - usize::from(environment.is_some());
+    for (index, resource) in resources {
+        if output.lights.len() == capacity {
+            break;
+        }
+        if image_lights.contains(index) {
+            continue;
+        }
+        let Some(mut frame) =
+            resource.evaluate(records[*index].world_from_light, &mut output.notes)
+        else {
+            continue;
+        };
+        if !frame.words.is_empty() {
+            frame.light.kind[2] = output.words.len() as u32;
+            output.words.extend(frame.words);
+        }
+        if frame.light.kind[0] == LIGHT_INFINITE {
+            for (sum, value) in output.background.iter_mut().zip(frame.light.color) {
+                *sum += value;
+            }
+        }
+        output.lights.push(frame.light);
+        output.positions.push(frame.position);
+    }
+    if let Some(environment) = environment {
+        output
+            .lights
+            .push(lights::environment_entry(environment.average));
+        output.positions.push([0.; 3]);
+    }
+    output
+}
+
+/// Evaluate the resident analytic resources at new placements. Image slots
+/// already reflect the committed GPU texture layout, including fallbacks.
+pub(crate) fn rebuild_analytic(
+    lit: &mut LitScene,
+    light_records: &[protocol::geometry::LightRecord],
+    image_lights: &[usize],
+    environment: Option<environment::Environment>,
+    environment_notes: Vec<LitNote>,
+) {
+    let frame = frame_analytic(
+        &lit.analytic_resources,
+        light_records,
+        image_lights,
+        environment.as_ref(),
+        environment_notes,
+    );
+    for previous in lit.light_frame_notes.drain(..) {
+        if let Some(index) = lit.notes.iter().position(|note| note == &previous) {
+            lit.notes.remove(index);
+        }
+    }
+    lit.notes.extend(frame.notes.iter().cloned());
+    lit.light_frame_notes = frame.notes;
+    lit.analytic = frame.lights;
+    lit.analytic_positions = frame.positions;
+    lit.light_frames = frame.words;
+    lit.background = frame.background;
+    lit.environment = environment;
 }
 
 pub(crate) fn rebind(draws: &[DrawRecord], lit: &mut LitScene) {

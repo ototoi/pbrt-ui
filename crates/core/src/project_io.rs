@@ -474,6 +474,51 @@ fn execute(
                 warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
             })
         }
+        Work::PreviewUpdate {
+            store_id,
+            snapshot,
+            geometry_cache,
+            stored_blobs,
+        } => {
+            let store = stores.get(&store_id).ok_or_else(|| {
+                ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
+            })?;
+            let assets = pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?;
+            let asset_sha256 =
+                pbrt_io::program_asset_sha256(&snapshot, store, &assets).unwrap_or_default();
+            let root_dir = store.directory().to_path_buf();
+            let cancelled = || task.control.is_cancelled();
+            let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
+                .map_err(interchange_error)?;
+            let origins = program.origins.clone();
+            let options = scene_parse::ParseOptions {
+                asset_sha256,
+                stored_blobs,
+                ..scene_parse::ParseOptions::default()
+            };
+            let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
+                let mut cache = cache_mutex.lock().unwrap_or_else(|p| p.into_inner());
+                scene_parse::resolve_preview(
+                    program,
+                    Some(&origins),
+                    &root_dir,
+                    options,
+                    &mut cache,
+                )
+                .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
+            } else {
+                let mut cache = scene_parse::GeometryCache::default();
+                scene_parse::resolve_preview(
+                    program,
+                    Some(&origins),
+                    &root_dir,
+                    options,
+                    &mut cache,
+                )
+                .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
+            };
+            Ok(IoOutput::PreviewGeometry(preview))
+        }
         Work::Preview {
             store_id,
             snapshot,

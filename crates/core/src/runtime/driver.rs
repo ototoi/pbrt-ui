@@ -198,6 +198,9 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
                 let _ = acknowledge.send(());
                 break;
             }
+            Ok(Command::PreviewUpdate(request, reply)) => {
+                state.start_preview_update(request, reply);
+            }
             Ok(Command::Request(request, reply)) => {
                 if matches!(
                     request.method,

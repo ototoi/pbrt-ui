@@ -624,6 +624,7 @@ mod preview_sweep;
 pub(crate) mod preview_timing;
 mod previews;
 mod project_preview;
+mod resource_preview;
 mod results;
 mod state_sync;
 mod thumbnails;
@@ -673,6 +674,11 @@ pub(super) struct ThumbnailMailbox {
 /// Mutable display state has one owner on the serial display thread.
 struct Display {
     core: CoreHandle,
+    /// Last `(base, appearance_gen, request_id)` confirmed applied on GPU.
+    applied_preview_ids: protocol::preview_update::AppliedIds,
+    /// Monotonic per-request id for `preview_update`.
+    next_preview_request_id: u64,
+    preview_update: Option<resource_preview::PreviewUpdateFlight>,
     tx: mpsc::Sender<Update>,
     frames: Arc<Mutex<Option<FrameUpdate>>>,
     thumbnail_mailbox: Arc<Mutex<ThumbnailMailbox>>,
