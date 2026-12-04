@@ -2260,6 +2260,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2303,8 +2304,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2363,6 +2363,7 @@ fn a_settled_save_logs_one_console_line() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2406,8 +2407,7 @@ fn a_settled_save_logs_one_console_line() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2499,6 +2499,7 @@ fn a_refused_job_submission_settles_its_form() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2542,8 +2543,7 @@ fn a_refused_job_submission_settles_its_form() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2596,6 +2596,7 @@ fn parallel_imports_each_deliver_their_reports() {
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2639,8 +2640,7 @@ fn parallel_imports_each_deliver_their_reports() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2808,6 +2808,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2851,8 +2852,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4758,6 +4758,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -4801,8 +4802,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
-        animation_event_sequence: 0,
-        pending_animation_pose: None,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4857,7 +4857,11 @@ struct AnimationDisplay {
 }
 
 fn animation_ready_display() -> AnimationDisplay {
-    let (temp, host, project) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    animation_ready_display_from("WorldBegin\nShape \"sphere\"\nWorldEnd\n")
+}
+
+fn animation_ready_display_from(source: &str) -> AnimationDisplay {
+    let (temp, host, project) = native_project(source);
     let core = host.handle();
     request(
         &core,
@@ -5345,15 +5349,15 @@ fn latest_animation_pose_is_retried_after_an_install_finishes() {
     animation.display.install_in_flight = true;
     animation.display.sync_state();
 
-    assert!(animation.display.pending_animation_pose.is_some());
+    assert!(animation.display.pose_needs_sync);
     assert_eq!(animation.display.project_time, 0.0);
     assert!(animation.display.project_preview_job.is_none());
     assert_eq!(animation.display.animation_pose_generation, 2);
 
     animation.display.install_in_flight = false;
-    animation.display.flush_pending_animation_pose();
+    animation.display.sync_preview_pose();
 
-    assert!(animation.display.pending_animation_pose.is_none());
+    assert!(!animation.display.pose_needs_sync);
     assert!(animation.display.project_preview_job.is_none());
     let moved = animation.display.project_geometry.as_ref().unwrap();
     assert_ne!(moved.draws, animation.original_draws);
@@ -5361,7 +5365,19 @@ fn latest_animation_pose_is_retried_after_an_install_finishes() {
 
 #[test]
 fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() {
-    let mut animation = animation_ready_display();
+    check_pose_after_preview_edit(false);
+}
+
+#[test]
+fn material_edit_preserves_animation_pose_and_mesh_content() {
+    check_pose_after_preview_edit(true);
+}
+
+fn check_pose_after_preview_edit(material_edit: bool) {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nMakeNamedMaterial \"wall\" \"string type\" \"diffuse\" \"rgb reflectance\" [0.25 0.5 0.75]\nNamedMaterial \"wall\"\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let original = animation.display.project_geometry.clone().unwrap();
     let timeline_id = animation.timeline_id;
     animation_select(&mut animation, Some(timeline_id));
     animation.display.sync_state();
@@ -5381,22 +5397,41 @@ fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() 
     let core = animation._host.handle();
     let project =
         request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    let edit = if material_edit {
+        let mut pending = vec![String::new()];
+        let mut material = None;
+        while let Some(folder) = pending.pop() {
+            let page = project_contents_page(&core, &project, &folder, 0, 256).unwrap();
+            for entry in page["entries"].as_array().unwrap() {
+                if entry["kind"] == "folder" {
+                    pending.push(entry["location"].as_str().unwrap().to_owned());
+                } else if entry["name"] == "wall" {
+                    material = Some(entry["id"].clone());
+                }
+            }
+        }
+        json!({
+            "kind":"set_parameter", "target":{"kind":"resource","id":material.unwrap()},
+            "name":"reflectance", "value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.8,0.2,0.1]}}
+        })
+    } else {
+        json!({
+            "kind":"set_parameter", "target":{"kind":"node","id":shape_id},
+            "name":"radius", "value_type":"float",
+            "value":{"name":"radius","value_type":"float","values":{"kind":"floats","value":[2.0]}}
+        })
+    };
     request(
         &core,
         Method::ProjectApply,
-        json!({"project":project,"edits":[{
-            "kind":"set_parameter",
-            "target":{"kind":"node","id":shape_id},
-            "name":"radius",
-            "value_type":"float",
-            "value":{"name":"radius","value_type":"float","values":{"kind":"floats","value":[2.0]}}
-        }]}),
+        json!({"project":project,"edits":[edit]}),
     )
     .unwrap();
     animation.display.sync_state();
 
     assert!(
-        animation.display.pending_animation_pose.is_some(),
+        animation.display.pose_needs_sync,
         "the selected timeline pose must wait for the replacement preview"
     );
     let job_id = animation
@@ -5425,6 +5460,12 @@ fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() 
         }
     };
     let manifest = scene_parse::read_preview_manifest(&slot).unwrap();
+    if material_edit {
+        assert_eq!(manifest.meshes, original.meshes);
+        assert_eq!(manifest.draws[0].pick_id, original.draws[0].pick_id);
+        assert_ne!(manifest.materials, original.materials);
+    }
+    let base_x = manifest.draws[0].world_from_object[0][3];
     let bindings = manifest
         .draws
         .iter()
@@ -5449,10 +5490,84 @@ fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() 
         .unwrap();
     animation.display.poll_gpu();
 
-    assert!(animation.display.pending_animation_pose.is_none());
-    assert_ne!(
-        animation.display.project_geometry.as_ref().unwrap().draws,
-        animation.original_draws,
-        "the selected pose should be applied to the replacement geometry"
+    assert!(!animation.display.pose_needs_sync);
+    let posed_x =
+        animation.display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0][3];
+    assert!((posed_x - base_x - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn animation_selected_before_initial_sync_waits_for_the_first_install() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    let (mut fresh, _updates, _results, _requests) =
+        display_with_gpu_channels(animation._host.handle());
+
+    fresh.sync_state();
+    assert!(fresh.project_preview_job.is_some());
+    assert!(fresh.pose_needs_sync);
+    assert_eq!(fresh.animation_pose_generation, 2);
+}
+
+#[test]
+fn scrubbing_a_shape_with_a_static_light_updates_draws_without_installing() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nLightSource \"point\"\nShape \"sphere\"\nWorldEnd\n",
     );
+    assert_eq!(
+        animation
+            .display
+            .project_preview_base
+            .as_ref()
+            .unwrap()
+            .lights
+            .len(),
+        1
+    );
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.project_preview_job.is_none());
+    let (_, _, draws) = only_update_draws(drain_gpu(&animation.gpu_requests));
+    assert!((draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn light_transform_during_animation_updates_resident_placements() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nLightSource \"point\"\nAttributeEnd\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    drain_gpu(&animation.gpu_requests);
+
+    let core = animation._host.handle();
+    let light = searched_hit(&core, &animation.project, "lightsource");
+    let translate = translate_beside(&core, &animation.project, &light);
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":animation.project,"edits":[{
+            "kind":"set_transform","node_id":translate,
+            "value":{"kind":"translate","value":[4.0,2.0,3.0]}
+        }]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.project_preview_job.is_none());
+    let commands = drain_gpu(&animation.gpu_requests);
+    let [gpu::GpuRequest::UpdatePlacements { draws, lights, .. }] = commands.as_slice() else {
+        panic!("expected a placement update for the moving light");
+    };
+    assert!((draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert!((lights[0].world_from_light[3] - 4.0).abs() < 1e-9);
 }

@@ -177,6 +177,8 @@ impl CoreState {
             event_sequence: Revision::from_u64(self.sequence),
             layout_revision: Revision::from_u64(self.layout_revision),
             ipr: self.ipr_status(),
+            animation_pose_generation: self.projects.animation.pose_generation,
+            animation_timeline_selected: self.projects.animation.timeline.is_some(),
             quit_requested: self.quit_requested,
         }
     }

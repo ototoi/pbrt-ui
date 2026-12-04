@@ -70,7 +70,7 @@ impl Display {
                         self.apply_installed(*data);
                     }
                     self.flush_queued_install();
-                    self.flush_pending_animation_pose();
+                    self.sync_preview_pose();
                 }
                 gpu::GpuResult::InstallFailed {
                     key,
@@ -90,6 +90,12 @@ impl Display {
                     }
                     self.flush_queued_install();
                 }
+                gpu::GpuResult::PlacementFailed { message } => {
+                    self.last_frame = None;
+                    let _ = self
+                        .tx
+                        .send(Update::Status(format!("Preview placement: {message}")));
+                }
                 gpu::GpuResult::RenderedOk {
                     id,
                     key,
@@ -97,7 +103,9 @@ impl Display {
                     camera,
                 } => {
                     self.render_in_flight = false;
-                    if Some(&key) != self.project_preview_key.as_ref() {
+                    if Some(&key) != self.project_preview_key.as_ref()
+                        || self.render_pose_generation != self.animation_pose_generation
+                    {
                         continue;
                     }
                     self.frame_id = id;
@@ -165,6 +173,7 @@ impl Display {
             .is_ok()
         {
             self.render_in_flight = true;
+            self.render_pose_generation = self.animation_pose_generation;
             self.dirty = false;
         }
     }

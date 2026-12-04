@@ -36,53 +36,10 @@ pub(super) fn preview_slot_path(
 
 impl Display {
     pub(super) fn sync_state(&mut self) {
-        // Consume only animation session events; project revision is untouched.
-        if let Ok(events) = request(
-            &self.core,
-            Method::EventsRead,
-            json!({"after":self.animation_event_sequence.to_string(),"limit":1000,"wait_ms":0}),
-        ) {
-            if let Some(next) = events["next_cursor"]
-                .as_str()
-                .and_then(|v| v.parse::<u64>().ok())
-            {
-                self.animation_event_sequence = next;
-            }
-            let animation_events = events["events"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|event| event["kind"] == "animation.changed")
-                .collect::<Vec<_>>();
-            for event in animation_events {
-                let payload = &event["payload"];
-                let project = payload["project"].clone();
-                let current = &self.last_project["context"]["project"];
-                let same_activation = project["project_id"] == current["project_id"]
-                    && project["activation"] == current["activation"]
-                    && project["revision"] == current["revision"];
-                let same_scene = event["scene_id"] == self.last_project["active_scene"]
-                    && payload["scene_id"] == self.last_project["active_scene"];
-                if !same_activation || !same_scene {
-                    continue;
-                }
-                let generation = payload["pose_generation"].as_u64().unwrap_or(u64::MAX);
-                if generation < self.animation_pose_generation {
-                    continue;
-                }
-                self.animation_pose_generation = generation;
-                if let Some(reference) = project.is_object().then_some(project.clone()) {
-                    let key = project_preview_key(&reference, &self.last_project["active_scene"]);
-                    if self.try_transform_fast_path(&key, &reference, false, false) {
-                        self.pending_animation_pose = None;
-                    } else {
-                        self.pending_animation_pose = Some((key, reference));
-                    }
-                }
-            }
-        }
         if let Ok(state) = request(&self.core, Method::AppGetState, json!({})) {
+            let generation = state["animation_pose_generation"].as_u64().unwrap_or(0);
+            let generation_changed = generation != self.animation_pose_generation;
+            self.animation_pose_generation = generation;
             let project = state.get("project").cloned().unwrap_or(Value::Null);
             if project != self.last_project {
                 let previous = self.last_project["context"]["project"].clone();
@@ -170,16 +127,8 @@ impl Display {
                 let activation_changed = previous["project_id"] != reference["project_id"]
                     || previous["activation"] != reference["activation"];
                 let scene_changed = previous_scene != self.last_project["active_scene"];
-                if activation_changed || scene_changed {
-                    self.pending_animation_pose = None;
-                    self.animation_pose_generation = request(
-                        &self.core,
-                        Method::AnimationState,
-                        json!({"project":reference}),
-                    )
-                    .ok()
-                    .and_then(|animation| animation["pose_generation"].as_u64())
-                    .unwrap_or(0);
+                if previous != reference || scene_changed {
+                    self.pose_needs_sync = false;
                 }
                 if activation_changed || scene_changed {
                     // The kept scene camera belongs to the old scene; Align View
@@ -304,29 +253,10 @@ impl Display {
                             activation_changed,
                             scene_changed,
                         );
-                    if self.project_preview_key.as_deref() != Some(&key)
-                        && !transform_fast_path
-                        && !activation_changed
-                        && !scene_changed
-                        && let Ok(animation) = request(
-                            &self.core,
-                            Method::AnimationState,
-                            json!({"project":reference}),
-                        )
-                    {
-                        self.animation_pose_generation = animation["pose_generation"]
-                            .as_u64()
-                            .unwrap_or(self.animation_pose_generation);
-                        if animation["timeline"].is_null() {
-                            self.pending_animation_pose = None;
-                        } else {
-                            // A full preview rebuild exports the edited static
-                            // document. Reapply the currently selected timeline
-                            // once that replacement package has installed.
-                            self.pending_animation_pose = Some((key.clone(), reference.clone()));
-                        }
-                    }
                     if self.project_preview_key.as_deref() != Some(&key) && !transform_fast_path {
+                        if state["animation_timeline_selected"] == true {
+                            self.pose_needs_sync = true;
+                        }
                         self.foreground_preview_pending |=
                             should_foreground_project_preview(activation_changed, scene_changed);
                         self.preview_ready = false;
@@ -585,6 +515,9 @@ impl Display {
                     }
                 }
             }
+            self.pose_needs_sync |=
+                generation_changed && self.last_project["active_scene"].is_string();
+            self.sync_preview_pose();
             if state != self.last_state {
                 if !self.last_state.is_null()
                     && state["layout_revision"] != self.last_state["layout_revision"]
@@ -631,21 +564,19 @@ impl Display {
         }
     }
 
-    /// Retry the latest accepted pose after a preview install supersedes the
-    /// in-flight operation that prevented its matrix patch from applying.
-    pub(super) fn flush_pending_animation_pose(&mut self) {
-        let Some((key, reference)) = self.pending_animation_pose.take() else {
-            return;
-        };
-        let current = &self.last_project["context"]["project"];
-        if reference["project_id"] != current["project_id"]
-            || reference["activation"] != current["activation"]
-            || reference["revision"] != current["revision"]
-        {
+    /// Bring the installed preview up to the current requested pose.
+    pub(super) fn sync_preview_pose(&mut self) {
+        if !self.pose_needs_sync {
             return;
         }
-        if !self.try_transform_fast_path(&key, &reference, false, false) {
-            self.pending_animation_pose = Some((key, reference));
+        let reference = self.last_project["context"]["project"].clone();
+        if !reference.is_object() || self.last_project["active_scene"].is_null() {
+            self.pose_needs_sync = false;
+            return;
+        }
+        let key = project_preview_key(&reference, &self.last_project["active_scene"]);
+        if self.try_transform_fast_path(&key, &reference, false, false) {
+            self.pose_needs_sync = false;
         }
     }
 }

@@ -204,12 +204,18 @@ struct CommittedEnvironment {
     bind_group: wgpu::BindGroup,
 }
 
+/// Light types whose placement can reuse the compiled lighting resources.
+pub fn supports_light_placement(light: &protocol::geometry::LightRecord) -> bool {
+    matches!(light.implementation.as_str(), "point" | "spot" | "distant")
+}
+
 struct Scene {
     meshes: BTreeMap<u64, Mesh>,
     draws: Vec<DrawRecord>,
     times: Vec<f64>,
     /// Evaluated manifest v2 appearance data for the lit mode.
     lit: lit::LitScene,
+    light_records: Vec<protocol::geometry::LightRecord>,
     film_exposure: f32,
     bounds: Option<protocol::geometry::Bounds>,
     shadow_dirty: bool,
@@ -1621,6 +1627,7 @@ impl PreviewRenderer {
             draws: manifest.draws.clone(),
             times: manifest.supported_times.clone(),
             lit,
+            light_records: manifest.lights.clone(),
             film_exposure: manifest
                 .camera
                 .as_ref()
@@ -3028,12 +3035,47 @@ impl PreviewRenderer {
 
     /// Replace placements without reading blobs or rebuilding geometry buffers.
     pub fn update_draws(&mut self, draws: &[DrawRecord]) -> Result<(), String> {
+        self.update_placements(draws, None)
+    }
+
+    /// Apply placements to the resident meshes and analytic light slots.
+    pub fn update_placements(
+        &mut self,
+        draws: &[DrawRecord],
+        lights: Option<&[protocol::geometry::LightRecord]>,
+    ) -> Result<(), String> {
         let scene = self.scene.as_mut().ok_or("no preview scene uploaded")?;
         validate_draws(
             draws,
             &scene.meshes.keys().copied().collect(),
             scene.times.len(),
         )?;
+        if let Some(lights) = lights {
+            if lights.len() != scene.light_records.len() {
+                return Err("preview light layout changed".into());
+            }
+            let mut updates = Vec::new();
+            for (index, (before, after)) in scene.light_records.iter().zip(lights).enumerate() {
+                if before == after {
+                    continue;
+                }
+                let mut expected = before.clone();
+                expected.world_from_light = after.world_from_light;
+                if &expected != after || !supports_light_placement(after) {
+                    return Err("preview light requires scene installation".into());
+                }
+                if let Some(&slot) = scene.lit.analytic_slots.get(&index) {
+                    let light = lit::light_entry(after, &mut Vec::new())
+                        .ok_or("preview analytic light is unavailable")?;
+                    updates.push((slot, light, lit::light_world_position(after)));
+                }
+            }
+            for (slot, light, position) in updates {
+                scene.lit.analytic[slot] = light;
+                scene.lit.analytic_positions[slot] = position;
+            }
+            scene.light_records.clone_from_slice(lights);
+        }
         lit::rebind(draws, &mut scene.lit);
         scene.draws = draws.to_vec();
         // Moved geometry can leave the uploaded bounds; shadow maps size

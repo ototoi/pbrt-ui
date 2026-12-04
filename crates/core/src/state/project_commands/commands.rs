@@ -1283,13 +1283,6 @@ impl CoreState {
             );
         }
         let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
-        let mut view = view;
-        if self.projects.animation.timeline.is_some() {
-            // A view-less capture still needs a concrete accepted-time view;
-            // this is the PBRT shutter sample, independent from the animation
-            // playhead pinned in `animation`.
-            view = view.or_else(|| self.stored_project_view().map(|(view, _)| view.clone()))
-        }
         let reusable_base_root = self.projects.preview_base.as_ref().and_then(|base| {
             (base.activation == self.projects.activation
                 && base.snapshot.revision() == &project.revision
@@ -1301,22 +1294,20 @@ impl CoreState {
             .then(|| base.root.clone())
             .flatten()
         });
-        let package_lease = reusable_base_root
-            .as_ref()
-            .map(|root| {
-                crate::services::CapturePreviewLease::pin(
-                    root,
-                    std::path::PathBuf::from(&destination),
-                )
+        let reusable_base_root = reusable_base_root.or_else(|| {
+            let (reference, scene, root) = self.projects.capture_base.as_ref()?;
+            (reference == &project
+                && scene.0 == animation_scene
+                && root.join("geometry.json").is_file())
+            .then(|| root.clone())
+        });
+        // A desktop slot may have been retired or live on another filesystem.
+        // In either case build the accepted snapshot in the capture directory.
+        let package_lease = reusable_base_root.as_ref().and_then(|root| {
+            crate::services::CapturePreviewLease::pin(root, std::path::PathBuf::from(&destination))
+                .ok()
                 .map(std::sync::Arc::new)
-                .map_err(|error| {
-                    ErrorPayload::new(
-                        ErrorCode::IoError,
-                        format!("cannot pin capture preview package: {error}"),
-                    )
-                })
-            })
-            .transpose()?;
+        });
         let active = self.projects.active.as_mut().unwrap();
         let work = Work::Preview {
             store_id: active.store_id,
@@ -1336,6 +1327,7 @@ impl CoreState {
         let pending = Pending::Capture {
             config: config.clone(),
             reference: project.clone(),
+            scene: project::SceneId(animation_scene),
             view,
             view_revision: protocol::Revision::from_u64(
                 self.stored_project_view()

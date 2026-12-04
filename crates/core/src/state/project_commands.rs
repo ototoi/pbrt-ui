@@ -215,6 +215,7 @@ enum Pending {
     Capture {
         config: crate::services::ServiceConfig,
         reference: dto::ProjectRef,
+        scene: project::SceneId,
         view: Option<ViewState>,
         view_revision: protocol::Revision,
         pick: Option<[f64; 2]>,
@@ -315,6 +316,9 @@ pub(crate) struct Projects {
     /// `project.preview_transforms` diffs against. One slot: advancing the
     /// activation clears it; a mismatching revision just means fallback.
     preview_base: Option<preview_transforms::PreviewBase>,
+    // A capture-owned package published by the I/O worker into the session jobs
+    // directory. Keep it independent of the desktop's installation base.
+    capture_base: Option<(dto::ProjectRef, project::SceneId, std::path::PathBuf)>,
     pub(crate) animation: AnimationSession,
 }
 impl Projects {
@@ -333,6 +337,7 @@ impl Projects {
     fn advance_activation(&mut self) {
         self.activation += 1;
         self.preview_base = None;
+        self.capture_base = None;
         self.animation.reset_for_activation();
     }
     /// Remember the snapshot of one successful `Pending::Preview` job as
@@ -342,6 +347,8 @@ impl Projects {
             activation: self.activation,
             snapshot,
             root: None,
+            animation_base: Default::default(),
+            compatible_revision: Default::default(),
         });
     }
     pub(crate) fn record_preview_base_with_root(

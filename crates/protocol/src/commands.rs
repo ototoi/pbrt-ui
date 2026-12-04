@@ -144,6 +144,11 @@ pub struct AppState {
     pub event_sequence: Revision,
     pub layout_revision: Revision,
     pub ipr: crate::jobs::IprStatus,
+    /// Current session pose generation, sampled with the project context.
+    #[serde(default)]
+    pub animation_pose_generation: u64,
+    #[serde(default)]
+    pub animation_timeline_selected: bool,
     /// `app.quit` was accepted; the host is shutting down.
     #[serde(default)]
     pub quit_requested: bool,

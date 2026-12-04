@@ -165,7 +165,7 @@ pub(super) fn execute(
             let preview = read_project_preview(Path::new(root))?;
             let animated_geometry = if let Some((prepared, animation_time)) = animation {
                 Some(stage_animated_preview(
-                    preview.clone(),
+                    &preview,
                     prepared,
                     *animation_time,
                     Path::new(root),
@@ -181,12 +181,15 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode and
             // time where one exists; a shared-view capture keeps it whole.
-            let view = if *camera == Some(protocol::project::RenderCamera::Scene) {
+            let mut view = if *camera == Some(protocol::project::RenderCamera::Scene) {
                 scene_capture_view(manifest, view.as_ref())
             } else {
                 view.clone()
                     .unwrap_or_else(|| scene_capture_view(manifest, None))
             };
+            if animation.is_some() && !manifest.supported_times.contains(&view.time) {
+                view.time = manifest.supported_times.first().copied().unwrap_or(0.0);
+            }
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -263,7 +266,7 @@ pub(super) fn execute(
 }
 
 fn stage_animated_preview(
-    mut preview: scene_parse::PreviewGeometry,
+    preview: &scene_parse::PreviewGeometry,
     prepared: &project::PreparedAnimation,
     time_seconds: f64,
     root: &Path,
@@ -289,21 +292,14 @@ fn stage_animated_preview(
             }
         }
     }
-    project::apply_pose_to_preview(
-        prepared,
-        &mut preview.manifest,
-        time_seconds,
-        &object_bounds,
-    );
+    let mut manifest = preview.manifest.clone();
+    project::apply_pose_to_preview(prepared, &mut manifest, time_seconds, &object_bounds);
     // Reuse the already-published base package. Write only an adjusted
     // geometry manifest beside it; blobs are neither rebuilt nor copied.
-    let geometry = serde_json::to_vec(&preview.manifest).map_err(fail)?;
+    let geometry = serde_json::to_vec(&manifest).map_err(fail)?;
     let path = root.join(format!(".animation-geometry-{}.json", uuid::Uuid::new_v4()));
     fs::write(&path, geometry).map_err(fail)?;
-    Ok(StagedAnimationGeometry {
-        path,
-        manifest: preview.manifest,
-    })
+    Ok(StagedAnimationGeometry { path, manifest })
 }
 
 #[cfg(test)]

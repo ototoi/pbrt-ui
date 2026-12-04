@@ -27,6 +27,8 @@ pub(crate) struct PreviewBase {
     pub(crate) activation: u64,
     pub(crate) snapshot: ProjectSnapshot,
     pub(crate) root: Option<std::path::PathBuf>,
+    pub(crate) animation_base: std::cell::OnceCell<Option<project::PreparedAnimation>>,
+    pub(crate) compatible_revision: std::cell::RefCell<Option<(protocol::Revision, bool)>>,
 }
 
 /// The wire's `{ "fast": false, "reason": … }`; the caller rebuilds the
@@ -79,7 +81,20 @@ impl CoreState {
         let current = active.session.document();
         // A sampled pose can reuse the installed base only while its geometry,
         // materials, and bindings still describe this revision.
-        if !transform_only(base.snapshot.document(), current) {
+        let compatible = if std::ptr::eq(base.snapshot.document(), current) {
+            true
+        } else {
+            let mut cached = base.compatible_revision.borrow_mut();
+            match cached.as_ref() {
+                Some((revision, compatible)) if revision == &p.project.revision => *compatible,
+                _ => {
+                    let compatible = transform_only(base.snapshot.document(), current);
+                    *cached = Some((p.project.revision.clone(), compatible));
+                    compatible
+                }
+            }
+        };
+        if !compatible {
             return fallback("non_transform_change");
         }
         if self.projects.animation.timeline.is_some() {
@@ -192,19 +207,22 @@ fn animation_transform_deltas(
     // The displayed package is still `base.snapshot`, even when the project
     // has since changed only by transforms. Evaluate its matrices separately
     // so every animation delta is relative to the matrices the GPU installed.
-    let Ok(base_view) = base.snapshot.scene_view() else {
+    let installed_base = base.animation_base.get_or_init(|| {
+        let base_view = base.snapshot.scene_view().ok()?;
+        Some(project::PreparedAnimation::prepare(
+            &base_view,
+            &project::AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            },
+            &std::collections::BTreeMap::new(),
+        ))
+    });
+    let Some(installed_base) = installed_base else {
         return fallback("base_evaluation_failed");
     };
-    let installed_base = project::PreparedAnimation::prepare(
-        &base_view,
-        &project::AnimationTimeline {
-            format: 1,
-            fps: prepared.fps(),
-            duration_seconds: 0.0,
-            tracks: Vec::new(),
-        },
-        &std::collections::BTreeMap::new(),
-    );
     let frame = prepared.sample(animation.time_seconds);
     let mut deltas = serde_json::Map::new();
     for (id, world) in &frame.world_from_node {
@@ -212,7 +230,10 @@ fn animation_transform_deltas(
         if !prepared.is_preview_target(*id) {
             continue;
         }
-        let Some(delta) = project::animation_delta(&installed_base, *id, *world, false) else {
+        if installed_base.base_world().get(id) == Some(world) {
+            continue;
+        }
+        let Some(delta) = project::animation_delta(installed_base, *id, *world, false) else {
             continue;
         };
         deltas.insert(id.to_string(), json!([delta.0, delta.0]));
@@ -221,7 +242,10 @@ fn animation_transform_deltas(
         if !prepared.is_preview_light_target(*id) {
             continue;
         }
-        let Some(delta) = project::animation_delta(&installed_base, *id, *world, true) else {
+        if installed_base.base_frame().world_from_light.get(id) == Some(world) {
+            continue;
+        }
+        let Some(delta) = project::animation_delta(installed_base, *id, *world, true) else {
             continue;
         };
         deltas.insert(id.to_string(), json!([delta.0, delta.0]));

@@ -42,6 +42,12 @@ pub(super) enum GpuRequest {
         draws: Vec<DrawRecord>,
         adopt: Option<String>,
     },
+    UpdatePlacements {
+        key: String,
+        adopt: String,
+        draws: Vec<DrawRecord>,
+        lights: Vec<protocol::geometry::LightRecord>,
+    },
     Render {
         id: u64,
         key: String,
@@ -96,6 +102,9 @@ pub(super) struct InstalledData {
 /// state, so `Command::Pick`'s frame-id match keeps working.
 pub(super) enum GpuResult {
     Installed(Box<InstalledData>),
+    PlacementFailed {
+        message: String,
+    },
     InstallFailed {
         key: String,
         stage: InstallStage,
@@ -196,9 +205,32 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 if installed_key.as_deref() == Some(key.as_str())
                     && let Some(renderer) = renderer.as_mut()
                 {
-                    let _ = renderer.update_draws(&draws);
-                    if let Some(adopted) = adopt.as_deref() {
-                        installed_key = Some(adopted.to_owned());
+                    match renderer.update_draws(&draws) {
+                        Ok(()) => {
+                            if let Some(adopted) = adopt {
+                                installed_key = Some(adopted);
+                            }
+                        }
+                        Err(message) => {
+                            let _ = results.send(GpuResult::PlacementFailed { message });
+                        }
+                    }
+                }
+            }
+            GpuRequest::UpdatePlacements {
+                key,
+                adopt,
+                draws,
+                lights,
+            } => {
+                if installed_key.as_deref() == Some(key.as_str())
+                    && let Some(renderer) = renderer.as_mut()
+                {
+                    match renderer.update_placements(&draws, Some(&lights)) {
+                        Ok(()) => installed_key = Some(adopt),
+                        Err(message) => {
+                            let _ = results.send(GpuResult::PlacementFailed { message });
+                        }
                     }
                 }
             }

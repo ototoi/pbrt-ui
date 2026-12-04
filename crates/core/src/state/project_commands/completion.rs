@@ -18,6 +18,7 @@ impl CoreState {
             Pending::Capture {
                 config,
                 reference,
+                scene,
                 view,
                 view_revision,
                 pick,
@@ -43,6 +44,12 @@ impl CoreState {
                 };
                 match prepared {
                     Ok(root) => {
+                        if package_lease.is_none()
+                            && self.projects.reference().as_ref() == Some(&reference)
+                        {
+                            self.projects.capture_base =
+                                Some((reference.clone(), scene, std::path::PathBuf::from(&root)));
+                        }
                         let record = &mut self.jobs[self.job_indices[&id]];
                         record.job.phase = "capturing".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {

@@ -343,17 +343,8 @@ impl Display {
         >(answer["deltas"].clone()) else {
             return false;
         };
-        // A delta naming a base light moves something
-        // `UpdateDraws` cannot express — Lit assembles its lights from the
-        // manifest, not from the draws — so the answer re-installs the
-        // base package with the moved lights as a
-        // manifest override, through the same install pipeline a job's
-        // package uses. The request is marked as an override so
-        // `apply_installed` keeps the base it was computed from:
-        // the on-disk package stays the base revision's, so the base —
-        // not the last move — stays what the next move applies to).
-        // A light an earlier override moved also re-installs when the answer
-        // no longer names it, or it stays stale.
+        // Recompute light placements from the installed base, including
+        // when a previous pose moved a light that this pose leaves at rest.
         let names_a_base_light = base.lights.iter().any(|light| {
             light
                 .entity_id
@@ -385,18 +376,39 @@ impl Display {
             if let Some(bounds) = crate::project_preview::draws_world_bounds(&manifest.draws) {
                 manifest.bounds = Some(bounds);
             }
-            // The key advances before the window learns it, the install
-            // carries it so the worker's result matches on arrival, and
-            // the install carries the manifest so the slot's
-            // geometry.json is not read.
+            let current_lights = &self.project_geometry.as_ref().unwrap().lights;
+            let can_update_lights = self.animation_pose_generation != 0
+                && current_lights.len() == manifest.lights.len()
+                && current_lights
+                    .iter()
+                    .zip(&manifest.lights)
+                    .all(|(before, after)| {
+                        before == after || scene_view::preview::supports_light_placement(after)
+                    });
+            if can_update_lights {
+                if self
+                    .gpu
+                    .requests
+                    .send(gpu::GpuRequest::UpdatePlacements {
+                        key: installed,
+                        adopt: key.to_owned(),
+                        draws: manifest.draws.clone(),
+                        lights: manifest.lights.clone(),
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+            } else {
+                self.enqueue_install(
+                    key.to_owned(),
+                    "transform-fast-path".to_owned(),
+                    base.slot.clone(),
+                    Some(Box::new(manifest.clone())),
+                );
+            }
             self.gizmo_delta = None;
             self.project_preview_key = Some(key.to_owned());
-            self.enqueue_install(
-                key.to_owned(),
-                "transform-fast-path".to_owned(),
-                base.slot.clone(),
-                Some(Box::new(manifest.clone())),
-            );
             self.project_geometry = Some(manifest);
             self.dirty = true;
             // The window learns the scene's key without any job to wait

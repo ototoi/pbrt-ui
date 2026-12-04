@@ -112,6 +112,7 @@ pub(crate) struct LitScene {
     /// World-to-texture rows the programs' map instructions index.
     pub texture_mappings: Vec<texture_vm::MappingRows>,
     pub analytic: Vec<GpuLight>,
+    pub analytic_slots: BTreeMap<usize, usize>,
     /// World positions of `analytic`, in f64.
     pub analytic_positions: Vec<[f64; 3]>,
     pub emitter_geometry: BTreeMap<u64, EmitterGeometry>,
@@ -332,6 +333,7 @@ pub(crate) fn evaluate_with_lit_environment(
     // Analytic lights, goniometric/projection first-allocated image slots
     // sharing the texture budget, then the classic kinds.
     let mut analytic: Vec<GpuLight> = Vec::new();
+    let mut analytic_slots = BTreeMap::new();
     let mut analytic_positions: Vec<[f64; 3]> = Vec::new();
     let mut light_frames: Vec<[f32; 4]> = Vec::new();
     for (index, record) in manifest.lights.iter().enumerate() {
@@ -357,6 +359,7 @@ pub(crate) fn evaluate_with_lit_environment(
             continue;
         }
         if let Some(entry) = light_entry(record, &mut notes) {
+            analytic_slots.insert(index, analytic.len());
             analytic.push(entry);
             analytic_positions.push(light_world_position(record));
         }
@@ -429,6 +432,7 @@ pub(crate) fn evaluate_with_lit_environment(
         texture_instructions,
         texture_mappings,
         analytic,
+        analytic_slots,
         analytic_positions,
         emitter_geometry: geometry_cache,
         emitter_palette: palette,
