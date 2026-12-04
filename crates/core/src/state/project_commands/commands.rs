@@ -748,10 +748,13 @@ impl CoreState {
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
                         .map_err(crate::project_io::project_error)?;
-                if p.edits
-                    .iter()
-                    .any(|edit| matches!(edit, dto::ProjectEdit::CopyBuiltinAsset { .. }))
-                    && let Some(root) = active.asset_root.as_deref()
+                if p.edits.iter().any(|edit| {
+                    matches!(
+                        edit,
+                        dto::ProjectEdit::CopyBuiltinAsset { .. }
+                            | dto::ProjectEdit::CreateAnimationTimeline { .. }
+                    )
+                }) && let Some(root) = active.asset_root.as_deref()
                 {
                     validation_session
                         .enable_temporary_payload_staging(std::path::Path::new(root))
@@ -964,6 +967,7 @@ impl CoreState {
                         project::Edit::DeleteItem {
                             item: project::ItemId::Asset(_)
                         } | project::Edit::CopyBuiltinAsset { .. }
+                            | project::Edit::CreateAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {

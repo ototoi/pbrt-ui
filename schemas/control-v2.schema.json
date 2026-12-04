@@ -1669,6 +1669,22 @@
                 "type": "object",
                 "properties": {
                   "kind": {
+                    "const": "create_animation_timeline"
+                  },
+                  "location": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "location"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
                     "const": "move_folder"
                   },
                   "from": {

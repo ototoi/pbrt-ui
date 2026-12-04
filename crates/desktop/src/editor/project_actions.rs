@@ -238,6 +238,20 @@ impl Workspace {
         );
     }
 
+    pub(super) fn contents_new_timeline(&mut self, cx: &mut Context<Self>) {
+        let folder = contents_tree::target_folder(self.contents_selection(cx).as_ref());
+        let taken = self.session.read(cx).contents.names_in(&folder);
+        let location = join(
+            &folder,
+            &contents_tree::unique_name(&taken, "Timeline", ".timeline"),
+        );
+        self.apply(
+            vec![json!({"kind":"create_animation_timeline","location":location})],
+            Follow::SelectResource { folder },
+            cx,
+        );
+    }
+
     /// Contents ▸ New: create one resource of this
     /// implementation. The selected Contents folder aims the creation —
     /// the Assets root when that is the selection — and the result is

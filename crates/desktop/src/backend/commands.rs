@@ -936,10 +936,10 @@ impl Display {
                 let _ = self.tx.send(Update::EditorCreateFailed(ask));
             }
         };
-        let Some(resource) = created
-            .iter()
-            .find(|item| item["kind"] == "resource" && item["id"].is_string())
-        else {
+        let Some(resource) = created.iter().find(|item| {
+            item["id"].is_string()
+                && (item["kind"] == "resource" || (editor_ask.is_none() && item["kind"] == "asset"))
+        }) else {
             failed();
             return;
         };

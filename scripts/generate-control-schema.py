@@ -103,6 +103,7 @@ def generate():
         obj({'kind':{'const':'move_item'},'item':project_item,'location':text},['kind','item','location']),
         obj({'kind':{'const':'delete_item'},'item':project_item},['kind','item']),
         obj({'kind':{'const':'create_folder'},'path':text},['kind','path']),
+        obj({'kind':{'const':'create_animation_timeline'},'location':text},['kind','location']),
         obj({'kind':{'const':'move_folder'},'from':text,'to':text},['kind','from','to']),
         obj({'kind':{'const':'delete_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'rename_node'},'node_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','node_id','label']),

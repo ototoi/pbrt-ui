@@ -11,14 +11,15 @@ use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
     ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset,
-    CreateResource, DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode,
-    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
-    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
-    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
+    ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
+    DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
+    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
+    OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
+    RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
+    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu,
+    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
+    WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -1964,6 +1965,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ContentsNewFolder, _, cx| this.contents_new_folder(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ContentsNewTimeline, _, cx| this.contents_new_timeline(cx)),
             )
             .on_action(cx.listener(|this, _: &ContentsImportResource, window, cx| {
                 this.import_resource_picker(window, cx)

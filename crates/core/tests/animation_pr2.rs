@@ -59,3 +59,64 @@ fn animation_state_starts_unselected_and_does_not_change_project_revision() {
     let after = call(&core, Method::ProjectGetState, json!({}))["context"]["project"].clone();
     assert_eq!(after["revision"], before_revision);
 }
+
+#[test]
+fn project_apply_creates_a_selectable_and_undoable_timeline() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("project");
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let project_state = || call(&core, Method::ProjectGetState, json!({}));
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":folder,"title":"Timeline","expected_current":project_state()["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    let created = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project_state()["context"]["project"],"edits":[
+            {"kind":"create_folder","path":"Animation"},
+            {"kind":"create_animation_timeline","location":"Animation/Timeline.timeline"}
+        ]}),
+    );
+    let entry = &created["created"][0];
+    assert_eq!(entry["kind"], "asset");
+    let timeline = entry["id"].clone();
+    let selected = call(
+        &core,
+        Method::AnimationSelectTimeline,
+        json!({"project":created["project"],"timeline":timeline}),
+    );
+    assert_eq!(selected["timeline"], timeline);
+    assert_eq!(selected["fps"], 24);
+    assert_eq!(selected["duration_seconds"], 0.0);
+
+    call(
+        &core,
+        Method::ProjectUndo,
+        json!({"project":created["project"]}),
+    );
+    let missing = core.request(request(
+        Method::AnimationSelectTimeline,
+        json!({"project":project_state()["context"]["project"],"timeline":timeline}),
+    ));
+    assert!(missing.error.is_some());
+    call(
+        &core,
+        Method::ProjectRedo,
+        json!({"project":project_state()["context"]["project"]}),
+    );
+    let job = call(
+        &core,
+        Method::ProjectSave,
+        json!({"project":project_state()["context"]["project"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    let path = folder.join("Assets/Animation/Timeline.timeline");
+    let payload: project::AnimationTimeline =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(payload.fps, 24);
+    assert!(payload.tracks.is_empty());
+}

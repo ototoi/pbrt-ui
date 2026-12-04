@@ -699,6 +699,9 @@ pub enum ProjectEdit {
     CreateFolder {
         path: String,
     },
+    CreateAnimationTimeline {
+        location: String,
+    },
     MoveFolder {
         from: String,
         to: String,
