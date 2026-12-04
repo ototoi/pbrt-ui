@@ -536,6 +536,41 @@
       ],
       "additionalProperties": false
     },
+    "params.animation.camera": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "node": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "project",
+        "node"
+      ],
+      "additionalProperties": false
+    },
     "params.animation.select_timeline": {
       "type": "object",
       "properties": {
@@ -1935,6 +1970,88 @@
                 "required": [
                   "kind",
                   "timeline",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "edit_camera_keys"
+                  },
+                  "timeline": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "binding": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "record"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "delete"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "move"
+                          },
+                          "from_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "to_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "from_seconds",
+                          "to_seconds"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "timeline",
+                  "binding",
                   "operation"
                 ],
                 "additionalProperties": false
@@ -5785,6 +5902,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.animation.state"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.camera"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.camera"
             }
           },
           "required": [

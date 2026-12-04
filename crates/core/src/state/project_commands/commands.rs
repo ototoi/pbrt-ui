@@ -642,6 +642,12 @@ impl CoreState {
                 let p: protocol::commands::AnimationStateParams = params(request)?;
                 Ok(json!(self.animation_state(&p.project)?))
             }
+            Method::AnimationCamera => {
+                let p: protocol::commands::AnimationCameraParams = params(request)?;
+                Ok(json!(
+                    self.animation_camera(&p.project, project::NodeId(p.node))?
+                ))
+            }
             Method::AnimationSelectTimeline => {
                 let p: protocol::commands::AnimationSelectTimelineParams = params(request)?;
                 Ok(json!(self.animation_select_timeline(
@@ -766,6 +772,7 @@ impl CoreState {
                         dto::ProjectEdit::CopyBuiltinAsset { .. }
                             | dto::ProjectEdit::CreateAnimationTimeline { .. }
                             | dto::ProjectEdit::EditAnimationTimeline { .. }
+                            | dto::ProjectEdit::EditCameraKeys { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {

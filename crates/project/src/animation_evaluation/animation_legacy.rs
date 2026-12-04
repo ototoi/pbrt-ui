@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::{BTreeSet, VecDeque};
 
-pub(super) fn matching_animators_from_scene(
+pub(crate) fn matching_animators_from_scene(
     scene: &SceneDocument,
     document: &ProjectDocument,
     binding: &str,

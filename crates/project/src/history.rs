@@ -153,6 +153,7 @@ impl Edit {
             Self::SetAssetReference { .. } => "set_asset_reference",
             Self::SetAnimationTimeline { .. } => "set_animation_timeline",
             Self::EditAnimationTimeline { .. } => "edit_animation_timeline",
+            Self::EditCameraKeys { .. } => "edit_camera_keys",
             Self::SetAnimator { .. } => "set_animator",
             Self::CreateAnimationTimeline { .. } => "create_animation_timeline",
             Self::CreatePreset { .. } => "create_preset",

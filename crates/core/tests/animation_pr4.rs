@@ -1,0 +1,374 @@
+use core::{CoreHandle, CoreHost};
+use project::math::Mat4;
+use project::*;
+use protocol::commands::Limits;
+use protocol::{Method, Request};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::Cursor;
+
+fn request(method: Method, params: Value) -> Request {
+    Request {
+        protocol: protocol::PROTOCOL_VERSION.into(),
+        request_id: {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("r{id}")
+        },
+        method,
+        params,
+    }
+}
+
+fn call(core: &CoreHandle, method: Method, params: Value) -> Value {
+    let response = core.request(request(method, params));
+    if let Some(error) = response.error {
+        panic!("{error:?}");
+    }
+    response.result.unwrap()
+}
+
+fn wait(core: &CoreHandle, job: Value) -> Value {
+    let id = job["job_id"].as_str().unwrap().to_owned();
+    loop {
+        let value = call(core, Method::JobGet, json!({"job_id":id}));
+        if value["state"].is_string()
+            && ["succeeded", "failed", "cancelled"].contains(&value["state"].as_str().unwrap())
+        {
+            return value;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn asset(id: AssetId, location: &str, media_type: &str, bytes: &[u8]) -> Asset {
+    Asset {
+        id,
+        location: location.into(),
+        media_type: media_type.into(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+        size: bytes.len() as u64,
+        origin: None,
+        references: Vec::new(),
+    }
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    _host: CoreHost,
+    core: CoreHandle,
+    camera: NodeId,
+    timeline: AssetId,
+    clip: AssetId,
+}
+
+fn fixture() -> Fixture {
+    fixture_with_capture(None)
+}
+
+fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("project");
+    let mut document = ProjectDocument::new_project("Camera wire");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let mut camera = Node::new(
+        "Camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: vec![Parameter::floats("fov", [30.0])],
+            pose: Some(CameraPose {
+                start: Mat4::identity().0,
+                end: Mat4::identity().0,
+            }),
+        },
+    );
+    camera.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let camera_id = camera.id;
+    scene.options.push(camera_id);
+    scene.render_camera = Some(camera_id);
+    scene.nodes.insert(camera_id, camera);
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    document.folders.insert("Animation".into());
+
+    let clip_id = AssetId::new();
+    let clip = AnimationClip {
+        format: 1,
+        duration_seconds: 1.0,
+        channels: vec![
+            AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Translation,
+                interpolation: AnimationInterpolation::Linear,
+                keys: vec![
+                    AnimationKey {
+                        time_seconds: 0.0,
+                        value: vec![0.0, 0.0, 0.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                    },
+                    AnimationKey {
+                        time_seconds: 1.0,
+                        value: vec![2.0, 0.0, 0.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                    },
+                ],
+            },
+            AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Fov,
+                interpolation: AnimationInterpolation::Linear,
+                keys: vec![
+                    AnimationKey {
+                        time_seconds: 0.0,
+                        value: vec![30.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                    },
+                    AnimationKey {
+                        time_seconds: 1.0,
+                        value: vec![60.0],
+                        in_tangent: None,
+                        out_tangent: None,
+                    },
+                ],
+            },
+        ],
+    };
+    let clip_bytes = serde_json::to_vec(&clip).unwrap();
+    let timeline = AssetId::new();
+    let timeline_value = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            binding: "Camera".into(),
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let timeline_bytes = serde_json::to_vec(&timeline_value).unwrap();
+    document.assets.insert(
+        clip_id,
+        asset(
+            clip_id,
+            "Animation/Camera.animclip",
+            CLIP_MEDIA_TYPE,
+            &clip_bytes,
+        ),
+    );
+    let mut timeline_asset = asset(
+        timeline,
+        "Animation/Shot.timeline",
+        TIMELINE_MEDIA_TYPE,
+        &timeline_bytes,
+    );
+    timeline_asset.references = vec![clip_id];
+    document.assets.insert(timeline, timeline_asset);
+    document.validate().unwrap();
+    let mut session = ProjectSession::new(document).unwrap();
+    let mut store = FolderStore::create_v4(
+        &path,
+        session.document().id,
+        "Camera wire",
+        session.revision(),
+    )
+    .unwrap();
+    for asset in session.document().assets.values() {
+        let bytes = if asset.id == clip_id {
+            clip_bytes.clone()
+        } else {
+            timeline_bytes.clone()
+        };
+        store
+            .import_asset(asset, Cursor::new(bytes), || false)
+            .unwrap();
+    }
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    drop(store);
+
+    let host = if let Some(capture) = capture {
+        let services = std::sync::Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
+        CoreHost::start_with_services(
+            Limits::default(),
+            Some(core::services::ServiceConfig {
+                gui: false,
+                capture: Some(capture),
+                renderer: None,
+                directory: services,
+                geometry_cache: Default::default(),
+                capture_daemon: Default::default(),
+                project_directories: Default::default(),
+            }),
+        )
+    } else {
+        CoreHost::start(Limits::default())
+    };
+    let core = host.handle();
+    let state = call(&core, Method::ProjectGetState, json!({}));
+    let job = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":path,"expected_current":state["context"]}),
+    );
+    let opened = wait(&core, job);
+    assert_eq!(opened["state"], "succeeded", "{opened}");
+    Fixture {
+        _temp: temp,
+        _host: host,
+        core,
+        camera: camera_id,
+        timeline,
+        clip: clip_id,
+    }
+}
+
+fn current_project(core: &CoreHandle) -> Value {
+    call(core, Method::ProjectGetState, json!({}))["context"]["project"].clone()
+}
+
+fn select(fixture: &Fixture) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":current_project(&fixture.core),"timeline":fixture.timeline}),
+    )
+}
+
+#[test]
+fn animation_camera_reports_the_pose_and_state_reports_bindings() {
+    let fixture = fixture();
+    let selected = select(&fixture);
+    assert_eq!(selected["bindings"][0]["binding"], "Camera");
+    assert_eq!(
+        selected["bindings"][0]["nodes"][0]["id"],
+        fixture.camera.to_string()
+    );
+    assert_eq!(selected["bindings"][0]["nodes"][0]["kind"], "camera");
+
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":current_project(&fixture.core),"time_seconds":0.5}),
+    );
+    let camera = call(
+        &fixture.core,
+        Method::AnimationCamera,
+        json!({"project":current_project(&fixture.core),"node":fixture.camera}),
+    );
+    let matrix = camera["camera_to_world"].as_array().unwrap();
+    assert!((matrix[3].as_f64().unwrap() - 1.0).abs() < 1e-9, "{camera}");
+    assert_eq!(camera["fov_degrees"], 45.0);
+    assert_eq!(camera["time_seconds"], 0.5);
+    assert_eq!(camera["pose_generation"], 2);
+
+    let missing = fixture.core.request(request(
+        Method::AnimationCamera,
+        json!({"project":current_project(&fixture.core),"node":uuid::Uuid::new_v4()}),
+    ));
+    assert!(missing.error.is_some());
+}
+
+#[test]
+fn camera_key_edits_cross_the_wire_and_undo_restores_the_clip() {
+    let fixture = fixture();
+    select(&fixture);
+    let before_clip = fixture.core.request(request(
+        Method::ProjectGetAsset,
+        json!({"project":current_project(&fixture.core),"asset_id":fixture.clip}),
+    ));
+    assert!(before_clip.error.is_none());
+    let before = current_project(&fixture.core);
+    let applied = call(
+        &fixture.core,
+        Method::ProjectApply,
+        json!({"project":before,"edits":[{
+            "kind":"edit_camera_keys",
+            "timeline":fixture.timeline,
+            "binding":"Camera",
+            "operation":{"kind":"record","time_seconds":0.25}
+        }]}),
+    );
+    assert_ne!(applied["project"]["revision"], before["revision"]);
+    let asset = call(
+        &fixture.core,
+        Method::ProjectGetAsset,
+        json!({"project":current_project(&fixture.core),"asset_id":fixture.clip}),
+    );
+    let bytes = std::fs::read(asset["path"].as_str().unwrap()).unwrap();
+    let clip: AnimationClip = serde_json::from_slice(&bytes).unwrap();
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert!(translation.keys.iter().any(|key| key.time_seconds == 0.25));
+    let fov = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Fov)
+        .unwrap();
+    assert!(fov.keys.iter().any(|key| key.time_seconds == 0.25));
+
+    call(
+        &fixture.core,
+        Method::ProjectUndo,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    let restored = call(
+        &fixture.core,
+        Method::ProjectGetAsset,
+        json!({"project":current_project(&fixture.core),"asset_id":fixture.clip}),
+    );
+    let bytes = std::fs::read(restored["path"].as_str().unwrap()).unwrap();
+    let clip: AnimationClip = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        !clip
+            .channels
+            .iter()
+            .flat_map(|channel| &channel.keys)
+            .any(|key| key.time_seconds == 0.25)
+    );
+    call(
+        &fixture.core,
+        Method::ProjectRedo,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    let redone = call(
+        &fixture.core,
+        Method::ProjectGetAsset,
+        json!({"project":current_project(&fixture.core),"asset_id":fixture.clip}),
+    );
+    assert_eq!(redone["sha256"], asset["sha256"]);
+}
+
+#[test]
+fn animation_camera_is_static_without_a_selected_timeline() {
+    let fixture = fixture();
+    let camera = call(
+        &fixture.core,
+        Method::AnimationCamera,
+        json!({"project":current_project(&fixture.core),"node":fixture.camera}),
+    );
+    assert_eq!(camera["fov_degrees"], 30.0);
+    let matrix = camera["camera_to_world"].as_array().unwrap();
+    assert_eq!(matrix[0], 1.0);
+    assert_eq!(matrix[5], 1.0);
+    assert_eq!(matrix[10], 1.0);
+    let state = call(
+        &fixture.core,
+        Method::AnimationState,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    assert_eq!(state["bindings"], json!([]));
+}

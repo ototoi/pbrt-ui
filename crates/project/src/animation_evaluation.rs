@@ -11,7 +11,8 @@ mod animation_legacy;
 mod animation_preview;
 
 pub use animation_legacy::legacy_animated_diagnostics;
-use animation_legacy::{matching_animators_from_scene, old_animated_diagnostics};
+pub(crate) use animation_legacy::matching_animators_from_scene;
+use animation_legacy::old_animated_diagnostics;
 pub use animation_preview::{animation_delta, apply_pose_to_preview};
 
 const EPSILON: f64 = 1e-9;
@@ -458,6 +459,41 @@ impl PreparedAnimation {
         &self.base_frame
     }
 
+    /// Track bindings and the scene nodes each one resolves to. Used by the
+    /// Timeline panel to tell a camera track from the other tracks.
+    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String)>)> {
+        let Some(scene) = self.document.scene(Some(self.scene_id)) else {
+            return Vec::new();
+        };
+        self.tracks
+            .iter()
+            .map(|track| {
+                let nodes = matching_animators_from_scene(scene, &self.document, &track.binding)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let node = scene.nodes.get(&id)?;
+                        let kind = match &node.data {
+                            NodeKind::Scope {
+                                scope: ScopeKind::Attribute | ScopeKind::Transform,
+                                ..
+                            } => "group",
+                            NodeKind::Entity { entity, .. } => match entity {
+                                EntityKind::Shape => "shape",
+                                EntityKind::Light => "light",
+                                EntityKind::AreaLight => "area_light",
+                                EntityKind::Camera => "camera",
+                            },
+                            NodeKind::Instance { .. } => "instance",
+                            _ => return None,
+                        };
+                        Some((id, kind.to_owned()))
+                    })
+                    .collect();
+                (track.binding.clone(), nodes)
+            })
+            .collect()
+    }
+
     pub fn is_preview_target(&self, id: NodeId) -> bool {
         self.document
             .scene(Some(self.scene_id))
@@ -705,7 +741,7 @@ fn evaluate_pose(
             .nodes
             .get(&camera)
             .ok_or_else(|| invalid("render camera is missing from scene options"))?;
-        let (start, end) = pose_camera_to_world(scene, document, camera, state, &overrides)?;
+        let (start, end) = pose_camera_to_world(scene, document, camera, state, &overrides, &eval)?;
         eval.coordinates.insert("camera".into(), (start, end));
     } else {
         eval.coordinates.remove("camera");
@@ -847,7 +883,7 @@ fn apply_pose_node(
             entity: EntityKind::Camera,
             ..
         } => {
-            let (start, end) = pose_camera_to_world(scene, document, id, state, overrides)?;
+            let (start, end) = pose_camera_to_world(scene, document, id, state, overrides, eval)?;
             eval.coordinates.insert("camera".into(), (start, end));
         }
         _ => {}
@@ -885,6 +921,7 @@ fn pose_camera_to_world(
     id: NodeId,
     state: &GraphicsState,
     overrides: &PoseOverrides<'_>,
+    eval: &PoseEval,
 ) -> crate::Result<(Mat4, Mat4)> {
     if let Some(target) = overrides
         .targets
@@ -892,10 +929,13 @@ fn pose_camera_to_world(
         .find(|t| t.node == id && overrides.replacements.contains_key(&id))
     {
         let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
-        return Ok((local, local));
+        let world = camera_world_from_local(scene, &eval.nodes, id, local);
+        return Ok((world, world));
     }
     if let Some(pose) = pose_camera(scene, id) {
-        return Ok((Mat4(pose.start), Mat4(pose.end)));
+        let start = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.start));
+        let end = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.end));
+        return Ok((start, end));
     }
     let _ = document;
     Ok((
@@ -917,10 +957,13 @@ fn referenced_pose_camera(
         .find(|t| t.node == id && overrides.replacements.contains_key(&id))
     {
         let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
-        return Ok((local, local));
+        let world = camera_world_from_local(scene, &eval.nodes, id, local);
+        return Ok((world, world));
     }
     if let Some(pose) = pose_camera(scene, id) {
-        return Ok((Mat4(pose.start), Mat4(pose.end)));
+        let start = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.start));
+        let end = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.end));
+        return Ok((start, end));
     }
     let state = eval
         .nodes
@@ -989,7 +1032,7 @@ fn frame_from_pose(
                 parameters,
                 ..
             } => {
-                let matrix = if let Some(target) = targets
+                let local = if let Some(target) = targets
                     .iter()
                     .find(|t| t.node == *id && replacements.contains_key(id))
                 {
@@ -997,15 +1040,17 @@ fn frame_from_pose(
                 } else if let Some(pose) = pose_camera(scene, *id) {
                     Mat4(pose.start)
                 } else {
-                    inverse(
-                        evaluated
-                            .nodes
-                            .get(id)
-                            .map(|s| s.start)
-                            .unwrap_or(Mat4::identity()),
-                    )
-                    .unwrap_or(Mat4::identity())
+                    let state = evaluated
+                        .nodes
+                        .get(id)
+                        .map(|s| s.start)
+                        .unwrap_or(Mat4::identity());
+                    let parent = camera_parent_entry_state(scene, &evaluated.nodes, *id);
+                    inverse(state)
+                        .map(|inverse_state| inverse_state.compose(parent))
+                        .unwrap_or(Mat4::identity())
                 };
+                let matrix = camera_world_from_local(scene, &evaluated.nodes, *id, local);
                 camera_to_world.insert(*id, matrix);
                 fov_degrees.insert(
                     *id,
@@ -1144,6 +1189,69 @@ fn resolve_target_path(scene: &SceneDocument, animator: NodeId, path: &[String])
     Some(current)
 }
 
+fn camera_parent_entry_state(
+    scene: &SceneDocument,
+    nodes: &BTreeMap<NodeId, GraphicsState>,
+    id: NodeId,
+) -> Mat4 {
+    if scene.options.contains(&id) {
+        return Mat4::identity();
+    }
+    scene
+        .nodes
+        .iter()
+        .find_map(|(parent, node)| match &node.data {
+            NodeKind::Scope { children, .. } if children.contains(&id) => Some(*parent),
+            _ => None,
+        })
+        .and_then(|parent| nodes.get(&parent))
+        .map(|state| state.start)
+        .unwrap_or(Mat4::identity())
+}
+
+/// The camera's pose in its parent's space. A stored `pose` is already this
+/// value; a pose-less camera's local transform is the inverse of its
+/// world-to-camera run relative to the parent's entry state.
+pub(crate) fn camera_local_matrix(
+    scene: &SceneDocument,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+) -> Option<Mat4> {
+    if let Some(pose) = pose_camera(scene, id) {
+        return Some(Mat4(pose.start));
+    }
+    let state = evaluated.nodes.get(&id)?.start;
+    let parent = camera_parent_entry_state(scene, &evaluated.nodes, id);
+    Some(inverse(state)?.compose(parent))
+}
+
+fn camera_world_from_local(
+    scene: &SceneDocument,
+    nodes: &BTreeMap<NodeId, GraphicsState>,
+    id: NodeId,
+    local: Mat4,
+) -> Mat4 {
+    let parent = camera_parent_entry_state(scene, nodes, id);
+    inverse(parent)
+        .map(|parent_to_world| local.compose(parent_to_world))
+        .unwrap_or(local)
+}
+
+fn camera_world_from_evaluated(
+    scene: &SceneDocument,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+) -> Mat4 {
+    if let Some(pose) = pose_camera(scene, id) {
+        return camera_world_from_local(scene, &evaluated.nodes, id, Mat4(pose.start));
+    }
+    evaluated
+        .nodes
+        .get(&id)
+        .and_then(|state| inverse(state.start))
+        .unwrap_or(Mat4::identity())
+}
+
 fn prepare_target(
     scene: &SceneDocument,
     evaluated: &EvaluatedScene,
@@ -1165,16 +1273,8 @@ fn prepare_target(
         }
     );
     let (scope, run_start, transform_ids, entry, local, base_hint) = if camera {
-        // Camera pose is its local value in the current project model. The
-        // existing evaluator keeps camera-to-world output separately.
-        let pose = match &node.data {
-            NodeKind::Entity {
-                pose: Some(pose), ..
-            } => pose.start,
-            NodeKind::Entity { pose: None, .. } => Mat4::identity().0,
-            _ => unreachable!(),
-        };
-        let base = Mat4(pose);
+        // The camera's pose is its local value in the current project model.
+        let base = camera_local_matrix(scene, evaluated, target).unwrap_or(Mat4::identity());
         (
             scene.world,
             0,
@@ -1424,7 +1524,15 @@ fn base_trs_from_local(local: Mat4, hint: Option<BaseTrs>) -> Option<LocalTrs> {
             return Some(candidate);
         }
     }
-    None
+    // A camera's pose is the authoritative local matrix; imported glTF
+    // nodes carry a hint. For a pose without one, the same TRS
+    // decomposition the camera key editor records is the fallback.
+    let trs = transform_trs::decompose(&local).ok()?;
+    Some(LocalTrs {
+        translation: trs.translation,
+        rotation: normalize_quaternion(quaternion_from_euler_degrees(trs.rotation_euler_degrees))?,
+        scale: trs.scale,
+    })
 }
 
 fn compose_local_trs(trs: &LocalTrs) -> Mat4 {
@@ -1689,21 +1797,9 @@ fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> Fr
                 entity: EntityKind::Camera,
                 implementation,
                 parameters,
-                pose,
                 ..
             } => {
-                let matrix = if let Some(pose) = pose {
-                    Mat4(pose.start)
-                } else {
-                    inverse(
-                        evaluated
-                            .nodes
-                            .get(id)
-                            .map(|s| s.start)
-                            .unwrap_or(Mat4::identity()),
-                    )
-                    .unwrap_or(Mat4::identity())
-                };
+                let matrix = camera_world_from_evaluated(scene, evaluated, *id);
                 camera_to_world.insert(*id, matrix);
                 fov_degrees.insert(
                     *id,
@@ -1752,7 +1848,7 @@ fn node_world_sample(
         .or(Some(sample))
 }
 
-fn camera_fov(
+pub(crate) fn camera_fov(
     implementation: &str,
     parameters: &[Parameter],
     _state: Option<&GraphicsState>,
