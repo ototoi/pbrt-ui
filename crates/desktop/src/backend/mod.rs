@@ -567,12 +567,12 @@ pub enum Update {
     AnimationTimelines {
         project: Value,
         timelines: Vec<Value>,
-        clips: Vec<Value>,
     },
     AnimationTimeline {
         project: Value,
         timeline: String,
-        payload: Result<project::AnimationTimeline, String>,
+        /// The payload and the file names of the clips it places.
+        payload: Result<(project::AnimationTimeline, BTreeMap<String, String>), String>,
     },
 }
 /// What the window opens at startup.

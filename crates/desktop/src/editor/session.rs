@@ -1250,7 +1250,6 @@ impl Session {
                                     }
                                     if let Some(reference) = project.context.project.clone() {
                                         let value = serde_json::to_value(reference).unwrap_or_default();
-                                        this.send(Command::AnimationTimelines { project: value.clone() }, cx);
                                         if let Some(timeline) = this.animation_timeline_id.clone() {
                                             this.send(
                                                 Command::AnimationTimeline {
@@ -1265,7 +1264,7 @@ impl Session {
                                         this.animation_scrub_pending = None;
                                         this.animation_state = None;
                                         this.animation_timelines.clear();
-                                        this.animation_clips.clear();
+                                        this.animation_clip_names.clear();
                                         this.animation_timeline = None;
                                         this.animation_timeline_id = None;
                                         this.animation_timeline_error = None;
@@ -1780,10 +1779,16 @@ impl Session {
                                                         != Some(&revision));
                                             this.animation_state = Some(parsed);
                                             if refresh {
+                                                // A revision-only change keeps the shown
+                                                // timeline until the re-read arrives.
+                                                if new_id != this.animation_timeline_id {
+                                                    this.animation_timeline = None;
+                                                    this.animation_clip_names.clear();
+                                                    this.animation_timeline_error = None;
+                                                }
                                                 this.animation_timeline_id = new_id.clone();
-                                                this.animation_timeline = None;
-                                                this.animation_timeline_error = None;
-                                                this.animation_timeline_revision = None;
+                                                // Asked once per revision, not on every poll.
+                                                this.animation_timeline_revision = Some(revision);
                                                 if let Some(timeline) = new_id {
                                                     this.send(
                                                         Command::AnimationTimeline {
@@ -1812,15 +1817,10 @@ impl Session {
                                         }
                                     }
                                 }
-                                Update::AnimationTimelines {
-                                    project,
-                                    timelines,
-                                    clips,
-                                } => {
+                                Update::AnimationTimelines { project, timelines } => {
                                     let current = this.project_value();
                                     if same_project_activation(&project, &current) {
                                         this.animation_timelines = timelines;
-                                        this.animation_clips = clips;
                                     }
                                 }
                                 Update::AnimationTimeline {
@@ -1834,8 +1834,9 @@ impl Session {
                                             == Some(timeline.as_str())
                                     {
                                         match payload {
-                                            Ok(payload) => {
+                                            Ok((payload, names)) => {
                                                 this.animation_timeline = Some(payload);
+                                                this.animation_clip_names = names;
                                                 this.animation_timeline_error = None;
                                             }
                                             Err(error) => {
@@ -2298,7 +2299,7 @@ impl Session {
             project: super::document::empty_project_state(),
             animation_state: None,
             animation_timelines: Vec::new(),
-            animation_clips: Vec::new(),
+            animation_clip_names: Default::default(),
             animation_timeline: None,
             animation_timeline_id: None,
             animation_timeline_error: None,

@@ -54,6 +54,18 @@ pub(super) fn clamp_seek_time(time: f64, duration: f64) -> f64 {
     time.clamp(0.0, last)
 }
 
+/// A band's label: the clip's file name, or a short id while unknown.
+fn clip_label(
+    names: &std::collections::BTreeMap<String, String>,
+    clip: project::AssetId,
+) -> String {
+    let id = clip.to_string();
+    names
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| id[..8].to_owned())
+}
+
 pub(super) fn unique_track_name(existing: &[String], base: &str) -> String {
     let base = if base.trim().is_empty() {
         "Track"
@@ -277,6 +289,16 @@ impl EditorPanel {
         });
     }
 
+    fn refresh_timeline_list(&mut self, cx: &mut Context<Self>) {
+        let project = self.session.read(cx).project_value();
+        if !project.is_object() {
+            return;
+        }
+        self.session.update(cx, |session, cx| {
+            session.send(Command::AnimationTimelines { project }, cx);
+        });
+    }
+
     /// Delete removes the selected band. Bound on the panel wrapper because
     /// that element holds the panel's focus handle.
     pub(super) fn timeline_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -300,7 +322,7 @@ impl EditorPanel {
         let timeline = session.animation_timeline.clone();
         let timeline_error = session.animation_timeline_error.clone();
         let timelines = session.animation_timelines.clone();
-        let clips = session.animation_clips.clone();
+        let clips = session.animation_clip_names.clone();
         let read_only = session.document().is_read_only();
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
@@ -429,7 +451,18 @@ impl EditorPanel {
             .py_1()
             .border_b_1()
             .border_color(rgb(0x353943))
-            .child(picker)
+            .child(
+                // The project-wide listing is fetched here, before the menu
+                // opens, rather than after every edit.
+                div()
+                    .id("timeline-picker-area")
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.refresh_timeline_list(cx);
+                        }
+                    }))
+                    .child(picker),
+            )
             .child(play_button)
             .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label));
 
@@ -646,7 +679,7 @@ impl EditorPanel {
         &mut self,
         track: &project::AnimationTrack,
         metrics: TimelineMetrics,
-        clips: &[Value],
+        clips: &std::collections::BTreeMap<String, String>,
         read_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -680,12 +713,7 @@ impl EditorPanel {
                     .placements
                     .iter()
                     .find(|placement| placement.id == preview.placement)?;
-                let clip_name = clips
-                    .iter()
-                    .find(|entry| entry["id"].as_str() == Some(placement.clip.to_string().as_str()))
-                    .and_then(|entry| entry["name"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| placement.clip.to_string()[..8].to_owned());
+                let clip_name = clip_label(clips, placement.clip);
                 Some((clip_name, placement.duration_seconds, preview.start_seconds))
             })
         };
@@ -704,12 +732,7 @@ impl EditorPanel {
                 style.bg(rgb(0x2b3b32))
             });
         for placement in &track.placements {
-            let clip_name = clips
-                .iter()
-                .find(|entry| entry["id"].as_str() == Some(placement.clip.to_string().as_str()))
-                .and_then(|entry| entry["name"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| placement.clip.to_string()[..8].to_owned());
+            let clip_name = clip_label(clips, placement.clip);
             let preview = self
                 .timeline
                 .drag_preview

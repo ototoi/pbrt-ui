@@ -156,7 +156,8 @@ struct Session {
     /// the Timeline panel draws.
     pub(super) animation_state: Option<protocol::commands::AnimationState>,
     pub(super) animation_timelines: Vec<serde_json::Value>,
-    pub(super) animation_clips: Vec<serde_json::Value>,
+    /// Clip id → file name for the selected timeline's bands.
+    pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,
     pub(super) animation_timeline: Option<project::AnimationTimeline>,
     pub(super) animation_timeline_id: Option<String>,
     pub(super) animation_timeline_error: Option<String>,

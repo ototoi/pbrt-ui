@@ -5,10 +5,12 @@
 use super::*;
 
 /// Every `.timeline` asset in the project, sorted by name for the picker.
+/// This walks the whole project, so it runs only when the panel or the
+/// picker opens, not on every revision.
 pub(super) fn animation_timeline_entries(
     core: &CoreHandle,
     project: &Value,
-) -> Result<(Vec<Value>, Vec<Value>), String> {
+) -> Result<Vec<Value>, String> {
     let items = super::core_client::project_items(core, project)?;
     let entries = items
         .as_object()
@@ -34,17 +36,7 @@ pub(super) fn animation_timeline_entries(
                     .cmp(b["location"].as_str().unwrap_or_default())
             })
     });
-    let mut clips = entries
-        .into_iter()
-        .filter(|entry| entry["media_type"] == project::CLIP_MEDIA_TYPE)
-        .collect::<Vec<_>>();
-    clips.sort_by(|a, b| {
-        a["name"]
-            .as_str()
-            .unwrap_or_default()
-            .cmp(b["name"].as_str().unwrap_or_default())
-    });
-    Ok((timelines, clips))
+    Ok(timelines)
 }
 
 /// Read and verify the current staged/persisted timeline payload.
@@ -80,6 +72,37 @@ pub(super) fn animation_timeline_payload(
         return Err("unsupported animation timeline payload format".into());
     }
     Ok(payload)
+}
+
+/// File names of the clips a timeline places, for the band labels. One
+/// lookup per distinct clip; a clip that cannot be read keeps no name.
+pub(super) fn animation_clip_names(
+    core: &CoreHandle,
+    project: &Value,
+    timeline: &project::AnimationTimeline,
+) -> BTreeMap<String, String> {
+    let ids = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .placements
+                .iter()
+                .map(|placement| placement.clip.to_string())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    ids.into_iter()
+        .filter_map(|id| {
+            let asset = request(
+                core,
+                Method::ProjectGetAsset,
+                json!({"project":project,"asset_id":id}),
+            )
+            .ok()?;
+            let name = asset["location"].as_str()?.rsplit('/').next()?.to_owned();
+            Some((id, name))
+        })
+        .collect()
 }
 
 impl Display {

@@ -341,12 +341,8 @@ impl Display {
                 }
                 Command::AnimationTimelines { project } => {
                     match super::animation::animation_timeline_entries(&self.core, &project) {
-                        Ok((timelines, clips)) => {
-                            let _ = self.tx.send(Update::AnimationTimelines {
-                                project,
-                                timelines,
-                                clips,
-                            });
+                        Ok(timelines) => {
+                            let _ = self.tx.send(Update::AnimationTimelines { project, timelines });
                             Ok(())
                         }
                         Err(error) => {
@@ -358,7 +354,12 @@ impl Display {
                 Command::AnimationTimeline { project, timeline } => {
                     let payload = super::animation::animation_timeline_payload(
                         &self.core, &project, &timeline,
-                    );
+                    )
+                    .map(|payload| {
+                        let names =
+                            super::animation::animation_clip_names(&self.core, &project, &payload);
+                        (payload, names)
+                    });
                     let _ = self.tx.send(Update::AnimationTimeline {
                         project,
                         timeline,
