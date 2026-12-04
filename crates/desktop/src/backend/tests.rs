@@ -4912,3 +4912,99 @@ fn light_transform_during_animation_updates_resident_placements() {
     assert!((frame.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
     assert!((frame.lights[0].world_from_light[3] - 4.0).abs() < 1e-9);
 }
+
+/// A seek that lands while a material edit's appearance update is on the
+/// GPU: the late acknowledgement publishes nothing, and the next frame
+/// carries the new appearance with the latest pose, never the old pose.
+#[test]
+fn a_seek_during_an_appearance_update_publishes_only_the_latest_pose() {
+    let mut animation = animation_ready_display_from(concat!(
+        "WorldBegin\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [1 0 0]\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    ));
+    let core = animation._host.handle();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    let _ = animation.updates.try_iter().count();
+
+    // The material, found as Contents does, edited through project.apply.
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    while let Some(folder) = folders.pop() {
+        let page = request(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":animation.project.clone(),"folder":folder}),
+        )
+        .unwrap();
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            }
+        }
+    }
+    let edited = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":animation.project.clone(),"edits":[{
+            "kind":"set_parameter","target":{"kind":"resource","id":paint.unwrap()},
+            "name":"reflectance","value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.0,1.0,0.0]}}
+        }]}),
+    )
+    .unwrap();
+    animation.project = edited["project"].clone();
+    animation.display.sync_state();
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let protocol::preview_update::PreviewUpdate::UpdateAppearance { ids, .. } = update else {
+        panic!("a material edit updates the appearance");
+    };
+
+    // The seek arrives before the GPU acknowledges the appearance update.
+    animation_seek(&mut animation, 0.75);
+    animation.display.sync_state();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    animation.display.issue_gpu();
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. })),
+        "the overtaken update publishes nothing"
+    );
+
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { ids: latest, frame } = update else {
+        panic!("the latest seek applies a frame on the new appearance");
+    };
+    assert_eq!(
+        latest.appearance_gen, ids.appearance_gen,
+        "the new appearance stays"
+    );
+    assert!(latest.request_id > ids.request_id);
+    assert!(
+        (frame.draws[0].world_from_object[0][3] - 3.75).abs() < 1e-9,
+        "the latest pose"
+    );
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. })),
+        "the latest frame is published"
+    );
+}
