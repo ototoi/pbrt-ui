@@ -99,6 +99,15 @@ pub(crate) enum Work {
         /// place from the store (the app's own slots).
         stage_assets: bool,
     },
+    /// In-memory prepared resources for `preview_update`; NO package
+    /// written, NO `project.preview` job. Runs on the serial I/O thread
+    /// which owns the `ProjectStore`. `IoOutput::PreviewGeometry`.
+    PreviewUpdate {
+        store_id: Uuid,
+        snapshot: ProjectSnapshot,
+        geometry_cache: Option<std::sync::Arc<std::sync::Mutex<scene_parse::GeometryCache>>>,
+        stored_blobs: std::collections::BTreeMap<String, u64>,
+    },
 }
 pub(crate) enum AddImportKind {
     Scene,
@@ -121,7 +130,11 @@ pub(crate) enum IoCommand {
         scene: Option<project::SceneId>,
     },
 }
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum IoOutput {
+    /// In-memory `PreviewGeometry` for `preview_update`.
+    PreviewGeometry(scene_parse::ResolvedPreview),
+    CaptureReady,
     ArrayPrepared {
         lease: Option<Arc<project::PayloadLease>>,
     },
@@ -169,19 +182,20 @@ pub(crate) enum IoOutput {
         warnings: Vec<pbrt_io::ExportWarning>,
     },
 }
-struct ActiveProject {
-    session: ProjectSession,
-    store_id: Uuid,
-    path: Option<String>,
-    source_path: Option<String>,
+pub(crate) struct ActiveProject {
+    pub(crate) session: ProjectSession,
+    pub(crate) store_id: Uuid,
+    pub(crate) path: Option<String>,
+    pub(crate) source_path: Option<String>,
     unregistered: Vec<String>,
     mode: dto::ProjectMode,
-    asset_root: Option<String>,
+    pub(crate) asset_root: Option<String>,
     staging_owner: Option<Arc<project::Stage>>,
     /// Mesh bounds by content hash, so repeated drops decode a mesh once.
     mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
 }
-enum Pending {
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Pending {
     ArrayEdit {
         reference: dto::ProjectRef,
         store_id: Uuid,
@@ -215,7 +229,6 @@ enum Pending {
     Capture {
         config: crate::services::ServiceConfig,
         reference: dto::ProjectRef,
-        scene: project::SceneId,
         view: Option<ViewState>,
         view_revision: protocol::Revision,
         pick: Option<[f64; 2]>,
@@ -224,13 +237,26 @@ enum Pending {
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
-        package_lease: Option<std::sync::Arc<crate::services::CapturePreviewLease>>,
+        destination: String,
+        resources: Option<Arc<protocol::preview_update::PreviewResources>>,
+        snapshot: ProjectSnapshot,
     },
     Render {
         config: crate::services::ServiceConfig,
         reference: dto::ProjectRef,
         settings: RenderSettings,
         view: Option<ViewState>,
+    },
+    PreviewUpdate {
+        snapshot: ProjectSnapshot,
+        previous_resources: Option<Arc<protocol::preview_update::PreviewResources>>,
+        request: crate::preview_update::PreviewUpdateRequest,
+        reply: std::sync::mpsc::Sender<
+            Result<
+                protocol::preview_update::PreviewUpdate,
+                crate::preview_update::PreviewUpdateError,
+            >,
+        >,
     },
     Ipr {
         config: crate::services::ServiceConfig,
@@ -306,20 +332,22 @@ mod animation;
 
 #[derive(Default)]
 pub(crate) struct Projects {
-    active: Option<ActiveProject>,
-    activation: u64,
+    pub(crate) active: Option<ActiveProject>,
+    pub(crate) activation: u64,
     switch: Option<JobId>,
-    pending: HashMap<JobId, Pending>,
-    queue: VecDeque<IoCommand>,
+    pub(crate) pending: HashMap<JobId, Pending>,
+    pub(crate) queue: VecDeque<IoCommand>,
     /// the snapshot of the last successful app preview
     /// job of the current activation — the one base
     /// `project.preview_transforms` diffs against. One slot: advancing the
     /// activation clears it; a mismatching revision just means fallback.
     preview_base: Option<preview_transforms::PreviewBase>,
-    // A capture-owned package published by the I/O worker into the session jobs
-    // directory. Keep it independent of the desktop's installation base.
-    capture_base: Option<(dto::ProjectRef, project::SceneId, std::path::PathBuf)>,
+    // Headless capture resources, independent of the desktop installation base.
+    pub(crate) capture_base: Option<crate::preview_update::CapturePreviewBase>,
     pub(crate) animation: AnimationSession,
+    /// Prepared single resource model retained across `preview_update` calls.
+    pub(crate) prepared_preview: Option<crate::preview_update::PreparedPreview>,
+    pub(crate) preview_resource_generation: u64,
 }
 impl Projects {
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
@@ -338,6 +366,7 @@ impl Projects {
         self.activation += 1;
         self.preview_base = None;
         self.capture_base = None;
+        self.prepared_preview = None;
         self.animation.reset_for_activation();
     }
     /// Remember the snapshot of one successful `Pending::Preview` job as
@@ -346,20 +375,9 @@ impl Projects {
         self.preview_base = Some(preview_transforms::PreviewBase {
             activation: self.activation,
             snapshot,
-            root: None,
             animation_base: Default::default(),
             compatible_revision: Default::default(),
         });
-    }
-    pub(crate) fn record_preview_base_with_root(
-        &mut self,
-        snapshot: ProjectSnapshot,
-        root: std::path::PathBuf,
-    ) {
-        self.record_preview_base(snapshot);
-        if let Some(base) = self.preview_base.as_mut() {
-            base.root = Some(root);
-        }
     }
 
     pub(crate) fn is_active(&self) -> bool {

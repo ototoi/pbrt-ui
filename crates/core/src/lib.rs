@@ -1,6 +1,7 @@
 //! Single-owner application state shared by GUI and socket callers.
 pub use protocol as proto;
 pub mod preview_bindings;
+pub mod preview_update;
 mod project_io;
 pub mod runtime;
 pub mod services;

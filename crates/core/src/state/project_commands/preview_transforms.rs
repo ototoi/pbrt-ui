@@ -26,7 +26,6 @@ use super::*;
 pub(crate) struct PreviewBase {
     pub(crate) activation: u64,
     pub(crate) snapshot: ProjectSnapshot,
-    pub(crate) root: Option<std::path::PathBuf>,
     pub(crate) animation_base: std::cell::OnceCell<Option<project::PreparedAnimation>>,
     pub(crate) compatible_revision: std::cell::RefCell<Option<(protocol::Revision, bool)>>,
 }

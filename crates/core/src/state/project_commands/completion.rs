@@ -9,6 +9,38 @@ impl CoreState {
         let Some(pending) = self.projects.pending.remove(&id) else {
             return;
         };
+        // `preview_update` is not a job; reply typed, no job bookkeeping.
+        if let Pending::PreviewUpdate {
+            request,
+            reply,
+            previous_resources,
+            snapshot,
+        } = pending
+        {
+            match result {
+                Ok(IoOutput::PreviewGeometry(preview)) => {
+                    let _ = reply.send(self.finish_preview_update(
+                        &request,
+                        preview,
+                        previous_resources.as_deref(),
+                        snapshot,
+                    ));
+                }
+                Ok(_) => {
+                    let _ = reply.send(Err(
+                        crate::preview_update::PreviewUpdateError::EvaluationFailed(
+                            "unexpected I/O output".into(),
+                        ),
+                    ));
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(
+                        crate::preview_update::PreviewUpdateError::EvaluationFailed(error.message),
+                    ));
+                }
+            }
+            return;
+        }
         if self.projects.switch == Some(id) {
             self.projects.switch = None;
         }
@@ -18,7 +50,6 @@ impl CoreState {
             Pending::Capture {
                 config,
                 reference,
-                scene,
                 view,
                 view_revision,
                 pick,
@@ -26,16 +57,53 @@ impl CoreState {
                 debug_ao,
                 camera,
                 animation,
-                package_lease,
+                destination,
+                resources,
+                snapshot,
             } => {
                 let prepared = match result {
-                    // Capture consumes the direct-preview package itself; no
-                    // scene text or export manifest exists on this path.
-                    Ok(IoOutput::Previewed { path, .. }) if !cancelled => Ok(path),
                     Ok(_) if cancelled => Err(ErrorPayload::new(
                         ErrorCode::Cancelled,
                         "project capture cancelled",
                     )),
+                    Ok(IoOutput::CaptureReady) => resources.map(|r| (r, None)).ok_or_else(|| {
+                        ErrorPayload::new(ErrorCode::OutputInvalid, "capture resources missing")
+                    }),
+                    Ok(IoOutput::PreviewGeometry(preview)) => {
+                        let resources = Arc::new(protocol::preview_update::PreviewResources {
+                            base: 0,
+                            diagnostic_lines: crate::preview_update::diagnostic_lines(
+                                &preview.diagnostics,
+                            ),
+                            warning_count: preview
+                                .diagnostics
+                                .iter()
+                                .filter(|d| d.is_warning())
+                                .count(),
+                            manifest: Arc::new(preview.manifest),
+                            blobs: Arc::new(
+                                preview
+                                    .blobs
+                                    .into_iter()
+                                    .map(|(name, bytes)| (name, Arc::from(bytes)))
+                                    .collect(),
+                            ),
+                            editions: Default::default(),
+                            appearance_gen: 0,
+                            geometry_ids: Default::default(),
+                            appearance_ids: preview.appearance_keys,
+                            object_bounds: Arc::new(preview.object_bounds),
+                        });
+                        if self.projects.reference().as_ref() == Some(&reference) {
+                            self.projects.capture_base =
+                                Some(crate::preview_update::CapturePreviewBase {
+                                    reference: reference.clone(),
+                                    snapshot,
+                                    resources: resources.clone(),
+                                });
+                        }
+                        Ok((resources, Some(destination)))
+                    }
                     Ok(_) => Err(ErrorPayload::new(
                         ErrorCode::OutputInvalid,
                         "project capture preview returned an invalid result",
@@ -43,19 +111,13 @@ impl CoreState {
                     Err(error) => Err(error),
                 };
                 match prepared {
-                    Ok(root) => {
-                        if package_lease.is_none()
-                            && self.projects.reference().as_ref() == Some(&reference)
-                        {
-                            self.projects.capture_base =
-                                Some((reference.clone(), scene, std::path::PathBuf::from(&root)));
-                        }
+                    Ok((resources, destination)) => {
                         let record = &mut self.jobs[self.job_indices[&id]];
                         record.job.phase = "capturing".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
                             task: record.task.clone(),
                             work: crate::services::Work::ProjectCapture {
-                                root,
+                                destination,
                                 project: reference,
                                 view,
                                 view_revision,
@@ -64,7 +126,7 @@ impl CoreState {
                                 debug_ao,
                                 camera,
                                 animation,
-                                package_lease,
+                                resources,
                             },
                             config,
                         });
@@ -608,8 +670,7 @@ impl CoreState {
                     // driver never reparses the published geometry.json.
                     let slot = std::path::Path::new(&path);
                     if reference.activation == Revision::from_u64(self.projects.activation) {
-                        self.projects
-                            .record_preview_base_with_root(snapshot, slot.to_path_buf());
+                        self.projects.record_preview_base(snapshot);
                     }
                     Ok(json!({
                         "project":reference,

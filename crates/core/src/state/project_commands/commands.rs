@@ -1287,41 +1287,13 @@ impl CoreState {
             );
         }
         let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
-        let reusable_base_root = self.projects.preview_base.as_ref().and_then(|base| {
-            (base.activation == self.projects.activation
-                && base.snapshot.revision() == &project.revision
-                && base.snapshot.scene() == Some(project::SceneId(animation_scene))
-                && base
-                    .root
-                    .as_ref()
-                    .is_some_and(|root| root.join("geometry.json").is_file()))
-            .then(|| base.root.clone())
-            .flatten()
-        });
-        let reusable_base_root = reusable_base_root.or_else(|| {
-            let (reference, scene, root) = self.projects.capture_base.as_ref()?;
-            (reference == &project
-                && scene.0 == animation_scene
-                && root.join("geometry.json").is_file())
-            .then(|| root.clone())
-        });
-        // A desktop slot may have been retired or live on another filesystem.
-        // In either case build the accepted snapshot in the capture directory.
-        let package_lease = reusable_base_root.as_ref().and_then(|root| {
-            crate::services::CapturePreviewLease::pin(root, std::path::PathBuf::from(&destination))
-                .ok()
-                .map(std::sync::Arc::new)
-        });
+        let resources = self.capture_preview_resources(&project, &snapshot);
         let active = self.projects.active.as_mut().unwrap();
-        let work = Work::Preview {
+        let work = Work::PreviewUpdate {
             store_id: active.store_id,
-            snapshot,
-            destination,
-            store: None,
-            // The capture/pick slot reads only the manifest and blobs
-            // resolve assets in place.
+            snapshot: snapshot.clone(),
             geometry_cache: Some(geometry_cache),
-            stage_assets: false,
+            stored_blobs: Default::default(),
         };
         let path = active
             .path
@@ -1331,7 +1303,6 @@ impl CoreState {
         let pending = Pending::Capture {
             config: config.clone(),
             reference: project.clone(),
-            scene: project::SceneId(animation_scene),
             view,
             view_revision: protocol::Revision::from_u64(
                 self.stored_project_view()
@@ -1342,7 +1313,9 @@ impl CoreState {
             debug_ao,
             camera,
             animation,
-            package_lease: package_lease.clone(),
+            destination,
+            resources: resources.clone(),
+            snapshot,
         };
         let result = self.project_job(
             if pick.is_some() { "pick" } else { "capture" },
@@ -1351,21 +1324,11 @@ impl CoreState {
             work,
             pending,
         );
-        if let Some(package_lease) = package_lease {
-            // Reuse an already-published same-revision base package. Do not
-            // rebuild preview or copy blobs. Hard links pin the package
-            // against concurrent slot retirement until capture finishes.
+        if resources.is_some() {
+            // A prepared snapshot goes directly to the capture adapter.
             let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
             self.projects.queue.pop_back();
-            self.project_io_finished(
-                id,
-                Ok(IoOutput::Previewed {
-                    path: package_lease.root().to_string_lossy().into_owned(),
-                    draws: 0,
-                    unsupported: 0,
-                    warnings: Vec::new(),
-                }),
-            );
+            self.project_io_finished(id, Ok(IoOutput::CaptureReady));
         }
         Ok(result)
     }
