@@ -148,6 +148,12 @@ pub enum Method {
     AnimationSelectTimeline,
     #[serde(rename = "animation.seek")]
     AnimationSeek,
+    #[serde(rename = "animation.play")]
+    AnimationPlay,
+    #[serde(rename = "animation.pause")]
+    AnimationPause,
+    #[serde(rename = "animation.advance")]
+    AnimationAdvance,
 }
 
 /// A client request. `params` is method-specific and validated by core.

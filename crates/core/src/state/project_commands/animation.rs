@@ -54,7 +54,18 @@ impl CoreState {
                 .into_iter()
                 .chain(session.prepare_error.iter().map(wire_diagnostic))
                 .collect(),
+            details: None,
         })
+    }
+
+    fn animation_last_frame(duration_seconds: f64, fps: u32) -> u64 {
+        ((duration_seconds * f64::from(fps.max(1))).ceil() as u64).saturating_sub(1)
+    }
+
+    fn no_op_state(state: &mut protocol::commands::AnimationState, reason: &str) {
+        state.details = Some(protocol::commands::AnimationStateDetails {
+            reason: reason.to_owned(),
+        });
     }
 
     pub(crate) fn animation_select_timeline(
@@ -151,6 +162,98 @@ impl CoreState {
         self.projects.animation.pose_generation =
             self.projects.animation.pose_generation.saturating_add(1);
         self.projects.animation.playing = false;
+        let state = self.animation_state(project)?;
+        self.emit_animation_changed(&state);
+        Ok(state)
+    }
+
+    pub(crate) fn animation_play(
+        &mut self,
+        project: &dto::ProjectRef,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let session = &mut self.projects.animation;
+        if session.timeline.is_none() {
+            return Err(invalid("no animation timeline selected")
+                .with_details(json!({"reason":"no_timeline_selected"})));
+        }
+        if session.prepared.is_none() {
+            return Err(invalid("the selected animation timeline is not prepared")
+                .with_details(json!({"reason":"timeline_not_prepared"})));
+        }
+        let duration = session.duration_seconds.unwrap_or(0.0);
+        if duration <= 0.0 {
+            return Err(invalid("the selected animation timeline is empty")
+                .with_details(json!({"reason":"empty_timeline"})));
+        }
+        let fps = session.fps.unwrap_or(24).max(1);
+        let last_frame = Self::animation_last_frame(duration, fps);
+        let current_frame = (session.time_seconds * f64::from(fps)).floor().max(0.0) as u64;
+        let mut changed = false;
+        if current_frame >= last_frame {
+            if session.time_seconds != 0.0 {
+                session.time_seconds = 0.0;
+                session.pose_generation = session.pose_generation.saturating_add(1);
+            }
+            changed = true;
+        }
+        if !session.playing {
+            session.playing = true;
+            changed = true;
+        }
+        let state = self.animation_state(project)?;
+        if changed {
+            self.emit_animation_changed(&state);
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn animation_pause(
+        &mut self,
+        project: &dto::ProjectRef,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let was_playing = self.projects.animation.playing;
+        self.projects.animation.playing = false;
+        let state = self.animation_state(project)?;
+        if was_playing {
+            self.emit_animation_changed(&state);
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn animation_advance(
+        &mut self,
+        project: &dto::ProjectRef,
+        from_frame: u64,
+    ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
+        self.projects.check(project)?;
+        let session = &mut self.projects.animation;
+        if !session.playing {
+            let mut state = self.animation_state(project)?;
+            Self::no_op_state(&mut state, "not_playing");
+            return Ok(state);
+        }
+        let fps = session.fps.unwrap_or(24).max(1);
+        let current_frame = (session.time_seconds * f64::from(fps)).floor().max(0.0) as u64;
+        if current_frame != from_frame {
+            let mut state = self.animation_state(project)?;
+            Self::no_op_state(&mut state, "stale_frame");
+            return Ok(state);
+        }
+        let duration = session.duration_seconds.unwrap_or(0.0);
+        let last_frame = Self::animation_last_frame(duration, fps);
+        let next_frame = from_frame.saturating_add(1);
+        if next_frame > last_frame {
+            if current_frame != last_frame {
+                session.time_seconds = last_frame as f64 / f64::from(fps);
+                session.pose_generation = session.pose_generation.saturating_add(1);
+            }
+            session.playing = false;
+        } else {
+            session.time_seconds = next_frame as f64 / f64::from(fps);
+            session.pose_generation = session.pose_generation.saturating_add(1);
+        }
         let state = self.animation_state(project)?;
         self.emit_animation_changed(&state);
         Ok(state)

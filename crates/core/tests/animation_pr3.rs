@@ -80,6 +80,45 @@ fn fixture() -> Fixture {
     }
 }
 
+fn playable(fixture: &Fixture) {
+    edit(
+        fixture,
+        json!({"kind":"set_timing","fps":24,"duration_seconds":1.0}),
+    );
+}
+
+fn state(fixture: &Fixture) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationState,
+        json!({"project":current_project(&fixture.core)}),
+    )
+}
+
+fn play(fixture: &Fixture) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationPlay,
+        json!({"project":current_project(&fixture.core)}),
+    )
+}
+
+fn pause(fixture: &Fixture) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationPause,
+        json!({"project":current_project(&fixture.core)}),
+    )
+}
+
+fn advance(fixture: &Fixture, from_frame: u64) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationAdvance,
+        json!({"project":current_project(&fixture.core),"from_frame":from_frame}),
+    )
+}
+
 fn current_project(core: &CoreHandle) -> Value {
     call(core, Method::ProjectGetState, json!({}))["context"]["project"].clone()
 }
@@ -188,4 +227,198 @@ fn a_refused_timeline_operation_does_not_move_the_playhead() {
         json!({"project":current_project(&fixture.core)}),
     );
     assert_eq!(after, before);
+}
+
+#[test]
+fn play_advances_every_frame_and_stops_at_the_last_one_without_looping() {
+    let fixture = fixture();
+    playable(&fixture);
+    let state = play(&fixture);
+    assert_eq!(state["playing"], true);
+    assert_eq!(state["frame"], 0);
+    let mut generation = state["pose_generation"].as_u64().unwrap();
+    for frame in 1..24 {
+        let state = advance(&fixture, frame - 1);
+        assert_eq!(state["frame"], frame);
+        assert_eq!(state["time_seconds"], frame as f64 / 24.0);
+        assert_eq!(state["playing"], true);
+        let next = state["pose_generation"].as_u64().unwrap();
+        assert_eq!(next, generation + 1);
+        generation = next;
+    }
+    let stopped = advance(&fixture, 23);
+    assert_eq!(stopped["frame"], 23);
+    assert_eq!(stopped["time_seconds"], 23.0 / 24.0);
+    assert_eq!(stopped["playing"], false);
+    assert_eq!(stopped["pose_generation"], generation);
+
+    let idle = advance(&fixture, 23);
+    assert_eq!(idle["details"]["reason"], "not_playing");
+    assert_eq!(idle["frame"], 23);
+    assert_eq!(idle["pose_generation"], generation);
+
+    let replayed = play(&fixture);
+    assert_eq!(replayed["frame"], 0);
+    assert_eq!(replayed["time_seconds"], 0.0);
+    assert_eq!(replayed["playing"], true);
+    assert_eq!(replayed["pose_generation"], generation + 1);
+    let paused = pause(&fixture);
+    assert_eq!(paused["playing"], false);
+    assert_eq!(paused["pose_generation"], generation + 1);
+}
+
+#[test]
+fn advance_reports_stale_frames_without_changing_state() {
+    let fixture = fixture();
+    playable(&fixture);
+    play(&fixture);
+    let before = state(&fixture);
+    let stale = advance(&fixture, 5);
+    assert_eq!(stale["details"]["reason"], "stale_frame");
+    assert_eq!(stale["frame"], before["frame"]);
+    assert_eq!(stale["time_seconds"], before["time_seconds"]);
+    assert_eq!(stale["pose_generation"], before["pose_generation"]);
+    assert_eq!(stale["playing"], true);
+}
+
+#[test]
+fn play_refuses_an_unselected_or_zero_length_timeline() {
+    let fixture = fixture();
+    let response = fixture.core.request(request(
+        Method::AnimationPlay,
+        json!({"project":current_project(&fixture.core)}),
+    ));
+    let error = response
+        .error
+        .expect("zero-length timeline must refuse play");
+    assert_eq!(error.details.unwrap()["reason"], "empty_timeline");
+
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":current_project(&fixture.core),"timeline":Value::Null}),
+    );
+    let response = fixture.core.request(request(
+        Method::AnimationPlay,
+        json!({"project":current_project(&fixture.core)}),
+    ));
+    let error = response.error.expect("no selection must refuse play");
+    assert_eq!(error.details.unwrap()["reason"], "no_timeline_selected");
+}
+
+#[test]
+fn playback_and_seek_do_not_touch_revision_history_or_dirty_state() {
+    let fixture = fixture();
+    playable(&fixture);
+    let job = call(
+        &fixture.core,
+        Method::ProjectSave,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    assert_eq!(wait(&fixture.core, job)["state"], "succeeded");
+    let before = call(&fixture.core, Method::ProjectGetState, json!({}));
+    play(&fixture);
+    advance(&fixture, 0);
+    advance(&fixture, 1);
+    pause(&fixture);
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":current_project(&fixture.core),"time_seconds":0.5}),
+    );
+    play(&fixture);
+    pause(&fixture);
+    let after = call(&fixture.core, Method::ProjectGetState, json!({}));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn seek_select_deselect_scene_switch_and_edit_stop_playback() {
+    let fixture = fixture();
+    playable(&fixture);
+
+    play(&fixture);
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":current_project(&fixture.core),"time_seconds":0.5}),
+    );
+    assert_eq!(state(&fixture)["playing"], false);
+
+    play(&fixture);
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":current_project(&fixture.core),"timeline":fixture.timeline}),
+    );
+    let selected = state(&fixture);
+    assert_eq!(selected["playing"], false);
+    assert_eq!(selected["time_seconds"], 0.0);
+
+    play(&fixture);
+    edit(&fixture, json!({"kind":"add_track","binding":"Actor"}));
+    assert_eq!(state(&fixture)["playing"], false);
+
+    play(&fixture);
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":current_project(&fixture.core),"timeline":Value::Null}),
+    );
+    let cleared = state(&fixture);
+    assert_eq!(cleared["playing"], false);
+    assert!(cleared["timeline"].is_null());
+
+    let created = call(
+        &fixture.core,
+        Method::ProjectApply,
+        json!({"project":current_project(&fixture.core),"edits":[
+            {"kind":"create_scene","location":"Second.scene"}
+        ]}),
+    );
+    let scene = created["created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "scene")
+        .unwrap()["id"]
+        .clone();
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":current_project(&fixture.core),"timeline":fixture.timeline}),
+    );
+    play(&fixture);
+    call(
+        &fixture.core,
+        Method::ProjectOpenScene,
+        json!({"project":current_project(&fixture.core),"scene":scene}),
+    );
+    let switched = state(&fixture);
+    assert_eq!(switched["playing"], false);
+    assert!(switched["timeline"].is_null());
+}
+
+#[test]
+fn play_pause_and_advance_emit_animation_changed_events() {
+    let fixture = fixture();
+    playable(&fixture);
+    let cursor = call(&fixture.core, Method::AppGetState, json!({}))["event_sequence"].clone();
+    play(&fixture);
+    advance(&fixture, 0);
+    pause(&fixture);
+    let events = call(
+        &fixture.core,
+        Method::EventsRead,
+        json!({"after":cursor,"limit":100}),
+    );
+    let events = events["events"].as_array().cloned().unwrap_or_default();
+    let animation = events
+        .iter()
+        .filter(|event| event["kind"] == "animation.changed")
+        .collect::<Vec<_>>();
+    assert_eq!(animation.len(), 3, "{events:?}");
+    assert_eq!(animation[0]["payload"]["playing"], true);
+    assert_eq!(animation[1]["payload"]["frame"], 1);
+    assert_eq!(animation[2]["payload"]["playing"], false);
 }

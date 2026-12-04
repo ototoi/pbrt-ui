@@ -77,6 +77,9 @@ def generate():
         'animation.state': obj({'project': project_ref}, ['project']),
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
+        'animation.play': obj({'project': project_ref}, ['project']),
+        'animation.pause': obj({'project': project_ref}, ['project']),
+        'animation.advance': obj({'project': project_ref, 'from_frame': {'type': 'integer', 'minimum': 0}}, ['project', 'from_frame']),
     })
     timeline_operation = {'oneOf': [
         obj({'kind': {'const': 'add_track'}, 'binding': text}, ['kind', 'binding']),
