@@ -80,6 +80,12 @@ impl Display {
                 let current = &self.last_project["context"]["project"];
                 let same_activation = current["project_id"] == previous["project_id"]
                     && current["activation"] == previous["activation"];
+                if !same_activation {
+                    // An animation state published before this project update
+                    // was dropped by the window as belonging to another
+                    // project; forget it so the next poll sends it again.
+                    self.animation_state_cache = Value::Null;
+                }
                 if up != previous_up && same_activation {
                     self.camera.up = up.vector();
                     if !protocol::view::camera_is_valid(&self.camera.to_protocol()) {

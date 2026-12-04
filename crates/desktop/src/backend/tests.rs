@@ -5311,3 +5311,37 @@ fn an_external_advance_updates_the_frame_and_generation_together() {
     request_next_playback_frame(&mut animation);
     assert_eq!(animation_core_state(&animation)["frame"], 2);
 }
+
+#[test]
+fn switching_projects_redelivers_the_new_animation_state() {
+    let mut animation = animation_ready_display();
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let core = animation._host.handle();
+    let state = request(&core, Method::ProjectGetState, json!({})).unwrap();
+    let path = animation._temp.path().join("other-project");
+    let started = request(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":path,"title":"Other",
+            "expected_current":state["context"],"discard_unsaved":true}),
+    )
+    .unwrap();
+    assert_eq!(wait_job(&core, started)["state"], "succeeded");
+    animation.display.sync_state();
+    let switched = animation.display.last_project["context"]["project"].clone();
+    while animation.updates.try_recv().is_ok() {}
+    // The state sent before the project update was dropped by the window;
+    // the next poll must send it again for the new project.
+    animation.display.animation_state_due = None;
+    animation.display.poll_animation();
+    let resent = std::iter::from_fn(|| animation.updates.try_recv().ok()).any(|update| {
+        matches!(&update, Update::AnimationState { project, .. }
+            if project["project_id"] == switched["project_id"]
+                && project["activation"] == switched["activation"])
+    });
+    assert!(resent, "the new project's animation state was not re-sent");
+}
+
