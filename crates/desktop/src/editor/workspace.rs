@@ -13,13 +13,13 @@ use super::menu::{
     ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
     ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
     CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
-    DuplicateScene, ExportPbrt, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
-    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
-    OpenRenderSettings, OpenSceneId, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderSceneCamera, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
-    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu,
-    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
-    WireframeMode,
+    DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
+    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
+    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
+    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
+    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
+    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -832,6 +832,7 @@ impl Workspace {
                 });
             state.render_camera_available =
                 super::project_actions::align_camera_target(&session.project_tree, None).is_some();
+            state.follow_camera = session.follow_camera.is_some();
             state.node_selected = state.selected_project_node
                 && session
                     .selected_project_node
@@ -1911,6 +1912,64 @@ impl Render for Workspace {
                 };
                 this.session.update(cx, |session, cx| {
                     session.send(Command::ViewSelectedCamera { project, node_id }, cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &FollowSelectedCamera, _, cx| {
+                let (following, selected) = {
+                    let session = this.session.read(cx);
+                    (
+                        session.follow_camera.is_some(),
+                        session.selected_project_node.clone(),
+                    )
+                };
+                if following {
+                    this.session
+                        .update(cx, |session, cx| session.stop_follow_camera(cx));
+                    return;
+                }
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &FollowCameraNode, _, cx| {
+                let selected = {
+                    let session = this.session.read(cx);
+                    session.selected_project_node.clone()
+                };
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
                 });
             }))
             .on_action(cx.listener(|this, _: &RenderSceneCamera, _, cx| {

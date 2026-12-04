@@ -30,6 +30,7 @@ pub(super) enum NodeMenuAction {
     FrameSelection,
     AlignViewToSelected,
     AlignCameraToView,
+    FollowCamera,
 }
 
 impl NodeMenuAction {
@@ -44,6 +45,7 @@ impl NodeMenuAction {
             Self::FrameSelection => Box::new(super::FrameSelected),
             Self::AlignViewToSelected => Box::new(super::menu::AlignViewToSelected),
             Self::AlignCameraToView => Box::new(super::menu::AlignCameraToView),
+            Self::FollowCamera => Box::new(super::menu::FollowCameraNode),
         }
     }
 }
@@ -71,6 +73,10 @@ pub(super) fn node_menu_items(
                 label: "Align View to Selected",
                 action: AlignViewToSelected,
             });
+            items.push(NodeMenuItem {
+                label: "Follow Camera",
+                action: FollowCamera,
+            });
         }
         return items;
     }
@@ -93,6 +99,10 @@ pub(super) fn node_menu_items(
             items.push(NodeMenuItem {
                 label: "Align View to Selected",
                 action: AlignViewToSelected,
+            });
+            items.push(NodeMenuItem {
+                label: "Follow Camera",
+                action: FollowCamera,
             });
             items.push(NodeMenuItem {
                 label: "Align Camera to View",
@@ -2519,6 +2529,7 @@ mod icon_tests {
                 "Duplicate",
                 "Delete",
                 "Align View to Selected",
+                "Follow Camera",
                 "Align Camera to View",
                 "Frame Selection"
             ]
@@ -2564,6 +2575,7 @@ mod icon_tests {
             NodeMenuAction::MakeObjectDefinition,
             NodeMenuAction::UnpackInstance,
             NodeMenuAction::FrameSelection,
+            NodeMenuAction::FollowCamera,
         ] {
             let _workspace_action = action.workspace_action();
         }
@@ -2580,6 +2592,10 @@ mod icon_tests {
                 expected.push(NodeMenuItem {
                     label: "Align View to Selected",
                     action: NodeMenuAction::AlignViewToSelected,
+                });
+                expected.push(NodeMenuItem {
+                    label: "Follow Camera",
+                    action: NodeMenuAction::FollowCamera,
                 });
             }
             assert_eq!(node_menu_items(kind, true, false), expected, "{kind}");

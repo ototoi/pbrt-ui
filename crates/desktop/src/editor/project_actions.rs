@@ -531,7 +531,7 @@ impl Workspace {
     }
 }
 
-fn node_label(tree: &Value, id: &str) -> Option<String> {
+pub(super) fn node_label(tree: &Value, id: &str) -> Option<String> {
     fn find(nodes: &[Value], id: &str) -> Option<String> {
         for node in nodes {
             if node["id"].as_str() == Some(id) {

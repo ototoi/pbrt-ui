@@ -358,7 +358,10 @@ impl Display {
                     .map(|payload| {
                         let names =
                             super::animation::animation_clip_names(&self.core, &project, &payload);
-                        (payload, names)
+                        let clips = super::animation::animation_clip_payloads(
+                            &self.core, &project, &payload,
+                        );
+                        (payload, names, clips)
                     });
                     let _ = self.tx.send(Update::AnimationTimeline {
                         project,
@@ -366,6 +369,79 @@ impl Display {
                         payload,
                     });
                     Ok(())
+                }
+                Command::FollowCamera { project, node_id } => {
+                    let result = (|| -> Result<(), String> {
+                        let value = request_error(
+                            &self.core,
+                            Method::AnimationCamera,
+                            json!({"project":project,"node":node_id}),
+                        )
+                        .map_err(|error| error.message)?;
+                        let matrix: [f64; 16] = serde_json::from_value(
+                            value["camera_to_world"].clone(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                        let fov = value["fov_degrees"]
+                            .as_f64()
+                            .ok_or_else(|| "camera fov is unavailable".to_owned())?;
+                        let scene_id =
+                            self.last_project["active_scene"].as_str().unwrap_or_default();
+                        let aspect = film_aspect(&self.core, &project, scene_id)
+                            .unwrap_or(self.size[0] as f64 / self.size[1].max(1) as f64);
+                        let distance = ((0..3)
+                            .map(|i| (self.camera.eye[i] - self.camera.target[i]).powi(2))
+                            .sum::<f64>())
+                        .sqrt()
+                        .max(1e-3);
+                        let (eye, target, up, _) =
+                            crate::editor::view_from_camera(&matrix, fov, aspect, distance)
+                                .ok_or_else(|| "The followed camera's transform is degenerate".to_owned())?;
+                        let camera_parameters =
+                            camera_parameter_page(&self.core, &project, &node_id)
+                                .unwrap_or_else(|_| json!({"parameters":[]}));
+                        let parameter = |name: &str| {
+                            camera_parameters["parameters"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|p| p["name"] == name)
+                                .and_then(|p| first_preview_number(&p["values"]))
+                        };
+                        let screenwindow = camera_parameters["parameters"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|p| p["name"] == "screenwindow")
+                            .and_then(|p| preview_numbers(&p["values"]))
+                            .and_then(|values| <[f64; 4]>::try_from(values).ok());
+                        let vertical = protocol::view::camera_fov_y(
+                            Some(fov),
+                            screenwindow,
+                            parameter("frameaspectratio"),
+                            Some(aspect),
+                        );
+                        self.camera.eye = eye;
+                        self.camera.target = target;
+                        self.camera.up = up;
+                        self.camera.fov_y_degrees = vertical;
+                        let bounds = self
+                            .project_geometry
+                            .as_ref()
+                            .and_then(|geometry| geometry.bounds.as_ref());
+                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.camera.mirror = self.scene_mirror();
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                        Ok(())
+                    })();
+                    if let Err(error) = &result {
+                        let _ = self.tx.send(Update::Status(error.clone()));
+                        let _ = self.tx.send(Update::FollowCameraLost {
+                            node: node_id.clone(),
+                        });
+                    }
+                    result
                 }
                 Command::ReloadViewer(source) => {
                     let source_owner =

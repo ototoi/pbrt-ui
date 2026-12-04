@@ -40,6 +40,66 @@ pub(super) fn snap_time_to_frame(time: f64, fps: u32) -> f64 {
     (time.max(0.0) * fps).round() / fps
 }
 
+/// The distinct key times of a camera clip, across the TRS and fov channels.
+pub(super) fn camera_key_times(clip: &project::AnimationClip) -> Vec<f64> {
+    let mut times = std::collections::BTreeSet::new();
+    for channel in &clip.channels {
+        if !channel.target_path.is_empty()
+            || !matches!(
+                channel.property,
+                project::AnimationProperty::Translation
+                    | project::AnimationProperty::Rotation
+                    | project::AnimationProperty::Scale
+                    | project::AnimationProperty::Fov
+            )
+        {
+            continue;
+        }
+        for key in &channel.keys {
+            times.insert(key.time_seconds.to_bits());
+        }
+    }
+    let mut times = times.into_iter().map(f64::from_bits).collect::<Vec<f64>>();
+    times.sort_by(f64::total_cmp);
+    times
+}
+
+pub(super) fn key_timeline_time(placement: &project::AnimationPlacement, clip_time: f64) -> f64 {
+    placement.start_seconds + (clip_time - placement.source_start_seconds)
+}
+
+pub(super) fn key_marker_x(
+    placement: &project::AnimationPlacement,
+    clip_time: f64,
+    duration: f64,
+    width: f64,
+    zoom: f32,
+) -> f32 {
+    time_to_x(
+        key_timeline_time(placement, clip_time),
+        duration,
+        width,
+        zoom,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn key_hit(x: f32, marker_x: f32) -> bool {
+    (x - marker_x).abs() <= 7.0
+}
+
+/// Convert a pointer timeline time to a frame-snapped clip time and back to
+/// the timeline time the edit should send.
+pub(super) fn snapped_key_timeline_time(
+    timeline_time: f64,
+    placement: &project::AnimationPlacement,
+    fps: u32,
+) -> f64 {
+    let clip_time = placement.source_start_seconds + (timeline_time - placement.start_seconds);
+    let snapped = snap_time_to_frame(clip_time, fps);
+    placement.start_seconds + (snapped - placement.source_start_seconds)
+}
+
 #[cfg(test)]
 pub(super) fn frame_at_time(time: f64, fps: u32) -> u64 {
     (time.max(0.0) * f64::from(fps.max(1))).floor() as u64
@@ -114,11 +174,37 @@ pub(super) fn frame_step(fps: u32, pixels_per_second: f64, min_pixels: f32) -> u
     frames.max(1)
 }
 
+pub(super) struct TimelineTrackContext<'a> {
+    clips: &'a std::collections::BTreeMap<String, String>,
+    clip_payloads: &'a std::collections::BTreeMap<String, project::AnimationClip>,
+    camera_track: bool,
+    read_only: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct PlacementPreview {
     pub placement: uuid::Uuid,
     pub binding: String,
     pub start_seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SelectedCameraKey {
+    pub placement: uuid::Uuid,
+    pub clip_time: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CameraKeyPreview {
+    pub placement: uuid::Uuid,
+    pub from_seconds: f64,
+    pub to_seconds: f64,
+}
+
+#[derive(Clone, Debug)]
+struct CameraKeyDrag {
+    placement: uuid::Uuid,
+    clip_time: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +233,8 @@ pub(super) struct TimelinePanel {
     pub drag_preview: Option<PlacementPreview>,
     pub drag_grab_offset: f64,
     pub drop_target: Option<DropTarget>,
+    pub selected_key: Option<SelectedCameraKey>,
+    pub key_drag_preview: Option<CameraKeyPreview>,
     pub scrub_held: bool,
     pub renaming: Option<TrackRename>,
     pub scroll: ScrollHandle,
@@ -162,6 +250,8 @@ impl TimelinePanel {
             drag_preview: None,
             drag_grab_offset: 0.0,
             drop_target: None,
+            selected_key: None,
+            key_drag_preview: None,
             scrub_held: false,
             renaming: None,
             scroll: ScrollHandle::new(),
@@ -305,10 +395,12 @@ impl EditorPanel {
         if self.timeline.renaming.is_some() {
             return;
         }
-        if matches!(event.keystroke.key.as_str(), "delete" | "backspace")
-            && let Some(placement) = self.timeline.selected_placement
-        {
-            self.remove_placement(placement, cx);
+        if matches!(event.keystroke.key.as_str(), "delete" | "backspace") {
+            if let Some(key) = self.timeline.selected_key.clone() {
+                self.delete_camera_key(key.placement, key.clip_time, cx);
+            } else if let Some(placement) = self.timeline.selected_placement {
+                self.remove_placement(placement, cx);
+            }
         }
     }
 
@@ -316,6 +408,7 @@ impl EditorPanel {
         if !cx.has_active_drag() {
             self.timeline.drag_preview = None;
             self.timeline.drop_target = None;
+            self.timeline.key_drag_preview = None;
         }
         let session = self.session.read(cx);
         let state = session.animation_state.clone();
@@ -323,6 +416,18 @@ impl EditorPanel {
         let timeline_error = session.animation_timeline_error.clone();
         let timelines = session.animation_timelines.clone();
         let clips = session.animation_clip_names.clone();
+        let clip_payloads = session.animation_clips.clone();
+        let camera_tracks = state
+            .as_ref()
+            .map(|state| {
+                state
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.nodes.len() == 1 && binding.nodes[0].kind == "camera")
+                    .map(|binding| binding.binding.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+            .unwrap_or_default();
         let read_only = session.document().is_read_only();
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
@@ -479,7 +584,19 @@ impl EditorPanel {
                 timeline
                     .tracks
                     .iter()
-                    .map(|track| self.timeline_track(track, metrics, &clips, read_only, cx))
+                    .map(|track| {
+                        self.timeline_track(
+                            track,
+                            metrics,
+                            TimelineTrackContext {
+                                clips: &clips,
+                                clip_payloads: &clip_payloads,
+                                camera_track: camera_tracks.contains(&track.binding),
+                                read_only,
+                            },
+                            cx,
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -679,10 +796,15 @@ impl EditorPanel {
         &mut self,
         track: &project::AnimationTrack,
         metrics: TimelineMetrics,
-        clips: &std::collections::BTreeMap<String, String>,
-        read_only: bool,
+        context: TimelineTrackContext<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let TimelineTrackContext {
+            clips,
+            clip_payloads,
+            camera_track,
+            read_only,
+        } = context;
         let TimelineMetrics {
             duration,
             fps,
@@ -690,7 +812,7 @@ impl EditorPanel {
             zoom,
             pps,
         } = metrics;
-        let header = self.timeline_track_header(track, read_only, cx);
+        let header = self.timeline_track_header(track, camera_track, read_only, cx);
         let ghost = {
             let preview = self
                 .timeline
@@ -717,6 +839,11 @@ impl EditorPanel {
                 Some((clip_name, placement.duration_seconds, preview.start_seconds))
             })
         };
+        let row_placements = track
+            .placements
+            .iter()
+            .map(|placement| placement.id)
+            .collect::<Vec<_>>();
         let mut row = div()
             .id(SharedString::from(format!(
                 "timeline-row-{}",
@@ -778,6 +905,7 @@ impl EditorPanel {
                         // Delete reaches the panel only while it holds focus.
                         this.focus.focus(window, cx);
                         this.timeline.selected_placement = Some(placement_id);
+                        this.timeline.selected_key = None;
                         let bounds = this.timeline.content_bounds.get();
                         let x = f32::from(event.position.x - bounds.origin.x);
                         let pointer_time = x_to_time(x, duration, f64::from(available), zoom);
@@ -803,6 +931,82 @@ impl EditorPanel {
                     }
                 });
             row = row.child(band);
+            if camera_track && let Some(clip) = clip_payloads.get(&placement.clip.to_string()) {
+                for key_time in camera_key_times(clip) {
+                    let timeline_time = key_timeline_time(placement, key_time);
+                    if timeline_time < placement.start_seconds
+                        || timeline_time >= placement.start_seconds + placement.duration_seconds
+                    {
+                        continue;
+                    }
+                    let shown_time = self
+                        .timeline
+                        .key_drag_preview
+                        .as_ref()
+                        .filter(|preview| {
+                            preview.placement == placement_id
+                                && (preview.from_seconds - key_time).abs() < 1e-9
+                        })
+                        .map(|preview| preview.to_seconds)
+                        .unwrap_or(key_time);
+                    let key_x =
+                        key_marker_x(placement, shown_time, duration, f64::from(available), zoom);
+                    let selected = self.timeline.selected_key.as_ref().is_some_and(|key| {
+                        key.placement == placement_id && (key.clip_time - key_time).abs() < 1e-9
+                    });
+                    let marker = div()
+                        .id(SharedString::from(format!(
+                            "timeline-key-{placement_id}-{}",
+                            key_time.to_bits()
+                        )))
+                        .absolute()
+                        .left(px(key_x - 6.0))
+                        .top(px(0.0))
+                        .w(px(12.0))
+                        .h(px(14.0))
+                        .text_xs()
+                        .text_color(if selected {
+                            rgb(0xe0a458)
+                        } else {
+                            rgb(0x9fc3e0)
+                        })
+                        .child("◆")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.timeline.selected_placement = None;
+                                this.timeline.selected_key = Some(SelectedCameraKey {
+                                    placement: placement_id,
+                                    clip_time: key_time,
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .on_drag(
+                            CameraKeyDrag {
+                                placement: placement_id,
+                                clip_time: key_time,
+                            },
+                            move |_, _, _, cx| cx.new(|_| DragLabel(format!("Key {key_time:.3}"))),
+                        )
+                        .context_menu({
+                            let this = cx.entity().downgrade();
+                            move |menu, _, _| {
+                                let this = this.clone();
+                                menu.item(PopupMenuItem::new("Delete Key").on_click(
+                                    move |_, _, cx| {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.delete_camera_key(placement_id, key_time, cx);
+                                        });
+                                    },
+                                ))
+                            }
+                        });
+                    row = row.child(marker);
+                }
+            }
         }
         if let Some((clip_name, duration_seconds, start)) = ghost {
             let x = time_to_x(start, duration, f64::from(available), zoom);
@@ -828,6 +1032,9 @@ impl EditorPanel {
         let drag_move_binding = track.binding.clone();
         let move_binding = track.binding.clone();
         let drag_binding = track.binding.clone();
+        let key_drop_binding = track.binding.clone();
+        let key_move_placements = row_placements.clone();
+        let key_drop_placements = row_placements.clone();
         let drop_session = self.session.clone();
         let row = row
             .on_drag_move(
@@ -908,13 +1115,90 @@ impl EditorPanel {
                         );
                     });
                 },
-            ));
+            ))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<CameraKeyDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if !key_move_placements.contains(&drag.placement) {
+                        return;
+                    }
+                    let Some(timeline) = this.session.read(cx).animation_timeline.clone() else {
+                        return;
+                    };
+                    let Some(placement) = timeline
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.placements)
+                        .find(|placement| placement.id == drag.placement)
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    let bounds = this.timeline.content_bounds.get();
+                    let x = f32::from(event.event.position.x - bounds.origin.x);
+                    let pointer = x_to_time(x, duration, f64::from(available), zoom);
+                    let min = placement.start_seconds;
+                    let max = (placement.start_seconds + placement.duration_seconds
+                        - 1.0 / f64::from(fps.max(1)))
+                    .max(min);
+                    let timeline_time =
+                        snapped_key_timeline_time(pointer, &placement, fps).clamp(min, max);
+                    let clip_time =
+                        placement.source_start_seconds + (timeline_time - placement.start_seconds);
+                    this.timeline.key_drag_preview = Some(CameraKeyPreview {
+                        placement: drag.placement,
+                        from_seconds: drag.clip_time,
+                        to_seconds: clip_time,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(move |this, drag: &CameraKeyDrag, _, cx| {
+                if !key_drop_placements.contains(&drag.placement) {
+                    return;
+                }
+                let Some(preview) = this.timeline.key_drag_preview.take() else {
+                    return;
+                };
+                if preview.placement != drag.placement {
+                    return;
+                }
+                let Some(timeline) = this.session.read(cx).animation_timeline.clone() else {
+                    return;
+                };
+                let Some(placement) = timeline
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.placements)
+                    .find(|placement| placement.id == drag.placement)
+                else {
+                    return;
+                };
+                let from_seconds = key_timeline_time(placement, drag.clip_time);
+                let to_seconds = key_timeline_time(placement, preview.to_seconds);
+                this.timeline.selected_key = Some(SelectedCameraKey {
+                    placement: drag.placement,
+                    clip_time: preview.to_seconds,
+                });
+                this.session.update(cx, |session, cx| {
+                    session.camera_key_operation(
+                        key_drop_binding.clone(),
+                        json!({
+                            "kind":"move",
+                            "from_seconds":from_seconds,
+                            "to_seconds":to_seconds,
+                        }),
+                        cx,
+                    );
+                });
+            }));
         div().flex().child(header).child(row).into_any_element()
     }
 
     fn timeline_track_header(
         &mut self,
         track: &project::AnimationTrack,
+        camera_track: bool,
         read_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -946,6 +1230,21 @@ impl EditorPanel {
                 }))
                 .into_any_element()
         };
+        let key_session = self.session.clone();
+        let key_button = (camera_track && !read_only).then(|| {
+            let binding = binding.clone();
+            let session = key_session.clone();
+            Button::new(SharedString::from(format!("timeline-key-button-{binding}")))
+                .label("◆ Key")
+                .xsmall()
+                .on_click(move |_, _, cx| {
+                    let binding = binding.clone();
+                    let session = session.clone();
+                    session.update(cx, |session, cx| {
+                        session.record_camera_key(binding, cx);
+                    });
+                })
+        });
         let rename_binding = binding.clone();
         let delete_binding = binding.clone();
         let this = cx.entity().downgrade();
@@ -954,11 +1253,13 @@ impl EditorPanel {
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
+            .gap_1()
             .px_2()
             .border_b_1()
             .border_r_1()
             .border_color(rgb(0x30333a))
-            .child(content)
+            .child(div().flex_1().overflow_hidden().child(content))
+            .children(key_button)
             .context_menu(move |menu, _, _| {
                 let this_rename = this.clone();
                 let this_delete = this.clone();
@@ -1138,6 +1439,33 @@ impl EditorPanel {
         });
     }
 
+    fn delete_camera_key(&mut self, placement: uuid::Uuid, clip_time: f64, cx: &mut Context<Self>) {
+        if self.session.read(cx).document().is_read_only() {
+            return;
+        }
+        let Some(timeline) = self.session.read(cx).animation_timeline.clone() else {
+            return;
+        };
+        let Some((binding, placement)) = timeline.tracks.iter().find_map(|track| {
+            track
+                .placements
+                .iter()
+                .find(|candidate| candidate.id == placement)
+                .map(|placement| (track.binding.clone(), placement.clone()))
+        }) else {
+            return;
+        };
+        let time_seconds = key_timeline_time(&placement, clip_time);
+        self.timeline.selected_key = None;
+        self.session.update(cx, |session, cx| {
+            session.camera_key_operation(
+                binding,
+                json!({"kind":"delete","time_seconds":time_seconds}),
+                cx,
+            );
+        });
+    }
+
     fn remove_placement(&mut self, placement: uuid::Uuid, cx: &mut Context<Self>) {
         if self.session.read(cx).document().is_read_only() {
             return;
@@ -1176,5 +1504,85 @@ impl EditorPanel {
                 cx,
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        camera_key_times, key_hit, key_marker_x, key_timeline_time, snapped_key_timeline_time,
+    };
+
+    fn channel(property: project::AnimationProperty, times: &[f64]) -> project::AnimationChannel {
+        project::AnimationChannel {
+            target_path: Vec::new(),
+            property,
+            interpolation: project::AnimationInterpolation::Linear,
+            keys: times
+                .iter()
+                .map(|time| project::AnimationKey {
+                    time_seconds: *time,
+                    value: vec![0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn camera_key_times_are_unique_sorted_and_ignore_other_targets() {
+        let mut clip = project::AnimationClip {
+            format: 1,
+            duration_seconds: 2.0,
+            channels: vec![
+                channel(project::AnimationProperty::Translation, &[0.5, 0.0]),
+                channel(project::AnimationProperty::Rotation, &[0.5, 1.0]),
+            ],
+        };
+        clip.channels.push(project::AnimationChannel {
+            target_path: vec!["Child".into()],
+            property: project::AnimationProperty::Fov,
+            interpolation: project::AnimationInterpolation::Linear,
+            keys: vec![project::AnimationKey {
+                time_seconds: 0.25,
+                value: vec![45.0],
+                in_tangent: None,
+                out_tangent: None,
+            }],
+        });
+        assert_eq!(camera_key_times(&clip), vec![0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn key_marker_positions_and_hit_testing_use_timeline_time() {
+        let placement = project::AnimationPlacement {
+            id: uuid::Uuid::new_v4(),
+            clip: project::AssetId::new(),
+            start_seconds: 0.5,
+            source_start_seconds: 0.25,
+            duration_seconds: 1.0,
+        };
+        let x = key_marker_x(&placement, 1.0, 2.0, 200.0, 1.0);
+        assert_eq!(key_timeline_time(&placement, 1.0), 1.25);
+        assert!((x - 125.0).abs() < 1e-4, "{x}");
+        assert!(key_hit(125.0, x));
+        assert!(key_hit(132.0, x));
+        assert!(!key_hit(133.0, x));
+    }
+
+    #[test]
+    fn key_drag_snaps_clip_time_to_frames_through_the_placement() {
+        let placement = project::AnimationPlacement {
+            id: uuid::Uuid::new_v4(),
+            clip: project::AssetId::new(),
+            start_seconds: 0.5,
+            source_start_seconds: 0.25,
+            duration_seconds: 2.0,
+        };
+        let snapped = snapped_key_timeline_time(1.26, &placement, 24);
+        assert!((snapped - 1.25).abs() < 1e-9, "{snapped}");
+        let clip_time = placement.source_start_seconds + (snapped - placement.start_seconds);
+        assert!((clip_time - 1.0).abs() < 1e-9, "{clip_time}");
     }
 }

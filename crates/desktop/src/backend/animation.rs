@@ -74,6 +74,50 @@ pub(super) fn animation_timeline_payload(
     Ok(payload)
 }
 
+/// The payloads of every clip a timeline places, for the camera key
+/// markers. A clip that cannot be read is left out.
+pub(super) fn animation_clip_payloads(
+    core: &CoreHandle,
+    project: &Value,
+    timeline: &project::AnimationTimeline,
+) -> BTreeMap<String, project::AnimationClip> {
+    let ids = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .placements
+                .iter()
+                .map(|placement| placement.clip.to_string())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    ids.into_iter()
+        .filter_map(|id| {
+            let asset = request(
+                core,
+                Method::ProjectGetAsset,
+                json!({"project":project,"asset_id":id}),
+            )
+            .ok()?;
+            let path = asset["path"].as_str()?;
+            let bytes = std::fs::read(path).ok()?;
+            let size = asset["size"]
+                .as_str()
+                .and_then(|size| size.parse::<u64>().ok())
+                .or_else(|| asset["size"].as_u64())?;
+            let sha256 = asset["sha256"].as_str()?;
+            use sha2::Digest as _;
+            if bytes.len() as u64 != size || format!("{:x}", sha2::Sha256::digest(&bytes)) != sha256
+            {
+                return None;
+            }
+            let clip: project::AnimationClip = serde_json::from_slice(&bytes).ok()?;
+            clip.validate().ok()?;
+            Some((id, clip))
+        })
+        .collect()
+}
+
 /// File names of the clips a timeline places, for the band labels. One
 /// lookup per distinct clip; a clip that cannot be read keeps no name.
 pub(super) fn animation_clip_names(
