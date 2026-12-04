@@ -4,8 +4,8 @@ use crate::editor::EditorPanel;
 use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
     ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
-    ContentsNewFolder, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreatePreset,
-    CreateResource, NewScene, OpenInEditor,
+    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    CreatePreset, CreateResource, NewScene, OpenInEditor,
 };
 use crate::editor::resource_menu;
 use gpui_kit::component::input::Input;
@@ -323,8 +323,8 @@ impl EditorPanel {
                             Button::new("contents-new-resource")
                                 .icon(assets::IconName::Plus)
                                 .small()
-                                .tooltip("New resource")
-                                .accessibility_label("Create a resource")
+                                .tooltip("Create")
+                                .accessibility_label("Create a Contents item")
                                 .dropdown_menu(move |menu, window, cx| {
                                     resource_kind_menus(menu, window, cx, &resource_schema)
                                 }),
@@ -1399,7 +1399,7 @@ fn implementation_rows(
     menu
 }
 
-/// The New ▸ rows: Material ▸ implementations,
+/// The Create ▸ rows: Material ▸ implementations,
 /// Texture ▸ Float | Spectrum ▸ implementations, Medium ▸ implementations,
 /// one Object Definition entry, and one Spectrum Data entry. The
 /// core fills the flat 400–700 nm unit curve the kind starts as). The
@@ -1451,9 +1451,12 @@ fn resource_kind_menus(
             texture_value_type: None,
         }),
     )
+    .submenu("Animation", window, cx, |menu, _, _| {
+        menu.menu("Timeline", Box::new(ContentsNewTimeline))
+    })
 }
 
-/// The folder-row right-click menu opens the kinds under a `New` submenu;
+/// The folder-row right-click menu opens the kinds under a `Create` submenu;
 /// the toolbar's + button shows them one level up. New Folder and New Scene
 /// sit in the same submenu.
 fn new_resource_menu(
@@ -1463,7 +1466,7 @@ fn new_resource_menu(
     schema: &Value,
 ) -> PopupMenu {
     let schema = schema.clone();
-    menu.submenu("New", window, cx, move |menu, window, cx| {
+    menu.submenu("Create", window, cx, move |menu, window, cx| {
         resource_kind_menus(menu, window, cx, &schema)
             .separator()
             .menu("Folder", Box::new(ContentsNewFolder))

@@ -536,6 +536,9 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             asset: project::AssetId(asset),
         },
         dto::ProjectEdit::CreateFolder { path } => Edit::CreateFolder { path },
+        dto::ProjectEdit::CreateAnimationTimeline { location } => {
+            Edit::CreateAnimationTimeline { location }
+        }
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {

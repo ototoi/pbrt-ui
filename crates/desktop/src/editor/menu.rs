@@ -46,6 +46,7 @@ actions!(
         CloseScene,
         ContentsOpen,
         ContentsNewFolder,
+        ContentsNewTimeline,
         ContentsImportResource,
         ContentsImportGltf,
         ContentsRename,
