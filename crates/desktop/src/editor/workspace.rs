@@ -874,6 +874,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel = self.panel(kind).clone();
+        if kind == PanelKind::Timeline {
+            panel.update(cx, |panel, cx| panel.refresh_timeline(cx));
+        }
         let id = PanelId::from(panel.entity_id());
         let ids: Vec<PanelId> = PanelKind::ALL
             .iter()

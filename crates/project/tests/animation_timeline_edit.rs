@@ -498,3 +498,43 @@ fn a_non_clip_asset_is_refused_as_a_placement_source() {
     assert!(apply(&mut session, timeline, place(other, "Actor", 0.0)).is_err());
     assert_eq!(session.revision(), revision);
 }
+
+#[test]
+fn several_operations_in_one_apply_are_one_undo_step() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        clip,
+    } = fixture();
+    let original_sha = session.document().assets[&timeline].sha256.clone();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[
+                Edit::EditAnimationTimeline {
+                    timeline,
+                    operation: add_track("Actor"),
+                },
+                Edit::EditAnimationTimeline {
+                    timeline,
+                    operation: place(clip, "Actor", 0.25),
+                },
+            ],
+        )
+        .unwrap();
+    let edited = payload(&mut session, timeline);
+    assert_eq!(edited.tracks.len(), 1);
+    assert_eq!(edited.tracks[0].placements.len(), 1);
+    assert_eq!(edited.duration_seconds, 2.25);
+    let edited_sha = session.document().assets[&timeline].sha256.clone();
+    assert_ne!(edited_sha, original_sha);
+
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets[&timeline].sha256, original_sha);
+    assert!(payload(&mut session, timeline).tracks.is_empty());
+    session.redo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets[&timeline].sha256, edited_sha);
+    assert_eq!(payload(&mut session, timeline), edited);
+}

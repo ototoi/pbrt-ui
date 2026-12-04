@@ -2313,6 +2313,17 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -2419,6 +2430,17 @@ fn a_settled_save_logs_one_console_line() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -2558,6 +2580,17 @@ fn a_refused_job_submission_settles_its_form() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -2658,6 +2691,17 @@ fn parallel_imports_each_deliver_their_reports() {
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -2873,6 +2917,17 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -4235,6 +4290,17 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_object_bounds: BTreeMap::new(),
         project_time: 0.0,
         animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_shown_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
         pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
@@ -5007,4 +5073,241 @@ fn a_seek_during_an_appearance_update_publishes_only_the_latest_pose() {
             .any(|update| matches!(update, Update::ProjectPreview { .. })),
         "the latest frame is published"
     );
+}
+
+// ----------------------------------------------------------------------
+// PR 3: display-driven playback.
+
+fn animation_core_state(animation: &AnimationDisplay) -> Value {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationState,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap()
+}
+
+fn animation_play(animation: &mut AnimationDisplay) -> Value {
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    state
+}
+
+fn start_animation_playback(animation: &mut AnimationDisplay) {
+    let timeline = animation.timeline_id;
+    animation_select(animation, Some(timeline));
+    let selected = animation_core_state(animation);
+    animation
+        .display
+        .apply_animation_state_value(&selected, Instant::now());
+    animation.display.sync_state();
+    accept_animation_update(animation);
+    let state = animation_play(animation);
+    assert_eq!(state["playing"], true);
+    assert_eq!(state["frame"], 0);
+}
+
+fn request_next_playback_frame(animation: &mut AnimationDisplay) {
+    animation.display.animation_frame_shown_at = Some(Instant::now() - Duration::from_millis(100));
+    animation.display.poll_animation();
+}
+
+fn pending_frame_ids(
+    update: &protocol::preview_update::PreviewUpdate,
+) -> protocol::preview_update::AppliedIds {
+    use protocol::preview_update::PreviewUpdate;
+    match update {
+        PreviewUpdate::InstallBase { ids, .. }
+        | PreviewUpdate::UpdateAppearance { ids, .. }
+        | PreviewUpdate::ApplyFrame { ids, .. }
+        | PreviewUpdate::UpToDate { ids } => *ids,
+        PreviewUpdate::Waiting { .. } => panic!("incomplete preview update"),
+    }
+}
+
+#[test]
+fn playback_advances_every_displayed_frame_and_stops_at_the_end() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    for expected in 1..=24u64 {
+        request_next_playback_frame(&mut animation);
+        let state = animation_core_state(&animation);
+        if expected < 24 {
+            assert_eq!(state["frame"], expected);
+            assert_eq!(state["playing"], true);
+            assert_eq!(animation.display.animation_awaiting_frame, Some(expected));
+            // Completion is delayed: another poll must not skip ahead.
+            request_next_playback_frame(&mut animation);
+            assert_eq!(animation_core_state(&animation)["frame"], expected);
+            accept_animation_update(&mut animation);
+            assert_eq!(animation.display.animation_shown_frame, Some(expected));
+        } else {
+            assert_eq!(state["frame"], 23);
+            assert_eq!(state["playing"], false);
+        }
+    }
+}
+
+fn ack_pending_frame(
+    animation: &mut AnimationDisplay,
+    key: String,
+    ids: protocol::preview_update::AppliedIds,
+) {
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+}
+
+#[test]
+fn a_seek_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    animation_seek(&mut animation, 0.5);
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(!animation.updates.try_iter().any(|update| matches!(
+        update,
+        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
+    )));
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(12));
+}
+
+#[test]
+fn a_deselect_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    animation_select(&mut animation, None);
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(!animation.updates.try_iter().any(|update| matches!(
+        update,
+        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
+    )));
+}
+
+#[test]
+fn an_edit_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{
+            "kind":"edit_animation_timeline",
+            "timeline":animation.timeline_id,
+            "operation":{"kind":"add_track","binding":"Extra"}
+        }]}),
+    )
+    .unwrap();
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(!animation.updates.try_iter().any(|update| matches!(
+        update,
+        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
+    )));
+}
+
+#[test]
+fn play_waits_for_the_first_displayed_frame_before_advancing() {
+    let mut animation = animation_ready_display();
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    // The selected pose cannot reach the GPU yet: the initial install is
+    // still in flight, so no preview_update_applied has confirmed frame 0.
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+    let state = animation_play(&mut animation);
+    assert_eq!(state["playing"], true);
+    assert!(animation.display.preview_update.is_none());
+
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+
+    animation.display.install_in_flight = false;
+    animation.display.sync_preview_pose();
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+}
+
+#[test]
+fn an_external_advance_updates_the_frame_and_generation_together() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    let core = animation._host.handle();
+    let advanced = request(
+        &core,
+        Method::AnimationAdvance,
+        json!({"project":current_reference(&core),"from_frame":0}),
+    )
+    .unwrap();
+    assert_eq!(advanced["frame"], 1);
+
+    // The app-state poll can observe the new generation before the
+    // animation-state poll; the display must not start an update tagged
+    // with the previous frame.
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(1));
+
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 2);
 }

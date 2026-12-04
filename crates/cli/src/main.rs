@@ -188,9 +188,8 @@ fn run() -> Result<Value, ClientError> {
         "state" | "capabilities" | "hello" | "jobs" | "quit" => 1,
         "job" | "cancel" | "events" => 2,
         "animation" => match argument(1)? {
-            "state" | "unselect" | "deselect" => 2,
-            "select-timeline" => 3,
-            "seek" => 3,
+            "state" | "unselect" | "deselect" | "play" | "pause" => 2,
+            "select-timeline" | "seek" | "advance" => 3,
             _ => return Err(invalid("unknown animation subcommand")),
         },
         "raw" => 3,

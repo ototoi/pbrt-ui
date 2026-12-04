@@ -292,6 +292,80 @@ impl Display {
                         Err(error) => Err(error.message),
                     }
                 }
+                Command::Animation { method, params } => {
+                    let project = params["project"].clone();
+                    match request_error(&self.core, method, params) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, false);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationSeek {
+                    project,
+                    time_seconds,
+                } => {
+                    match request_error(
+                        &self.core,
+                        Method::AnimationSeek,
+                        json!({"project":project,"time_seconds":time_seconds}),
+                    ) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, true);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            let _ = self.tx.send(Update::AnimationState {
+                                project,
+                                state: self.animation_state_cache.clone(),
+                                seek: true,
+                            });
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationTimelines { project } => {
+                    match super::animation::animation_timeline_entries(&self.core, &project) {
+                        Ok((timelines, clips)) => {
+                            let _ = self.tx.send(Update::AnimationTimelines {
+                                project,
+                                timelines,
+                                clips,
+                            });
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.clone()));
+                            Err(error)
+                        }
+                    }
+                }
+                Command::AnimationTimeline { project, timeline } => {
+                    let payload = super::animation::animation_timeline_payload(
+                        &self.core, &project, &timeline,
+                    );
+                    let _ = self.tx.send(Update::AnimationTimeline {
+                        project,
+                        timeline,
+                        payload,
+                    });
+                    Ok(())
+                }
                 Command::ReloadViewer(source) => {
                     let source_owner =
                         camera_preservation::ProjectOwner::from_ref(

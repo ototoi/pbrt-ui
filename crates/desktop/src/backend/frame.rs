@@ -73,8 +73,11 @@ impl Display {
                             let reference = self.last_project["context"]["project"].clone();
                             let key =
                                 project_preview_key(&reference, &self.last_project["active_scene"]);
-                            self.try_transform_fast_path(&key, &reference, false, false);
-                            self.pose_needs_sync = false;
+                            // Keep the request when the install still has a
+                            // queued successor; its completion retries.
+                            if self.try_transform_fast_path(&key, &reference, false, false) {
+                                self.pose_needs_sync = false;
+                            }
                         }
                     }
                     self.flush_queued_install();

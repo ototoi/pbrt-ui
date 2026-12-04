@@ -53,7 +53,12 @@ pub const DEFAULT_GROUPS: [&[PanelKind]; 5] = [
     &[PanelKind::Hierarchy],
     &[PanelKind::Scene],
     &[PanelKind::Render],
-    &[PanelKind::Contents, PanelKind::Console, PanelKind::Jobs],
+    &[
+        PanelKind::Contents,
+        PanelKind::Console,
+        PanelKind::Jobs,
+        PanelKind::Timeline,
+    ],
     &[PanelKind::Inspector],
 ];
 
@@ -77,7 +82,9 @@ pub fn home(kind: PanelKind) -> DockPlacement {
     match kind {
         PanelKind::Hierarchy => DockPlacement::Left,
         PanelKind::Inspector => DockPlacement::Right,
-        PanelKind::Contents | PanelKind::Console | PanelKind::Jobs => DockPlacement::Bottom,
+        PanelKind::Contents | PanelKind::Console | PanelKind::Jobs | PanelKind::Timeline => {
+            DockPlacement::Bottom
+        }
         PanelKind::Scene | PanelKind::Render => DockPlacement::Center,
     }
 }
@@ -222,7 +229,11 @@ mod tests {
     fn a_reopened_panel_rejoins_its_default_group() {
         assert_eq!(
             default_siblings(PanelKind::Jobs),
-            [PanelKind::Contents, PanelKind::Console]
+            [PanelKind::Contents, PanelKind::Console, PanelKind::Timeline]
+        );
+        assert_eq!(
+            default_siblings(PanelKind::Timeline),
+            [PanelKind::Contents, PanelKind::Console, PanelKind::Jobs]
         );
         assert!(default_siblings(PanelKind::Inspector).is_empty());
     }

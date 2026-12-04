@@ -124,6 +124,7 @@ impl EditorPanel {
                 .then_some(overlays_path)
                 .flatten(),
             job_times: Default::default(),
+            timeline: super::timeline::TimelinePanel::new(),
         }
     }
 }
@@ -181,6 +182,7 @@ impl Render for EditorPanel {
             PanelKind::Inspector => self.inspector(cx),
             PanelKind::Contents => self.contents(cx),
             PanelKind::Jobs => self.jobs_panel(cx),
+            PanelKind::Timeline => self.timeline_panel(cx),
             PanelKind::Console => div()
                 .id("console-body")
                 .size_full()

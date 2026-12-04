@@ -48,3 +48,22 @@ fn option_errors_keep_the_client_error_envelope() {
             .contains("--unknown")
     );
 }
+
+#[test]
+fn playback_subcommands_pass_argument_validation() {
+    for args in [
+        &["animation", "play"][..],
+        &["animation", "pause"][..],
+        &["animation", "advance", "0"][..],
+    ] {
+        let output = ctl(args);
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let message = error["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("unknown animation subcommand")
+                && !message.contains("wrong number of command arguments"),
+            "{args:?} was rejected by argument validation: {message}"
+        );
+    }
+}

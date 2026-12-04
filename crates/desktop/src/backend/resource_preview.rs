@@ -9,6 +9,8 @@ pub(super) struct PreviewUpdateFlight {
     key: String,
     request_id: u64,
     pose_generation: u64,
+    /// The animation frame this update displays, for the playback gate.
+    animation_frame: u64,
     retried: bool,
     stage: PreviewUpdateStage,
 }
@@ -47,6 +49,7 @@ impl Display {
             key: key.to_owned(),
             request_id,
             pose_generation: self.animation_pose_generation,
+            animation_frame: self.animation_frame,
             retried: false,
             stage: PreviewUpdateStage::Preparing(receiver),
         });
@@ -138,6 +141,7 @@ impl Display {
             .take()
             .expect("the request was applying");
         let current = self.preview_update_is_current(&flight);
+        let shown_frame = flight.animation_frame;
         let PreviewUpdateStage::Applying {
             resources, frame, ..
         } = flight.stage
@@ -177,6 +181,11 @@ impl Display {
         self.pose_needs_sync = false;
         self.foreground_preview_pending = false;
         self.preview_ready = true;
+        if self.animation_timeline.is_some() {
+            self.animation_shown_frame = Some(shown_frame);
+            self.animation_awaiting_frame = None;
+            self.animation_frame_shown_at = Some(Instant::now());
+        }
         let times = self
             .project_geometry
             .as_ref()
