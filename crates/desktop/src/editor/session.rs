@@ -91,7 +91,14 @@ pub(super) fn follow_needs_query(
 pub(super) fn camera_command_stops_follow(command: &Command) -> bool {
     matches!(
         command,
-        Command::Orbit(..) | Command::Pan(..) | Command::Fly(_) | Command::Dolly(_)
+        Command::Orbit(..)
+            | Command::Pan(..)
+            | Command::Fly(_)
+            | Command::Dolly(_)
+            | Command::FrameAll
+            | Command::FrameSelection
+            | Command::ViewSceneCamera
+            | Command::ViewSelectedCamera { .. }
     )
 }
 

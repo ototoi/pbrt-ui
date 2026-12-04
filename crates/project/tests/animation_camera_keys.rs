@@ -657,7 +657,7 @@ fn camera_keys_interpolate_translation_rotation_and_fov() {
 }
 
 #[test]
-fn record_snaps_the_converted_clip_time_to_a_frame() {
+fn record_snaps_the_timeline_time_to_a_frame() {
     let Fixture {
         _temp,
         mut session,
@@ -700,7 +700,8 @@ fn record_snaps_the_converted_clip_time_to_a_frame() {
         .iter()
         .find(|channel| channel.property == AnimationProperty::Translation)
         .unwrap();
-    let expected = 11.0 / 24.0;
+    // timeline 0.5 is frame 12; clip time = 0.05 + (0.5 - 0.1)
+    let expected = 0.45;
     assert!(
         translation
             .keys
@@ -940,4 +941,80 @@ fn editing_a_shared_camera_clip_duplicates_it_for_the_target_placement() {
     assert!(!session.document().assets.contains_key(&copy));
     session.redo(&session.revision()).unwrap();
     assert!(session.document().assets.contains_key(&copy));
+}
+
+fn trim_single_placement(session: &mut ProjectSession, timeline: AssetId) {
+    let mut edited = timeline_payload(session, timeline);
+    edited.duration_seconds = 2.0;
+    edited.tracks[0].placements[0].start_seconds = 0.5;
+    edited.tracks[0].placements[0].source_start_seconds = 0.25;
+    edited.tracks[0].placements[0].duration_seconds = 0.75;
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetAnimationTimeline {
+                asset: timeline,
+                timeline: edited,
+            }],
+        )
+        .unwrap();
+}
+
+#[test]
+fn record_before_a_single_trimmed_placement_is_refused() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    trim_single_placement(&mut session, timeline);
+    let revision = session.revision();
+    // clip time would be 0.0, inside the clip but before the visible placement
+    assert!(
+        apply_camera(
+            &mut session,
+            timeline,
+            "Camera",
+            CameraKeyOperation::Record { time_seconds: 0.25 },
+        )
+        .is_err()
+    );
+    assert_eq!(session.revision(), revision);
+}
+
+#[test]
+fn delete_at_a_frame_without_a_key_is_refused_without_a_history_step() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    assert!(
+        apply_camera(
+            &mut session,
+            timeline,
+            "Camera",
+            CameraKeyOperation::Delete { time_seconds: 0.5 },
+        )
+        .is_err()
+    );
+    assert_eq!(session.revision(), revision);
 }
