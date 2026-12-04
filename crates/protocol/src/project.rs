@@ -646,6 +646,42 @@ pub struct Parameter {
     pub color_space: Option<String>,
     pub values: ParameterValues,
 }
+/// One operation of `edit_animation_timeline`. The session validates the
+/// resulting timeline before replacing the staged payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnimationTimelineOperation {
+    AddTrack {
+        binding: String,
+    },
+    RenameTrack {
+        binding: String,
+        to: String,
+    },
+    RemoveTrack {
+        binding: String,
+    },
+    PlaceClip {
+        binding: String,
+        clip: Uuid,
+        start_seconds: f64,
+    },
+    MovePlacement {
+        placement: Uuid,
+        binding: String,
+        start_seconds: f64,
+    },
+    RemovePlacement {
+        placement: Uuid,
+    },
+    SetTiming {
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        duration_seconds: Option<f64>,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectEdit {
@@ -701,6 +737,10 @@ pub enum ProjectEdit {
     },
     CreateAnimationTimeline {
         location: String,
+    },
+    EditAnimationTimeline {
+        timeline: Uuid,
+        operation: AnimationTimelineOperation,
     },
     MoveFolder {
         from: String,

@@ -1685,6 +1685,169 @@
                 "type": "object",
                 "properties": {
                   "kind": {
+                    "const": "edit_animation_timeline"
+                  },
+                  "timeline": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "add_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "rename_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "to": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding",
+                          "to"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "remove_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "place_clip"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "clip": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "start_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding",
+                          "clip",
+                          "start_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "move_placement"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "start_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement",
+                          "binding",
+                          "start_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "remove_placement"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "set_timing"
+                          },
+                          "fps": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "duration_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "timeline",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
                     "const": "move_folder"
                   },
                   "from": {

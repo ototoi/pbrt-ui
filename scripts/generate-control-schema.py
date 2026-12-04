@@ -78,6 +78,15 @@ def generate():
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
     })
+    timeline_operation = {'oneOf': [
+        obj({'kind': {'const': 'add_track'}, 'binding': text}, ['kind', 'binding']),
+        obj({'kind': {'const': 'rename_track'}, 'binding': text, 'to': text}, ['kind', 'binding', 'to']),
+        obj({'kind': {'const': 'remove_track'}, 'binding': text}, ['kind', 'binding']),
+        obj({'kind': {'const': 'place_clip'}, 'binding': text, 'clip': identifier, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'binding', 'clip', 'start_seconds']),
+        obj({'kind': {'const': 'move_placement'}, 'placement': identifier, 'binding': text, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'placement', 'binding', 'start_seconds']),
+        obj({'kind': {'const': 'remove_placement'}, 'placement': identifier}, ['kind', 'placement']),
+        obj({'kind': {'const': 'set_timing'}, 'fps': {'type': 'integer', 'minimum': 1}, 'duration_seconds': {'type': 'number', 'minimum': 0}}, ['kind']),
+    ]}
     def tagged(kind, payload=None):
         return obj({'kind': {'const': kind}, **({'value': payload} if payload is not None else {})}, ['kind'] + (['value'] if payload is not None else []))
     def fixed(n):
@@ -104,6 +113,7 @@ def generate():
         obj({'kind':{'const':'delete_item'},'item':project_item},['kind','item']),
         obj({'kind':{'const':'create_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'create_animation_timeline'},'location':text},['kind','location']),
+        obj({'kind':{'const':'edit_animation_timeline'},'timeline':identifier,'operation':timeline_operation},['kind','timeline','operation']),
         obj({'kind':{'const':'move_folder'},'from':text,'to':text},['kind','from','to']),
         obj({'kind':{'const':'delete_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'rename_node'},'node_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','node_id','label']),

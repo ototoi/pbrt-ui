@@ -152,6 +152,7 @@ impl Edit {
             Self::CopyBuiltinAsset { .. } => "copy_builtin_asset",
             Self::SetAssetReference { .. } => "set_asset_reference",
             Self::SetAnimationTimeline { .. } => "set_animation_timeline",
+            Self::EditAnimationTimeline { .. } => "edit_animation_timeline",
             Self::SetAnimator { .. } => "set_animator",
             Self::CreateAnimationTimeline { .. } => "create_animation_timeline",
             Self::CreatePreset { .. } => "create_preset",

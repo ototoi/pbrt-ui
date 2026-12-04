@@ -170,6 +170,9 @@ impl CoreState {
     /// failure keeps selection and reports a diagnostic instead of silently
     /// dropping to an unprepared timeline.
     pub(crate) fn reprepare_selected_animation(&mut self) {
+        // Any edit that rebuilds the selected plan interrupts playback; the
+        // playhead stays valid in the new duration.
+        self.projects.animation.playing = false;
         let Some(timeline_id) = self.projects.animation.timeline else {
             return;
         };
@@ -223,6 +226,21 @@ impl CoreState {
                 self.projects.animation.duration_seconds = Some(duration);
                 self.projects.animation.fps = Some(fps);
                 self.projects.animation.prepare_error = None;
+                let time = self.projects.animation.time_seconds;
+                if duration <= 0.0 {
+                    if time != 0.0 {
+                        self.projects.animation.time_seconds = 0.0;
+                        self.projects.animation.pose_generation =
+                            self.projects.animation.pose_generation.saturating_add(1);
+                    }
+                } else if !time.is_finite() || time >= duration {
+                    let last_frame =
+                        ((duration * f64::from(fps.max(1))).ceil() as u64).saturating_sub(1);
+                    self.projects.animation.time_seconds =
+                        last_frame as f64 / f64::from(fps.max(1));
+                    self.projects.animation.pose_generation =
+                        self.projects.animation.pose_generation.saturating_add(1);
+                }
             }
             Err(error) => {
                 self.projects.animation.prepared = None;

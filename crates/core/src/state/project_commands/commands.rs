@@ -753,6 +753,7 @@ impl CoreState {
                         edit,
                         dto::ProjectEdit::CopyBuiltinAsset { .. }
                             | dto::ProjectEdit::CreateAnimationTimeline { .. }
+                            | dto::ProjectEdit::EditAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -968,6 +969,7 @@ impl CoreState {
                             item: project::ItemId::Asset(_)
                         } | project::Edit::CopyBuiltinAsset { .. }
                             | project::Edit::CreateAnimationTimeline { .. }
+                            | project::Edit::EditAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {

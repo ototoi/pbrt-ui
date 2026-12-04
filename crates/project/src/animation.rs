@@ -80,6 +80,214 @@ pub struct AnimationTimeline {
     pub tracks: Vec<AnimationTrack>,
 }
 
+/// One undoable edit of a timeline payload. The session applies it to the
+/// current payload, validates the result, and stages the replacement bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnimationTimelineOperation {
+    AddTrack {
+        binding: String,
+    },
+    RenameTrack {
+        binding: String,
+        to: String,
+    },
+    RemoveTrack {
+        binding: String,
+    },
+    PlaceClip {
+        binding: String,
+        clip: AssetId,
+        start_seconds: f64,
+    },
+    MovePlacement {
+        placement: uuid::Uuid,
+        binding: String,
+        start_seconds: f64,
+    },
+    RemovePlacement {
+        placement: uuid::Uuid,
+    },
+    SetTiming {
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        duration_seconds: Option<f64>,
+    },
+}
+
+impl AnimationTimelineOperation {
+    pub fn apply_to(
+        &self,
+        timeline: &mut AnimationTimeline,
+        clips: &std::collections::BTreeMap<AssetId, AnimationClip>,
+    ) -> Result<()> {
+        match self {
+            Self::AddTrack { binding } => {
+                validate_new_binding(timeline, binding, None)?;
+                timeline.tracks.push(AnimationTrack {
+                    binding: binding.clone(),
+                    placements: Vec::new(),
+                });
+            }
+            Self::RenameTrack { binding, to } => {
+                let index = track_index(timeline, binding)?;
+                validate_new_binding(timeline, to, Some(index))?;
+                timeline.tracks[index].binding = to.clone();
+            }
+            Self::RemoveTrack { binding } => {
+                let index = track_index(timeline, binding)?;
+                timeline.tracks.remove(index);
+            }
+            Self::PlaceClip {
+                binding,
+                clip,
+                start_seconds,
+            } => {
+                finite_nonnegative(*start_seconds, "placement start")?;
+                let track = timeline
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.binding == *binding)
+                    .ok_or_else(|| invalid("timeline track not found"))?;
+                let clip_value = clips
+                    .get(clip)
+                    .ok_or_else(|| invalid("timeline references a missing clip"))?;
+                let duration = clip_value.duration_seconds;
+                track.placements.push(AnimationPlacement {
+                    id: uuid::Uuid::new_v4(),
+                    clip: *clip,
+                    start_seconds: *start_seconds,
+                    source_start_seconds: 0.0,
+                    duration_seconds: duration,
+                });
+                extend_duration(timeline, *start_seconds, duration)?;
+            }
+            Self::MovePlacement {
+                placement,
+                binding,
+                start_seconds,
+            } => {
+                finite_nonnegative(*start_seconds, "placement start")?;
+                let (from_track, from_index) = timeline
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(track_index, track)| {
+                        track
+                            .placements
+                            .iter()
+                            .position(|candidate| candidate.id == *placement)
+                            .map(|placement_index| (track_index, placement_index))
+                    })
+                    .ok_or_else(|| invalid("animation placement not found"))?;
+                if !timeline
+                    .tracks
+                    .iter()
+                    .any(|track| track.binding == *binding)
+                {
+                    return Err(invalid("timeline track not found"));
+                }
+                let mut moved = timeline.tracks[from_track].placements.remove(from_index);
+                moved.start_seconds = *start_seconds;
+                let duration = moved.duration_seconds;
+                timeline
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.binding == *binding)
+                    .expect("the target track was checked above")
+                    .placements
+                    .push(moved);
+                extend_duration(timeline, *start_seconds, duration)?;
+            }
+            Self::RemovePlacement { placement } => {
+                let (track, index) = timeline
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(track_index, track)| {
+                        track
+                            .placements
+                            .iter()
+                            .position(|candidate| candidate.id == *placement)
+                            .map(|placement_index| (track_index, placement_index))
+                    })
+                    .ok_or_else(|| invalid("animation placement not found"))?;
+                timeline.tracks[track].placements.remove(index);
+            }
+            Self::SetTiming {
+                fps,
+                duration_seconds,
+            } => {
+                if let Some(fps) = fps
+                    && *fps == 0
+                {
+                    return Err(invalid("timeline fps must be positive"));
+                }
+                if let Some(duration) = duration_seconds {
+                    finite_nonnegative(*duration, "timeline duration")?;
+                    if timeline.tracks.iter().any(|track| {
+                        track.placements.iter().any(|placement| {
+                            placement.start_seconds + placement.duration_seconds > *duration
+                        })
+                    }) {
+                        return Err(invalid("timeline duration would cut a placement"));
+                    }
+                }
+                if let Some(fps) = fps {
+                    timeline.fps = *fps;
+                }
+                if let Some(duration) = duration_seconds {
+                    timeline.duration_seconds = *duration;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn track_index(timeline: &AnimationTimeline, binding: &str) -> Result<usize> {
+    timeline
+        .tracks
+        .iter()
+        .position(|track| track.binding == binding)
+        .ok_or_else(|| invalid("timeline track not found"))
+}
+
+fn validate_new_binding(
+    timeline: &AnimationTimeline,
+    binding: &str,
+    renaming: Option<usize>,
+) -> Result<()> {
+    if binding.trim().is_empty() {
+        return Err(invalid("timeline binding is empty"));
+    }
+    if timeline
+        .tracks
+        .iter()
+        .enumerate()
+        .any(|(index, track)| Some(index) != renaming && track.binding == binding)
+    {
+        return Err(invalid("timeline binding is duplicated"));
+    }
+    Ok(())
+}
+
+fn extend_duration(
+    timeline: &mut AnimationTimeline,
+    start_seconds: f64,
+    duration_seconds: f64,
+) -> Result<()> {
+    let end = start_seconds + duration_seconds;
+    if !end.is_finite() {
+        return Err(invalid("animation placement end must be finite"));
+    }
+    if end > timeline.duration_seconds {
+        timeline.duration_seconds = end;
+    }
+    Ok(())
+}
+
 impl AnimationClip {
     pub fn validate(&self) -> Result<()> {
         if self.format != 1 {

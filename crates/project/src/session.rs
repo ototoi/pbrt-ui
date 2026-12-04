@@ -201,6 +201,12 @@ pub enum Edit {
         asset: AssetId,
         timeline: AnimationTimeline,
     },
+    /// Apply one validated operation to a timeline payload (track, placement
+    /// or timing edit). The old and new bytes are both pinned by history.
+    EditAnimationTimeline {
+        timeline: AssetId,
+        operation: AnimationTimelineOperation,
+    },
     SetAnimator {
         node: NodeId,
         animator: Option<Animator>,
@@ -1155,6 +1161,177 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// Read the current timeline bytes for an edit and pin them for history.
+    /// An unsupported payload version is refused, like the old direct
+    /// replacement path.
+    fn timeline_for_edit(
+        &self,
+        current: &Asset,
+        staged_payloads: &mut Vec<Arc<PayloadLease>>,
+    ) -> Result<AnimationTimeline> {
+        let staged_old = staged_payloads
+            .iter()
+            .rev()
+            .find(|lease| {
+                lease.asset() == current.id
+                    && lease.sha256() == current.sha256
+                    && lease.size() == current.size
+            })
+            .cloned();
+        let live_old = self
+            .live_payloads
+            .get(&current.id)
+            .filter(|lease| lease.sha256() == current.sha256 && lease.size() == current.size)
+            .cloned();
+        let old_path = staged_old
+            .as_ref()
+            .or(live_old.as_ref())
+            .map(|lease| lease.path().to_path_buf())
+            .or_else(|| {
+                self.payloads.as_ref().and_then(|grounds| {
+                    crate::store::asset_file_by_id(&grounds.assets_root, current.id)
+                        .ok()
+                        .flatten()
+                        .map(|(path, _)| path)
+                })
+            })
+            .ok_or_else(|| invalid("existing timeline bytes are unavailable"))?;
+        let old_bytes = read_animation_payload(&old_path)?;
+        if !payload_matches(current, &old_bytes) {
+            return Err(ProjectError::SourceChanged(format!(
+                "Assets/{}",
+                current.location
+            )));
+        }
+        let old_value: AnimationTimeline = serde_json::from_slice(&old_bytes)?;
+        if old_value.format != 1 {
+            return Err(invalid("cannot replace an unsupported timeline payload"));
+        }
+        let old_lease = match staged_old.or(live_old) {
+            Some(lease) => lease,
+            None => {
+                let grounds = self
+                    .payloads
+                    .as_ref()
+                    .ok_or_else(|| invalid("editing a timeline needs a project folder"))?;
+                PayloadLease::stage_cancellable(
+                    &grounds.staging,
+                    current.id,
+                    &current.sha256,
+                    current.size,
+                    &old_path,
+                    None,
+                    grounds.owner.clone(),
+                    false,
+                    || false,
+                )?
+            }
+        };
+        staged_payloads.push(old_lease);
+        Ok(old_value)
+    }
+
+    fn animation_clips_for_edit(
+        &self,
+        document: &ProjectDocument,
+        ids: BTreeSet<AssetId>,
+        staged_payloads: &[Arc<PayloadLease>],
+    ) -> Result<BTreeMap<AssetId, AnimationClip>> {
+        let mut clips = BTreeMap::new();
+        for id in ids {
+            let clip_asset = document
+                .assets
+                .get(&id)
+                .ok_or_else(|| invalid("timeline references a missing clip"))?;
+            if clip_asset.media_type != CLIP_MEDIA_TYPE {
+                return Err(invalid("timeline reference is not an animation clip"));
+            }
+            let path = staged_payloads
+                .iter()
+                .rev()
+                .find(|lease| {
+                    lease.asset() == id
+                        && lease.sha256() == clip_asset.sha256
+                        && lease.size() == clip_asset.size
+                })
+                .or_else(|| {
+                    self.live_payloads.get(&id).filter(|lease| {
+                        lease.sha256() == clip_asset.sha256 && lease.size() == clip_asset.size
+                    })
+                })
+                .map(|lease| lease.path().to_path_buf())
+                .or_else(|| {
+                    self.payloads.as_ref().and_then(|grounds| {
+                        crate::store::asset_file_by_id(&grounds.assets_root, id)
+                            .ok()
+                            .flatten()
+                            .map(|(path, _)| path)
+                    })
+                })
+                .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
+            let bytes = read_animation_payload(&path)?;
+            if !payload_matches(clip_asset, &bytes) {
+                return Err(ProjectError::SourceChanged(format!(
+                    "Assets/{}",
+                    clip_asset.location
+                )));
+            }
+            let clip: AnimationClip = serde_json::from_slice(&bytes)?;
+            clip.validate()?;
+            clips.insert(id, clip);
+        }
+        Ok(clips)
+    }
+
+    /// Validate and stage the replacement timeline bytes, returning the
+    /// updated asset record. The caller inserts it into the transaction's
+    /// document and records the asset as changed.
+    fn stage_timeline_payload(
+        &self,
+        document: &ProjectDocument,
+        current: &Asset,
+        timeline: &AnimationTimeline,
+        staged_payloads: &mut Vec<Arc<PayloadLease>>,
+    ) -> Result<Asset> {
+        let ids = timeline
+            .tracks
+            .iter()
+            .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
+            .collect::<BTreeSet<_>>();
+        let clips = self.animation_clips_for_edit(document, ids, staged_payloads)?;
+        timeline.validate(&clips)?;
+        let grounds = self
+            .payloads
+            .as_ref()
+            .ok_or_else(|| invalid("editing a timeline needs a project folder"))?;
+        let bytes = serde_json::to_vec_pretty(timeline)?;
+        if bytes.len() as u64 > MAX_ANIMATION_ASSET_BYTES {
+            return Err(ProjectError::ResourceLimit(
+                "animation payload exceeds 16 MiB".into(),
+            ));
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(&grounds.staging)?;
+        std::io::Write::write_all(&mut temp, &bytes)?;
+        let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+        let mut updated = current.clone();
+        updated.sha256 = sha256.clone();
+        updated.size = bytes.len() as u64;
+        updated.references = clips.keys().copied().collect();
+        let lease = PayloadLease::stage_cancellable(
+            &grounds.staging,
+            current.id,
+            &sha256,
+            bytes.len() as u64,
+            temp.path(),
+            None,
+            grounds.owner.clone(),
+            false,
+            || false,
+        )?;
+        staged_payloads.push(lease);
+        Ok(updated)
+    }
+
     pub fn apply(&mut self, expected: &Revision, edits: &[Edit]) -> Result<ChangeSet> {
         self.check(expected)?;
         let mut document = (*self.document).clone();
@@ -1603,150 +1780,48 @@ impl ProjectSession {
                     if current.media_type != TIMELINE_MEDIA_TYPE {
                         return Err(invalid("asset is not an animation timeline"));
                     }
-                    let staged_old = staged_payloads
-                        .iter()
-                        .rev()
-                        .find(|lease| {
-                            lease.asset() == *asset
-                                && lease.sha256() == current.sha256
-                                && lease.size() == current.size
-                        })
-                        .cloned();
-                    let live_old = self
-                        .live_payloads
-                        .get(asset)
-                        .filter(|lease| {
-                            lease.sha256() == current.sha256 && lease.size() == current.size
-                        })
-                        .cloned();
-                    let old_path = staged_old
-                        .as_ref()
-                        .or(live_old.as_ref())
-                        .map(|lease| lease.path().to_path_buf())
-                        .or_else(|| {
-                            self.payloads.as_ref().and_then(|grounds| {
-                                crate::store::asset_file_by_id(&grounds.assets_root, *asset)
-                                    .ok()
-                                    .flatten()
-                                    .map(|(path, _)| path)
-                            })
-                        })
-                        .ok_or_else(|| invalid("existing timeline bytes are unavailable"))?;
-                    let old_bytes = read_animation_payload(&old_path)?;
-                    if !payload_matches(&current, &old_bytes) {
-                        return Err(ProjectError::SourceChanged(format!(
-                            "Assets/{}",
-                            current.location
-                        )));
-                    }
-                    let old_value: AnimationTimeline = serde_json::from_slice(&old_bytes)?;
-                    if old_value.format != 1 {
-                        return Err(invalid("cannot replace an unsupported timeline payload"));
-                    }
-                    let old_lease = if staged_old.is_some() {
-                        staged_old
-                    } else if live_old.is_some() {
-                        live_old
-                    } else {
-                        let grounds = self
-                            .payloads
-                            .as_ref()
-                            .ok_or_else(|| invalid("editing a timeline needs a project folder"))?;
-                        Some(PayloadLease::stage_cancellable(
-                            &grounds.staging,
-                            *asset,
-                            &current.sha256,
-                            current.size,
-                            &old_path,
-                            None,
-                            grounds.owner.clone(),
-                            false,
-                            || false,
-                        )?)
-                    }
-                    .ok_or_else(|| invalid("existing timeline bytes are unavailable"))?;
-                    staged_payloads.push(old_lease);
-                    let mut clips = BTreeMap::new();
-                    for id in timeline
-                        .tracks
-                        .iter()
-                        .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
-                        .collect::<BTreeSet<_>>()
-                    {
-                        let clip_asset = document
-                            .assets
-                            .get(&id)
-                            .ok_or_else(|| invalid("timeline references a missing clip"))?;
-                        if clip_asset.media_type != CLIP_MEDIA_TYPE {
-                            return Err(invalid("timeline reference is not an animation clip"));
-                        }
-                        let path = staged_payloads
-                            .iter()
-                            .rev()
-                            .find(|lease| {
-                                lease.asset() == id
-                                    && lease.sha256() == clip_asset.sha256
-                                    && lease.size() == clip_asset.size
-                            })
-                            .or_else(|| {
-                                self.live_payloads.get(&id).filter(|lease| {
-                                    lease.sha256() == clip_asset.sha256
-                                        && lease.size() == clip_asset.size
-                                })
-                            })
-                            .map(|lease| lease.path().to_path_buf())
-                            .or_else(|| {
-                                self.payloads.as_ref().and_then(|grounds| {
-                                    crate::store::asset_file_by_id(&grounds.assets_root, id)
-                                        .ok()
-                                        .flatten()
-                                        .map(|(path, _)| path)
-                                })
-                            })
-                            .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
-                        let bytes = read_animation_payload(&path)?;
-                        if !payload_matches(clip_asset, &bytes) {
-                            return Err(ProjectError::SourceChanged(format!(
-                                "Assets/{}",
-                                clip_asset.location
-                            )));
-                        }
-                        let clip: AnimationClip = serde_json::from_slice(&bytes)?;
-                        clip.validate()?;
-                        clips.insert(id, clip);
-                    }
-                    timeline.validate(&clips)?;
-                    let grounds = self
-                        .payloads
-                        .as_ref()
-                        .ok_or_else(|| invalid("editing a timeline needs a project folder"))?;
-                    let bytes = serde_json::to_vec_pretty(timeline)?;
-                    if bytes.len() as u64 > MAX_ANIMATION_ASSET_BYTES {
-                        return Err(ProjectError::ResourceLimit(
-                            "animation payload exceeds 16 MiB".into(),
-                        ));
-                    }
-                    let mut temp = tempfile::NamedTempFile::new_in(&grounds.staging)?;
-                    std::io::Write::write_all(&mut temp, &bytes)?;
-                    let sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
-                    let mut updated = current;
-                    updated.sha256 = sha256.clone();
-                    updated.size = bytes.len() as u64;
-                    updated.references = clips.keys().copied().collect();
-                    let lease = PayloadLease::stage_cancellable(
-                        &grounds.staging,
-                        *asset,
-                        &sha256,
-                        bytes.len() as u64,
-                        temp.path(),
-                        None,
-                        grounds.owner.clone(),
-                        false,
-                        || false,
+                    self.timeline_for_edit(&current, &mut staged_payloads)?;
+                    let updated = self.stage_timeline_payload(
+                        &document,
+                        &current,
+                        timeline,
+                        &mut staged_payloads,
                     )?;
                     document.assets.insert(*asset, updated);
                     asset_records.insert(*asset);
-                    staged_payloads.push(lease);
+                }
+                Edit::EditAnimationTimeline {
+                    timeline: asset,
+                    operation,
+                } => {
+                    let current = document
+                        .assets
+                        .get(asset)
+                        .cloned()
+                        .ok_or_else(|| invalid("missing timeline asset"))?;
+                    if current.media_type != TIMELINE_MEDIA_TYPE {
+                        return Err(invalid("asset is not an animation timeline"));
+                    }
+                    let mut edited = self.timeline_for_edit(&current, &mut staged_payloads)?;
+                    let mut clip_ids = edited
+                        .tracks
+                        .iter()
+                        .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
+                        .collect::<BTreeSet<_>>();
+                    if let AnimationTimelineOperation::PlaceClip { clip, .. } = operation {
+                        clip_ids.insert(*clip);
+                    }
+                    let clips =
+                        self.animation_clips_for_edit(&document, clip_ids, &staged_payloads)?;
+                    operation.apply_to(&mut edited, &clips)?;
+                    let updated = self.stage_timeline_payload(
+                        &document,
+                        &current,
+                        &edited,
+                        &mut staged_payloads,
+                    )?;
+                    document.assets.insert(*asset, updated);
+                    asset_records.insert(*asset);
                 }
                 Edit::SetAnimator {
                     node,
