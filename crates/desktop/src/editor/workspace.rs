@@ -990,9 +990,12 @@ impl Workspace {
                 tabs.panel_view(panel_handle(panels[index].clone()), cx)
             })
         };
-        let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::h_split()
+        let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
+        let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
+            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+        let center = DockLayout::h_split()
+            .child(left, None)
             .child(tabs(render, cx), None);
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
