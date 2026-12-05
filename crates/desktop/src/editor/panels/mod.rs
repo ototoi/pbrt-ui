@@ -91,6 +91,7 @@ impl EditorPanel {
             animated_transform_form: None,
             parameter_forms: Vec::new(),
             label_input: None,
+            animator_input: None,
             value_edit: None,
             hierarchy: matches!(kind, PanelKind::Hierarchy)
                 .then(|| cx.new(|cx| hierarchy::Hierarchy::new(session.clone(), window, cx))),

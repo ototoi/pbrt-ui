@@ -1211,13 +1211,12 @@ impl EditorPanel {
                 );
             }
             "animator" => {
-                body.push(
-                    row(
-                        "Binding",
-                        component["binding"].as_str().unwrap_or_default().to_owned(),
-                    )
-                    .into_any_element(),
-                );
+                let binding = component["binding"].as_str().unwrap_or_default().to_owned();
+                let value = match self.animator_input.as_ref().filter(|_| !read_only) {
+                    Some((_, input)) => Input::new(input).xsmall().into_any_element(),
+                    None => binding.into_any_element(),
+                };
+                body.push(row("Binding", value).into_any_element());
             }
             "object_instance" => {
                 if let Some(id) = component["definition"].as_str() {

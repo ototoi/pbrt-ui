@@ -306,6 +306,8 @@ struct EditorPanel {
     animated_transform_form: Option<(String, Entity<transform_form::AnimatedTransformForm>)>,
     ///.
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
+    /// The Animator component's binding field, keyed by node and binding.
+    animator_input: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     /// The Inspector header's label field.
     label_input: Option<(
         String,
