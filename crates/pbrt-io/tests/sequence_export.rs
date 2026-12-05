@@ -619,12 +619,6 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
     let mut document = ProjectDocument::new("transformless target");
     let scene_id = document.default_scene.unwrap();
     let mut scene = document.scenes[&scene_id].as_ref().clone();
-    let times = Node::new(
-        "Times",
-        NodeKind::State {
-            operation: StateOperation::TransformTimes([0.2, 0.8]),
-        },
-    );
     let shape = Node::new(
         "Loose sphere",
         NodeKind::Entity {
@@ -640,8 +634,6 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
         unreachable!()
     };
     children.push(shape_id);
-    scene.options.push(times.id);
-    scene.nodes.insert(times.id, times);
     scene.nodes.insert(shape_id, shape);
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
 

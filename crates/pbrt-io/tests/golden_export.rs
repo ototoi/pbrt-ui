@@ -101,11 +101,13 @@ fn golden(source: &str, expected: &str) {
 // Camera node in the generic options pass (export/import idempotency).
 // For matrix-preview this also moves the first Transform in the text to
 // the camera block; the fixture-matrix pins live in
-// direct_preview_parity::matrix_and_animation_directives_keep_their_lexical_shape.
+// direct_preview_parity::matrix_directives_keep_their_lexical_shape.
 // 2026-11-09: repinned for transform-parent resolution (identity/coordinate
 // resets resolved at import and pose-based camera emission: a
 // posed static camera now writes a single inverse-pose `Transform` instead of
 // the start/end ActiveTransform pair.
+// 2026-12-05: matrix-preview is static; import folds its equal shutter
+// samples and no longer emits animation directives.
 #[test]
 fn export_text_is_pinned_by_golden_hashes() {
     // Hashes are content pins, not secrets: any intentional change to the
@@ -128,6 +130,6 @@ fn export_text_is_pinned_by_golden_hashes() {
     );
     golden(
         "matrix-preview.pbrt",
-        "3b2e23e7f8a39b405bf7e665be5bc3f8504f882831e31198d88b673c17ed56e7",
+        "c5361cedcf68b4aab1d95d38e0911897ea861b309e82af512f92d6b35f7beb47",
     );
 }

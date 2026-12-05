@@ -8,9 +8,8 @@
 //! Inspector's transform and the Move gizmo edit — its parameters are
 //! re-centred at the origin (`from` back to the default, `to` moved to
 //! `to - from` for the two that read it), and the rendered light is
-//! identical. Lights with an animated transform and lights inside object
-//! definitions stay unchanged, and already-imported projects are not
-//! migrated.
+//! identical. Lights inside object definitions stay unchanged, and
+//! already-imported projects are not migrated.
 mod support;
 
 use pbrt_io::{ImportOptions, export_project, import_project, parse_unresolved};
@@ -303,44 +302,6 @@ fn a_light_with_the_default_from_stays_unchanged() {
             [0., 0., 0.]
         );
     }
-}
-
-#[test]
-fn an_animated_transform_light_stays_unchanged() {
-    let home = tempfile::tempdir().unwrap();
-    let source = home.path().join("animated.pbrt");
-    std::fs::write(
-        &source,
-        format!(
-            "{CAMERA}TransformTimes 0 10\nWorldBegin\n\
-             ActiveTransform StartTime\nTranslate 1 0 0\n\
-             ActiveTransform EndTime\nTranslate 2 0 0\n\
-             ActiveTransform All\n\
-             LightSource \"point\" \"rgb I\" [10 10 10] \"point3 from\" [0 3 0]\n\
-             WorldEnd\n"
-        ),
-    )
-    .unwrap();
-    let (_store, session) = import_project(
-        &source,
-        &home.path().join("project"),
-        &ImportOptions::default(),
-        || false,
-    )
-    .unwrap();
-    let document = session.document();
-    let [(light, _, parameters)] = scene_lights(document)[..] else {
-        panic!("one point light");
-    };
-    assert!(
-        folded_run(document, scene(document), light).is_none(),
-        "an animated transform cannot take a static fold"
-    );
-    assert_eq!(
-        point3(parameters, "from"),
-        Some([0., 3., 0.]),
-        "the from row stays"
-    );
 }
 
 #[test]
