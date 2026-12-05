@@ -1018,3 +1018,100 @@ fn delete_at_a_frame_without_a_key_is_refused_without_a_history_step() {
     );
     assert_eq!(session.revision(), revision);
 }
+
+#[test]
+fn keys_left_off_the_grid_by_an_fps_change_can_still_be_moved_and_deleted() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    for time in [1.0 / 24.0, 1.0] {
+        apply_camera(
+            &mut session,
+            timeline,
+            "Camera",
+            CameraKeyOperation::Record { time_seconds: time },
+        )
+        .unwrap();
+    }
+    let mut edited = timeline_payload(&mut session, timeline);
+    edited.fps = 30;
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetAnimationTimeline {
+                asset: timeline,
+                timeline: edited,
+            }],
+        )
+        .unwrap();
+    // The diamond reports the exact stored time, which is not a 30 fps frame.
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Move {
+            from_seconds: 1.0 / 24.0,
+            to_seconds: 0.5,
+        },
+    )
+    .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Delete { time_seconds: 0.5 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert_eq!(translation.keys.len(), 1, "{:?}", translation.keys);
+    assert!((translation.keys[0].time_seconds - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_posed_camera_under_an_option_transform_keeps_its_world_pose() {
+    let mut document = ProjectDocument::new("Posed option camera");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let transform = Node::new(
+        "Camera transform",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([0.0, 0.0, 10.0])),
+        },
+    );
+    let pose = Mat4::translation(1.0, 2.0, 3.0);
+    let camera = camera_node("Camera", 40.0, pose);
+    let camera_id = camera.id;
+    scene.options.push(transform.id);
+    scene.options.push(camera_id);
+    scene.nodes.insert(transform.id, transform);
+    scene.nodes.insert(camera_id, camera);
+    scene.render_camera = Some(camera_id);
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    document.validate().unwrap();
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 0.0,
+            tracks: Vec::new(),
+        },
+        &std::collections::BTreeMap::new(),
+    );
+    // Static evaluation and export use the stored pose as camera-to-world.
+    assert!(transform_trs::approx_eq(
+        &prepared.base_frame().camera_to_world[&camera_id],
+        &pose
+    ));
+}

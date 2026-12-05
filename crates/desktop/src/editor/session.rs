@@ -1134,10 +1134,16 @@ impl Session {
     }
 
     fn query_follow_camera(&mut self, cx: &mut Context<Self>) {
+        let project = self.project_value();
+        self.query_follow_camera_at(project, cx);
+    }
+
+    /// An animation update can arrive before its project update: ask with
+    /// the revision the animation state reports, not the session's older one.
+    fn query_follow_camera_at(&mut self, project: serde_json::Value, cx: &mut Context<Self>) {
         let Some(node) = self.follow_camera else {
             return;
         };
-        let project = self.project_value();
         if !project.is_object() {
             return;
         }
@@ -1995,7 +2001,8 @@ impl Session {
                                                 }
                                             }
                                             if follow_changed {
-                                                this.query_follow_camera(cx);
+                                                let project = state["project"].clone();
+                                                this.query_follow_camera_at(project, cx);
                                             }
                                         }
                                         if seek {

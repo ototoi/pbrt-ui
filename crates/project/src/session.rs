@@ -1743,7 +1743,7 @@ impl ProjectSession {
                 }
             }
             CameraKeyOperation::Delete { time_seconds } => {
-                let time = snap_camera_key_time(*time_seconds, fps)?;
+                let time = checked_camera_key_time(*time_seconds)?;
                 let placement_index = timeline.tracks[track_index]
                     .placements
                     .iter()
@@ -1770,9 +1770,8 @@ impl ProjectSession {
                 let clip = clips
                     .remove(&placement.clip)
                     .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
-                if !has_camera_key(&clip, clip_time) {
-                    return Err(invalid("camera key not found"));
-                }
+                let clip_time = existing_camera_key_time(&clip, clip_time, fps)
+                    .ok_or_else(|| invalid("camera key not found"))?;
                 let (clip_id, mut clip, duplicated) = self.camera_clip_for_edit(
                     document,
                     timeline_id,
@@ -1808,7 +1807,7 @@ impl ProjectSession {
                 from_seconds,
                 to_seconds,
             } => {
-                let from = snap_camera_key_time(*from_seconds, fps)?;
+                let from = checked_camera_key_time(*from_seconds)?;
                 let to = snap_camera_key_time(*to_seconds, fps)?;
                 let track = &timeline.tracks[track_index];
                 let placement_index = track
@@ -1826,11 +1825,7 @@ impl ProjectSession {
                 {
                     return Err(invalid("destination key time is outside the camera clip"));
                 }
-                let from_clip_time = camera_clip_time(&placement, from);
                 let to_clip_time = camera_clip_time(&placement, to);
-                if from_clip_time == to_clip_time {
-                    return Ok(());
-                }
                 let asset = document
                     .assets
                     .get(&placement.clip)
@@ -1847,8 +1842,13 @@ impl ProjectSession {
                 let clip = clips
                     .remove(&placement.clip)
                     .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
-                if !has_camera_key(&clip, from_clip_time) {
-                    return Err(invalid("camera key not found"));
+                // Existing keys may sit off the grid (after an fps change): find
+                // them by nearest frame; only the destination snaps.
+                let from_clip_time =
+                    existing_camera_key_time(&clip, camera_clip_time(&placement, from), fps)
+                        .ok_or_else(|| invalid("camera key not found"))?;
+                if (from_clip_time - to_clip_time).abs() < 1e-9 {
+                    return Ok(());
                 }
                 if has_camera_key(&clip, to_clip_time) {
                     return Err(invalid("a camera key already exists at the destination"));
@@ -7154,6 +7154,19 @@ fn set_camera_keys(
     upsert_camera_key(clip, AnimationProperty::Rotation, time, rotation.to_vec());
     upsert_camera_key(clip, AnimationProperty::Scale, time, scale.to_vec());
     upsert_camera_key(clip, AnimationProperty::Fov, time, vec![fov]);
+}
+
+/// The camera key nearest `time`, if one lies within half a frame.
+fn existing_camera_key_time(clip: &AnimationClip, time: f64, fps: u32) -> Option<f64> {
+    let tolerance = 0.5 / f64::from(fps.max(1)) + 1e-9;
+    clip.channels
+        .iter()
+        .filter(|channel| {
+            channel.target_path.is_empty() && is_camera_key_property(channel.property)
+        })
+        .flat_map(|channel| channel.keys.iter().map(|key| key.time_seconds))
+        .filter(|key| (key - time).abs() <= tolerance)
+        .min_by(|a, b| (a - time).abs().total_cmp(&(b - time).abs()))
 }
 
 fn has_camera_key(clip: &AnimationClip, time: f64) -> bool {

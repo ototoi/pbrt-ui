@@ -385,6 +385,10 @@ impl Display {
                         let fov = value["fov_degrees"]
                             .as_f64()
                             .ok_or_else(|| "camera fov is unavailable".to_owned())?;
+                        // Non-perspective cameras report 0, which the viewport cannot draw.
+                        if !(fov > 0.0 && fov < 180.0) {
+                            return Err("Only perspective cameras can be followed".to_owned());
+                        }
                         let scene_id =
                             self.last_project["active_scene"].as_str().unwrap_or_default();
                         let aspect = film_aspect(&self.core, &project, scene_id)
