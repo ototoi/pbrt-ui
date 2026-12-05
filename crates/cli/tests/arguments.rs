@@ -105,6 +105,28 @@ fn timeline_export_options_pass_argument_validation() {
 }
 
 #[test]
+fn pick_rejects_export_only_timeline_options() {
+    for args in [
+        &[
+            "project",
+            "pick",
+            "0.5",
+            "0.5",
+            "--timeline",
+            "00000000-0000-0000-0000-000000000000",
+        ][..],
+        &["project", "pick", "0.5", "0.5", "--time", "0.5"][..],
+    ] {
+        let output = ctl(args);
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "client_error");
+        let message = error["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("query options apply"), "{message}");
+    }
+}
+
+#[test]
 fn playback_subcommands_pass_argument_validation() {
     for args in [
         &["animation", "play"][..],

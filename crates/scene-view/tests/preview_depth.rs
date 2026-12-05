@@ -368,9 +368,9 @@ fn advancing_a_mesh_edition_rebuilds_only_that_mesh_and_failed_updates_keep_the_
 #[ignore = "requires a GPU adapter"]
 fn gpu_transforms_keep_large_coordinates_precise() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let preview = parse(
-        "WorldBegin\nActiveTransform EndTime\nTranslate 5 0 0\nActiveTransform All\n{TRIANGLE}",
-    );
+    let preview = parse(&format!(
+        "WorldBegin\nActiveTransform EndTime\nTranslate 5 0 0\nActiveTransform All\n{TRIANGLE}"
+    ));
     let mut renderer = PreviewRenderer::new().unwrap();
     renderer
         .upload_scene(&preview.manifest, &preview.blobs)

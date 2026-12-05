@@ -2097,7 +2097,7 @@ fn capture_sizes_the_scene_camera_at_the_films_aspect_ratio() {
 
 /// With a shared view present, an omitted camera or `"view"` keeps
 /// that whole shared view; `"scene"` ignores its camera pose and size but
-/// keeps its mode and time.
+/// keeps its mode (time is always zero).
 #[cfg(unix)]
 #[test]
 fn scene_camera_capture_keeps_the_shared_views_mode_and_zero_time() {
@@ -2155,7 +2155,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_zero_time() {
         assert_eq!(view["time"], 0.0, "{view}");
     }
     // "scene": the manifest camera and the Film's aspect ratio, with the
-    // shared view's mode and time carried over.
+    // shared view's mode carried over and time fixed at zero.
     let job = wait(
         &core,
         call(
@@ -2659,6 +2659,63 @@ fn project_search_contents_matches_paths_and_builtin_presets_with_stable_pages()
         json!({"project":project,"query":"sphere","offset":99}),
     ));
     assert_eq!(past_end.error.unwrap().code, ErrorCode::InvalidRequest);
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_pick_and_apply_reject_nonzero_view_time() {
+    use std::sync::Arc;
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(recording_capture_adapter(temp.path())),
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = state(&core)["context"]["project"].clone();
+    let view = json!({
+        "camera": core::view::frame(None, [64, 64]),
+        "size": [64, 64],
+        "mode": "solid",
+        "time": 0.5,
+    });
+    let cases = [
+        (
+            Method::ProjectCapture,
+            json!({"project":reference,"view":view.clone()}),
+        ),
+        (
+            Method::ProjectPick,
+            json!({"project":reference,"normalized_xy":[0.5,0.5],"view":view.clone()}),
+        ),
+        (
+            Method::ProjectApply,
+            json!({
+                "project":reference,
+                "edits":[{"kind":"create_scene","location":"Extra"}],
+                "capture":{"view":view},
+            }),
+        ),
+    ];
+    for (method, params) in cases {
+        let response = core.request(request(method, params));
+        let error = response.error.unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            error.details.as_deref(),
+            Some(&json!({"reason":"view_time_removed"}))
+        );
+    }
 }
 
 // Unix-only: the fake adapter is a shell script.

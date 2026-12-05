@@ -832,3 +832,24 @@ fn project_export_writes_the_requested_timeline_frame() {
     assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
     assert!((translations[1] - 1.0).abs() < 1e-6, "{translations:?}");
 }
+
+#[test]
+fn project_export_uses_the_next_boundary_for_times_just_below_it() {
+    let fixture = fixture(false);
+    let response = export_request(
+        &fixture,
+        "boundary-export",
+        json!({"timeline": fixture.timeline, "time_seconds": 0.9999999}),
+    );
+    let job = response.result.unwrap();
+    let job = wait(&fixture.core, &job);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let scene = std::fs::read_to_string(job["result"]["scene_path"].as_str().unwrap()).unwrap();
+    let translations = concat_translations(&scene);
+    assert_eq!(translations.len(), 2, "{scene}");
+    assert!(
+        (translations[0] - 0.9999999).abs() < 1e-6,
+        "{translations:?}"
+    );
+    assert!((translations[1] - 1.0).abs() < 1e-6, "{translations:?}");
+}

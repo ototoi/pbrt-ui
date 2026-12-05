@@ -412,14 +412,8 @@ impl CoreState {
                             project::PreparedAnimation::prepare(&view, &timeline, &clips);
                         let duration = prepared.timeline_duration();
                         Self::validate_animation_time(time_seconds, duration)?;
-                        let fps = prepared.fps();
-                        let frame_index = Self::animation_frame_at(time_seconds, fps);
-                        let end_time = ((frame_index + 1) as f64 / f64::from(fps)).min(duration);
-                        let end_sample = if end_time > time_seconds {
-                            end_time.next_down()
-                        } else {
-                            time_seconds
-                        };
+                        let end_sample =
+                            Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
                         Some(pbrt_io::FramePoses {
                             start: prepared.sample_export(time_seconds),
                             end: Some(prepared.sample_export(end_sample)),
@@ -879,7 +873,7 @@ impl CoreState {
                     };
                 // Without an explicit view, captures reuse the stored shared
                 // native view, mirroring the viewer's core-owned camera; a
-                // scene-camera capture keeps only its mode and time.
+                // scene-camera capture keeps only its mode.
                 let active_scene = self
                     .projects
                     .active

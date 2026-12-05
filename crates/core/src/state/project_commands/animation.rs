@@ -156,6 +156,29 @@ impl CoreState {
             .max(0.0) as u64
     }
 
+    pub(crate) fn export_end_sample_time(
+        time_seconds: f64,
+        fps: u32,
+        duration_seconds: f64,
+    ) -> f64 {
+        let fps = f64::from(fps.max(1));
+        let frame = (time_seconds * fps).floor();
+        let mut boundary = ((frame + 1.0) / fps).min(duration_seconds);
+        if boundary <= time_seconds {
+            let next = ((frame + 2.0) / fps).min(duration_seconds);
+            boundary = if next > time_seconds {
+                next
+            } else {
+                duration_seconds
+            };
+        }
+        if boundary > time_seconds {
+            boundary.next_down().max(time_seconds)
+        } else {
+            time_seconds
+        }
+    }
+
     pub(crate) fn validate_animation_time(
         time_seconds: f64,
         duration_seconds: f64,
@@ -623,5 +646,30 @@ pub(crate) fn wire_diagnostic(
             }
             .into()
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoreState;
+
+    #[test]
+    fn export_end_sample_time_uses_the_next_boundary_not_frame_rounding() {
+        assert_eq!(
+            CoreState::export_end_sample_time(0.9999999, 1, 3.0),
+            1.0f64.next_down()
+        );
+        let canonical = 29.0 / 25.0;
+        assert_eq!(
+            CoreState::export_end_sample_time(canonical, 25, 2.0),
+            (30.0f64 / 25.0).next_down()
+        );
+    }
+
+    #[test]
+    fn export_end_sample_time_handles_zero_and_huge_ranges() {
+        assert_eq!(CoreState::export_end_sample_time(0.0, 24, 0.0), 0.0);
+        let end = CoreState::export_end_sample_time(1e20, 1, 1e300);
+        assert!(end.is_finite() && end > 1e20, "{end}");
     }
 }

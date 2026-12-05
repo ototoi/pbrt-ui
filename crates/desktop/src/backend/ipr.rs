@@ -140,7 +140,7 @@ impl Display {
 
     /// Take the shared camera when another client set it: it differs from the
     /// camera this display last wrote or adopted. Cameras are compared, not
-    /// revisions, because size, mode and time changes also bump the revision.
+    /// revisions, because size and mode changes also bump the revision.
     fn adopt_external_camera(&mut self, current: &Value, camera: &Value) -> bool {
         let shared = &current["view"]["camera"];
         if !self
@@ -161,7 +161,7 @@ impl Display {
         self.synced_camera = Some(shared.clone());
         self.dirty = true;
         // Re-render IPR from the new camera, but do not schedule a view write:
-        // that would push this window's size, mode and time over the caller's.
+        // that would push this window's size and mode over the caller's.
         self.ipr_due = Some(Instant::now() + Duration::from_millis(300));
         true
     }

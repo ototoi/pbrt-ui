@@ -168,6 +168,31 @@ fn settings_outside_limits_are_rejected() {
 }
 
 #[test]
+fn submit_rejects_nonzero_view_time() {
+    let mut core = configured_core();
+    let (project, _) = open_project(&mut core);
+    ipr_set(&mut core, true, 10);
+    let response = core.handle(request(
+        Method::RenderIprSubmit,
+        json!({
+            "project": project,
+            "view": {
+                "camera": crate::view::frame(None, [64, 64]),
+                "size": [64, 64],
+                "mode": "solid",
+                "time": 0.5,
+            },
+        }),
+    ));
+    let error = response.error.unwrap();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"view_time_removed"}))
+    );
+}
+
+#[test]
 fn enabling_ipr_arms_the_project_and_debounce_delays_one_launch() {
     let mut core = configured_core();
     let (project, _) = open_project(&mut core);
