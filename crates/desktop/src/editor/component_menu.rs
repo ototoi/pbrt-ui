@@ -34,6 +34,9 @@ pub fn remove_edit(component: &Value, node_id: &str) -> Option<Value> {
         "reverse_orientation" if component["enabled"] == true => Some(json!({
             "kind": "set_reverse_orientation", "node_id": node_id, "enabled": false,
         })),
+        "animator" => Some(json!({
+            "kind": "set_animator", "node_id": node_id, "binding": null,
+        })),
         "film" | "sampler" | "integrator" | "pixel_filter" | "accelerator" => {
             Some(json!({"kind": "delete_node", "node_id": component["node_id"]}))
         }
@@ -156,6 +159,19 @@ pub fn addable(node: &Value) -> Vec<(&'static str, Value)> {
         rows.push((
             "Reverse Orientation",
             json!({"kind": "set_reverse_orientation", "node_id": node_id, "enabled": true}),
+        ));
+    }
+    // A new Animator binds by the node's label, like an imported model root.
+    let animatable = match node["data"]["kind"].as_str() {
+        Some("entity" | "instance") => true,
+        Some("scope") => node["data"]["scope"] == "attribute",
+        _ => false,
+    };
+    if animatable && !components.iter().any(|c| c["kind"] == "animator") {
+        rows.push((
+            "Animator",
+            json!({"kind": "set_animator", "node_id": node_id,
+                   "binding": node["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("Animator")}),
         ));
     }
     // The Alpha Mask starts opaque.
@@ -323,7 +339,7 @@ mod tests {
     fn shapes_add_area_light_and_reverse_until_their_own_exist() {
         // Nothing yet: both, in that order.
         let rows = addable(&shape(vec![]));
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].0, "Area Light");
         assert_eq!(
             rows[0].1,
@@ -333,13 +349,14 @@ mod tests {
         assert_eq!(rows[1].0, "Reverse Orientation");
         // An inherited area light still offers its own.
         let rows = addable(&shape(vec![area_light(false, "outer")]));
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         // The object's own head light is not addable again, and reverse
         // orientation adds only while the switch reads off.
         let rows = addable(&shape(vec![
             area_light(true, "own"),
             json!({"kind":"reverse_orientation","enabled":true,"local":true}),
             json!({"kind":"alpha_mask","declared":[]}),
+            json!({"kind":"animator","binding":"Ball"}),
         ]));
         assert!(rows.is_empty(), "{rows:?}");
         let rows = addable(&shape(vec![
@@ -351,19 +368,33 @@ mod tests {
         );
         // Groups add no area light: only a shape emits.
         let rows = addable(&group(vec![json!({"kind":"transform"})]));
-        assert!(rows.is_empty(), "{rows:?}");
-        // Lights, cameras and instances add nothing; a bare scene falls to
-        // the render-entities rule below.
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            ["Animator"]
+        );
+        // Lights, cameras and instances add only an Animator, bound by label.
         for data in [
             json!({"kind":"entity","entity":"light"}),
             json!({"kind":"entity","entity":"camera"}),
             json!({"kind":"instance"}),
-            // The World node, for completeness: not an add target either.
-            json!({"kind":"scope","scope":"world"}),
         ] {
-            let node = json!({"node_id":"n","data":data,"components":[]});
-            assert!(addable(&node).is_empty(), "{data}");
+            let node = json!({"node_id":"n","label":"Cam","data":data,"components":[]});
+            assert_eq!(
+                addable(&node),
+                [(
+                    "Animator",
+                    json!({"kind":"set_animator","node_id":"n","binding":"Cam"})
+                )],
+                "{data}"
+            );
         }
+        // The World node is not an add target.
+        let world = json!({"node_id":"n","data":{"kind":"scope","scope":"world"},"components":[]});
+        assert!(addable(&world).is_empty());
+        assert_eq!(
+            remove_edit(&json!({"kind":"animator","binding":"Cam"}), "n").unwrap(),
+            json!({"kind":"set_animator","node_id":"n","binding":null})
+        );
     }
 
     fn scene(components: Vec<Value>) -> Value {

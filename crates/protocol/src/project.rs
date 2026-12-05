@@ -772,6 +772,11 @@ pub enum ProjectEdit {
         node_id: Uuid,
         active: bool,
     },
+    /// Attach (or with `null`, remove) the node's Animator binding.
+    SetAnimator {
+        node_id: Uuid,
+        binding: Option<String>,
+    },
     RenameResource {
         resource_id: Uuid,
         label: String,

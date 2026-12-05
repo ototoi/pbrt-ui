@@ -442,6 +442,9 @@ impl<'a> Components<'a> {
             }
             _ => {}
         }
+        if let Some(animator) = &node.animator {
+            components.push(json!({"kind":"animator","binding":animator.binding}));
+        }
         components
     }
 

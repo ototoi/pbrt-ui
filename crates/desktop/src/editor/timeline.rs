@@ -90,16 +90,6 @@ pub(super) fn key_hit(x: f32, marker_x: f32) -> bool {
 
 /// Convert a pointer timeline time to a frame-snapped clip time and back to
 /// the timeline time the edit should send.
-pub(super) fn snapped_key_timeline_time(
-    timeline_time: f64,
-    placement: &project::AnimationPlacement,
-    fps: u32,
-) -> f64 {
-    let clip_time = placement.source_start_seconds + (timeline_time - placement.start_seconds);
-    let snapped = snap_time_to_frame(clip_time, fps);
-    placement.start_seconds + (snapped - placement.source_start_seconds)
-}
-
 #[cfg(test)]
 pub(super) fn frame_at_time(time: f64, fps: u32) -> u64 {
     (time.max(0.0) * f64::from(fps.max(1))).floor() as u64
@@ -1141,8 +1131,7 @@ impl EditorPanel {
                     let max = (placement.start_seconds + placement.duration_seconds
                         - 1.0 / f64::from(fps.max(1)))
                     .max(min);
-                    let timeline_time =
-                        snapped_key_timeline_time(pointer, &placement, fps).clamp(min, max);
+                    let timeline_time = snap_time_to_frame(pointer, fps).clamp(min, max);
                     let clip_time =
                         placement.source_start_seconds + (timeline_time - placement.start_seconds);
                     this.timeline.key_drag_preview = Some(CameraKeyPreview {
@@ -1509,9 +1498,7 @@ impl EditorPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        camera_key_times, key_hit, key_marker_x, key_timeline_time, snapped_key_timeline_time,
-    };
+    use super::{camera_key_times, key_hit, key_marker_x, key_timeline_time};
 
     fn channel(property: project::AnimationProperty, times: &[f64]) -> project::AnimationChannel {
         project::AnimationChannel {
@@ -1569,20 +1556,5 @@ mod tests {
         assert!(key_hit(125.0, x));
         assert!(key_hit(132.0, x));
         assert!(!key_hit(133.0, x));
-    }
-
-    #[test]
-    fn key_drag_snaps_clip_time_to_frames_through_the_placement() {
-        let placement = project::AnimationPlacement {
-            id: uuid::Uuid::new_v4(),
-            clip: project::AssetId::new(),
-            start_seconds: 0.5,
-            source_start_seconds: 0.25,
-            duration_seconds: 2.0,
-        };
-        let snapped = snapped_key_timeline_time(1.26, &placement, 24);
-        assert!((snapped - 1.25).abs() < 1e-9, "{snapped}");
-        let clip_time = placement.source_start_seconds + (snapped - placement.start_seconds);
-        assert!((clip_time - 1.0).abs() < 1e-9, "{clip_time}");
     }
 }

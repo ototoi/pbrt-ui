@@ -1210,6 +1210,15 @@ impl EditorPanel {
                     .into_any_element(),
                 );
             }
+            "animator" => {
+                body.push(
+                    row(
+                        "Binding",
+                        component["binding"].as_str().unwrap_or_default().to_owned(),
+                    )
+                    .into_any_element(),
+                );
+            }
             "object_instance" => {
                 if let Some(id) = component["definition"].as_str() {
                     body.push(

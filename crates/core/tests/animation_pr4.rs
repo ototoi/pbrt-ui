@@ -372,3 +372,36 @@ fn animation_camera_is_static_without_a_selected_timeline() {
     );
     assert_eq!(state["bindings"], json!([]));
 }
+
+#[test]
+fn set_animator_crosses_the_wire_and_rebinds_the_camera() {
+    let fixture = fixture();
+    select(&fixture);
+    let set = |binding: Value| {
+        fixture.core.request(request(
+            Method::ProjectApply,
+            json!({"project":current_project(&fixture.core),"edits":[{
+                "kind":"set_animator","node_id":fixture.camera,"binding":binding,
+            }]}),
+        ))
+    };
+    assert!(set(json!("")).error.is_some());
+    assert!(set(Value::Null).error.is_none());
+    let state = call(
+        &fixture.core,
+        Method::AnimationState,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    assert_eq!(state["bindings"][0]["nodes"], json!([]), "{state}");
+    assert!(set(json!("Camera")).error.is_none());
+    let state = call(
+        &fixture.core,
+        Method::AnimationState,
+        json!({"project":current_project(&fixture.core)}),
+    );
+    assert_eq!(
+        state["bindings"][0]["nodes"][0]["id"],
+        fixture.camera.to_string(),
+        "{state}"
+    );
+}

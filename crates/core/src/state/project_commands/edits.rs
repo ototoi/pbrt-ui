@@ -623,6 +623,19 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 label,
             }
         }
+        dto::ProjectEdit::SetAnimator { node_id, binding } => {
+            if let Some(binding) = &binding {
+                label_limit(binding)?;
+                if binding.is_empty() {
+                    return Err(invalid("animator bindings must not be empty"));
+                }
+            }
+            Edit::SetAnimator {
+                node: project::NodeId(node_id),
+                animator: binding.map(|binding| project::Animator { binding }),
+                binding_override: None,
+            }
+        }
         dto::ProjectEdit::SetNodeActive { node_id, active } => Edit::SetNodeActive {
             node: project::NodeId(node_id),
             active,
