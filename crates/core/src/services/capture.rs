@@ -56,9 +56,9 @@ fn film_capture_size(record: Option<&protocol::geometry::CameraRecord>) -> Optio
 
 /// The view a scene-camera capture resolves to: the scene camera —
 /// or the framed stand-in `initial_view` picks without one — at the
-/// film's aspect ratio, with the shared view's mode and time where one
-/// exists and the initial defaults otherwise. Decided here, so
-/// `initial_view`'s own 16:9 default stays untouched for the desktop.
+/// film's aspect ratio, with the shared view's mode where one exists and
+/// the initial default otherwise. Decided here, so `initial_view`'s own
+/// 16:9 default stays untouched for the desktop.
 fn scene_capture_view(
     manifest: &protocol::geometry::GeometryManifest,
     shared: Option<&protocol::view::ViewState>,
@@ -69,7 +69,6 @@ fn scene_capture_view(
     }
     if let Some(shared) = shared {
         view.mode = shared.mode;
-        view.time = shared.time;
     }
     view
 }
@@ -191,17 +190,14 @@ pub(super) fn execute(
                 .unwrap_or(&preview.manifest);
             // Resolve the effective view. `camera: "scene"` frames the
             // posed scene camera at the film's aspect ratio, ignoring any
-            // shared camera pose and size, with the shared view's mode and
-            // time where one exists; a shared-view capture keeps it whole.
-            let mut view = if *camera == Some(protocol::project::RenderCamera::Scene) {
+            // shared camera pose and size, with the shared view's mode where
+            // one exists; a shared-view capture keeps it whole.
+            let view = if *camera == Some(protocol::project::RenderCamera::Scene) {
                 scene_capture_view(manifest, view.as_ref())
             } else {
                 view.clone()
                     .unwrap_or_else(|| scene_capture_view(manifest, None))
             };
-            if animation.is_some() && !manifest.supported_times.contains(&view.time) {
-                view.time = manifest.supported_times.first().copied().unwrap_or(0.0);
-            }
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -215,7 +211,7 @@ pub(super) fn execute(
                 mode: view.mode,
                 debug_albedo: *debug_albedo,
                 debug_ao: *debug_ao,
-                time: view.time,
+                time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
                     scene_revision: project.revision.clone(),
@@ -303,7 +299,7 @@ mod tests {
         protocol::geometry::GeometryManifest {
             version: 1,
             tessellation: Default::default(),
-            supported_times: Vec::new(),
+            supported_times: vec![0.0],
             bounds: None,
             meshes: Vec::new(),
             draws: Vec::new(),

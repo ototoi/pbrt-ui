@@ -82,12 +82,11 @@ impl Display {
         };
         if current["view"]["size"] != json!(self.render_size())
             || current["view"]["mode"] != json!(mode)
-            || current["view"]["time"] != json!(self.project_time)
         {
             match request(
                 &self.core,
                 Method::ProjectConfigureView,
-                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode,"time":self.project_time}),
+                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode}),
             ) {
                 Ok(_) => self.synced_mode = Some(self.mode),
                 Err(_) => self.view_due = Some(Instant::now()),
@@ -141,7 +140,7 @@ impl Display {
 
     /// Take the shared camera when another client set it: it differs from the
     /// camera this display last wrote or adopted. Cameras are compared, not
-    /// revisions, because size, mode and time changes also bump the revision.
+    /// revisions, because size and mode changes also bump the revision.
     fn adopt_external_camera(&mut self, current: &Value, camera: &Value) -> bool {
         let shared = &current["view"]["camera"];
         if !self
@@ -162,7 +161,7 @@ impl Display {
         self.synced_camera = Some(shared.clone());
         self.dirty = true;
         // Re-render IPR from the new camera, but do not schedule a view write:
-        // that would push this window's size, mode and time over the caller's.
+        // that would push this window's size and mode over the caller's.
         self.ipr_due = Some(Instant::now() + Duration::from_millis(300));
         true
     }
@@ -179,7 +178,7 @@ impl Display {
         }
         let view = json!({
             "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-            "size":self.render_size(),"mode":"solid","time":self.project_time,
+            "size":self.render_size(),"mode":"solid","time":0.0,
         });
         if let Err(error) = request(
             &self.core,

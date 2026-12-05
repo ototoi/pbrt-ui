@@ -140,6 +140,7 @@ AttributeEnd
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -205,6 +206,7 @@ Shape "sphere"
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -282,6 +284,7 @@ Shape "sphere"
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

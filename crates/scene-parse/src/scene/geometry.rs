@@ -51,7 +51,6 @@ pub(super) struct GeometryOutput {
 pub(super) fn build(
     shapes: Vec<Shape>,
     instances: &[InstanceUse],
-    camera: &Option<CameraRecord>,
     root_dir: &Path,
     options: &ParseOptions,
     cache: &mut GeometryCache,
@@ -69,23 +68,6 @@ pub(super) fn build(
     let mut blobs = BTreeMap::new();
     let mut mesh_keys = BTreeMap::new();
     let mut object_bounds = BTreeMap::new();
-    let shutter = camera.as_ref().map_or([0.0, 1.0], |record| record.shutter);
-    let has_animation = shapes
-        .iter()
-        .any(|shape| shape.start_transform != shape.end_transform)
-        || instances
-            .iter()
-            .any(|instance| instance.start_transform != instance.end_transform);
-    manifest.supported_times = if has_animation && shutter[0].is_finite() && shutter[1] > shutter[0]
-    {
-        (0..=60)
-            .map(|index| shutter[0] + (shutter[1] - shutter[0]) * index as f64 / 60.0)
-            .collect()
-    } else if has_animation && shutter[0].is_finite() {
-        vec![shutter[0]]
-    } else {
-        vec![0.0]
-    };
     let mut scene_bounds: Option<Bounds> = None;
     let mut geometry_bytes = 0usize;
     for shape in shapes {

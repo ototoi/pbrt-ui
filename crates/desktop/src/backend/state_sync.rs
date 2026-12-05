@@ -374,7 +374,6 @@ impl Display {
                     }
                     self.project_preview_key = None;
                     self.project_camera_owner = None;
-                    self.project_time = 0.;
                     self.project_geometry = None;
                     self.preview_ready = false;
                     self.clear_preview_gpu();

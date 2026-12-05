@@ -41,7 +41,6 @@ impl Display {
             project,
             request_id,
             applied: self.applied_preview_ids,
-            time_seconds: self.project_time,
         }) else {
             return false;
         };
@@ -185,20 +184,7 @@ impl Display {
             // Shown only once a render with this pose is published.
             self.animation_applied_frame = Some(shown_frame);
         }
-        let times = self
-            .project_geometry
-            .as_ref()
-            .map(|manifest| manifest.supported_times.clone())
-            .unwrap_or_default();
-        if !times.contains(&self.project_time) {
-            self.project_time = times.first().copied().unwrap_or(0.);
-            self.view_due = Some(Instant::now() + Duration::from_millis(300));
-        }
-        let _ = self.tx.send(Update::ProjectPreview {
-            key,
-            times,
-            time: self.project_time,
-        });
+        let _ = self.tx.send(Update::ProjectPreview { key });
         if let (Some(resources), Some(manifest)) = (resources, &self.project_geometry) {
             let draws = manifest.draws.len();
             let unsupported = manifest.unsupported.len() + resources.warning_count;

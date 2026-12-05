@@ -127,11 +127,6 @@ impl Display {
         self.install_pick_nodes(bindings);
         self.project_object_bounds = bounds;
         self.set_preview_camera(&manifest);
-        if !manifest.supported_times.contains(&self.project_time) {
-            self.project_time = manifest.supported_times.first().copied().unwrap_or(0.);
-            self.view_due = Some(Instant::now() + Duration::from_millis(300));
-        }
-        let times = manifest.supported_times.clone();
         let draws = manifest.draws.len();
         // One number for the status line: the manifest's unsupported draws
         // plus the package's warnings. Info
@@ -167,11 +162,7 @@ impl Display {
         self.gizmo_delta = None;
         self.preview_ready = true;
         self.dirty = true;
-        let _ = self.tx.send(Update::ProjectPreview {
-            key,
-            times,
-            time: self.project_time,
-        });
+        let _ = self.tx.send(Update::ProjectPreview { key });
         let _ = self.tx.send(Update::Status(format!(
             "Project preview: {draws} draws · {unsupported} unsupported"
         )));
@@ -425,12 +416,6 @@ impl Display {
             // `updating`.
             let _ = self.tx.send(Update::ProjectPreview {
                 key: key.to_owned(),
-                times: self
-                    .project_geometry
-                    .as_ref()
-                    .map(|geometry| geometry.supported_times.clone())
-                    .unwrap_or_default(),
-                time: self.project_time,
             });
             preview_timing::record("transform_fast_path", started, None, key, None);
             return true;
@@ -476,12 +461,6 @@ impl Display {
         // the badge never appears and the next frame clears `updating`.
         let _ = self.tx.send(Update::ProjectPreview {
             key: key.to_owned(),
-            times: self
-                .project_geometry
-                .as_ref()
-                .map(|geometry| geometry.supported_times.clone())
-                .unwrap_or_default(),
-            time: self.project_time,
         });
         preview_timing::record("transform_fast_path", started, None, key, None);
         true

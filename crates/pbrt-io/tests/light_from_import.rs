@@ -505,6 +505,7 @@ fn the_export_of_a_folded_light_reimports_to_the_same_rendering() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

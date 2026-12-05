@@ -5,7 +5,6 @@ use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
 use crate::editor::menu::{LitMode, NormalMode, SolidMode, WireframeMode};
-use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
@@ -312,11 +311,6 @@ impl EditorPanel {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
         );
-        if model.supported_times.len() > 1 {
-            toolbar = toolbar
-                .child(div().text_xs().child(format!("t={:.3}", model.view_time)))
-                .child(Slider::new(&model.time_slider).w_48());
-        }
         let bounds = self.viewport.clone();
         let drop_bounds = bounds.clone();
         let drop_session = self.session.clone();

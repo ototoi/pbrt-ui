@@ -434,7 +434,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1054,6 +1054,27 @@
               "type": "null"
             }
           ]
+        },
+        "timeline": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1203,7 +1224,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1338,7 +1359,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1480,7 +1501,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -4358,7 +4379,7 @@
                           ]
                         },
                         "time": {
-                          "type": "number",
+                          "const": 0,
                           "default": 0
                         }
                       },
@@ -5574,7 +5595,7 @@
         "time": {
           "anyOf": [
             {
-              "type": "number"
+              "const": 0
             },
             {
               "type": "null"

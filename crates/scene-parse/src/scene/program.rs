@@ -94,7 +94,6 @@ pub(super) fn analyze(
     } = geometry::build(
         shapes,
         &instances,
-        &camera,
         root_dir,
         options,
         cache,

@@ -156,6 +156,7 @@ fn folded_static_transforms_survive_an_export_round_trip() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -204,6 +205,7 @@ fn static_export_emits_no_animation_directives() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

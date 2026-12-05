@@ -71,7 +71,10 @@ fn an_unreferenced_missing_asset_does_not_block_staging_or_export() {
     assert!(!names.contains_key(&unused.id));
     let paths = asset_store_paths(&snapshot, &store).unwrap();
     assert!(!paths.contains_key(&unused.id));
-    export_project(&snapshot, &store, &home.path().join("export"), || false).unwrap();
+    export_project(&snapshot, &store, &home.path().join("export"), None, || {
+        false
+    })
+    .unwrap();
 
     // A referenced asset's missing file is still an error.
     fs::remove_file(project.join("Assets").join(&used.location)).unwrap();

@@ -385,12 +385,53 @@ impl CoreState {
                 let p: dto::ExportProjectParams = params(request)?;
                 self.projects.check(&p.project)?;
                 absolute(&p.destination)?;
-                let active = self.projects.active.as_mut().unwrap();
-                let snapshot = snapshot_for_scene(active, p.scene)?;
+                let (snapshot, asset_root, store_id) = {
+                    let active = self.projects.active.as_mut().unwrap();
+                    (
+                        snapshot_for_scene(active, p.scene)?,
+                        active.asset_root.clone(),
+                        active.store_id,
+                    )
+                };
+                let frame = match (p.timeline, p.time_seconds) {
+                    (Some(timeline), Some(time_seconds)) => {
+                        let timeline_id = project::AssetId(timeline);
+                        if !snapshot.document().assets.contains_key(&timeline_id) {
+                            return Err(invalid("animation timeline not found")
+                                .with_details(json!({"reason":"timeline_not_found"})));
+                        }
+                        let (timeline, clips) = super::animation::load_timeline_and_clips(
+                            &snapshot,
+                            asset_root.as_deref(),
+                            timeline_id,
+                        )?;
+                        let view = snapshot
+                            .scene_view()
+                            .map_err(crate::project_io::project_error)?;
+                        let prepared =
+                            project::PreparedAnimation::prepare(&view, &timeline, &clips);
+                        let duration = prepared.timeline_duration();
+                        Self::validate_animation_time(time_seconds, duration)?;
+                        let end_sample =
+                            Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
+                        Some(pbrt_io::FramePoses {
+                            start: prepared.sample_export(time_seconds),
+                            end: Some(prepared.sample_export(end_sample)),
+                        })
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(
+                            invalid("timeline and time_seconds must be provided together")
+                                .with_details(json!({"reason":"timeline_and_time_required"})),
+                        );
+                    }
+                };
                 let work = Work::Export {
-                    store_id: active.store_id,
+                    store_id,
                     snapshot,
                     destination: p.destination.clone(),
+                    frame,
                 };
                 Ok(self.project_job(
                     "project.export",
@@ -463,11 +504,11 @@ impl CoreState {
                 )?;
                 if let Some(view) = &p.view {
                     crate::view::validate(&view.camera)?;
+                    crate::view::validate_time(view.time)?;
                     if view.size.iter().any(|n| *n == 0 || *n > 8192)
                         || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                        || !view.time.is_finite()
                     {
-                        return Err(invalid("render view size or time exceeds limits"));
+                        return Err(invalid("render view size exceeds limits"));
                     }
                 }
                 // Without a view the scene's own camera and Film render;
@@ -557,6 +598,7 @@ impl CoreState {
                     store_id: active.store_id,
                     snapshot,
                     destination,
+                    frame: None,
                 };
                 let job_path = active
                     .path
@@ -831,7 +873,7 @@ impl CoreState {
                     };
                 // Without an explicit view, captures reuse the stored shared
                 // native view, mirroring the viewer's core-owned camera; a
-                // scene-camera capture keeps only its mode and time.
+                // scene-camera capture keeps only its mode.
                 let active_scene = self
                     .projects
                     .active
@@ -932,9 +974,7 @@ impl CoreState {
                     view.mode = mode;
                 }
                 if let Some(time) = p.time {
-                    if !time.is_finite() {
-                        return Err(invalid("project view time must be finite"));
-                    }
+                    crate::view::validate_time(time)?;
                     view.time = time;
                 }
                 let revision = self.update_project_view(view)?;
@@ -1458,11 +1498,11 @@ impl CoreState {
         }
         if let Some(view) = view {
             crate::view::validate(&view.camera)?;
+            crate::view::validate_time(view.time)?;
             if view.size.iter().any(|n| *n == 0 || *n > 8192)
                 || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                || !view.time.is_finite()
             {
-                return Err(invalid("capture view size or time exceeds limits"));
+                return Err(invalid("capture view size exceeds limits"));
             }
         }
         Ok(())
@@ -1568,10 +1608,11 @@ impl CoreState {
 
     /// Store the shared native view for the current activation, advancing its
     /// revision (fresh activations start at one).
-    pub(crate) fn update_project_view(&mut self, view: ViewState) -> Result<u64, ErrorPayload> {
+    pub(crate) fn update_project_view(&mut self, mut view: ViewState) -> Result<u64, ErrorPayload> {
         let revision = self
             .stored_project_view()
             .map_or(1, |(_, revision)| revision + 1);
+        view.time = 0.0;
         self.project_view = Some((self.projects.context(), view, revision));
         Ok(revision)
     }

@@ -100,14 +100,14 @@ fn media_note_is_reported_once_per_declared_medium() {
 }
 
 #[test]
-fn instances_and_animated_shapes_are_drawn_at_supported_times() {
+fn instances_and_animated_shapes_use_the_start_pose() {
     let result = scene(
         "ObjectBegin \"part\"\nShape \"sphere\"\nObjectEnd\nObjectInstance \"part\"\nActiveTransform StartTime\nTranslate 1 0 0\nShape \"sphere\"\nActiveTransform All\nIdentity\nShape \"sphere\"",
     );
     assert_eq!(result.manifest.draws.len(), 3);
     assert!(result.manifest.draws[0].instance_source.is_some());
-    assert_eq!(result.manifest.supported_times.len(), 61);
-    assert_eq!(result.manifest.draws[1].world_from_object.len(), 61);
+    assert_eq!(result.manifest.supported_times, vec![0.0]);
+    assert_eq!(result.manifest.draws[1].world_from_object.len(), 1);
     assert!(result.diagnostics.is_empty());
 }
 

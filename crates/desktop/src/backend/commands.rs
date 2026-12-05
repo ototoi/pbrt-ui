@@ -43,7 +43,7 @@ impl Display {
                     }
                     let view = view.then(|| json!({
                         "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-                        "size":self.render_size(),"mode":"solid","time":self.project_time,
+                        "size":self.render_size(),"mode":"solid","time":0.0,
                     }));
                     // Render Scene: the scene's own camera and Film.
                     let camera = if view.is_some() { "view" } else { "scene" };
@@ -94,13 +94,6 @@ impl Display {
                     }
                     Ok(())
                 }
-                Command::Time(value) => {
-                    self.project_time = value;
-                    self.dirty = true;
-                    self.view_due = Some(Instant::now() + Duration::from_millis(300));
-                    let _ = self.tx.send(Update::Time(value));
-                    Ok(())
-                }
                 Command::Resize(size) => {
                     let size = fit_viewport(size);
                     if size != self.size {
@@ -120,7 +113,7 @@ impl Display {
                         if let Ok(pick) = frame.pick_at(xy) {
                             if let Some(node) = self.project_pick_nodes.get(&pick) {
                                 let ids = BTreeSet::from([node.clone()]);
-                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, self.project_time, &ids)) {
+                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, &ids)) {
                                     let centre = bounds.center();
                                     self.camera.retarget_depth(centre).map(|()| { self.dirty = true; self.arm_ipr_submit(); })
                                 } else {
@@ -195,7 +188,7 @@ impl Display {
                         Ok(descendants) => {
                             let mut ids = BTreeSet::from([id]);
                             ids.extend(descendants);
-                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,self.project_time,&ids)) {
+                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,&ids)) {
                                 self.camera = ViewerCamera::frame_up(Some(&bounds),self.size[0] as f64 / self.size[1].max(1) as f64, self.scene_up()); self.camera.mirror = self.scene_mirror();
                                 self.dirty = true;
                                 self.arm_ipr_submit();

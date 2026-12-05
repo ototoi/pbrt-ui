@@ -1598,7 +1598,17 @@ impl Workspace {
     }
 
     fn export_picker(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let project = self.session.read(cx).project_value();
+        let (project, timeline) = {
+            let session = self.session.read(cx);
+            let timeline = session.animation_timeline_id.clone().map(|id| {
+                let time = session
+                    .animation_state
+                    .as_ref()
+                    .map_or(0.0, |state| state.time_seconds);
+                (id, time)
+            });
+            (session.project_value(), timeline)
+        };
         if project.is_null() {
             return;
         }
@@ -1619,10 +1629,7 @@ impl Workspace {
                     session.send(
                         Command::Project(
                             Method::ProjectExport,
-                            serde_json::json!({
-                                "project":project,
-                                "destination":destination,
-                            }),
+                            project_export_params(project, destination, timeline),
                         ),
                         cx,
                     );
@@ -2345,6 +2352,22 @@ fn home_directory() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+fn project_export_params(
+    project: serde_json::Value,
+    destination: &str,
+    timeline: Option<(String, f64)>,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({
+        "project": project,
+        "destination": destination,
+    });
+    if let Some((timeline, time_seconds)) = timeline {
+        params["timeline"] = serde_json::json!(timeline);
+        params["time_seconds"] = serde_json::json!(time_seconds);
+    }
+    params
+}
+
 fn is_resource_import_path(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -2367,6 +2390,38 @@ fn about_description(endpoint: &str) -> String {
         env!("CARGO_PKG_VERSION"),
         protocol::PROTOCOL_VERSION
     )
+}
+
+#[cfg(test)]
+mod export_params_tests {
+    use super::project_export_params;
+    use serde_json::json;
+
+    #[test]
+    fn export_without_a_selected_timeline_omits_animation_fields() {
+        let params = project_export_params(json!({"project_id":"p"}), "/tmp/out", None);
+        assert_eq!(params["destination"], "/tmp/out");
+        assert!(params.get("timeline").is_none(), "{params}");
+        assert!(params.get("time_seconds").is_none(), "{params}");
+    }
+
+    #[test]
+    fn export_with_a_selected_timeline_carries_id_and_playhead() {
+        let params = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 1.25)),
+        );
+        assert_eq!(params["timeline"], "timeline-id");
+        assert_eq!(params["time_seconds"], 1.25);
+
+        let zero = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 0.0)),
+        );
+        assert_eq!(zero["time_seconds"], 0.0);
+    }
 }
 
 #[cfg(test)]

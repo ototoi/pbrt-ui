@@ -114,7 +114,7 @@ pub enum Work {
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
         /// Prepared at job acceptance; later seeks cannot change this job.
-        /// Prepared pose and accepted timeline time; `view.time` stays the PBRT shutter sample.
+        /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
         resources: Arc<protocol::preview_update::PreviewResources>,
     },

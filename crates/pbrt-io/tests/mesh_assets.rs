@@ -132,6 +132,7 @@ fn export_writes_the_derived_ply() {
             &fixture.session.snapshot(),
             &fixture.store,
             &destination,
+            None,
             || false,
         )
         .unwrap();
@@ -192,7 +193,7 @@ fn a_builtin_cube_exports_as_a_derived_ply() {
     )
     .unwrap();
     let destination = home.path().join("export");
-    let scene = export_project(&session.snapshot(), &store, &destination, || false).unwrap();
+    let scene = export_project(&session.snapshot(), &store, &destination, None, || false).unwrap();
     let text = fs::read_to_string(&scene).unwrap();
     let derived = store
         .derived_root()
@@ -273,6 +274,7 @@ fn an_unreferenced_missing_mesh_is_skipped() {
         &snapshot,
         &fixture.store,
         &fixture.home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -330,6 +332,7 @@ fn export_refuses_a_mesh_changed_outside_even_with_a_derived_ply() {
             &fixture.session.snapshot(),
             &fixture.store,
             &fixture.home.path().join("export"),
+            None,
             || false
         )
         .is_err()
@@ -356,6 +359,7 @@ fn an_unreferenced_unreadable_mesh_does_not_stop_preview_render_or_export() {
         &snapshot,
         &fixture.store,
         &fixture.home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -388,7 +392,7 @@ fn export_rebuilds_a_corrupted_derived_ply() {
     bytes[last] ^= 0xff;
     fs::write(derived, &bytes).unwrap();
     let destination = fixture.home.path().join("export");
-    export_project(&snapshot, &fixture.store, &destination, || false).unwrap();
+    export_project(&snapshot, &fixture.store, &destination, None, || false).unwrap();
     let name = format!("assets/{}-tri.ply", fixture.mesh);
     assert_eq!(read_mesh(&destination.join(&name)), the_mesh());
     assert_eq!(read_mesh(derived), the_mesh());

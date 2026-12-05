@@ -139,116 +139,120 @@ impl<'a> SequenceExport<'a> {
     }
 
     fn overrides(&self, poses: &FramePoses) -> crate::emit::SequenceOverrides {
-        let mut overrides = crate::emit::SequenceOverrides::default();
-        for target in &poses.start.targets {
-            let area_light = self.scope_has_area_light(target.scope);
-            let end = if area_light {
-                // PBRT v4 area lights take the frame-start pose only, and
-                // must not be wrapped in ActiveTransform selectors.
-                Some(target.local)
-            } else {
-                poses.end.as_ref().and_then(|end| {
-                    end.targets
-                        .iter()
-                        .find(|candidate| candidate.node == target.node)
-                        .map(|candidate| candidate.local)
-                })
-            };
-            let replacement = crate::emit::SequenceTransform {
-                start: target.local,
-                end,
-            };
-            if let Some(first) = target.transform_ids.first().copied() {
-                overrides
-                    .transforms
-                    .entry(first)
-                    .or_default()
-                    .push(replacement);
-                overrides
-                    .skip_transforms
-                    .extend(target.transform_ids.iter().skip(1).copied());
-            } else {
-                overrides
-                    .injections
-                    .entry(target.node)
-                    .or_default()
-                    .push(replacement);
-            }
-        }
-        if let Some(node) = self
-            .snapshot
-            .scene_view()
-            .ok()
-            .and_then(|view| view.scene.render_camera)
-        {
-            overrides.camera = Some(crate::emit::SequenceCamera {
-                node,
-                start: poses.start.camera_to_world,
-                end: poses.end.as_ref().map(|end| end.camera_to_world),
-                fov_degrees: poses.start.fov_degrees,
-            });
-        }
-        overrides
-    }
-
-    /// Whether the target's output scope contains an area light, directly or
-    /// through an Object Instance's referenced definition. Such scopes are
-    /// written at the frame-start pose only (PBRT v4 animated area lights are
-    /// not supported).
-    fn scope_has_area_light(&self, scope: NodeId) -> bool {
         let Ok(view) = self.snapshot.scene_view() else {
-            return false;
+            return crate::emit::SequenceOverrides::default();
         };
-        let mut stack = vec![scope];
-        let mut seen = BTreeSet::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(node) = view.node(id) else {
-                continue;
-            };
-            if !node.active {
-                continue;
-            }
-            match &node.data {
-                NodeKind::Entity {
-                    entity: EntityKind::AreaLight,
-                    ..
-                } => return true,
-                NodeKind::Entity {
-                    entity: EntityKind::Shape,
-                    ..
-                } => {
-                    let state = self.evaluated.nodes.get(&id);
-                    if state.is_some_and(|state| state.area_light.is_some()) {
-                        return true;
-                    }
-                    if !view.document.definition_nodes.contains_key(&id)
-                        && let Some(state) = state
-                        && let MaterialBinding::Resource(material) = &state.material
-                        && let Some(resource) = view.resource(*material)
-                        && resource.kind == ResourceKind::Material
-                        && resource.implementation == project::gltf_material::IMPLEMENTATION
-                        && crate::gltf_export::emissive(resource).is_some()
-                    {
-                        return true;
-                    }
-                }
-                NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
-                NodeKind::Instance { definition } => {
-                    if let Some(root) = view
-                        .resource(*definition)
-                        .and_then(|resource| resource.definition_scope)
-                    {
-                        stack.push(root);
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+        sequence_overrides(&view, &self.evaluated, poses)
     }
+}
+
+/// Build the per-frame overrides shared by sequence and ordinary export.
+fn sequence_overrides(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    poses: &FramePoses,
+) -> crate::emit::SequenceOverrides {
+    let mut overrides = crate::emit::SequenceOverrides::default();
+    for target in &poses.start.targets {
+        let area_light = scope_has_area_light(view, evaluated, target.scope);
+        let end = if area_light {
+            // PBRT v4 area lights take the frame-start pose only, and
+            // must not be wrapped in ActiveTransform selectors.
+            Some(target.local)
+        } else {
+            poses.end.as_ref().and_then(|end| {
+                end.targets
+                    .iter()
+                    .find(|candidate| candidate.node == target.node)
+                    .map(|candidate| candidate.local)
+            })
+        };
+        let replacement = crate::emit::SequenceTransform {
+            start: target.local,
+            end,
+        };
+        if let Some(first) = target.transform_ids.first().copied() {
+            overrides
+                .transforms
+                .entry(first)
+                .or_default()
+                .push(replacement);
+            overrides
+                .skip_transforms
+                .extend(target.transform_ids.iter().skip(1).copied());
+        } else {
+            overrides
+                .injections
+                .entry(target.node)
+                .or_default()
+                .push(replacement);
+        }
+    }
+    if let Some(node) = view.scene.render_camera {
+        overrides.camera = Some(crate::emit::SequenceCamera {
+            node,
+            start: poses.start.camera_to_world,
+            end: poses.end.as_ref().map(|end| end.camera_to_world),
+            fov_degrees: poses.start.fov_degrees,
+        });
+    }
+    overrides
+}
+
+/// Whether the target's output scope contains an area light, directly or
+/// through an Object Instance's referenced definition. Such scopes are
+/// written at the frame-start pose only (PBRT v4 animated area lights are
+/// not supported).
+fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope: NodeId) -> bool {
+    let mut stack = vec![scope];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(node) = view.node(id) else {
+            continue;
+        };
+        if !node.active {
+            continue;
+        }
+        match &node.data {
+            NodeKind::Entity {
+                entity: EntityKind::AreaLight,
+                ..
+            } => return true,
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            } => {
+                let state = evaluated.nodes.get(&id);
+                if state.is_some_and(|state| state.area_light.is_some()) {
+                    return true;
+                }
+                if !view.document.definition_nodes.contains_key(&id)
+                    && let Some(state) = state
+                    && let MaterialBinding::Resource(material) = &state.material
+                    && let Some(resource) = view.resource(*material)
+                    && resource.kind == ResourceKind::Material
+                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && crate::gltf_export::emissive(resource).is_some()
+                {
+                    return true;
+                }
+            }
+            NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+            NodeKind::Instance { definition } => {
+                if let Some(root) = view
+                    .resource(*definition)
+                    .and_then(|resource| resource.definition_scope)
+                {
+                    stack.push(root);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Generate a fixed input bundle. Inputs never refer back to imported sources.
@@ -257,12 +261,14 @@ pub fn export_project(
     snapshot: &ProjectSnapshot,
     store: &ProjectStore,
     destination: &Path,
+    frame: Option<&FramePoses>,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
     let evaluated = evaluate(&view)?;
+    let overrides = frame.map(|poses| sequence_overrides(&view, &evaluated, poses));
     crate::schema::exportable(document)?;
     crate::schema::missing_required_resources(document)?;
     let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
@@ -302,7 +308,7 @@ pub fn export_project(
                 spectra: &spectra,
                 cancelled: &cancelled,
                 evaluated: &evaluated,
-                sequence: None,
+                sequence: overrides.as_ref(),
                 asset_paths: None,
             };
             let mut sink = TextSink::new(file, &mut node_sources);

@@ -72,7 +72,6 @@ pub(super) fn run(
         project_pick_nodes: BTreeMap::<u32, String>::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,

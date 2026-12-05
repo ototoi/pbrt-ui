@@ -87,7 +87,8 @@ fn presets_create_previewable_and_exportable_nodes() {
     snapshot.document().validate().unwrap();
     evaluate(&snapshot.scene_view().unwrap()).unwrap();
 
-    let text = export_project(&snapshot, &store, &temp.path().join("text"), || false).unwrap();
+    let text =
+        export_project(&snapshot, &store, &temp.path().join("text"), None, || false).unwrap();
     let exported = read_document_with_options(
         &text,
         ReadOptions {
@@ -314,7 +315,8 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
         )
         .unwrap(),
     );
-    let path = export_project(&snapshot, &store, &temp.path().join("text"), || false).unwrap();
+    let path =
+        export_project(&snapshot, &store, &temp.path().join("text"), None, || false).unwrap();
     let exported = read_document_with_options(
         &path,
         ReadOptions {

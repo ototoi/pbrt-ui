@@ -140,8 +140,8 @@ pub struct SetProjectCameraParams {
     pub expected_view_revision: Revision,
     pub camera: crate::view::Camera,
 }
-/// Adjust size, display mode or time of the shared native view; `None` fields
-/// keep their current value.
+/// Adjust size or display mode of the shared native view; `None` fields keep
+/// their current value. `time`, when present, must be zero.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigureProjectViewParams {
@@ -158,6 +158,12 @@ pub struct ExportProjectParams {
     pub destination: String,
     #[serde(default)]
     pub scene: Option<SceneId>,
+    /// Timeline asset for a single-frame animated export. Requires
+    /// `time_seconds`; omit both for the static base pose.
+    #[serde(default)]
+    pub timeline: Option<Uuid>,
+    #[serde(default)]
+    pub time_seconds: Option<f64>,
 }
 
 /// Build the preview geometry package for a snapshot directly (no text
@@ -227,8 +233,8 @@ pub struct CaptureProjectParams {
     /// default) captures the stored shared view exactly as before; `scene`
     /// captures the scene's own camera at the Film's aspect ratio (long
     /// side 1280, the framed stand-in without a usable scene camera),
-    /// keeping only the shared view's mode and time. Refused together
-    /// with an explicit `view`, like render's camera.
+    /// keeping only the shared view's mode. Refused together with an explicit
+    /// `view`, like render's camera.
     #[serde(default)]
     pub camera: Option<RenderCamera>,
     /// Output linear diffuse reflectance without lighting or film exposure.

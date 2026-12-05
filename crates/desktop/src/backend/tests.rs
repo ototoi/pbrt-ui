@@ -2311,7 +2311,6 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2430,7 +2429,6 @@ fn a_settled_save_logs_one_console_line() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2582,7 +2580,6 @@ fn a_refused_job_submission_settles_its_form() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2695,7 +2692,6 @@ fn parallel_imports_each_deliver_their_reports() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2923,7 +2919,6 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -3599,10 +3594,8 @@ fn installed_applies_metadata_and_camera_owner() {
     let mut status = false;
     while let Ok(update) = updates.try_recv() {
         match update {
-            Update::ProjectPreview { key, times, time } => {
+            Update::ProjectPreview { key } => {
                 assert_eq!(key, "k");
-                assert_eq!(times, vec![0.]);
-                assert_eq!(time, 0.);
                 preview = true;
             }
             Update::Status(text) => {
@@ -4298,7 +4291,6 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -4828,7 +4820,7 @@ fn stale_pose_acknowledgement_does_not_publish_the_old_pose() {
             .try_iter()
             .any(|update| matches!(update, Update::ProjectPreview { .. }))
     );
-    assert_eq!(animation.display.project_time, 0.0);
+    assert_eq!(animation.display.animation_time_seconds, 0.75);
     assert!(animation.display.project_preview_job.is_none());
     let update = accept_animation_update(&mut animation);
     let protocol::preview_update::PreviewUpdate::ApplyFrame {
@@ -4902,7 +4894,7 @@ fn latest_animation_pose_is_retried_after_an_install_finishes() {
     animation.display.sync_state();
 
     assert!(animation.display.pose_needs_sync);
-    assert_eq!(animation.display.project_time, 0.0);
+    assert_eq!(animation.display.animation_time_seconds, 0.5);
     assert!(animation.display.project_preview_job.is_none());
     assert_eq!(animation.display.animation_pose_generation, 2);
 
@@ -5381,10 +5373,12 @@ fn a_seek_during_playback_stops_and_does_not_publish_the_late_frame() {
 
     assert!(!animation.display.animation_playing);
     assert_ne!(animation.display.animation_shown_frame, Some(1));
-    assert!(!animation.updates.try_iter().any(|update| matches!(
-        update,
-        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
-    )));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
     accept_animation_update(&mut animation);
     assert_eq!(animation.display.animation_shown_frame, Some(12));
 }
@@ -5409,10 +5403,12 @@ fn a_deselect_during_playback_stops_and_does_not_publish_the_late_frame() {
 
     assert!(!animation.display.animation_playing);
     assert_ne!(animation.display.animation_shown_frame, Some(1));
-    assert!(!animation.updates.try_iter().any(|update| matches!(
-        update,
-        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
-    )));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
 }
 
 #[test]
@@ -5446,10 +5442,12 @@ fn an_edit_during_playback_stops_and_does_not_publish_the_late_frame() {
 
     assert!(!animation.display.animation_playing);
     assert_ne!(animation.display.animation_shown_frame, Some(1));
-    assert!(!animation.updates.try_iter().any(|update| matches!(
-        update,
-        Update::ProjectPreview { time, .. } if (time - 1.0 / 24.0).abs() < 1e-9
-    )));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
 }
 
 #[test]

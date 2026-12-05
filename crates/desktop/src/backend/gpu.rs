@@ -62,7 +62,6 @@ pub(super) enum GpuRequest {
         camera: ViewerCamera,
         size: [u32; 2],
         mode: PreviewMode,
-        time: f64,
         highlight: BTreeSet<u32>,
     },
     Shutdown,
@@ -348,7 +347,6 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 camera,
                 size,
                 mode,
-                time,
                 highlight,
             } => {
                 let Some(renderer) = renderer
@@ -359,7 +357,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                     continue;
                 };
                 let started = Instant::now();
-                match renderer.render(camera, size[0], size[1], mode, time) {
+                match renderer.render(camera, size[0], size[1], mode, 0.0) {
                     Ok(frame) => {
                         // Design order: render → outline → rgb-a conversion,
                         // then the frame_render record covers the whole
@@ -693,7 +691,6 @@ mod tests {
                 camera: ViewerCamera::frame(None, 16. / 9.),
                 size: [8, 8],
                 mode: PreviewMode::Solid,
-                time: 0.,
                 highlight: BTreeSet::new(),
             })
             .unwrap();

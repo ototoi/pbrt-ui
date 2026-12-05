@@ -115,7 +115,10 @@ fn clearing_local_bindings_keeps_the_project_exportable_and_previewable() {
     // With the local binding in place, both the outer and the inner material
     // binding states appear in the world.
     let snapshot = session.snapshot();
-    let path = export_project(&snapshot, &store, &temp.path().join("bound"), || false).unwrap();
+    let path = export_project(&snapshot, &store, &temp.path().join("bound"), None, || {
+        false
+    })
+    .unwrap();
     let exported = read_document_with_options(&path, ReadOptions::default()).unwrap();
     let count = |name: &str| {
         exported
@@ -139,8 +142,14 @@ fn clearing_local_bindings_keeps_the_project_exportable_and_previewable() {
         )
         .unwrap();
     let snapshot = session.snapshot();
-    let path = export_project(&snapshot, &store, &temp.path().join("cleared"), || false)
-        .unwrap_or_else(|error| panic!("cleared export failed: {error}"));
+    let path = export_project(
+        &snapshot,
+        &store,
+        &temp.path().join("cleared"),
+        None,
+        || false,
+    )
+    .unwrap_or_else(|error| panic!("cleared export failed: {error}"));
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("MediumInterface \"\" \"\""));
     assert_eq!(

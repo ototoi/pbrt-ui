@@ -14,10 +14,8 @@ pub fn selected_bounds(
     manifest: &GeometryManifest,
     bindings: &BTreeMap<u32, String>,
     object_bounds: &BTreeMap<u64, Bounds>,
-    time: f64,
     ids: &BTreeSet<String>,
 ) -> Option<Bounds> {
-    let time_index = manifest.supported_times.iter().position(|t| *t == time)?;
     manifest
         .draws
         .iter()
@@ -28,7 +26,7 @@ pub fn selected_bounds(
         })
         .filter_map(|draw| {
             let bounds = object_bounds.get(&draw.mesh_id)?;
-            let matrix = draw.matrix_at(time_index)?;
+            let matrix = draw.matrix_at(0)?;
             Some(placed_bounds(bounds, &matrix))
         })
         .reduce(|a, b| a.union(&b))
@@ -467,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn native_instance_selection_and_scope_bounds_follow_the_displayed_time() {
+    fn native_instance_selection_and_scope_bounds_use_the_base_pose() {
         let (_temp, path, mut preview) = scene(
             "WorldBegin\nObjectBegin \"ball\"\nShape \"sphere\"\nObjectEnd\nTranslate 2 0 0\nObjectInstance \"ball\"\nShape \"disk\"\n",
         );
@@ -496,24 +494,17 @@ mod tests {
             .find(|d| d.instance_source.is_some())
             .unwrap();
         assert_eq!(ids[&draw.pick_id], instance);
-        let first = draw.world_from_object[0];
-        let mut last = first;
-        last[3] += 10.;
-        draw.world_from_object = vec![first, last];
-        preview.manifest.supported_times = vec![0., 1.];
         let bounds = MeshBounds::default()
             .object_bounds(&preview.manifest, &preview.blobs)
             .unwrap();
         let scope_ids = BTreeSet::from(["scope".to_owned(), instance.clone()]);
-        let first = selected_bounds(&preview.manifest, &ids, &bounds, 0., &scope_ids).unwrap();
-        let last = selected_bounds(&preview.manifest, &ids, &bounds, 1., &scope_ids).unwrap();
-        assert!((last.center()[0] - first.center()[0] - 10.).abs() < 1e-6);
+        let selected = selected_bounds(&preview.manifest, &ids, &bounds, &scope_ids).unwrap();
+        assert!((selected.center()[0] - 2.).abs() < 1e-6);
         assert!(
             selected_bounds(
                 &preview.manifest,
                 &ids,
                 &bounds,
-                0.,
                 &BTreeSet::from(["unknown".to_owned()])
             )
             .is_none()

@@ -462,13 +462,19 @@ fn execute(
             store_id,
             snapshot,
             destination,
+            frame,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
-            let path =
-                pbrt_io::export_project(&snapshot, store, Path::new(&destination), cancelled)
-                    .map_err(interchange_error)?;
+            let path = pbrt_io::export_project(
+                &snapshot,
+                store,
+                Path::new(&destination),
+                frame.as_ref(),
+                cancelled,
+            )
+            .map_err(interchange_error)?;
             Ok(IoOutput::Exported {
                 path: path.to_string_lossy().into_owned(),
                 warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,

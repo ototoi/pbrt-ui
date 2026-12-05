@@ -173,6 +173,7 @@ fn inactive_objects_and_definition_children_are_omitted_from_export() {
         &snapshot,
         &ProjectStore::Folder(store),
         &temp.path().join("out"),
+        None,
         || false,
     )
     .unwrap();
