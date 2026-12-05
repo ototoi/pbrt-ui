@@ -50,6 +50,30 @@ pub struct FramePose {
     pub diagnostics: Vec<AnimationDiagnostic>,
 }
 
+/// One animated transform run as an export replacement: the scope holding the
+/// run, the transform nodes to replace, and the local matrix at the sample
+/// time. The first transform node receives the replacement; the remaining
+/// nodes are omitted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportTarget {
+    pub scope: NodeId,
+    pub transform_ids: Vec<NodeId>,
+    pub local: Mat4,
+    /// The animated node and its injection point in `scope`. They let the
+    /// writer handle targets that have no transform run to replace.
+    pub node: NodeId,
+    pub run_start: usize,
+}
+
+/// The exportable pose of one frame: every target's local replacement plus
+/// the render camera's world pose and vertical fov.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportFrame {
+    pub targets: Vec<ExportTarget>,
+    pub camera_to_world: Mat4,
+    pub fov_degrees: f64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)]
 struct Components {
@@ -550,6 +574,57 @@ impl PreparedAnimation {
     }
 
     pub fn sample(&self, time_seconds: f64) -> FramePose {
+        self.evaluate_sample(time_seconds).0
+    }
+
+    /// The same evaluation as [`Self::sample`], arranged for PBRT export:
+    /// per-target local replacements plus the render camera pose and fov.
+    pub fn sample_export(&self, time_seconds: f64) -> ExportFrame {
+        let (frame, replacements) = self.evaluate_sample(time_seconds);
+        let scene = self.document.scene(Some(self.scene_id));
+        let targets = self
+            .targets
+            .iter()
+            .filter(|target| {
+                // The render camera is exported from the camera fields below,
+                // not as an object transform replacement.
+                !target.transform_ids.is_empty()
+                    || !scene
+                        .and_then(|scene| scene.nodes.get(&target.node))
+                        .is_some_and(|node| {
+                            matches!(
+                                node.data,
+                                NodeKind::Entity {
+                                    entity: EntityKind::Camera,
+                                    ..
+                                }
+                            )
+                        })
+            })
+            .map(|target| ExportTarget {
+                scope: target.scope,
+                transform_ids: target.transform_ids.clone(),
+                local: replacements
+                    .get(&target.node)
+                    .map(|replacement| prepared_local(target, replacement))
+                    .unwrap_or(target.base_local),
+                node: target.node,
+                run_start: target.run_start,
+            })
+            .collect();
+        let camera = self.render_camera();
+        ExportFrame {
+            targets,
+            camera_to_world: camera
+                .and_then(|id| frame.camera_to_world.get(&id).copied())
+                .unwrap_or_else(Mat4::identity),
+            fov_degrees: camera
+                .and_then(|id| frame.fov_degrees.get(&id).copied())
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
         let mut diagnostics = Vec::new();
         let mut replacements: BTreeMap<NodeId, Replacements> = BTreeMap::new();
         if !time_seconds.is_finite() || time_seconds < 0.0 {
@@ -561,10 +636,13 @@ impl PreparedAnimation {
                 Vec::new(),
                 None,
             ));
-            return FramePose {
-                diagnostics,
-                ..self.base_frame.clone()
-            };
+            return (
+                FramePose {
+                    diagnostics,
+                    ..self.base_frame.clone()
+                },
+                replacements,
+            );
         }
 
         // Targets, channels and animator paths were resolved in `prepare`.
@@ -647,7 +725,7 @@ impl PreparedAnimation {
             }
         }
 
-        match evaluate_pose(
+        let frame = match evaluate_pose(
             self.document
                 .scene(Some(self.scene_id))
                 .expect("prepared scene"),
@@ -674,7 +752,8 @@ impl PreparedAnimation {
                 },
                 ..self.base_frame.clone()
             },
-        }
+        };
+        (frame, replacements)
     }
 }
 
