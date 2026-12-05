@@ -379,8 +379,8 @@ impl Builder<'_> {
 
 fn transform(state: &GraphicsState) -> Value {
     json!({
-        "start": state.start.0.iter().map(|v| float_number(*v)).collect::<Vec<_>>(),
-        "end": state.end.0.iter().map(|v| float_number(*v)).collect::<Vec<_>>(),
+        "start": state.transform.0.iter().map(|v| float_number(*v)).collect::<Vec<_>>(),
+        "end": state.transform.0.iter().map(|v| float_number(*v)).collect::<Vec<_>>(),
     })
 }
 
@@ -390,17 +390,15 @@ fn transform(state: &GraphicsState) -> Value {
 /// so the inverse round trip (recording the pose and re-emitting its
 /// inverse) compares equal instead of drifting at the last ulp.
 fn camera_placement(pose: &Option<project::CameraPose>, state: &GraphicsState) -> Value {
-    let samples = match pose {
-        Some(pose) => (pose.start, pose.end),
-        None => (
-            project::math::inverse(state.start)
+    let matrix = match pose {
+        Some(pose) => pose.start,
+        None => {
+            project::math::inverse(state.transform)
                 .expect("the declaration transform is invertible")
-                .0,
-            project::math::inverse(state.end)
-                .expect("the declaration transform is invertible")
-                .0,
-        ),
+                .0
+        }
     };
+    let samples = (matrix, matrix);
     let snap = |samples: &[f64; 16]| {
         samples
             .iter()

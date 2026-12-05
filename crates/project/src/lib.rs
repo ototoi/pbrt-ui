@@ -89,6 +89,14 @@ pub enum ProjectError {
     Cancelled,
     #[error("project file changed outside the application: {0}")]
     SourceChanged(String),
+    /// A scene still carries the retired AnimatedTransform representation.
+    /// The store refuses it before deserializing the scene record.
+    #[error("legacy_animated_transform: scene {scene:?} contains node {node} ({label})")]
+    LegacyAnimatedTransform {
+        scene: String,
+        node: NodeId,
+        label: String,
+    },
     /// The asset is in the document, but its file is not in the project
     /// folder (moved or deleted outside the application).
     #[error("asset file is missing from the project folder")]

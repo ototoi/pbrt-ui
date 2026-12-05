@@ -303,7 +303,6 @@ struct EditorPanel {
     /// The inspected node's local-transform form.
     transform_forms: Vec<(String, String, Entity<transform_form::TransformForm>)>,
     /// Read-only side-by-side endpoint fields for the selected AnimatedTransform.
-    animated_transform_form: Option<(String, Entity<transform_form::AnimatedTransformForm>)>,
     ///.
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
     /// The Animator component's binding field, keyed by node and binding.

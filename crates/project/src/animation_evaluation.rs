@@ -7,12 +7,8 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod animation_legacy;
 mod animation_preview;
 
-pub use animation_legacy::legacy_animated_diagnostics;
-pub(crate) use animation_legacy::matching_animators_from_scene;
-use animation_legacy::old_animated_diagnostics;
 pub use animation_preview::{animation_delta, apply_pose_to_preview};
 
 const EPSILON: f64 = 1e-9;
@@ -167,8 +163,6 @@ impl PreparedAnimation {
                 return Self::empty(view, timeline, diagnostics);
             }
         };
-        diagnostics.extend(old_animated_diagnostics(view, &base_evaluated));
-
         let mut tracks = Vec::new();
         let timeline_valid = timeline.format == 1
             && timeline.fps > 0
@@ -775,7 +769,7 @@ impl PreparedAnimation {
 #[derive(Clone, Debug, Default)]
 struct PoseEval {
     nodes: BTreeMap<NodeId, GraphicsState>,
-    coordinates: BTreeMap<String, (Mat4, Mat4)>,
+    coordinates: BTreeMap<String, Mat4>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,16 +829,13 @@ fn evaluate_pose(
             .nodes
             .get(&camera)
             .ok_or_else(|| invalid("render camera is missing from scene options"))?;
-        let (start, end) = pose_camera_to_world(scene, document, camera, state, &overrides, &eval)?;
-        eval.coordinates.insert("camera".into(), (start, end));
+        let transform = pose_camera_to_world(scene, document, camera, state, &overrides, &eval)?;
+        eval.coordinates.insert("camera".into(), transform);
     } else {
         eval.coordinates.remove("camera");
     }
-    state.start = Mat4::identity();
-    state.end = Mat4::identity();
-    state.active = ActiveSamples::All;
-    eval.coordinates
-        .insert("world".into(), (state.start, state.end));
+    state.transform = Mat4::identity();
+    eval.coordinates.insert("world".into(), state.transform);
     apply_pose_node(
         scene,
         document,
@@ -883,10 +874,8 @@ fn apply_pose_node(
         } => {
             let previous = state.clone();
             if let Some(camera) = parent_camera {
-                let (start, end) =
+                state.transform =
                     referenced_pose_camera(scene, document, *camera, eval, overrides)?;
-                state.start = start;
-                state.end = end;
             }
             eval.nodes.insert(id, state.clone());
             let ordered = ordered_pose_children(
@@ -917,9 +906,7 @@ fn apply_pose_node(
             match scope {
                 ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,
                 ScopeKind::Transform => {
-                    state.start = previous.start;
-                    state.end = previous.end;
-                    state.active = previous.active;
+                    state.transform = previous.transform;
                 }
                 ScopeKind::World => {}
             }
@@ -939,8 +926,6 @@ fn apply_pose_node(
                     let _ = target;
                 }
             }
-            StateOperation::ActiveTransform(active) => state.active = *active,
-            StateOperation::TransformTimes(_) => {}
             StateOperation::Material(binding) => {
                 state.material = binding.clone();
                 state.material_node = Some(id);
@@ -955,15 +940,14 @@ fn apply_pose_node(
             }
             StateOperation::ColorSpace(name) => state.color_space = name.clone(),
             StateOperation::DefineCoordinates(name) => {
-                eval.coordinates
-                    .insert(name.clone(), (state.start, state.end));
+                eval.coordinates.insert(name.clone(), state.transform);
             }
             StateOperation::UseCoordinates(name) => {
-                let (start, end) = eval
+                let transform = *eval
                     .coordinates
                     .get(name)
                     .ok_or_else(|| invalid("unknown coordinate system"))?;
-                state.set(*start, *end, true)?;
+                state.set(transform, true)?;
             }
         },
         NodeKind::Entity {
@@ -977,8 +961,8 @@ fn apply_pose_node(
             entity: EntityKind::Camera,
             ..
         } => {
-            let (start, end) = pose_camera_to_world(scene, document, id, state, overrides, eval)?;
-            eval.coordinates.insert("camera".into(), (start, end));
+            let transform = pose_camera_to_world(scene, document, id, state, overrides, eval)?;
+            eval.coordinates.insert("camera".into(), transform);
         }
         _ => {}
     }
@@ -1016,26 +1000,25 @@ fn pose_camera_to_world(
     state: &GraphicsState,
     overrides: &PoseOverrides<'_>,
     eval: &PoseEval,
-) -> crate::Result<(Mat4, Mat4)> {
+) -> crate::Result<Mat4> {
     if let Some(target) = overrides
         .targets
         .iter()
         .find(|t| t.node == id && overrides.replacements.contains_key(&id))
     {
         let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
-        let world = camera_world_from_local(scene, &eval.nodes, id, local);
-        return Ok((world, world));
+        return Ok(camera_world_from_local(scene, &eval.nodes, id, local));
     }
     if let Some(pose) = pose_camera(scene, id) {
-        let start = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.start));
-        let end = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.end));
-        return Ok((start, end));
+        return Ok(camera_world_from_local(
+            scene,
+            &eval.nodes,
+            id,
+            Mat4(pose.start),
+        ));
     }
     let _ = document;
-    Ok((
-        inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?,
-        inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?,
-    ))
+    inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
 }
 
 fn referenced_pose_camera(
@@ -1044,30 +1027,29 @@ fn referenced_pose_camera(
     id: NodeId,
     eval: &PoseEval,
     overrides: &PoseOverrides<'_>,
-) -> crate::Result<(Mat4, Mat4)> {
+) -> crate::Result<Mat4> {
     if let Some(target) = overrides
         .targets
         .iter()
         .find(|t| t.node == id && overrides.replacements.contains_key(&id))
     {
         let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
-        let world = camera_world_from_local(scene, &eval.nodes, id, local);
-        return Ok((world, world));
+        return Ok(camera_world_from_local(scene, &eval.nodes, id, local));
     }
     if let Some(pose) = pose_camera(scene, id) {
-        let start = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.start));
-        let end = camera_world_from_local(scene, &eval.nodes, id, Mat4(pose.end));
-        return Ok((start, end));
+        return Ok(camera_world_from_local(
+            scene,
+            &eval.nodes,
+            id,
+            Mat4(pose.start),
+        ));
     }
     let state = eval
         .nodes
         .get(&id)
         .ok_or_else(|| invalid("camera is missing from scene options"))?;
     let _ = document;
-    Ok((
-        inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?,
-        inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?,
-    ))
+    inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
 }
 
 fn pose_camera(scene: &SceneDocument, id: NodeId) -> Option<CameraPose> {
@@ -1137,7 +1119,7 @@ fn frame_from_pose(
                     let state = evaluated
                         .nodes
                         .get(id)
-                        .map(|s| s.start)
+                        .map(|s| s.transform)
                         .unwrap_or(Mat4::identity());
                     let parent = camera_parent_entry_state(scene, &evaluated.nodes, *id);
                     inverse(state)
@@ -1178,7 +1160,7 @@ fn pose_node_world(
     scene.nodes.get(&id)?;
     let state = evaluated.nodes.get(&id)?;
     let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
-        return Some(state.start);
+        return Some(state.transform);
     };
     targets
         .iter()
@@ -1188,9 +1170,9 @@ fn pose_node_world(
                 .get(&id)
                 .map(|r| prepared_local(target, r))
                 .unwrap_or(target.base_local);
-            state.start.compose(local)
+            state.transform.compose(local)
         })
-        .or(Some(state.start))
+        .or(Some(state.transform))
 }
 
 fn prepared_local(target: &PreparedTarget, replacement: &Replacements) -> Mat4 {
@@ -1262,6 +1244,22 @@ fn effective_binding(
     }
 }
 
+pub(crate) fn matching_animators_from_scene(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    binding: &str,
+) -> Vec<NodeId> {
+    scene
+        .nodes
+        .values()
+        .filter(|node| {
+            effective_binding(scene, document, node).is_some_and(|b| b == binding)
+                && animation_target_kind(&node.data)
+        })
+        .map(|node| node.id)
+        .collect()
+}
+
 fn resolve_target_path(scene: &SceneDocument, animator: NodeId, path: &[String]) -> Option<NodeId> {
     let mut current = animator;
     if !scene.nodes.contains_key(&current) {
@@ -1299,7 +1297,7 @@ fn camera_parent_entry_state(
             _ => None,
         })
         .and_then(|parent| nodes.get(&parent))
-        .map(|state| state.start)
+        .map(|state| state.transform)
         .unwrap_or(Mat4::identity())
 }
 
@@ -1314,7 +1312,7 @@ pub(crate) fn camera_local_matrix(
     if let Some(pose) = pose_camera(scene, id) {
         return Some(Mat4(pose.start));
     }
-    let state = evaluated.nodes.get(&id)?.start;
+    let state = evaluated.nodes.get(&id)?.transform;
     let parent = camera_parent_entry_state(scene, &evaluated.nodes, id);
     Some(inverse(state)?.compose(parent))
 }
@@ -1342,7 +1340,7 @@ fn camera_world_from_evaluated(
     evaluated
         .nodes
         .get(&id)
-        .and_then(|state| inverse(state.start))
+        .and_then(|state| inverse(state.transform))
         .unwrap_or(Mat4::identity())
 }
 
@@ -1397,14 +1395,6 @@ fn prepare_target(
                 }
                 Some(NodeKind::State {
                     operation:
-                        StateOperation::ActiveTransform(_) | StateOperation::TransformTimes(_),
-                }) => {
-                    return Err(
-                        "animated transform scope is not supported for timeline evaluation".into(),
-                    );
-                }
-                Some(NodeKind::State {
-                    operation:
                         StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
                 }) => {
                     return Err(
@@ -1418,11 +1408,11 @@ fn prepare_target(
         let entry = evaluated
             .nodes
             .get(&target)
-            .map(|s| s.start)
+            .map(|s| s.transform)
             .unwrap_or(Mat4::identity());
         let local = apply_ops(entry, &state_ops)
             .map_err(|e| e.to_string())?
-            .start;
+            .transform;
         let local = inverse(entry)
             .ok_or("singular parent transform")?
             .compose(local);
@@ -1451,14 +1441,6 @@ fn prepare_target(
                 }
                 Some(NodeKind::State {
                     operation:
-                        StateOperation::ActiveTransform(_) | StateOperation::TransformTimes(_),
-                }) => {
-                    return Err(
-                        "animated transform scope is not supported for timeline evaluation".into(),
-                    );
-                }
-                Some(NodeKind::State {
-                    operation:
                         StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
                 }) => {
                     return Err(
@@ -1474,13 +1456,13 @@ fn prepare_target(
         transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
         let first_transform = transform_ids.first().copied();
         let entry = first_transform
-            .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.start))
-            .or_else(|| evaluated.nodes.get(&target).map(|s| s.start))
+            .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
+            .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
             .unwrap_or(Mat4::identity());
         let exit = evaluated
             .nodes
             .get(&target)
-            .map(|s| s.start)
+            .map(|s| s.transform)
             .unwrap_or(entry);
         let local = inverse(entry)
             .ok_or("singular parent transform")?
@@ -1544,8 +1526,7 @@ fn contiguous_transform_run(
 
 fn apply_ops(entry: Mat4, ops: &[TransformOperation]) -> crate::Result<GraphicsState> {
     let mut state = GraphicsState {
-        start: entry,
-        end: entry,
+        transform: entry,
         ..Default::default()
     };
     for op in ops {
@@ -1918,28 +1899,14 @@ fn base_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> 
 }
 
 fn node_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
-    node_world_sample(evaluated, scene, id, false)
-}
-
-fn node_world_end(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
-    node_world_sample(evaluated, scene, id, true)
-}
-
-fn node_world_sample(
-    evaluated: &EvaluatedScene,
-    scene: &SceneDocument,
-    id: NodeId,
-    end: bool,
-) -> Option<Mat4> {
     let state = evaluated.nodes.get(&id)?;
-    let sample = if end { state.end } else { state.start };
     let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
-        return Some(sample);
+        return Some(state.transform);
     };
     prepare_target(scene, evaluated, id, id, "", &[])
         .ok()
-        .map(|target| sample.compose(target.base_local))
-        .or(Some(sample))
+        .map(|target| state.transform.compose(target.base_local))
+        .or(Some(state.transform))
 }
 
 pub(crate) fn camera_fov(

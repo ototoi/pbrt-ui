@@ -359,7 +359,7 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
     let host = render_host(temp.path());
     let core = host.handle();
     let source = temp.path().join("source.pbrt");
-    fs::write(&source, "Sampler \"independent\" \"integer seed\" [9007199254740993]\nWorldBegin\nActiveTransform StartTime\nTranslate 1 0 0\nActiveTransform All\nShape \"sphere\"\n").unwrap();
+    fs::write(&source, "Sampler \"independent\" \"integer seed\" [9007199254740993]\nWorldBegin\nTranslate 1 0 0\nShape \"sphere\"\n").unwrap();
     import(&core, &source, &temp.path().join("project"));
     let project = state(&core)["context"]["project"].clone();
     let view = protocol::view::ViewState {
@@ -398,7 +398,7 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
         if artifact["mime"] == "text/plain" {
             let text = fs::read_to_string(artifact["path"].as_str().unwrap()).unwrap();
             assert!(text.contains("9007199254740993"), "{text}");
-            assert!(text.contains("ActiveTransform StartTime"), "{text}");
+            assert!(!text.contains("ActiveTransform"), "{text}");
             assert!(
                 text.contains("\"integer xresolution\" [32] \"integer yresolution\" [24]"),
                 "{text}"

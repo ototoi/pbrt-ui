@@ -25,7 +25,7 @@ fn shape_worlds(session: &ProjectSession) -> Vec<Mat4> {
                 }
             )
         })
-        .map(|node| evaluated.nodes[&node.id].start)
+        .map(|node| evaluated.nodes[&node.id].transform)
         .collect();
     worlds.sort_by(|a, b| {
         [a.0[3], a.0[7], a.0[11]]
@@ -76,7 +76,7 @@ fn camera_pose(session: &ProjectSession) -> Mat4 {
         NodeKind::Entity {
             pose: Some(pose), ..
         } => Mat4(pose.start),
-        NodeKind::Entity { pose: None, .. } => inverse(evaluated.nodes[&camera].start).unwrap(),
+        NodeKind::Entity { pose: None, .. } => inverse(evaluated.nodes[&camera].transform).unwrap(),
         other => panic!("expected a camera, got {other:?}"),
     }
 }

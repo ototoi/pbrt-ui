@@ -747,11 +747,20 @@ pub(crate) fn project_error(error: project::ProjectError) -> ErrorPayload {
         E::SourceChanged(_) => ErrorCode::SourceChanged,
         E::ResourceLimit(_) => ErrorCode::ResourceExhausted,
         E::Invalid(_) | E::ResourceCycle => ErrorCode::InvalidRequest,
+        E::LegacyAnimatedTransform { .. } => ErrorCode::InvalidRequest,
         E::Io(_) | E::Json(_) | E::Durability { .. } | E::AssetFileMissing(_) => ErrorCode::IoError,
     };
     let mut result = ErrorPayload::new(code, error.to_string());
     if matches!(&error, E::Invalid(message) if message == "no active scene") {
         result.details = Some(Box::new(serde_json::json!({"reason":"no_active_scene"})));
+    }
+    if let E::LegacyAnimatedTransform { scene, node, label } = &error {
+        result.details = Some(Box::new(serde_json::json!({
+            "reason":"legacy_animated_transform",
+            "scene":scene,
+            "node_id":node,
+            "label":label,
+        })));
     }
     if let E::Durability { revision, .. } = &error {
         result.details = Some(Box::new(
@@ -783,6 +792,20 @@ fn interchange_error(error: pbrt_io::Error) -> ErrorPayload {
     match error {
         pbrt_io::Error::Project(error) => project_error(error),
         pbrt_io::Error::Unsupported(message) => ErrorPayload::new(ErrorCode::Unsupported, message),
+        pbrt_io::Error::AnimatedTransformUnsupported { path, line, item } => {
+            ErrorPayload::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "animated_transform_unsupported: {path}:{line}: {item} has different start/end transforms"
+                ),
+            )
+            .with_details(serde_json::json!({
+                "reason":"animated_transform_unsupported",
+                "path":path,
+                "line":line,
+                "item":item,
+            }))
+        }
         pbrt_io::Error::Invalid(message) => ErrorPayload::new(ErrorCode::ParseFailed, message),
         pbrt_io::Error::MissingRequired { message, missing } => {
             ErrorPayload::new(ErrorCode::InvalidRequest, message)

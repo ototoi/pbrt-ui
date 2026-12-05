@@ -196,15 +196,18 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
             if resource.kind == ResourceKind::Material && declared.transform.is_some() {
                 return Err(invalid("material declarations do not capture transforms"));
             }
-            if let Some(transform) = &declared.transform
-                && (!transform
+            if let Some(transform) = &declared.transform {
+                if !transform
                     .start
                     .iter()
                     .chain(&transform.end)
                     .all(|v| v.is_finite())
-                    || !transform.times.iter().all(|t| t.is_finite()))
-            {
-                return Err(invalid("captured declaration transform is not finite"));
+                {
+                    return Err(invalid("captured declaration transform is not finite"));
+                }
+                if transform.start != transform.end {
+                    return Err(invalid("captured declaration transform is animated"));
+                }
             }
             if let Some(graphics) = &declared.graphics {
                 state(doc, &StateOperation::Material(graphics.material.clone()))?;
@@ -366,6 +369,9 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
                 if !(pose.start.iter().chain(&pose.end).all(|v| v.is_finite())) {
                     return Err(invalid("camera pose is not finite"));
                 }
+                if pose.start != pose.end {
+                    return Err(invalid("camera pose is animated"));
+                }
             }
             parameters(doc, params)?;
         }
@@ -505,11 +511,6 @@ fn validate_scene(doc: &ProjectDocument, scene: &SceneDocument) -> Result<()> {
                 );
             }
             NodeKind::State {
-                operation: StateOperation::TransformTimes(_),
-            } if !options => {
-                return Err(invalid("TransformTimes must be in Options"));
-            }
-            NodeKind::State {
                 operation: StateOperation::Material(_) | StateOperation::ReverseOrientation,
             } if options => {
                 return Err(invalid("world graphics state in Options"));
@@ -616,9 +617,6 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     )?;
                     stack.extend(children.iter().rev().map(|child| (*child, depth + 1)));
                 }
-                NodeKind::State {
-                    operation: StateOperation::TransformTimes(_),
-                } => return Err(invalid("TransformTimes must be in Options")),
                 NodeKind::Configuration { .. } | NodeKind::Option { .. } => {
                     return Err(invalid("render configuration must be in Options"));
                 }

@@ -373,10 +373,10 @@ fn classify_uses_the_real_lexer() {
 }
 
 /// The 16-valued matrix directives keep the historical column
-/// transposition, and animation directives keep the reader's token arity.
-/// (The golden export also pins the text bytes; this pins the semantics.)
+/// transposition. The fixture is static: import folds its samples and no
+/// animation directives survive.
 #[test]
-fn matrix_and_animation_directives_keep_their_lexical_shape() {
+fn matrix_directives_keep_their_lexical_shape() {
     let temp = tempfile::tempdir().unwrap();
     let (store, session) = import_fixture(&fixture("matrix-preview.pbrt"), temp.path());
     let bundle = temp.path().join("direct");
@@ -392,8 +392,8 @@ fn matrix_and_animation_directives_keep_their_lexical_shape() {
             .unwrap_or_else(|| panic!("missing {name}"))
     };
     // The selected render camera is re-emitted at the end of Options (last
-    // Camera wins in PBRT), so its start/end matrices arrive as `Transform`
-    // directives before WorldBegin. The pose pathway inverts twice
+    // Camera wins in PBRT), so its matrix arrives as a `Transform`
+    // directive before WorldBegin. The pose pathway inverts twice
     // (records the pose, then re-emits its inverse), so the values carry
     // the sanctioned 1e-12 round-trip drift against the fixture's LookAt,
     // still transposed back into the file's row-major spelling.
@@ -425,7 +425,7 @@ fn matrix_and_animation_directives_keep_their_lexical_shape() {
         let scale = f64::abs(*expected).max(1.0);
         assert!(
             (emitted - expected).abs() <= 1e-12 * scale,
-            "camera start sample drifted: {emitted} vs {expected}"
+            "camera matrix drifted: {emitted} vs {expected}"
         );
     }
     // The sphere's own 16-value `Transform` keeps
@@ -437,9 +437,9 @@ fn matrix_and_animation_directives_keep_their_lexical_shape() {
         .position(|directive| directive.name == "WorldBegin")
         .expect("missing WorldBegin");
     // The sphere's own 16-value `Transform` resolves
-    // in place (the scope entry is the identity on both samples, so the
-    // reset's matrix concats) and keeps the row-major spelling of the file,
-    // first in the world after WorldBegin.
+    // in place (the scope entry is the identity, so the reset's matrix
+    // concats) and keeps the row-major spelling of the file, first in the
+    // world after WorldBegin.
     let world_transform = program
         .directives
         .iter()
@@ -450,18 +450,6 @@ fn matrix_and_animation_directives_keep_their_lexical_shape() {
         world_transform.positional_tokens,
         [
             "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1", "0", "-1.5", "0", "0.5", "1"
-        ]
-    );
-    // The camera's end transform is the unset (identity) end slot.
-    let transforms: Vec<_> = program
-        .directives
-        .iter()
-        .filter(|directive| directive.name == "Transform")
-        .collect();
-    assert_eq!(
-        transforms[1].positional_tokens,
-        [
-            "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"
         ]
     );
     // The cone's own ConcatTransform comes second, values untouched.
@@ -485,23 +473,11 @@ fn matrix_and_animation_directives_keep_their_lexical_shape() {
             .any(|directive| directive.name == "LookAt"),
         "the options transform run is resolved away"
     );
-    assert_eq!(find("TransformTimes").positional_tokens, ["0", "2"]);
-    let active: Vec<_> = program
-        .directives
-        .iter()
-        .filter(|directive| directive.name == "ActiveTransform")
-        .map(|directive| directive.positional_tokens.clone())
-        .collect();
-    // The selected camera's (StartTime, EndTime, All), then the world's own
-    // EndTime from the fixture; the options-level StartTime is resolved away
-    // and only the camera's own choreography precedes it.
-    assert_eq!(
-        active,
-        vec![
-            vec!["StartTime"],
-            vec!["EndTime"],
-            vec!["All"],
-            vec!["EndTime"],
-        ]
+    assert!(
+        !program.directives.iter().any(|directive| matches!(
+            directive.name.as_str(),
+            "TransformTimes" | "ActiveTransform"
+        )),
+        "static import/export must not emit animation directives"
     );
 }

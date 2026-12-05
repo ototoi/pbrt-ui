@@ -134,7 +134,7 @@ fn a_camera_local_edit_rewrites_the_pose_and_undo_restores_it() {
     );
     // The evaluator follows: the attached light enters at the new pose.
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    assert!(approx_eq(&evaluated.nodes[&light].start, &value));
+    assert!(approx_eq(&evaluated.nodes[&light].transform, &value));
     // One undo restores the original pose.
     session.undo(&session.revision()).unwrap();
     assert_eq!(
@@ -200,33 +200,6 @@ fn a_singular_camera_pose_edit_is_refused() {
         )
         .unwrap_err();
     assert!(error.to_string().contains("singular"), "{error}");
-}
-
-#[test]
-fn an_animated_camera_pose_refuses_static_local_edits() {
-    let mut document = ProjectDocument::new("Animated camera");
-    let camera = posed_camera(
-        &mut document,
-        CameraPose {
-            start: Mat4::identity().0,
-            end: Mat4::translation(0., 4., 0.).0,
-        },
-    );
-    let world = scene(&document).world;
-    let sphere = shape_node("Sphere");
-    append_world(&mut document, sphere);
-    let _ = world;
-    let mut session = ProjectSession::new(document).unwrap();
-    let error = session
-        .apply(
-            &session.revision(),
-            &[Edit::SetLocalTransform {
-                node: camera,
-                value: LocalTransform::Matrix(Mat4::identity().0),
-            }],
-        )
-        .unwrap_err();
-    assert!(error.to_string().contains("animated"), "{error}");
 }
 
 #[test]

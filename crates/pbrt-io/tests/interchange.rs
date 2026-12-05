@@ -281,7 +281,10 @@ fn selected_camera_replay_restores_medium_color_space_and_preserves_camera_coord
             }) = view.node(*id).map(|node| &node.data)
             {
                 let state = &evaluated.nodes[id];
-                out.insert(implementation.clone(), (state.start.0, state.end.0));
+                out.insert(
+                    implementation.clone(),
+                    (state.transform.0, state.transform.0),
+                );
             }
         }
         out
@@ -701,7 +704,7 @@ fn repeated_gzip_includes_and_assets_become_independent_of_original_paths() {
     );
     let view = session.document().default_scene_view().unwrap();
     let evaluated = evaluate(&view).unwrap();
-    assert_eq!(evaluated.nodes[&ids[1]].start.0[3], 3.);
+    assert_eq!(evaluated.nodes[&ids[1]].transform.0[3], 3.);
     session
         .apply(
             &session.revision(),
@@ -812,12 +815,12 @@ fn exported_assets_are_independent_copies_of_folder_assets() {
 }
 
 #[test]
-fn transform_scope_animation_coordinates_and_camera_match_the_existing_parser() {
+fn transform_scope_coordinates_and_camera_match_the_existing_parser() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("scene.pbrt");
     write(
         &source,
-        "LookAt 0 0 -5 0 0 0 0 1 0\nCamera \"perspective\"\nWorldBegin\nCoordSysTransform \"camera\"\nCoordinateSystem \"saved\"\nIdentity\nTransformBegin\nTranslate 2 0 0\nMaterial \"diffuse\" \"rgb reflectance\" [.2 .3 .4]\nReverseOrientation\nShape \"sphere\"\nTransformEnd\nShape \"sphere\"\nAttributeBegin\nActiveTransform EndTime\nTranslate 0 4 0\nActiveTransform All\nShape \"sphere\"\nAttributeEnd\nCoordSysTransform \"saved\"\nShape \"sphere\"\n",
+        "LookAt 0 0 -5 0 0 0 0 1 0\nCamera \"perspective\"\nWorldBegin\nCoordSysTransform \"camera\"\nCoordinateSystem \"saved\"\nIdentity\nTransformBegin\nTranslate 2 0 0\nMaterial \"diffuse\" \"rgb reflectance\" [.2 .3 .4]\nReverseOrientation\nShape \"sphere\"\nTransformEnd\nShape \"sphere\"\nAttributeBegin\nShape \"sphere\"\nAttributeEnd\nCoordSysTransform \"saved\"\nShape \"sphere\"\n",
     );
     let document = scene_parse::document::read_document(&source).unwrap();
     let old = scene_parse::state_graph::parse_state_graph(&document.directives).unwrap();
@@ -872,12 +875,12 @@ fn transform_scope_animation_coordinates_and_camera_match_the_existing_parser() 
         }
         let state = &native.nodes[&node.id];
         assert_eq!(
-            state.start.0, previous.state.start.0,
+            state.transform.0, previous.state.start.0,
             "{} at line {}",
             node.label, origin.span.line
         );
         assert_eq!(
-            state.end.0, previous.state.end.0,
+            state.transform.0, previous.state.end.0,
             "{} at line {}",
             node.label, origin.span.line
         );
@@ -907,7 +910,7 @@ fn transform_scope_animation_coordinates_and_camera_match_the_existing_parser() 
         .iter()
         .find(|id| line_of(**id) == 13)
         .expect("the shape after the converted scope");
-    assert_eq!(native.nodes[&after_scope].start, math::Mat4::identity());
+    assert_eq!(native.nodes[&after_scope].transform, math::Mat4::identity());
     assert!(matches!(
         native.nodes[&after_scope].material,
         MaterialBinding::Resource(_)
@@ -934,8 +937,10 @@ fn transform_scope_animation_coordinates_and_camera_match_the_existing_parser() 
     let copies = shapes(copy.document());
     assert_eq!(ids.len(), copies.len());
     for (left, right) in ids.iter().zip(copies) {
-        assert_eq!(native.nodes[left].start, reevaluated.nodes[&right].start);
-        assert_eq!(native.nodes[left].end, reevaluated.nodes[&right].end);
+        assert_eq!(
+            native.nodes[left].transform,
+            reevaluated.nodes[&right].transform
+        );
     }
 }
 
@@ -1142,7 +1147,7 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     write(
         &source,
         &format!(
-            "MakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"] \"rgb sigma_s\" [.1 .2 .3]\nMediumInterface \"fog\" \"\"\nCamera \"perspective\"\nTransformTimes 2 3\nWorldBegin\nMaterial \"conductor\" \"spectrum eta\" [\"metal-Cu-eta\"]\nShape \"trianglemesh\" \"point3 P\" [{points}] \"integer indices\" [0 1 2]\n"
+            "MakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"] \"rgb sigma_s\" [.1 .2 .3]\nMediumInterface \"fog\" \"\"\nCamera \"perspective\"\nWorldBegin\nMaterial \"conductor\" \"spectrum eta\" [\"metal-Cu-eta\"]\nShape \"trianglemesh\" \"point3 P\" [{points}] \"integer indices\" [0 1 2]\n"
         ),
     );
     let (store, session) = import_project(
@@ -1170,7 +1175,7 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     );
     let view = session.document().default_scene_view().unwrap();
     let states = evaluate(&view).unwrap();
-    assert_eq!(states.nodes[&id].times, [2., 3.]);
+    assert_eq!(states.nodes[&id].transform, math::Mat4::identity());
     assert!(states.nodes[&id].inside_medium.is_some());
     let camera = view
         .scene

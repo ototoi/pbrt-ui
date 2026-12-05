@@ -60,7 +60,7 @@ pub(super) fn rest_dropped_instance(
         .map(project::NodeId)
         .or(children.last().copied())
         .unwrap_or(parent);
-    let inherited = evaluated.nodes.get(&at)?.start;
+    let inherited = evaluated.nodes.get(&at)?.transform;
     let up = scene.scene.coordinate_system.up_vector();
     let lowest = lowest_in(
         scene.document,
@@ -145,7 +145,7 @@ fn lowest_in(
                     snapshot,
                     implementation,
                     parameters,
-                    state.start,
+                    state.transform,
                     direction,
                     cache,
                 ) {

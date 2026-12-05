@@ -45,6 +45,16 @@ pub enum Error {
     },
     #[error("unsupported PBRT input: {0}")]
     Unsupported(String),
+    /// A PBRT construct whose resolved start/end transforms differ. The
+    /// static project model cannot represent it; the whole import fails.
+    #[error(
+        "animated_transform_unsupported: {path}:{line}: {item} has different start/end transforms"
+    )]
+    AnimatedTransformUnsupported {
+        path: String,
+        line: u32,
+        item: String,
+    },
     #[error("invalid PBRT input: {0}")]
     Invalid(String),
     #[error("{message}")]

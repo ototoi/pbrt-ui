@@ -340,8 +340,8 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
 #[test]
 fn unpacked_instance_preserves_preview_draw_transform_and_material() {
     use project::{
-        ActiveSamples, CapturedGraphics, CapturedTransform, DeclarationState, MaterialBinding,
-        StateOperation, TransformOperation,
+        CapturedGraphics, CapturedTransform, DeclarationState, MaterialBinding, StateOperation,
+        TransformOperation,
     };
 
     let temp = tempfile::tempdir().unwrap();
@@ -431,8 +431,6 @@ fn unpacked_instance_preserves_preview_draw_transform_and_material() {
             transform: Some(CapturedTransform {
                 start: project::math::Mat4::translation(2., 0., 0.).0,
                 end: project::math::Mat4::translation(2., 0., 0.).0,
-                active: ActiveSamples::All,
-                times: [0., 1.],
             }),
             graphics: Some(CapturedGraphics {
                 material: MaterialBinding::Default,

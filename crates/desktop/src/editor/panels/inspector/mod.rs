@@ -317,39 +317,6 @@ impl EditorPanel {
         }
         self.transform_forms = transforms;
 
-        let mut animated_transform = None;
-        for component in details["node"]["components"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if component["kind"] != "transform" || !component["local"]["samples"].is_object() {
-                continue;
-            }
-            let local = &component["local"];
-            let samples = &local["samples"];
-            let valid = [&samples["start"], &samples["end"]]
-                .into_iter()
-                .filter(|sample| sample["matrix"].is_array())
-                .collect::<Vec<_>>();
-            let has_trs = !valid.is_empty() && valid.iter().all(|sample| sample["trs"].is_object());
-            let matrix = show_matrix || !has_trs;
-            let key = format!("{project}:{node_id}:{matrix}:{samples}");
-            let form = self
-                .animated_transform_form
-                .as_ref()
-                .filter(|(old_key, _)| *old_key == key)
-                .map(|(_, form)| form.clone())
-                .unwrap_or_else(|| {
-                    cx.new(|cx| {
-                        transform_form::AnimatedTransformForm::new(samples, matrix, window, cx)
-                    })
-                });
-            animated_transform = Some((key, form));
-            break;
-        }
-        self.animated_transform_form = animated_transform;
-
         // Animator binding: Enter or blur rebinds; tracks keep their names.
         let animator = details["node"]["components"]
             .as_array()

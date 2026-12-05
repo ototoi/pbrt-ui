@@ -310,14 +310,6 @@ pub enum ConfigurationKind {
     Accelerator,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActiveSamples {
-    All,
-    Start,
-    End,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -361,8 +353,6 @@ pub enum MaterialBinding {
 )]
 pub enum StateOperation {
     Transform(TransformOperation),
-    ActiveTransform(ActiveSamples),
-    TransformTimes([f64; 2]),
     Material(MaterialBinding),
     Medium {
         inside: Option<ResourceId>,
@@ -488,14 +478,40 @@ pub struct DeclarationState {
     pub graphics: Option<CapturedGraphics>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapturedTransform {
-    /// Row-major f64, start/end samples of the declaration's CTM.
+    /// Row-major f64, the declaration's static CTM. Kept as `start`/`end`
+    /// for the on-disk shape; the static invariant is `start == end`.
     pub start: [f64; 16],
     pub end: [f64; 16],
-    pub active: ActiveSamples,
-    pub times: [f64; 2],
+}
+
+impl<'de> Deserialize<'de> for CapturedTransform {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Older projects wrote the retired shutter fields. Accept and ignore
+        // them so existing static projects keep opening; new writes contain
+        // only the two equal matrices.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Stored {
+            start: [f64; 16],
+            end: [f64; 16],
+            #[serde(default)]
+            active: Option<serde::de::IgnoredAny>,
+            #[serde(default)]
+            times: Option<serde::de::IgnoredAny>,
+        }
+        let stored = Stored::deserialize(deserializer)?;
+        Ok(Self {
+            start: stored.start,
+            end: stored.end,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
