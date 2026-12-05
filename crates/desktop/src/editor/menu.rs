@@ -60,6 +60,8 @@ actions!(
         AlignCameraToView,
         AlignViewToSceneCamera,
         AlignViewToSelected,
+        FollowSelectedCamera,
+        FollowCameraNode,
         /// Shift+↑ / Shift+↓ in a spin box: a step of 10. Separate actions,
         /// because the window's modifier state can lag a fresh focus.
         StepUpTen,
@@ -234,6 +236,8 @@ pub struct MenuState {
     pub selected_project_node: bool,
     pub selected_camera: bool,
     pub render_camera_available: bool,
+    /// Viewport follow mode; the View item is checked while it is on.
+    pub follow_camera: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +275,7 @@ impl MenuState {
             selected_project_node: false,
             selected_camera: false,
             render_camera_available: false,
+            follow_camera: false,
         }
     }
 
@@ -433,6 +438,11 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 .disabled(!state.document_action()),
             MenuItem::action("Align View to Selected", AlignViewToSelected)
                 .disabled(!state.document_action()),
+            MenuItem::action("Follow Selected Camera", FollowSelectedCamera)
+                .checked(state.follow_camera)
+                .disabled(
+                    !state.document_action() || (!state.selected_camera && !state.follow_camera),
+                ),
             MenuItem::action("Focus Selected", FrameSelected).disabled(!state.document_action()),
             MenuItem::action("Frame All", FrameAll).disabled(!state.document_action()),
             MenuItem::separator(),
@@ -933,7 +943,7 @@ mod tests {
         state.mode = PreviewMode::Wireframe;
         let menus = build_menus(&state);
         let view = menus.iter().find(|menu| menu.name == "View").unwrap();
-        let MenuItem::Submenu(modes) = &view.items[5] else {
+        let MenuItem::Submenu(modes) = &view.items[6] else {
             panic!("expected the display-mode submenu");
         };
         let checked = modes.items.iter().filter(|item| item.is_checked()).count();
@@ -1020,10 +1030,11 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(
-            names[..4],
+            names[..5],
             [
                 "Align View to Scene Camera",
                 "Align View to Selected",
+                "Follow Selected Camera",
                 "Focus Selected",
                 "Frame All"
             ]

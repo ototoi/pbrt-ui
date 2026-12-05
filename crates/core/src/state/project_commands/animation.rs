@@ -35,6 +35,24 @@ impl CoreState {
         } else {
             0
         };
+        let bindings = prepared
+            .map(|prepared| {
+                prepared
+                    .binding_nodes()
+                    .into_iter()
+                    .map(|(binding, nodes)| protocol::commands::AnimationBinding {
+                        binding,
+                        nodes: nodes
+                            .into_iter()
+                            .map(|(id, kind)| protocol::commands::AnimationBindingNode {
+                                id: id.to_string(),
+                                kind,
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(protocol::commands::AnimationState {
             project: self
                 .projects
@@ -52,7 +70,80 @@ impl CoreState {
                 .into_iter()
                 .chain(session.prepare_error.iter().map(wire_diagnostic))
                 .collect(),
+            bindings,
             details: None,
+        })
+    }
+
+    /// The current pose of one camera, evaluated at the session playhead.
+    pub(crate) fn animation_camera(
+        &self,
+        project: &dto::ProjectRef,
+        node: project::NodeId,
+    ) -> Result<protocol::commands::AnimationCamera, ErrorPayload> {
+        self.projects.check(project)?;
+        let active = self
+            .projects
+            .active
+            .as_ref()
+            .ok_or_else(|| invalid("no active project"))?;
+        let scene_id = active
+            .session
+            .active_scene()
+            .ok_or_else(|| invalid("no active scene"))?;
+        let snapshot = active
+            .session
+            .snapshot()
+            .with_scene(scene_id)
+            .map_err(|_| ErrorPayload::new(ErrorCode::NotFound, "scene not found"))?;
+        let view = snapshot
+            .scene_view()
+            .map_err(crate::project_io::project_error)?;
+        let is_camera = view.scene.nodes.get(&node).is_some_and(|node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    ..
+                }
+            )
+        });
+        if !is_camera {
+            return Err(invalid("node is not a camera in the active scene"));
+        }
+        let session = &self.projects.animation;
+        let frame = if session.timeline.is_some() && session.scene == Some(scene_id) {
+            let prepared = session.prepared.as_ref().ok_or_else(|| {
+                invalid("the selected animation timeline is not prepared")
+                    .with_details(json!({"reason":"timeline_not_prepared"}))
+            })?;
+            prepared.sample(session.time_seconds)
+        } else {
+            let timeline = project::AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            };
+            project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new())
+                .base_frame()
+                .clone()
+        };
+        let camera_to_world = frame
+            .camera_to_world
+            .get(&node)
+            .copied()
+            .ok_or_else(|| invalid("camera pose is unavailable"))?;
+        let fov_degrees = frame
+            .fov_degrees
+            .get(&node)
+            .copied()
+            .ok_or_else(|| invalid("camera fov is unavailable"))?;
+        Ok(protocol::commands::AnimationCamera {
+            camera_to_world: camera_to_world.0,
+            fov_degrees,
+            time_seconds: session.time_seconds,
+            pose_generation: session.pose_generation,
         })
     }
 
@@ -538,6 +629,7 @@ pub(crate) fn wire_diagnostic(
                 project::AnimationProperty::Translation => "translation",
                 project::AnimationProperty::Rotation => "rotation",
                 project::AnimationProperty::Scale => "scale",
+                project::AnimationProperty::Fov => "fov",
             }
             .into()
         }),

@@ -79,6 +79,9 @@ pub fn apply_pose_to_preview(
         && let Some(camera) = manifest.camera.as_mut()
     {
         camera.camera_from_world = matrix.0;
+        if let Some(fov) = frame.fov_degrees.get(&render_camera) {
+            camera.fov_degrees = Some(*fov);
+        }
         let eye = [matrix.0[3], matrix.0[7], matrix.0[11]];
         let forward = [matrix.0[2], matrix.0[6], matrix.0[10]];
         let up = [matrix.0[1], matrix.0[5], matrix.0[9]];
@@ -301,6 +304,227 @@ mod evaluation_tests {
         };
         // Hermite at u=.5, dt=2, m0=1,m1=0,zero endpoints => .25.
         assert_eq!(sample_channel(&channel, 1.0), Some(vec![0.25]));
+    }
+
+    fn camera_scene(fov: Parameter, pose: [f64; 16]) -> (ProjectDocument, SceneId, NodeId) {
+        let mut document = ProjectDocument::new("camera evaluation");
+        let scene_id = document.default_scene.unwrap();
+        let mut scene = document.scenes[&scene_id].as_ref().clone();
+        let mut camera = Node::new(
+            "Camera",
+            NodeKind::Entity {
+                entity: EntityKind::Camera,
+                implementation: "perspective".into(),
+                parameters: vec![fov],
+                pose: Some(CameraPose {
+                    start: pose,
+                    end: pose,
+                }),
+            },
+        );
+        camera.base_trs = Some(BaseTrs {
+            translation: [pose[3], pose[7], pose[11]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        });
+        let camera_id = camera.id;
+        scene.options.push(camera_id);
+        scene.render_camera = Some(camera_id);
+        scene.nodes.insert(camera_id, camera);
+        document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+        (document, scene_id, camera_id)
+    }
+
+    fn camera_clip(duration_seconds: f64, channels: Vec<AnimationChannel>) -> AnimationClip {
+        AnimationClip {
+            format: 1,
+            duration_seconds,
+            channels,
+        }
+    }
+
+    fn camera_channel(property: AnimationProperty, keys: Vec<(f64, Vec<f64>)>) -> AnimationChannel {
+        AnimationChannel {
+            target_path: Vec::new(),
+            property,
+            interpolation: AnimationInterpolation::Linear,
+            keys: keys
+                .into_iter()
+                .map(|(time_seconds, value)| AnimationKey {
+                    time_seconds,
+                    value,
+                    in_tangent: None,
+                    out_tangent: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn fov_channel_interpolates_and_static_fallback_stays_unchanged() {
+        let pose = Mat4::translation(1.0, 2.0, 3.0).0;
+        let (document, scene_id, camera_id) = camera_scene(Parameter::floats("fov", [30.0]), pose);
+        let clip = camera_clip(
+            1.0,
+            vec![
+                camera_channel(
+                    AnimationProperty::Translation,
+                    vec![(0.0, vec![0.0, 0.0, 0.0]), (1.0, vec![2.0, 0.0, 0.0])],
+                ),
+                camera_channel(
+                    AnimationProperty::Rotation,
+                    vec![
+                        (0.0, vec![0.0, 0.0, 0.0, 1.0]),
+                        (1.0, vec![0.0, 0.0, 1.0, 0.0]),
+                    ],
+                ),
+                camera_channel(
+                    AnimationProperty::Fov,
+                    vec![(0.0, vec![30.0]), (1.0, vec![60.0])],
+                ),
+            ],
+        );
+        let clip_id = AssetId::new();
+        let mut document = document;
+        document.assets.insert(
+            clip_id,
+            Asset {
+                id: clip_id,
+                location: "Camera.animclip".into(),
+                media_type: CLIP_MEDIA_TYPE.into(),
+                sha256: "0".repeat(64),
+                size: 0,
+                origin: None,
+                references: Vec::new(),
+            },
+        );
+        let timeline = AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 1.0,
+            tracks: vec![AnimationTrack {
+                binding: "Camera".into(),
+                placements: vec![AnimationPlacement {
+                    id: uuid::Uuid::new_v4(),
+                    clip: clip_id,
+                    start_seconds: 0.0,
+                    source_start_seconds: 0.0,
+                    duration_seconds: 1.0,
+                }],
+            }],
+        };
+        let mut scene = document.scenes[&scene_id].as_ref().clone();
+        scene.nodes.get_mut(&camera_id).unwrap().animator = Some(Animator {
+            binding: "Camera".into(),
+        });
+        document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let clips = BTreeMap::from([(clip_id, clip)]);
+        let prepared = PreparedAnimation::prepare(&view, &timeline, &clips);
+        let frame = prepared.sample(0.5);
+        assert_eq!(frame.fov_degrees.get(&camera_id), Some(&45.0));
+        let expected =
+            Mat4::translation(1.0, 0.0, 0.0).compose(Mat4::rotation(90.0, 0.0, 0.0, 1.0));
+        assert!(
+            transform_trs::approx_eq(&frame.camera_to_world[&camera_id], &expected),
+            "{:?}",
+            frame.camera_to_world[&camera_id]
+        );
+        // The static fov is untouched when the timeline has no fov channel.
+        let (document, scene_id, camera_id) =
+            camera_scene(Parameter::floats("fov", [30.0]), Mat4::identity().0);
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let prepared = PreparedAnimation::prepare(
+            &view,
+            &AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            prepared.sample(0.0).fov_degrees.get(&camera_id),
+            Some(&30.0)
+        );
+    }
+
+    #[test]
+    fn halffov_is_the_static_fallback_and_non_perspective_fov_is_diagnosed() {
+        let (document, scene_id, camera_id) =
+            camera_scene(Parameter::floats("halffov", [20.0]), Mat4::identity().0);
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let prepared = PreparedAnimation::prepare(
+            &view,
+            &AnimationTimeline {
+                format: 1,
+                fps: 24,
+                duration_seconds: 0.0,
+                tracks: Vec::new(),
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            prepared.sample(0.0).fov_degrees.get(&camera_id),
+            Some(&40.0)
+        );
+
+        let mut document = document;
+        let mut scene = document.scenes[&scene_id].as_ref().clone();
+        let node = scene.nodes.get_mut(&camera_id).unwrap();
+        let NodeKind::Entity { implementation, .. } = &mut node.data else {
+            unreachable!()
+        };
+        *implementation = "orthographic".into();
+        node.animator = Some(Animator {
+            binding: "Camera".into(),
+        });
+        document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+        let clip_id = AssetId::new();
+        let clip = camera_clip(
+            1.0,
+            vec![camera_channel(
+                AnimationProperty::Fov,
+                vec![(0.0, vec![50.0])],
+            )],
+        );
+        let timeline = AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 1.0,
+            tracks: vec![AnimationTrack {
+                binding: "Camera".into(),
+                placements: vec![AnimationPlacement {
+                    id: uuid::Uuid::new_v4(),
+                    clip: clip_id,
+                    start_seconds: 0.0,
+                    source_start_seconds: 0.0,
+                    duration_seconds: 1.0,
+                }],
+            }],
+        };
+        document.assets.insert(
+            clip_id,
+            Asset {
+                id: clip_id,
+                location: "Camera.animclip".into(),
+                media_type: CLIP_MEDIA_TYPE.into(),
+                sha256: "0".repeat(64),
+                size: 0,
+                origin: None,
+                references: Vec::new(),
+            },
+        );
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let prepared =
+            PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+        assert!(
+            prepared
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == "animation_fov_non_perspective")
+        );
     }
 
     #[test]

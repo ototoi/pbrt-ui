@@ -682,6 +682,16 @@ pub enum AnimationTimelineOperation {
     },
 }
 
+/// One operation of `edit_camera_keys`: record the camera's base pose and
+/// fov, delete the keys at a time, or move them to another time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CameraKeyOperation {
+    Record { time_seconds: f64 },
+    Delete { time_seconds: f64 },
+    Move { from_seconds: f64, to_seconds: f64 },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectEdit {
@@ -742,6 +752,11 @@ pub enum ProjectEdit {
         timeline: Uuid,
         operation: AnimationTimelineOperation,
     },
+    EditCameraKeys {
+        timeline: Uuid,
+        binding: String,
+        operation: CameraKeyOperation,
+    },
     MoveFolder {
         from: String,
         to: String,
@@ -756,6 +771,11 @@ pub enum ProjectEdit {
     SetNodeActive {
         node_id: Uuid,
         active: bool,
+    },
+    /// Attach (or with `null`, remove) the node's Animator binding.
+    SetAnimator {
+        node_id: Uuid,
+        binding: Option<String>,
     },
     RenameResource {
         resource_id: Uuid,

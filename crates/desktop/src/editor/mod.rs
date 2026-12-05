@@ -162,6 +162,11 @@ struct Session {
     pub(super) animation_timeline_id: Option<String>,
     pub(super) animation_timeline_error: Option<String>,
     pub(super) animation_timeline_revision: Option<protocol::Revision>,
+    /// Clip payloads for the selected timeline's camera key markers.
+    pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
+    /// Viewport-only camera follow state (never saved or sent on the wire).
+    pub(super) follow_camera: Option<project::NodeId>,
+    pub(super) follow_camera_label: Option<String>,
     /// Latest-only ruler scrub: at most one seek is in flight.
     pub(super) animation_scrub_pending: Option<f64>,
     pub(super) animation_scrub_in_flight: bool,

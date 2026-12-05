@@ -172,9 +172,26 @@ pub struct AnimationState {
     pub pose_generation: u64,
     pub playing: bool,
     pub diagnostics: Vec<AnimationDiagnostic>,
+    /// Resolution of every track binding in the selected timeline.
+    #[serde(default)]
+    pub bindings: Vec<AnimationBinding>,
     /// Why a playback request was a no-op (`stale_frame` / `not_playing`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<AnimationStateDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationBinding {
+    pub binding: String,
+    pub nodes: Vec<AnimationBindingNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationBindingNode {
+    pub id: String,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +220,22 @@ pub struct AnimationDiagnostic {
 pub struct AnimationSelectTimelineParams {
     pub project: crate::project::ProjectRef,
     pub timeline: Option<uuid::Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationCameraParams {
+    pub project: crate::project::ProjectRef,
+    pub node: uuid::Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationCamera {
+    pub camera_to_world: [f64; 16],
+    pub fov_degrees: f64,
+    pub time_seconds: f64,
+    pub pose_generation: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

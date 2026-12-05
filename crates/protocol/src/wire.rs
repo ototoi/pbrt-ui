@@ -144,6 +144,8 @@ pub enum Method {
     WorkspaceResetLayout,
     #[serde(rename = "animation.state")]
     AnimationState,
+    #[serde(rename = "animation.camera")]
+    AnimationCamera,
     #[serde(rename = "animation.select_timeline")]
     AnimationSelectTimeline,
     #[serde(rename = "animation.seek")]

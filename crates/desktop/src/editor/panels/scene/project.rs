@@ -99,6 +99,8 @@ impl EditorPanel {
     ) {
         self.navigation_drag = Some(drag);
         self.last_mouse = Some(position);
+        self.session
+            .update(cx, |session, cx| session.stop_follow_camera(cx));
         if start_fly {
             self.fly_keys.right_down();
             self.fly_clock.start_if_idle(Instant::now());

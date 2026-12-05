@@ -8,12 +8,32 @@ pub const CLIP_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.animclip+json";
 pub const TIMELINE_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.timeline+json";
 pub const MAX_ANIMATION_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Quaternion (glTF order x, y, z, w) for the project's Z→X→Y Euler
+/// convention, matching `transform_trs::compose`.
+pub fn quaternion_from_euler_degrees(euler_degrees: [f64; 3]) -> [f64; 4] {
+    let [x, y, z] = euler_degrees.map(|degrees| degrees.to_radians() * 0.5);
+    let qx = [x.sin(), 0.0, 0.0, x.cos()];
+    let qy = [0.0, y.sin(), 0.0, y.cos()];
+    let qz = [0.0, 0.0, z.sin(), z.cos()];
+    quaternion_multiply(quaternion_multiply(qy, qx), qz)
+}
+
+fn quaternion_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimationProperty {
     Translation,
     Rotation,
     Scale,
+    Fov,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +98,16 @@ pub struct AnimationTimeline {
     pub fps: u32,
     pub duration_seconds: f64,
     pub tracks: Vec<AnimationTrack>,
+}
+
+/// One camera key edit: record, delete or move the three TRS keys and the
+/// fov key together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CameraKeyOperation {
+    Record { time_seconds: f64 },
+    Delete { time_seconds: f64 },
+    Move { from_seconds: f64, to_seconds: f64 },
 }
 
 /// One undoable edit of a timeline payload. The session applies it to the
@@ -301,10 +331,10 @@ impl AnimationClip {
             {
                 return Err(invalid("animation channel is empty or duplicated"));
             }
-            let dimension = if channel.property == AnimationProperty::Rotation {
-                4
-            } else {
-                3
+            let dimension = match channel.property {
+                AnimationProperty::Rotation => 4,
+                AnimationProperty::Fov => 1,
+                AnimationProperty::Translation | AnimationProperty::Scale => 3,
             };
             let mut previous = None;
             for key in &channel.keys {

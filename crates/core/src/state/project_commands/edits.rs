@@ -515,6 +515,24 @@ fn animation_timeline_operation(
     }
 }
 
+fn camera_key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperation {
+    match operation {
+        dto::CameraKeyOperation::Record { time_seconds } => {
+            project::CameraKeyOperation::Record { time_seconds }
+        }
+        dto::CameraKeyOperation::Delete { time_seconds } => {
+            project::CameraKeyOperation::Delete { time_seconds }
+        }
+        dto::CameraKeyOperation::Move {
+            from_seconds,
+            to_seconds,
+        } => project::CameraKeyOperation::Move {
+            from_seconds,
+            to_seconds,
+        },
+    }
+}
+
 pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
     Ok(match edit {
         dto::ProjectEdit::CreateCamera { scene } => Edit::CreateCamera {
@@ -587,6 +605,15 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             timeline: project::AssetId(timeline),
             operation: animation_timeline_operation(operation),
         },
+        dto::ProjectEdit::EditCameraKeys {
+            timeline,
+            binding,
+            operation,
+        } => Edit::EditCameraKeys {
+            timeline: project::AssetId(timeline),
+            binding,
+            operation: camera_key_operation(operation),
+        },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {
@@ -594,6 +621,19 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             Edit::RenameNode {
                 node: project::NodeId(node_id),
                 label,
+            }
+        }
+        dto::ProjectEdit::SetAnimator { node_id, binding } => {
+            if let Some(binding) = &binding {
+                label_limit(binding)?;
+                if binding.is_empty() {
+                    return Err(invalid("animator bindings must not be empty"));
+                }
+            }
+            Edit::SetAnimator {
+                node: project::NodeId(node_id),
+                animator: binding.map(|binding| project::Animator { binding }),
+                binding_override: None,
             }
         }
         dto::ProjectEdit::SetNodeActive { node_id, active } => Edit::SetNodeActive {

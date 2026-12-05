@@ -4362,6 +4362,7 @@ struct AnimationDisplay {
     gpu_requests: mpsc::Receiver<gpu::GpuRequest>,
     project: Value,
     timeline_id: project::AssetId,
+    camera_id: Option<project::NodeId>,
     original_draws: Vec<protocol::geometry::DrawRecord>,
     original_ids: protocol::preview_update::AppliedIds,
     original_preview_key: String,
@@ -4396,6 +4397,21 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
         .enable_temporary_payload_staging(&std::path::Path::new(&root).join("Assets"))
         .unwrap();
     let scene_id = session.document().default_scene.unwrap();
+    let camera_id = session
+        .document()
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .find(|node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    ..
+                }
+            )
+        })
+        .map(|node| node.id);
     let shape_id = session
         .document()
         .scenes
@@ -4415,18 +4431,23 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
         .unwrap()
         .id;
     let revision = session.revision();
-    session
-        .apply(
-            &revision,
-            &[project::Edit::SetAnimator {
-                node: shape_id,
-                animator: Some(project::Animator {
-                    binding: "Actor".into(),
-                }),
-                binding_override: None,
-            }],
-        )
-        .unwrap();
+    let mut animator_edits = vec![project::Edit::SetAnimator {
+        node: shape_id,
+        animator: Some(project::Animator {
+            binding: "Actor".into(),
+        }),
+        binding_override: None,
+    }];
+    if let Some(camera_id) = camera_id {
+        animator_edits.push(project::Edit::SetAnimator {
+            node: camera_id,
+            animator: Some(project::Animator {
+                binding: "Camera".into(),
+            }),
+            binding_override: None,
+        });
+    }
+    session.apply(&revision, &animator_edits).unwrap();
     let receipt = store.save(&session.snapshot()).unwrap();
     session.mark_saved(&receipt).unwrap();
     drop(session);
@@ -4519,7 +4540,23 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
         &[clip_id],
     );
 
-    let host = app_core::CoreHost::start(protocol::commands::Limits::default());
+    let host = if let Some(capture) = std::env::var_os("PBRT_UI_CAPTURE") {
+        let services = std::sync::Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
+        app_core::CoreHost::start_with_services(
+            protocol::commands::Limits::default(),
+            Some(app_core::services::ServiceConfig {
+                gui: false,
+                capture: Some(std::path::PathBuf::from(capture)),
+                renderer: None,
+                directory: services,
+                geometry_cache: Default::default(),
+                capture_daemon: Default::default(),
+                project_directories: Default::default(),
+            }),
+        )
+    } else {
+        app_core::CoreHost::start(protocol::commands::Limits::default())
+    };
     let core = host.handle();
     let current = request(&core, Method::AppGetState, json!({})).unwrap();
     let job = request(
@@ -4557,6 +4594,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
         gpu_requests,
         project,
         timeline_id,
+        camera_id,
         original_draws,
         original_ids,
         original_preview_key: installed_key,
@@ -4652,6 +4690,81 @@ fn animation_changed_applies_matrix_only_update_to_identical_base_geometry() {
         animation.display.project_geometry.as_ref().unwrap().meshes,
         original_meshes
     );
+}
+
+#[test]
+fn camera_only_animation_does_not_create_preview_jobs_or_mesh_buffers() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    assert!(animation.camera_id.is_some());
+    let core = animation._host.handle();
+    let edit = |operation: Value| {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_animation_timeline",
+                "timeline":animation.timeline_id,
+                "operation":operation,
+            }]}),
+        )
+        .unwrap();
+    };
+    edit(json!({"kind":"remove_track","binding":"Actor"}));
+    edit(json!({"kind":"add_track","binding":"Camera"}));
+    for time in [0.0, 1.0] {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_camera_keys",
+                "timeline":animation.timeline_id,
+                "binding":"Camera",
+                "operation":{"kind":"record","time_seconds":time},
+            }]}),
+        )
+        .unwrap();
+    }
+    animation.project = current_reference(&core);
+    let original_meshes = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .meshes
+        .clone();
+    let original_draws = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .draws
+        .clone();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let update = accept_animation_update(&mut animation);
+    assert!(matches!(
+        update,
+        protocol::preview_update::PreviewUpdate::ApplyFrame { .. }
+    ));
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().meshes,
+        original_meshes
+    );
+    let draws = &animation.display.project_geometry.as_ref().unwrap().draws;
+    assert_eq!(draws.len(), original_draws.len());
+    for (current, original) in draws.iter().zip(&original_draws) {
+        assert_eq!(current.mesh_id, original.mesh_id);
+        assert_eq!(current.world_from_object, original.world_from_object);
+    }
 }
 
 #[test]
@@ -5114,6 +5227,40 @@ fn a_seek_during_an_appearance_update_publishes_only_the_latest_pose() {
     );
 }
 
+#[test]
+fn follow_camera_frames_the_view_through_the_evaluated_camera() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    let expected = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+    let matrix: [f64; 16] = serde_json::from_value(expected["camera_to_world"].clone()).unwrap();
+    animation.display.handle_commands([Command::FollowCamera {
+        project,
+        node_id: camera_id.to_string(),
+    }]);
+    let view = animation.display.camera.to_protocol();
+    let eye = [matrix[3], matrix[7], matrix[11]];
+    for axis in 0..3 {
+        assert!(
+            (view.eye[axis] - eye[axis]).abs() < 1e-9,
+            "{view:?} vs {eye:?}"
+        );
+    }
+    assert!(view.fov_y_degrees > 0.0);
+}
+
 // ----------------------------------------------------------------------
 // PR 3: display-driven playback.
 
@@ -5403,4 +5550,165 @@ fn playback_waits_for_the_render_not_just_the_applied_pose() {
     assert_eq!(animation.display.animation_shown_frame, Some(1));
     request_next_playback_frame(&mut animation);
     assert_eq!(animation_core_state(&animation)["frame"], 2);
+}
+
+fn follow_capture_view(camera: &Value, scene_view: &Value) -> Value {
+    let matrix: [f64; 16] = serde_json::from_value(camera["camera_to_world"].clone()).unwrap();
+    let fov = camera["fov_degrees"].as_f64().unwrap();
+    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let eye = [matrix[3], matrix[7], matrix[11]];
+    let forward =
+        [matrix[2], matrix[6], matrix[10]].map(|v| v / length([matrix[2], matrix[6], matrix[10]]));
+    let up =
+        [matrix[1], matrix[5], matrix[9]].map(|v| v / length([matrix[1], matrix[5], matrix[9]]));
+    let target: [f64; 3] = std::array::from_fn(|axis| eye[axis] + forward[axis]);
+    let size = scene_view["size"].clone();
+    let aspect = size[0].as_f64().unwrap() / size[1].as_f64().unwrap();
+    let vertical = protocol::view::camera_fov_y(Some(fov), None, None, Some(aspect));
+    let mut view_camera = scene_view["camera"].clone();
+    view_camera["eye"] = json!(eye);
+    view_camera["target"] = json!(target);
+    view_camera["up"] = json!(up);
+    view_camera["fov_y_degrees"] = json!(vertical);
+    json!({
+        "camera": view_camera,
+        "size": size,
+        "mode": scene_view["mode"],
+        "time": scene_view["time"],
+    })
+}
+
+fn capture_artifact_bytes(core: &app_core::CoreHandle, job: &Value) -> Vec<u8> {
+    let artifact = request(
+        core,
+        Method::ArtifactGet,
+        json!({"artifact_id":job["result"]["artifact_id"]}),
+    )
+    .unwrap();
+    std::fs::read(artifact["path"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "requires PBRT_UI_CAPTURE and a GPU adapter"]
+fn followed_camera_capture_matches_scene_capture_pixels() {
+    if std::env::var_os("PBRT_UI_CAPTURE").is_none() {
+        eprintln!("skipped: PBRT_UI_CAPTURE is not set");
+        return;
+    }
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let edit = |operation: Value| {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_animation_timeline",
+                "timeline":animation.timeline_id,
+                "operation":operation,
+            }]}),
+        )
+        .unwrap();
+    };
+    edit(json!({"kind":"remove_track","binding":"Actor"}));
+    edit(json!({"kind":"add_track","binding":"Camera"}));
+    for time in [0.0, 1.0] {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_camera_keys",
+                "timeline":animation.timeline_id,
+                "binding":"Camera",
+                "operation":{"kind":"record","time_seconds":time},
+            }]}),
+        )
+        .unwrap();
+    }
+    animation.project = current_reference(&core);
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    let camera = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let scene_job = wait_job(
+        &core,
+        request(
+            &core,
+            Method::ProjectCapture,
+            json!({"project":current_reference(&core),"camera":"scene"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(scene_job["state"], "succeeded", "{scene_job}");
+    let scene_view = scene_job["result"]["view"].clone();
+    let view = follow_capture_view(&camera, &scene_view);
+    let project = current_reference(&core);
+    let stored = request(&core, Method::ProjectGetView, json!({"project":project})).unwrap();
+    let set = request(
+        &core,
+        Method::ProjectSetCamera,
+        json!({
+            "project":project,
+            "expected_view_revision":stored["view_revision"],
+            "camera":view["camera"],
+        }),
+    )
+    .unwrap();
+    request(
+        &core,
+        Method::ProjectConfigureView,
+        json!({
+            "project":project,
+            "expected_view_revision":set["view_revision"],
+            "size":view["size"],
+            "mode":view["mode"],
+            "time":view["time"],
+        }),
+    )
+    .unwrap();
+    let view_job = wait_job(
+        &core,
+        request(&core, Method::ProjectCapture, json!({"project":project})).unwrap(),
+    );
+    assert_eq!(view_job["state"], "succeeded", "{view_job}");
+    let scene = image::load_from_memory(&capture_artifact_bytes(&core, &scene_job))
+        .unwrap()
+        .to_rgba8();
+    let view = image::load_from_memory(&capture_artifact_bytes(&core, &view_job))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(scene.dimensions(), view.dimensions());
+    let mut different = 0usize;
+    let mut total_error = 0u64;
+    for (a, b) in scene.pixels().zip(view.pixels()) {
+        let mut pixel_different = false;
+        for channel in 0..4 {
+            let delta = (i32::from(a[channel]) - i32::from(b[channel])).unsigned_abs();
+            total_error += u64::from(delta);
+            pixel_different |= delta > 2;
+        }
+        different += usize::from(pixel_different);
+    }
+    let pixels = scene.width() as usize * scene.height() as usize;
+    assert!(
+        different * 100 <= pixels,
+        "{different} of {pixels} pixels differ by more than 2"
+    );
+    assert!(
+        total_error as usize <= pixels * 4,
+        "mean channel error exceeds 1: {total_error}"
+    );
 }

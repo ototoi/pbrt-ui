@@ -291,6 +291,7 @@ impl CoreState {
             | Method::ProjectUndo
             | Method::ProjectRedo
             | Method::AnimationState
+            | Method::AnimationCamera
             | Method::AnimationSelectTimeline
             | Method::AnimationSeek
             | Method::AnimationPlay

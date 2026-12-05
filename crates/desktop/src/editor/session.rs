@@ -4,7 +4,9 @@ use super::contents_thumbnails::ThumbnailId;
 use crate::backend::{self, Backend, Command, PreviewKind, Update};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
+use protocol::Method;
 use scene_view::PreviewMode;
+use serde_json::json;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -70,6 +72,36 @@ pub(super) fn scene_geometry_interactive(updating: bool, stale_frame: bool) -> b
     !updating && !stale_frame
 }
 
+/// Whether a newly arrived animation state should re-frame the followed
+/// camera: the pose generation or the project revision moved.
+pub(super) fn follow_needs_query(
+    following: bool,
+    previous: Option<&protocol::commands::AnimationState>,
+    next: &protocol::commands::AnimationState,
+) -> bool {
+    following
+        && previous.is_none_or(|old| {
+            old.pose_generation != next.pose_generation
+                || old.project.revision != next.project.revision
+        })
+}
+
+/// Manual viewport navigation drops camera follow. Playback and the
+/// timeline's own commands do not.
+pub(super) fn camera_command_stops_follow(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Orbit(..)
+            | Command::Pan(..)
+            | Command::Fly(_)
+            | Command::Dolly(_)
+            | Command::FrameAll
+            | Command::FrameSelection
+            | Command::ViewSceneCamera
+            | Command::ViewSelectedCamera { .. }
+    )
+}
+
 pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, next: String) {
     if *status != next {
         *status = next.clone();
@@ -88,7 +120,11 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 
 #[cfg(test)]
 mod status_tests {
-    use super::{clear_project_tree_on_activation_change, record_status};
+    use super::{
+        camera_command_stops_follow, clear_project_tree_on_activation_change, follow_needs_query,
+        record_status,
+    };
+    use crate::backend::Command;
 
     #[test]
     fn project_activation_discards_the_previous_hierarchy_tree() {
@@ -100,6 +136,49 @@ mod status_tests {
         tree = current.clone();
         clear_project_tree_on_activation_change(&mut tree, false);
         assert_eq!(tree, current);
+    }
+
+    #[test]
+    fn follow_re_queries_only_when_the_pose_or_revision_moves() {
+        let state = |generation: u64, revision: &str| {
+            serde_json::from_value::<protocol::commands::AnimationState>(serde_json::json!({
+                "project": {
+                    "project_id": uuid::Uuid::nil(),
+                    "revision": revision,
+                    "activation": "1",
+                },
+                "time_seconds": 0.0,
+                "frame": 0,
+                "pose_generation": generation,
+                "playing": false,
+                "diagnostics": [],
+            }))
+            .unwrap()
+        };
+        let first = state(1, "1");
+        let mut next = state(2, "1");
+        assert!(follow_needs_query(true, Some(&first), &next));
+        assert!(!follow_needs_query(false, Some(&first), &next));
+        assert!(!follow_needs_query(true, Some(&next), &next));
+        next.project.revision = protocol::Revision::from_u64(2);
+        assert!(follow_needs_query(true, Some(&first), &next));
+        assert!(follow_needs_query(true, None, &next));
+    }
+
+    #[test]
+    fn manual_camera_navigation_stops_follow_but_animation_does_not() {
+        assert!(camera_command_stops_follow(&Command::Orbit(1.0, 0.0)));
+        assert!(camera_command_stops_follow(&Command::Pan(1.0, 0.0)));
+        assert!(camera_command_stops_follow(&Command::Fly([0.0, 0.0, 1.0])));
+        assert!(camera_command_stops_follow(&Command::Dolly(0.1)));
+        assert!(!camera_command_stops_follow(&Command::AnimationSeek {
+            project: serde_json::Value::Null,
+            time_seconds: 0.0,
+        }));
+        assert!(!camera_command_stops_follow(&Command::FollowCamera {
+            project: serde_json::Value::Null,
+            node_id: String::new(),
+        }));
     }
 
     #[test]
@@ -1023,7 +1102,116 @@ impl Session {
         key
     }
 
+    /// Enter follow mode for a camera, or leave it when the same camera is
+    /// chosen again. The first pose is read immediately.
+    pub(super) fn start_follow_camera(&mut self, node: project::NodeId, cx: &mut Context<Self>) {
+        if self.follow_camera == Some(node) {
+            self.stop_follow_camera(cx);
+            return;
+        }
+        self.follow_camera = Some(node);
+        self.follow_camera_label =
+            super::project_actions::node_label(&self.project_tree, &node.to_string());
+        self.query_follow_camera(cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_follow_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera.take() else {
+            return;
+        };
+        let name = self
+            .follow_camera_label
+            .take()
+            .or_else(|| super::project_actions::node_label(&self.project_tree, &node.to_string()))
+            .unwrap_or_else(|| node.to_string());
+        record_status(
+            &mut self.status,
+            &mut self.messages,
+            format!("Stopped following {name}"),
+        );
+        cx.notify();
+    }
+
+    fn query_follow_camera(&mut self, cx: &mut Context<Self>) {
+        let project = self.project_value();
+        self.query_follow_camera_at(project, cx);
+    }
+
+    /// An animation update can arrive before its project update: ask with
+    /// the revision the animation state reports, not the session's older one.
+    fn query_follow_camera_at(&mut self, project: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera else {
+            return;
+        };
+        if !project.is_object() {
+            return;
+        }
+        self.send(
+            Command::FollowCamera {
+                project,
+                node_id: node.to_string(),
+            },
+            cx,
+        );
+    }
+
+    /// One camera key edit against the selected timeline.
+    pub(super) fn camera_key_operation(
+        &mut self,
+        binding: String,
+        operation: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(timeline) = self.animation_timeline_id.clone() else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        self.send(
+            Command::Apply {
+                project,
+                edits: vec![json!({
+                    "kind":"edit_camera_keys",
+                    "timeline":timeline,
+                    "binding":binding,
+                    "operation":operation,
+                })],
+                follow: crate::backend::Follow::Nothing,
+                form: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn record_camera_key(&mut self, binding: String, cx: &mut Context<Self>) {
+        let Some(state) = self.animation_state.as_ref() else {
+            return;
+        };
+        let time_seconds = state.time_seconds;
+        if state.playing {
+            let project = self.project_value();
+            self.send(
+                Command::Animation {
+                    method: Method::AnimationPause,
+                    params: json!({"project":project}),
+                },
+                cx,
+            );
+        }
+        self.camera_key_operation(
+            binding,
+            json!({"kind":"record","time_seconds":time_seconds}),
+            cx,
+        );
+    }
+
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        if camera_command_stops_follow(&command) {
+            self.stop_follow_camera(cx);
+        }
         let render_request = matches!(&command, Command::Render(_));
         let preview_update = self.preview_update.after_command(&command);
         let gizmo = matches!(command, Command::GizmoPreview(_))
@@ -1265,6 +1453,7 @@ impl Session {
                                         this.animation_state = None;
                                         this.animation_timelines.clear();
                                         this.animation_clip_names.clear();
+                                        this.animation_clips.clear();
                                         this.animation_timeline = None;
                                         this.animation_timeline_id = None;
                                         this.animation_timeline_error = None;
@@ -1372,6 +1561,11 @@ impl Session {
                                                 &project.active_scene
                                             ])
                                         );
+                                    }
+                                    let follow_scope_changed = old_scope != new_scope
+                                        || this.project.active_scene != project.active_scene;
+                                    if follow_scope_changed {
+                                        this.stop_follow_camera(cx);
                                     }
                                     let revision_changed =
                                         this.project.context.project != project.context.project;
@@ -1765,6 +1959,7 @@ impl Session {
                                 } => {
                                     let current = this.project_value();
                                     if same_project_activation(&project, &current) {
+                                        let previous = this.animation_state.clone();
                                         if let Ok(parsed) =
                                             serde_json::from_value::<protocol::commands::AnimationState>(
                                                 state.clone(),
@@ -1777,6 +1972,11 @@ impl Session {
                                                 || (new_id.is_some()
                                                     && this.animation_timeline_revision.as_ref()
                                                         != Some(&revision));
+                                            let follow_changed = follow_needs_query(
+                                                this.follow_camera.is_some(),
+                                                previous.as_ref(),
+                                                &parsed,
+                                            );
                                             this.animation_state = Some(parsed);
                                             if refresh {
                                                 // A revision-only change keeps the shown
@@ -1784,6 +1984,7 @@ impl Session {
                                                 if new_id != this.animation_timeline_id {
                                                     this.animation_timeline = None;
                                                     this.animation_clip_names.clear();
+                                                    this.animation_clips.clear();
                                                     this.animation_timeline_error = None;
                                                 }
                                                 this.animation_timeline_id = new_id.clone();
@@ -1798,6 +1999,10 @@ impl Session {
                                                         cx,
                                                     );
                                                 }
+                                            }
+                                            if follow_changed {
+                                                let project = state["project"].clone();
+                                                this.query_follow_camera_at(project, cx);
                                             }
                                         }
                                         if seek {
@@ -1834,19 +2039,29 @@ impl Session {
                                             == Some(timeline.as_str())
                                     {
                                         match payload {
-                                            Ok((payload, names)) => {
+                                            Ok((payload, names, clips)) => {
                                                 this.animation_timeline = Some(payload);
                                                 this.animation_clip_names = names;
+                                                this.animation_clips = clips;
                                                 this.animation_timeline_error = None;
                                             }
                                             Err(error) => {
                                                 this.animation_timeline = None;
+                                                this.animation_clips.clear();
                                                 this.animation_timeline_error = Some(error);
                                             }
                                         }
                                         this.animation_timeline_revision =
                                             serde_json::from_value(project["revision"].clone())
                                                 .ok();
+                                    }
+                                }
+                                Update::FollowCameraLost { node } => {
+                                    if this
+                                        .follow_camera
+                                        .is_some_and(|followed| followed.to_string() == node)
+                                    {
+                                        this.stop_follow_camera(cx);
                                     }
                                 }
                                 Update::Log(message) => {
@@ -2304,6 +2519,9 @@ impl Session {
             animation_timeline_id: None,
             animation_timeline_error: None,
             animation_timeline_revision: None,
+            animation_clips: Default::default(),
+            follow_camera: None,
+            follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
             project_tree: serde_json::json!({"nodes":[]}),

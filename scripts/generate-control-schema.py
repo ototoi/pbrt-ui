@@ -75,6 +75,7 @@ def generate():
     definitions['project_context'] = context
     parameter_schemas.update({
         'animation.state': obj({'project': project_ref}, ['project']),
+        'animation.camera': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
         'animation.play': obj({'project': project_ref}, ['project']),
@@ -89,6 +90,11 @@ def generate():
         obj({'kind': {'const': 'move_placement'}, 'placement': identifier, 'binding': text, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'placement', 'binding', 'start_seconds']),
         obj({'kind': {'const': 'remove_placement'}, 'placement': identifier}, ['kind', 'placement']),
         obj({'kind': {'const': 'set_timing'}, 'fps': {'type': 'integer', 'minimum': 1}, 'duration_seconds': {'type': 'number', 'minimum': 0}}, ['kind']),
+    ]}
+    camera_key_operation = {'oneOf': [
+        obj({'kind': {'const': 'record'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
+        obj({'kind': {'const': 'delete'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
+        obj({'kind': {'const': 'move'}, 'from_seconds': {'type': 'number', 'minimum': 0}, 'to_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'from_seconds', 'to_seconds']),
     ]}
     def tagged(kind, payload=None):
         return obj({'kind': {'const': kind}, **({'value': payload} if payload is not None else {})}, ['kind'] + (['value'] if payload is not None else []))
@@ -117,6 +123,7 @@ def generate():
         obj({'kind':{'const':'create_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'create_animation_timeline'},'location':text},['kind','location']),
         obj({'kind':{'const':'edit_animation_timeline'},'timeline':identifier,'operation':timeline_operation},['kind','timeline','operation']),
+        obj({'kind':{'const':'edit_camera_keys'},'timeline':identifier,'binding':text,'operation':camera_key_operation},['kind','timeline','binding','operation']),
         obj({'kind':{'const':'move_folder'},'from':text,'to':text},['kind','from','to']),
         obj({'kind':{'const':'delete_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'rename_node'},'node_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','node_id','label']),

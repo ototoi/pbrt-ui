@@ -65,6 +65,7 @@ const METHODS: &[&str] = &[
     "artifact.export",
     "workspace.reset_layout",
     "animation.state",
+    "animation.camera",
     "animation.select_timeline",
     "animation.seek",
     "animation.play",
@@ -79,6 +80,7 @@ fn is_read_only(method: &str) -> bool {
         || name.starts_with("search")
         || name == "spectrum_color"
         || method == "animation.state"
+        || method == "animation.camera"
         || matches!(name, "get" | "read" | "pick")
 }
 /// Per-tool guidance so a client can choose tools without reading the schema first.
@@ -236,7 +238,10 @@ fn describe(method: &str) -> String {
         }
         "workspace.reset_layout" => "Resets the desktop dock layout to default.",
         "animation.state" => {
-            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing flag, and resolution diagnostics. Does not change project revision or history."
+            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing flag, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
+        }
+        "animation.camera" => {
+            "Returns one camera node's current camera-to-world matrix and fov in degrees at the session playhead, with the pose generation and time. Static when no timeline is selected. Read-only."
         }
         "animation.select_timeline" => {
             "Selects a PR1 .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."

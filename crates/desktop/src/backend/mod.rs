@@ -132,6 +132,12 @@ pub enum Command {
         project: Value,
         timeline: String,
     },
+    /// Follow mode: read the camera's current evaluated pose and frame the
+    /// viewport through it, preserving the camera's roll.
+    FollowCamera {
+        project: Value,
+        node_id: String,
+    },
     /// Re-import the Viewer's source and keep the current camera.
     ReloadViewer(String),
     ProjectSelect {
@@ -350,6 +356,12 @@ pub enum Follow {
         ask: u64,
     },
 }
+pub(super) type AnimationTimelinePayload = (
+    project::AnimationTimeline,
+    BTreeMap<String, String>,
+    BTreeMap<String, project::AnimationClip>,
+);
+
 pub enum Update {
     LayoutReset,
     /// `app.quit` was accepted; the window closes without a dialog.
@@ -571,8 +583,14 @@ pub enum Update {
     AnimationTimeline {
         project: Value,
         timeline: String,
-        /// The payload and the file names of the clips it places.
-        payload: Result<(project::AnimationTimeline, BTreeMap<String, String>), String>,
+        /// The payload, the file names of the clips it places, and the clip
+        /// payloads the camera key markers read.
+        payload: Result<AnimationTimelinePayload, String>,
+    },
+    /// A follow query failed (the camera was deleted or is not a camera);
+    /// the editor stops following the node.
+    FollowCameraLost {
+        node: String,
     },
 }
 /// What the window opens at startup.
