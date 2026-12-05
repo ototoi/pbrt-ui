@@ -155,7 +155,7 @@ pub(super) fn read(generation: &Path, manifest: &Manifest) -> Result<ProjectDocu
         )
     };
     let mut scene = BufReader::new(read("scene.jsonl")?);
-    let mut header = None;
+    let mut header: Option<(ProjectId, String, Vec<NodeId>, NodeId)> = None;
     let mut nodes = BTreeMap::new();
     let mut resources = BTreeMap::new();
     let mut number = 0usize;
@@ -174,7 +174,18 @@ pub(super) fn read(generation: &Path, manifest: &Manifest) -> Result<ProjectDocu
         if line.len() as u64 > MAX_RECORD_BYTES {
             return Err(ProjectError::ResourceLimit("project scene record".into()));
         }
-        match serde_json::from_slice::<LegacySceneRecord>(&line)? {
+        let raw: serde_json::Value = serde_json::from_slice(&line)?;
+        if let Some((node, label)) = raw
+            .get("node")
+            .and_then(super::folder::legacy_animated_node_fields)
+        {
+            let scene = header
+                .as_ref()
+                .map(|(_, title, _, _)| title.clone())
+                .unwrap_or_else(|| "scene".into());
+            return Err(ProjectError::LegacyAnimatedTransform { scene, node, label });
+        }
+        match serde_json::from_value::<LegacySceneRecord>(raw)? {
             LegacySceneRecord::Scene {
                 project_id,
                 title,

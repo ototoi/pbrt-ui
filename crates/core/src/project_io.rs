@@ -747,11 +747,20 @@ pub(crate) fn project_error(error: project::ProjectError) -> ErrorPayload {
         E::SourceChanged(_) => ErrorCode::SourceChanged,
         E::ResourceLimit(_) => ErrorCode::ResourceExhausted,
         E::Invalid(_) | E::ResourceCycle => ErrorCode::InvalidRequest,
+        E::LegacyAnimatedTransform { .. } => ErrorCode::InvalidRequest,
         E::Io(_) | E::Json(_) | E::Durability { .. } | E::AssetFileMissing(_) => ErrorCode::IoError,
     };
     let mut result = ErrorPayload::new(code, error.to_string());
     if matches!(&error, E::Invalid(message) if message == "no active scene") {
         result.details = Some(Box::new(serde_json::json!({"reason":"no_active_scene"})));
+    }
+    if let E::LegacyAnimatedTransform { scene, node, label } = &error {
+        result.details = Some(Box::new(serde_json::json!({
+            "reason":"legacy_animated_transform",
+            "scene":scene,
+            "node_id":node,
+            "label":label,
+        })));
     }
     if let E::Durability { revision, .. } = &error {
         result.details = Some(Box::new(
