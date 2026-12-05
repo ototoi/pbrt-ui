@@ -60,7 +60,7 @@ def generate():
     camera=obj({'eye':vec3,'target':vec3,'up':vec3,'projection':{'const':'perspective'},'fov_y_degrees':{'type':'number','exclusiveMinimum':0.1,'exclusiveMaximum':179},'near':{'type':'number','exclusiveMinimum':0},'far':{'type':'number','exclusiveMinimum':0},'mirror':{'type':'boolean'}},['eye','target','up','projection','fov_y_degrees','near','far'])
     settings=obj({'samples_per_pixel':{'description':'Optional final-render sample count; null uses the scene Sampler.','anyOf':[{'type':'integer','minimum':1,'maximum':1048576},{'type':'null'}]},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'gpu':{'type':'boolean','default':False},'max_depth':{'type':'null','description':'Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator.'}},['samples_per_pixel','threads','max_depth'])
     display_mode={'enum':['solid','normal','wireframe','lit']}
-    view_state=obj({'camera':camera,'size':size,'mode':display_mode,'time':{'type':'number','default':0}},['camera','size','mode'])
+    view_state=obj({'camera':camera,'size':size,'mode':display_mode,'time':{'const':0,'default':0}},['camera','size','mode'])
     parameter_schemas.update({
         'render.get_settings':obj({}),
         'render.set_settings':obj({'settings':settings,'expected_settings_revision':ref('counter')},['settings','expected_settings_revision']),
@@ -229,7 +229,7 @@ def generate():
         'project.search_contents':obj({**common_project,'query':{'type':'string','minLength':1,'maxLength':256},'offset':{'type':'integer','minimum':0},'limit':page_limit},['project','query']),
         'project.get_view':obj(common_project,['project']),
         'project.set_camera':obj({**common_project,'expected_view_revision':ref('counter'),'camera':camera},['project','expected_view_revision','camera']),
-        'project.configure_view':obj({**common_project,'expected_view_revision':ref('counter'),'size':nullable(size),'mode':nullable(display_mode),'time':nullable({'type':'number'})},['project','expected_view_revision']),
+        'project.configure_view':obj({**common_project,'expected_view_revision':ref('counter'),'size':nullable(size),'mode':nullable(display_mode),'time':nullable({'const':0})},['project','expected_view_revision']),
     })
     # render.ipr_submit takes an optional native project ref, so it follows the
     # project definitions while staying next to the other render methods.

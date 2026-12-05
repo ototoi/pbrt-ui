@@ -303,7 +303,7 @@ mod tests {
         protocol::geometry::GeometryManifest {
             version: 1,
             tessellation: Default::default(),
-            supported_times: Vec::new(),
+            supported_times: vec![0.0],
             bounds: None,
             meshes: Vec::new(),
             draws: Vec::new(),

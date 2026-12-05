@@ -124,12 +124,10 @@ fn the_front_glass_wins_the_pick() {
     }
 }
 
-/// Glass sorting follows the rendered time sample: two panes that swap
-/// depth between shutter open and close each win the pick at the time they
-/// are in front (review #266).
+/// Glass sorting uses the one supported time, the start pose.
 #[test]
 #[ignore = "requires a GPU adapter"]
-fn animated_glass_sorts_at_the_rendered_time() {
+fn animated_glass_sorts_at_the_start_pose() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let moving = format!(
         "AttributeBegin\nActiveTransform StartTime\nTranslate 0 0 1\nActiveTransform EndTime\nTranslate 0 0 2\nActiveTransform All\nMaterial \"dielectric\"\n{}AttributeEnd\n",
@@ -145,17 +143,12 @@ fn animated_glass_sorts_at_the_rendered_time() {
         .upload_scene(&scene.manifest, &scene.blobs)
         .unwrap();
     let camera = ViewerCamera::from_manifest(&scene.manifest, 1.0);
-    let times = &scene.manifest.supported_times;
-    let (moving_id, fixed_id) = (
-        scene.manifest.draws[1].pick_id,
-        scene.manifest.draws[2].pick_id,
-    );
-    for (time, front) in [(times[0], fixed_id), (*times.last().unwrap(), moving_id)] {
-        let frame = renderer
-            .render(camera, 64, 64, PreviewMode::Lit, time)
-            .unwrap();
-        assert_eq!(center(&frame).1, front, "front pane at t = {time}");
-    }
+    assert_eq!(scene.manifest.supported_times, vec![0.0]);
+    let fixed_id = scene.manifest.draws[2].pick_id;
+    let frame = renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    assert_eq!(center(&frame).1, fixed_id);
 }
 
 /// Only the first MAX_APPEARANCES (128) lobes reach the GPU; glass beyond

@@ -366,7 +366,7 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
         camera: core::view::frame(None, [32, 24]),
         size: [32, 24],
         mode: protocol::view::DisplayMode::Solid,
-        time: 0.5,
+        time: 0.0,
     };
     let valid = json!({"project":project,"expected_settings_revision":"0","view":view});
     let mut invalid = valid.clone();
@@ -403,7 +403,7 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
                 text.contains("\"integer xresolution\" [32] \"integer yresolution\" [24]"),
                 "{text}"
             );
-            assert!(text.contains("\"float shutteropen\" [0.5]"), "{text}");
+            assert!(text.contains("\"float shutteropen\" [0]"), "{text}");
         }
     }
 }
@@ -2100,7 +2100,7 @@ fn capture_sizes_the_scene_camera_at_the_films_aspect_ratio() {
 /// keeps its mode and time.
 #[cfg(unix)]
 #[test]
-fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
+fn scene_camera_capture_keeps_the_shared_views_mode_and_zero_time() {
     use std::sync::Arc;
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start_with_services(
@@ -2140,7 +2140,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
     call(
         &core,
         Method::ProjectConfigureView,
-        json!({"project":reference(),"expected_view_revision":"1","size":[37,64],"mode":"lit","time":0.25}),
+        json!({"project":reference(),"expected_view_revision":"1","size":[37,64],"mode":"lit","time":0.0}),
     );
     // Omitted, or "view": exactly today's shared-view behavior.
     for camera in [Value::Null, json!("view")] {
@@ -2152,7 +2152,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
         assert_eq!(view["camera"], shared_camera, "{view}");
         assert_eq!(view["size"], json!([37, 64]), "{view}");
         assert_eq!(view["mode"], "lit", "{view}");
-        assert_eq!(view["time"], 0.25, "{view}");
+        assert_eq!(view["time"], 0.0, "{view}");
     }
     // "scene": the manifest camera and the Film's aspect ratio, with the
     // shared view's mode and time carried over.
@@ -2177,7 +2177,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
     assert_ne!(view["camera"], shared_camera, "{view}");
     assert_eq!(view["size"], json!([1280, 720]), "{view}");
     assert_eq!(view["mode"], "lit", "{view}");
-    assert_eq!(view["time"], 0.25, "{view}");
+    assert_eq!(view["time"], 0.0, "{view}");
     let seen = recorded_spec(&core, &job);
     assert_eq!(seen["mode"], "lit", "{seen}");
     assert!(
@@ -2793,6 +2793,60 @@ for line in sys.stdin:
     );
 }
 
+#[test]
+fn project_view_rejects_nonzero_time_with_animation_seek_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = state(&core)["context"]["project"].clone();
+
+    let rejected = core.request(request(
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"0","time":0.5}),
+    ));
+    let error = rejected.error.unwrap();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"view_time_removed"}))
+    );
+    assert!(error.message.contains("animation.seek"), "{error:?}");
+
+    let view = protocol::view::ViewState {
+        camera: core::view::frame(None, [32, 24]),
+        size: [32, 24],
+        mode: protocol::view::DisplayMode::Solid,
+        time: 0.5,
+    };
+    let rejected = core.request(request(
+        Method::ProjectRender,
+        json!({"project":reference,"expected_settings_revision":"0","view":view}),
+    ));
+    let error = rejected.error.unwrap();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"view_time_removed"}))
+    );
+    assert!(error.message.contains("animation.seek"), "{error:?}");
+
+    let zero = call(
+        &core,
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"0","time":0.0}),
+    );
+    assert_eq!(zero["view"]["time"], 0.0);
+    let omitted = call(
+        &core,
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"1","size":[64,64]}),
+    );
+    assert_eq!(omitted["view"]["time"], 0.0);
+}
+
 // Unix-only: the fake adapter is a shell script.
 #[cfg(unix)]
 #[test]
@@ -2864,7 +2918,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
     let configured = call(
         &core,
         Method::ProjectConfigureView,
-        json!({"project":reference,"expected_view_revision":"1","size":[64,64],"time":0.5}),
+        json!({"project":reference,"expected_view_revision":"1","size":[64,64],"time":0.0}),
     );
     assert_eq!(configured["view_revision"], "2");
     let job = call(&core, Method::ProjectCapture, json!({"project":reference}));
@@ -2872,7 +2926,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
     assert_eq!(job["state"], "succeeded", "{job}");
     assert_eq!(job["result"]["view"]["camera"], camera, "{}", job["result"]);
     assert_eq!(job["result"]["view"]["size"], json!([64, 64]));
-    assert_eq!(job["result"]["view"]["time"], 0.5);
+    assert_eq!(job["result"]["view"]["time"], 0.0);
 
     // Pick's frame key carries the real view revision now.
     let picked = call(

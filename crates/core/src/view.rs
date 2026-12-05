@@ -11,6 +11,17 @@ pub fn validate(camera: &Camera) -> Result<(), ErrorPayload> {
     }
     Ok(())
 }
+/// Wire v2 keeps `ViewState.time` for compatibility, but only zero is valid.
+/// Non-zero callers must move the timeline playhead with `animation.seek`.
+pub fn validate_time(time: f64) -> Result<(), ErrorPayload> {
+    if time == 0.0 {
+        return Ok(());
+    }
+    Err(
+        crate::state::invalid("view time was removed; use animation.seek to move the playhead")
+            .with_details(serde_json::json!({"reason":"view_time_removed"})),
+    )
+}
 pub fn frame(bounds: Option<&protocol::Bounds>, size: [u32; 2]) -> Camera {
     protocol::view::framing_camera(bounds, size[0] as f64 / size[1].max(1) as f64)
 }

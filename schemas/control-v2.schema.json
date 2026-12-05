@@ -434,7 +434,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1203,7 +1203,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1338,7 +1338,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -1480,7 +1480,7 @@
                   ]
                 },
                 "time": {
-                  "type": "number",
+                  "const": 0,
                   "default": 0
                 }
               },
@@ -4358,7 +4358,7 @@
                           ]
                         },
                         "time": {
-                          "type": "number",
+                          "const": 0,
                           "default": 0
                         }
                       },
@@ -5574,7 +5574,7 @@
         "time": {
           "anyOf": [
             {
-              "type": "number"
+              "const": 0
             },
             {
               "type": "null"

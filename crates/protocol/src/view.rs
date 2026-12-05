@@ -200,7 +200,7 @@ pub fn manifest_camera(manifest: &GeometryManifest) -> Option<Camera> {
     camera_is_valid(&candidate).then_some(candidate)
 }
 /// Default ViewState for a freshly loaded geometry manifest: scene camera when
-/// usable, framed camera otherwise, mid supported time, solid, 16:9.
+/// usable, framed camera otherwise, zero time, solid, 16:9.
 pub fn initial_view(manifest: Option<&GeometryManifest>) -> ViewState {
     let camera = manifest
         .and_then(manifest_camera)
@@ -209,10 +209,7 @@ pub fn initial_view(manifest: Option<&GeometryManifest>) -> ViewState {
         camera,
         size: [1280, 720],
         mode: DisplayMode::Solid,
-        time: manifest
-            .filter(|m| !m.supported_times.is_empty())
-            .map(|m| m.supported_times[m.supported_times.len() / 2])
-            .unwrap_or(0.),
+        time: 0.0,
     }
 }
 
@@ -350,5 +347,14 @@ mod tests {
         let manifest = camera_manifest(Some(178.), Some([1000, 3000]));
         let camera = manifest_camera(&manifest).expect("the scene camera survives");
         assert!(camera.fov_y_degrees < 179. && camera.fov_y_degrees > 178.);
+    }
+
+    /// View time was removed from the wire's behaviour: a legacy manifest
+    /// must not move the initial view away from zero.
+    #[test]
+    fn initial_view_always_uses_zero_time() {
+        let mut manifest = GeometryManifest::new();
+        manifest.supported_times = vec![0.0, 0.5, 1.0];
+        assert_eq!(initial_view(Some(&manifest)).time, 0.0);
     }
 }

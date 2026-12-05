@@ -366,33 +366,25 @@ fn advancing_a_mesh_edition_rebuilds_only_that_mesh_and_failed_updates_keep_the_
 
 #[test]
 #[ignore = "requires a GPU adapter"]
-fn gpu_transforms_keep_large_coordinates_and_animation_samples_precise() {
+fn gpu_transforms_keep_large_coordinates_precise() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let preview = parse(&format!(
-        "WorldBegin\nActiveTransform EndTime\nTranslate 5 0 0\nActiveTransform All\n{TRIANGLE}"
-    ));
+    let preview = parse(
+        "WorldBegin\nActiveTransform EndTime\nTranslate 5 0 0\nActiveTransform All\n{TRIANGLE}",
+    );
     let mut renderer = PreviewRenderer::new().unwrap();
     renderer
         .upload_scene(&preview.manifest, &preview.blobs)
         .unwrap();
     let id = preview.manifest.draws[0].pick_id;
-    let start = preview.manifest.supported_times[0];
-    let end = *preview.manifest.supported_times.last().unwrap();
+    assert_eq!(preview.manifest.supported_times, vec![0.0]);
+    let time = preview.manifest.supported_times[0];
     assert_eq!(
         renderer
-            .render(camera(), 64, 64, PreviewMode::Solid, start)
+            .render(camera(), 64, 64, PreviewMode::Solid, time)
             .unwrap()
             .pick_at([0.5, 0.5])
             .unwrap(),
         id
-    );
-    assert_eq!(
-        renderer
-            .render(camera(), 64, 64, PreviewMode::Solid, end)
-            .unwrap()
-            .pick_at([0.5, 0.5])
-            .unwrap(),
-        0
     );
     let mut far_camera = camera();
     for axis in 0..3 {
@@ -407,17 +399,17 @@ fn gpu_transforms_keep_large_coordinates_and_animation_samples_precise() {
     }
     renderer.update_draws(&draws).unwrap();
     let distant = renderer
-        .render(far_camera, 64, 64, PreviewMode::Solid, start)
+        .render(far_camera, 64, 64, PreviewMode::Solid, time)
         .unwrap();
     let near = renderer
-        .render(camera(), 64, 64, PreviewMode::Solid, end)
+        .render(camera(), 64, 64, PreviewMode::Solid, time)
         .unwrap();
     assert_eq!(distant.pick_at([0.5, 0.5]).unwrap(), id);
     assert_eq!(near.pick_at([0.5, 0.5]).unwrap(), 0);
     assert_eq!(renderer.stats().mesh_uploads, 1);
     assert!(
         renderer
-            .render(far_camera, 64, 64, PreviewMode::Solid, end + 1.)
+            .render(far_camera, 64, 64, PreviewMode::Solid, time + 1.)
             .is_err()
     );
 }

@@ -383,7 +383,8 @@ pub struct UnsupportedRecord {
 pub struct GeometryManifest {
     pub version: u32,
     pub tessellation: TessellationSettings,
-    /// Times available for animated draws, always including start / mid / end.
+    /// Times available for animated draws. Animation is exported through
+    /// timelines now, so a manifest always carries the single base time.
     pub supported_times: Vec<f64>,
     /// World bounds over all draws at the first supported time.
     pub bounds: Option<Bounds>,
@@ -414,7 +415,7 @@ impl GeometryManifest {
         Self {
             version: GEOMETRY_MANIFEST_VERSION,
             tessellation: TessellationSettings::default(),
-            supported_times: Vec::new(),
+            supported_times: vec![0.0],
             bounds: None,
             meshes: Vec::new(),
             draws: Vec::new(),
@@ -674,6 +675,11 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("aligned"));
+    }
+
+    #[test]
+    fn new_manifests_support_only_zero_time() {
+        assert_eq!(GeometryManifest::new().supported_times, vec![0.0]);
     }
 
     #[test]

@@ -463,11 +463,11 @@ impl CoreState {
                 )?;
                 if let Some(view) = &p.view {
                     crate::view::validate(&view.camera)?;
+                    crate::view::validate_time(view.time)?;
                     if view.size.iter().any(|n| *n == 0 || *n > 8192)
                         || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                        || !view.time.is_finite()
                     {
-                        return Err(invalid("render view size or time exceeds limits"));
+                        return Err(invalid("render view size exceeds limits"));
                     }
                 }
                 // Without a view the scene's own camera and Film render;
@@ -932,9 +932,7 @@ impl CoreState {
                     view.mode = mode;
                 }
                 if let Some(time) = p.time {
-                    if !time.is_finite() {
-                        return Err(invalid("project view time must be finite"));
-                    }
+                    crate::view::validate_time(time)?;
                     view.time = time;
                 }
                 let revision = self.update_project_view(view)?;
@@ -1458,11 +1456,11 @@ impl CoreState {
         }
         if let Some(view) = view {
             crate::view::validate(&view.camera)?;
+            crate::view::validate_time(view.time)?;
             if view.size.iter().any(|n| *n == 0 || *n > 8192)
                 || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                || !view.time.is_finite()
             {
-                return Err(invalid("capture view size or time exceeds limits"));
+                return Err(invalid("capture view size exceeds limits"));
             }
         }
         Ok(())
@@ -1568,10 +1566,11 @@ impl CoreState {
 
     /// Store the shared native view for the current activation, advancing its
     /// revision (fresh activations start at one).
-    pub(crate) fn update_project_view(&mut self, view: ViewState) -> Result<u64, ErrorPayload> {
+    pub(crate) fn update_project_view(&mut self, mut view: ViewState) -> Result<u64, ErrorPayload> {
         let revision = self
             .stored_project_view()
             .map_or(1, |(_, revision)| revision + 1);
+        view.time = 0.0;
         self.project_view = Some((self.projects.context(), view, revision));
         Ok(revision)
     }

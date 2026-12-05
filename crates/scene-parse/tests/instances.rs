@@ -52,12 +52,13 @@ fn forward_uses_resolve_and_unused_definitions_do_not_appear_on_their_own() {
     );
 }
 #[test]
-fn unresolved_uses_are_diagnosed_and_animated_uses_receive_time_samples() {
+fn unresolved_uses_are_diagnosed_and_animated_uses_use_the_start_pose() {
     let result = preview(
         "WorldBegin\nObjectBegin \"part\"\nShape \"sphere\"\nObjectEnd\nObjectInstance \"missing\"\nActiveTransform StartTime\nTranslate 1 0 0\nActiveTransform All\nObjectInstance \"part\"\n",
     );
     assert_eq!(result.manifest.draws.len(), 1);
-    assert_eq!(result.manifest.draws[0].world_from_object.len(), 61);
+    assert_eq!(result.manifest.supported_times, vec![0.0]);
+    assert_eq!(result.manifest.draws[0].world_from_object.len(), 1);
     assert!(
         result
             .diagnostics
