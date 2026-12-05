@@ -29,6 +29,8 @@ actions!(
         RenderSceneCamera,
         OpenRenderSettings,
         RenderCurrentView,
+        RenderSequenceExr,
+        RenderSequencePng,
         ToggleGpu,
         CancelRender,
         ResetPanelLayout,
@@ -245,6 +247,8 @@ pub struct MenuState {
     pub render_camera_available: bool,
     /// Viewport follow mode; the View item is checked while it is on.
     pub follow_camera: bool,
+    /// A Timeline is selected for animation; sequence renders need it.
+    pub animation_timeline_selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +287,7 @@ impl MenuState {
             selected_camera: false,
             render_camera_available: false,
             follow_camera: false,
+            animation_timeline_selected: false,
         }
     }
 
@@ -339,6 +344,10 @@ impl MenuState {
         self.rendering
     }
 
+    pub fn render_sequence(&self) -> bool {
+        self.document_action() && self.animation_timeline_selected
+    }
+
     pub fn save_label(&self) -> &'static str {
         if self.viewer {
             "Save as Project…"
@@ -361,7 +370,10 @@ fn rendering(jobs: &serde_json::Value) -> bool {
         matches!(
             job["state"].as_str(),
             Some("queued" | "running" | "cancelling")
-        ) && matches!(job["kind"].as_str(), Some("render" | "ipr"))
+        ) && matches!(
+            job["kind"].as_str(),
+            Some("render" | "render_sequence" | "ipr")
+        )
     })
 }
 
@@ -481,6 +493,10 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 RenderCurrentView,
             )
             .disabled(!state.document_action() || state.render_starting),
+            MenuItem::action("Render Sequence (EXR)…", RenderSequenceExr)
+                .disabled(!state.render_sequence()),
+            MenuItem::action("Render Sequence (PNG)…", RenderSequencePng)
+                .disabled(!state.render_sequence()),
             MenuItem::action("GPU", ToggleGpu)
                 .checked(state.gpu)
                 .disabled(!state.document_action()),
@@ -1046,5 +1062,28 @@ mod tests {
                 "Frame All"
             ]
         );
+    }
+
+    #[test]
+    fn render_sequence_menu_needs_a_selected_timeline() {
+        let mut state = state(&project_document(false));
+        assert!(!state.render_sequence());
+        let render = build_menus(&state)
+            .into_iter()
+            .find(|menu| menu.name == "Render")
+            .expect("a Render menu");
+        for label in ["Render Sequence (EXR)…", "Render Sequence (PNG)…"] {
+            let item = render
+                .items
+                .iter()
+                .find(|item| matches!(item, MenuItem::Action { name, .. } if name == label))
+                .expect("sequence menu item");
+            match item {
+                MenuItem::Action { disabled, .. } => assert!(disabled),
+                _ => unreachable!(),
+            }
+        }
+        state.animation_timeline_selected = true;
+        assert!(state.render_sequence());
     }
 }

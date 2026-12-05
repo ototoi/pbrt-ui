@@ -17,9 +17,10 @@ use super::menu::{
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
     OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
     OpenTimeline, QuitApp, RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera,
-    ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs,
-    ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
-    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
+    RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem,
+    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
+    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
+    UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -752,18 +753,22 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let mut state = {
+        let (mut state, timeline_selected) = {
             let session = self.session.read(cx);
-            MenuState::from_parts(
-                &session.document(),
-                session.project.can_undo,
-                session.project.can_redo,
-                session.settings["settings"]["gpu"] == true,
-                session.render_start.active(),
-                &session.jobs,
-                session.preview_mode,
+            (
+                MenuState::from_parts(
+                    &session.document(),
+                    session.project.can_undo,
+                    session.project.can_redo,
+                    session.settings["settings"]["gpu"] == true,
+                    session.render_start.active(),
+                    &session.jobs,
+                    session.preview_mode,
+                ),
+                session.animation_timeline_id.is_some(),
             )
         };
+        state.animation_timeline_selected = timeline_selected;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -1514,6 +1519,84 @@ impl Workspace {
         .detach();
     }
 
+    fn render_sequence_picker(
+        &mut self,
+        format: &'static str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = {
+            let session = self.session.read(cx);
+            match session.animation_timeline_id.clone() {
+                None => Err("Select a timeline before rendering a sequence"),
+                Some(timeline) => {
+                    let project = session.project_value();
+                    if project.is_null() {
+                        Err("Open a project to render a sequence")
+                    } else if session.project.active_scene.is_none() {
+                        Err("Open a scene to render a sequence")
+                    } else {
+                        let scene = session.project.active_scene.map(|id| id.to_string());
+                        let project_path = match session.document() {
+                            DocumentState::Project { path, .. } => Some(path),
+                            _ => None,
+                        };
+                        Ok((project, timeline, scene, project_path))
+                    }
+                }
+            }
+        };
+        let (project, timeline, scene, project_path) = match selection {
+            Ok(selection) => selection,
+            Err(message) => {
+                self.set_status(message.into(), cx);
+                return;
+            }
+        };
+        let directory = super::path_picker::preferred_directory(
+            project_path.as_deref(),
+            &self.recent,
+            &home_directory(),
+        );
+        let picker = super::path_picker::pick_paths(
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(if format == "png" {
+                    "Render Sequence (PNG)".into()
+                } else {
+                    "Render Sequence (EXR)".into()
+                }),
+            },
+            directory,
+            cx,
+        );
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(paths)) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let Some(output_dir) = path.to_str().map(str::to_owned) else {
+                    return;
+                };
+                session.update(cx, |session, cx| {
+                    session.send(
+                        Command::RenderSequence {
+                            project: project.clone(),
+                            scene: scene.clone(),
+                            timeline: timeline.clone(),
+                            output_dir,
+                            format: format.to_owned(),
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     fn export_picker(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let project = self.session.read(cx).project_value();
         if project.is_null() {
@@ -1988,6 +2071,12 @@ impl Render for Workspace {
                 }
                 this.session
                     .update(cx, |session, cx| session.start_render(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &RenderSequenceExr, window, cx| {
+                this.render_sequence_picker("exr", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenderSequencePng, window, cx| {
+                this.render_sequence_picker("png", window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
