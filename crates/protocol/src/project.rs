@@ -158,6 +158,12 @@ pub struct ExportProjectParams {
     pub destination: String,
     #[serde(default)]
     pub scene: Option<SceneId>,
+    /// Timeline asset for a single-frame animated export. Requires
+    /// `time_seconds`; omit both for the static base pose.
+    #[serde(default)]
+    pub timeline: Option<Uuid>,
+    #[serde(default)]
+    pub time_seconds: Option<f64>,
 }
 
 /// Build the preview geometry package for a snapshot directly (no text

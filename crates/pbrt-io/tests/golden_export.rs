@@ -78,6 +78,7 @@ fn golden(source: &str, expected: &str) {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

@@ -50,6 +50,7 @@ const QUERY_OPTIONS: &[&str] = &[
     "size",
     "axes",
     "time",
+    "timeline",
     "format",
     "frames",
 ];
@@ -99,7 +100,7 @@ fn arguments() -> clap::Command {
 }
 
 fn help() -> Value {
-    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|animation state|camera NODE|select-timeline ID|unselect|seek T|play|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH"]})
+    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID] [--timeline ID --time T]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|animation state|camera NODE|select-timeline ID|unselect|seek T|play|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--timeline ID","--time T"]})
 }
 
 fn run() -> Result<Value, ClientError> {
@@ -217,7 +218,7 @@ fn run() -> Result<Value, ClientError> {
                 "create" => &["parent", "after", "definition"],
                 "new" => &["title", "up", "handedness"],
                 "render" | "capture" => &["scene", "camera"],
-                "pick" | "export" => &["scene"],
+                "pick" | "export" => &["scene", "timeline", "time"],
                 "import-scene" | "import-resource" => &["folder"],
                 "import-gltf" => &["folder", "axes"],
                 "spectrum-color" => &["role"],
@@ -450,10 +451,25 @@ fn run() -> Result<Value, ClientError> {
                         json!({"project":reference,"normalized_xy":[coordinate(2)?,coordinate(3)?],"scene":query_options.get("scene")}),
                     )
                 }
-                "export" => (
-                    Method::ProjectExport,
-                    json!({"project":reference,"destination":path(2)?,"scene":query_options.get("scene")}),
-                ),
+                "export" => {
+                    let mut params = json!({
+                        "project": reference,
+                        "destination": path(2)?,
+                        "scene": query_options.get("scene"),
+                    });
+                    if let Some(timeline) = query_options.get("timeline") {
+                        params["timeline"] = timeline.clone();
+                    }
+                    if let Some(time) = query_options.get("time").and_then(Value::as_str) {
+                        let time = time
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|time| time.is_finite())
+                            .ok_or_else(|| invalid("--time must be a finite number"))?;
+                        params["time_seconds"] = json!(time);
+                    }
+                    (Method::ProjectExport, params)
+                }
                 "undo" => (Method::ProjectUndo, json!({"project":reference})),
                 "redo" => (Method::ProjectRedo, json!({"project":reference})),
                 "apply" => (

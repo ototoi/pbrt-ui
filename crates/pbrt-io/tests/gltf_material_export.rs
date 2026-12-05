@@ -86,7 +86,10 @@ fn output_with(
     let store = ProjectStore::Folder(folder);
     let session = ProjectSession::new(document).unwrap();
     let snapshot = session.snapshot();
-    let path = export_project(&snapshot, &store, &temp.path().join("export"), || false).unwrap();
+    let path = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap();
     let bundle = temp.path().join("direct");
     std::fs::create_dir_all(&bundle).unwrap();
     let assets = pbrt_io::stage_assets(snapshot.document(), &store, &bundle, &|| false).unwrap();
@@ -1608,9 +1611,11 @@ fn gltf_mr_map_with_an_unreadable_image_fails_export() {
         .unwrap();
     let store = ProjectStore::Folder(folder);
     let snapshot = ProjectSession::new(document).unwrap().snapshot();
-    let error = export_project(&snapshot, &store, &temp.path().join("export"), || false)
-        .unwrap_err()
-        .to_string();
+    let error = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("Textures/broken.png"), "{error}");
 }
 
@@ -1845,7 +1850,7 @@ fn gltf_a_corrupted_derived_channel_image_is_rebuilt_on_export() {
     }
     let store = ProjectStore::Folder(FolderStore::open(&temp.path().join("project")).unwrap());
     let again = temp.path().join("again");
-    export_project(&snapshot, &store, &again, || false).unwrap();
+    export_project(&snapshot, &store, &again, None, || false).unwrap();
     let exported = std::fs::read_dir(again.join("assets"))
         .unwrap()
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

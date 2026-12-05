@@ -86,6 +86,8 @@ pub(crate) enum Work {
         store_id: Uuid,
         snapshot: ProjectSnapshot,
         destination: String,
+        /// Single-frame timeline pose; `None` keeps the static export path.
+        frame: Option<pbrt_io::FramePoses>,
     },
     SequenceExport {
         store_id: Uuid,
@@ -661,6 +663,7 @@ impl CoreState {
                 store_id,
                 snapshot,
                 destination,
+                frame: None,
             },
             Pending::Ipr {
                 config: config.clone(),

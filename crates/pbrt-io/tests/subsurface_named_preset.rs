@@ -48,6 +48,7 @@ fn subsurface_named_preset_survives_import_and_export() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

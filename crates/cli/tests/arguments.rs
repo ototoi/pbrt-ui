@@ -28,11 +28,18 @@ fn help_and_version_work_without_an_endpoint() {
     assert!(
         !usage.contains("view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]")
     );
+    assert!(usage.contains("export DIR [--scene ID] [--timeline ID --time T]"));
     assert!(
-        !help["query_options"]
+        help["query_options"]
             .as_array()
             .unwrap()
             .contains(&json!("--time T"))
+    );
+    assert!(
+        help["query_options"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--timeline ID"))
     );
 
     let version = ctl(&["--version"]);
@@ -69,6 +76,32 @@ fn view_time_option_points_to_animation_seek() {
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("animation seek"), "{message}");
     assert!(message.contains("animation.seek"), "{message}");
+}
+
+#[test]
+fn timeline_export_options_pass_argument_validation() {
+    for args in [
+        &[
+            "project",
+            "export",
+            "/tmp/export",
+            "--timeline",
+            "00000000-0000-0000-0000-000000000000",
+            "--time",
+            "0.5",
+        ][..],
+        &["project", "export", "/tmp/export", "--time", "0.5"][..],
+    ] {
+        let output = ctl(args);
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let message = error["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("query options apply")
+                && !message.contains("wrong number of command arguments"),
+            "{args:?} was rejected by argument validation: {message}"
+        );
+    }
 }
 
 #[test]

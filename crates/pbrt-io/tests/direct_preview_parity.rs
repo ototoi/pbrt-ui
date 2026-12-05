@@ -228,7 +228,7 @@ fn direct_program_matches_the_text_export_and_its_preview() {
         // Text path: the historical full pipeline.
         let text_bundle = temp.path().join("text");
 
-        let scene_path = export_project(&session.snapshot(), &store, &text_bundle, || false)
+        let scene_path = export_project(&session.snapshot(), &store, &text_bundle, None, || false)
             .expect("text export");
         let text_document = scene_parse::document::read_document_with_options(
             &scene_path,

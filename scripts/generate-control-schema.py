@@ -183,7 +183,7 @@ def generate():
                               ['expected_current','path','title']),
         'project.close':obj(switch,['expected_current']),
         'project.save':obj({**common_project,'destination':nullable(text)},['project']),
-        'project.export':obj({**common_project,'destination':text,'scene':nullable(identifier)},['project','destination']),
+        'project.export':obj({**common_project,'destination':text,'scene':nullable(identifier),'timeline':nullable(identifier),'time_seconds':nullable({'type':'number'})},['project','destination']),
         'project.preview':obj({**common_project,'destination':text,'store':nullable(text),'stage_assets':{'type':'boolean','default':True}},['project','destination']),
         'project.preview_transforms':obj({**common_project,'base_revision':ref('counter'),'pose_generation':{'type':'integer','minimum':0}},['project','base_revision']),
         'project.render':obj({**common_project,'expected_settings_revision':ref('counter'),'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']})},['project','expected_settings_revision']),

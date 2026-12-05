@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &pbrt_io::ImportOptions::default(),
         || false,
     )?;
-    let scene = pbrt_io::export_project(&session.snapshot(), &store, &args[2], || false)?;
+    let scene = pbrt_io::export_project(&session.snapshot(), &store, &args[2], None, || false)?;
     println!(
         "project: {}\nscene: {}\nnodes: {}\nassets: {}",
         store.directory().display(),

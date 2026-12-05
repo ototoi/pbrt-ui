@@ -236,6 +236,7 @@ fn an_imported_mesh_renders_through_its_derived_ply() {
         &session.snapshot(),
         &store,
         &home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -371,6 +372,7 @@ Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2] 
         &session.snapshot(),
         &store,
         &home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -450,6 +452,7 @@ fn a_tangent_mesh_drops_plymesh_only_parameters() {
         &session.snapshot(),
         &store,
         &home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -511,6 +514,7 @@ Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2]
         &session.snapshot(),
         &store,
         &home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -559,6 +563,7 @@ Shape "trianglemesh" "point3 P" [0.1 0 0 1 0 0 0 1 0] "integer indices" [0 1 2] 
         &session.snapshot(),
         &store,
         &home.path().join("export"),
+        None,
         || false,
     )
     .unwrap_err();

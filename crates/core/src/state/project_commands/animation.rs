@@ -150,10 +150,34 @@ impl CoreState {
     /// Frame times are stored as `frame / fps`, which can multiply back to
     /// just under the integer (29 / 25 * 25 = 28.999…); the tolerance keeps
     /// the frame number stable across that round trip.
-    fn animation_frame_at(time_seconds: f64, fps: u32) -> u64 {
+    pub(crate) fn animation_frame_at(time_seconds: f64, fps: u32) -> u64 {
         (time_seconds * f64::from(fps.max(1)) + 1e-6)
             .floor()
             .max(0.0) as u64
+    }
+
+    pub(crate) fn validate_animation_time(
+        time_seconds: f64,
+        duration_seconds: f64,
+    ) -> Result<(), ErrorPayload> {
+        let valid = time_seconds.is_finite()
+            && time_seconds >= 0.0
+            && if duration_seconds == 0.0 {
+                time_seconds == 0.0
+            } else {
+                time_seconds < duration_seconds
+            };
+        if valid {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "animation time must be finite, 0 <= time < {duration_seconds}"
+        ))
+        .with_details(json!({
+            "reason":"invalid_time",
+            "time_seconds":time_seconds,
+            "duration_seconds":duration_seconds,
+        })))
     }
 
     pub(crate) fn animation_last_frame(duration_seconds: f64, fps: u32) -> u64 {
@@ -236,16 +260,7 @@ impl CoreState {
                 .with_details(json!({"reason":"no_timeline_selected"})));
         };
         let duration = prepared.timeline_duration();
-        let valid_time = time_seconds.is_finite()
-            && time_seconds >= 0.0
-            && if duration == 0.0 {
-                time_seconds == 0.0
-            } else {
-                time_seconds < duration
-            };
-        if !valid_time {
-            return Err(invalid(format!("animation time must be finite, 0 <= time < {duration}")).with_details(json!({"reason":"invalid_time","time_seconds":time_seconds,"duration_seconds":duration})));
-        }
+        Self::validate_animation_time(time_seconds, duration)?;
         // Sample before mutating; invalid samples cannot partially move the playhead.
         let frame = prepared.sample(time_seconds);
         let _ = frame;

@@ -86,6 +86,11 @@ exported/
   - The names are chosen per export and are not stored in the project.
 - **Order.** Resources that name others, such as a mix material and its two materials, are
   written after them, because PBRT resolves names as it reads.
+- **Timeline frame.** `project.export` accepts an optional `timeline` asset id and
+  `time_seconds`. Supplying both writes that frame with the same start/end sampling and
+  area-light rule as a sequence export; supplying only one, an unknown timeline, or a time
+  outside the timeline is refused with `invalid_request`. Omitting both writes the static
+  base pose.
 - **Missing files.** An export that would need a file the project does not have is refused
   with the name of the item, instead of writing a scene that cannot render.
 

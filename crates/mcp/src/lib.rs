@@ -124,7 +124,7 @@ fn describe(method: &str) -> String {
             "Saves a Project in place. For a Viewer, destination is required to create a Project folder; for a Project, destination optionally saves a copy and switches the active project. PBRT files must be created with project.export."
         }
         "project.export" => {
-            "Exports a pinned project snapshot as PBRT files to destination. Runs as a job; poll job_get."
+            "Exports a pinned project snapshot as PBRT files to destination. Optional timeline (a timeline asset id) and time_seconds write that single animation frame with the same start/end pose overrides as a sequence export; supply both or neither. The time must be finite and inside the timeline (0 <= time < duration, or 0 for an empty timeline). Omitting both writes the static base pose. Runs as a job; poll job_get."
         }
         "project.render" => {
             "Renders a pinned project snapshot with pbrt-r4. Camera \"scene\" requires the scene's explicitly selected Render Settings camera (otherwise refused with reason no_render_camera); an explicit view overrides camera, size and display mode, and camera \"view\" without one uses the shared project view (refused with reason no_shared_view when there is none). samples_per_pixel optionally overrides the scene Sampler for this render; null uses the scene Sampler. max_depth comes from the scene Integrator. Threads is shared, where null lets the renderer choose. Runs as a job; poll job_get, then artifact_get."

@@ -153,7 +153,7 @@ WorldEnd\n"
     )
     .unwrap();
     let bundle = temp.path().join("bundle");
-    let exported = export_project(&session.snapshot(), &store, &bundle, || false).unwrap();
+    let exported = export_project(&session.snapshot(), &store, &bundle, None, || false).unwrap();
     let (_, reimported, report) = import_project_with_report(
         &exported,
         &temp.path().join("reimport"),
@@ -196,7 +196,7 @@ WorldEnd\n"
     let expected = CoordinateSystem::new(Axis::PosZ, Handedness::Right);
     assert_eq!(scene(session.document()).coordinate_system, expected);
     let bundle = temp.path().join("bundle");
-    let exported = export_project(&session.snapshot(), &store, &bundle, || false).unwrap();
+    let exported = export_project(&session.snapshot(), &store, &bundle, None, || false).unwrap();
     let (_, reimported, report) = import_project_with_report(
         &exported,
         &temp.path().join("reimport"),

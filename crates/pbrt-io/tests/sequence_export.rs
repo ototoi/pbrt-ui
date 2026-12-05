@@ -65,6 +65,24 @@ fn fixture_full(
     shape_animation: bool,
     attach_to_camera: bool,
 ) -> Fixture {
+    fixture_full_ext(
+        area_light,
+        camera,
+        static_shape,
+        shape_animation,
+        attach_to_camera,
+        false,
+    )
+}
+
+fn fixture_full_ext(
+    area_light: bool,
+    camera: bool,
+    static_shape: bool,
+    shape_animation: bool,
+    attach_to_camera: bool,
+    separate_animated_target: bool,
+) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("sequence export");
     let scene_id = document.default_scene.unwrap();
@@ -157,6 +175,7 @@ fn fixture_full(
         unreachable!()
     };
     children.push(actor_id);
+    let mut separate_target_id = None;
     if static_shape {
         let static_transform = Node::new(
             "Static placement",
@@ -166,7 +185,7 @@ fn fixture_full(
                 ])),
             },
         );
-        let static_shape = Node::new(
+        let mut static_shape = Node::new(
             "Static sphere",
             NodeKind::Entity {
                 entity: EntityKind::Shape,
@@ -175,8 +194,28 @@ fn fixture_full(
                 pose: None,
             },
         );
-        children.push(static_transform.id);
-        children.push(static_shape.id);
+        if separate_animated_target {
+            static_shape.animator = Some(Animator {
+                binding: "StaticTarget".into(),
+            });
+            separate_target_id = Some(static_shape.id);
+        }
+        if separate_animated_target {
+            let scope = Node::new(
+                "Separate animated target",
+                NodeKind::Scope {
+                    scope: ScopeKind::Attribute,
+                    children: vec![static_transform.id, static_shape.id],
+                    owned_object: None,
+                    parent_camera: None,
+                },
+            );
+            children.push(scope.id);
+            scene.nodes.insert(scope.id, scope);
+        } else {
+            children.push(static_transform.id);
+            children.push(static_shape.id);
+        }
         scene.nodes.insert(static_transform.id, static_transform);
         scene.nodes.insert(static_shape.id, static_shape);
     }
@@ -272,6 +311,37 @@ fn fixture_full(
             placements: vec![AnimationPlacement {
                 id: Default::default(),
                 clip: camera_clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        });
+    }
+
+    if separate_target_id.is_some() {
+        let separate_clip_id = AssetId::new();
+        let separate_clip = clip(vec![channel(
+            AnimationProperty::Translation,
+            vec![key(0.0, vec![0.0, 0.0, 0.0]), key(1.0, vec![0.0, 3.0, 0.0])],
+        )]);
+        let bytes = serde_json::to_vec(&separate_clip).unwrap();
+        document.assets.insert(
+            separate_clip_id,
+            asset_record(
+                separate_clip_id,
+                "Animation/StaticTarget.animclip",
+                CLIP_MEDIA_TYPE,
+                &bytes,
+            ),
+        );
+        payloads.insert(separate_clip_id, bytes);
+        clips.insert(separate_clip_id, separate_clip);
+        tracks.push(AnimationTrack {
+            name: None,
+            binding: "StaticTarget".into(),
+            placements: vec![AnimationPlacement {
+                id: Default::default(),
+                clip: separate_clip_id,
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
@@ -706,4 +776,83 @@ fn a_group_attached_to_the_render_camera_follows_its_sampled_pose() {
         .filter(|line| line.trim_start().starts_with("Transform ["))
         .count();
     assert_eq!(transforms, 4, "{text}");
+}
+
+fn export_with_frame(fixture: &Fixture, start_time: f64, end_time: f64) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("bundle");
+    let poses = FramePoses {
+        start: fixture.prepared.sample_export(start_time),
+        end: Some(fixture.prepared.sample_export(end_time)),
+    };
+    let scene = pbrt_io::export_project(
+        &fixture.snapshot,
+        &fixture.store,
+        &destination,
+        Some(&poses),
+        || false,
+    )
+    .expect("timeline export writes a bundle");
+    std::fs::read_to_string(scene).unwrap()
+}
+
+#[test]
+fn timeline_export_uses_start_and_end_samples_for_targets_and_camera() {
+    let fixture = fixture(false, true, true);
+    let text = export_with_frame(&fixture, 0.25, 0.5);
+
+    assert!(text.contains("TransformTimes 0 1"), "{text}");
+    assert_eq!(
+        text.matches("ActiveTransform StartTime").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(text.matches("ActiveTransform EndTime").count(), 2, "{text}");
+    assert_eq!(text.matches("ActiveTransform All").count(), 2, "{text}");
+
+    let camera_line = text
+        .lines()
+        .position(|line| line.starts_with("Camera \"perspective\""))
+        .expect("camera directive");
+    let camera_block =
+        text.lines().collect::<Vec<_>>()[camera_line.saturating_sub(8)..=camera_line].join("\n");
+    assert_eq!(
+        camera_block.matches("Transform [").count(),
+        2,
+        "{camera_block}"
+    );
+}
+
+#[test]
+fn timeline_export_keeps_area_light_targets_at_the_start_pose() {
+    let fixture = fixture(true, false, false);
+    let text = export_with_frame(&fixture, 0.25, 0.5);
+
+    assert!(text.contains("AreaLightSource"), "{text}");
+    assert_eq!(text.matches("ConcatTransform [").count(), 1, "{text}");
+    assert!(!text.contains("ActiveTransform"), "{text}");
+}
+
+#[test]
+fn timeline_export_gives_moving_targets_two_samples_and_area_lights_one() {
+    let fixture = fixture_full_ext(true, true, true, false, false, true);
+    let text = export_with_frame(&fixture, 0.25, 0.5);
+
+    assert_eq!(
+        text.matches("ActiveTransform StartTime").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(text.matches("ActiveTransform EndTime").count(), 2, "{text}");
+    assert_eq!(text.matches("ConcatTransform [").count(), 3, "{text}");
+    assert!(text.contains("AreaLightSource"), "{text}");
+}
+
+#[test]
+fn equal_timeline_endpoints_write_one_static_transform() {
+    let fixture = fixture(false, false, false);
+    let text = export_with_frame(&fixture, 0.25, 0.25);
+
+    assert!(!text.contains("ActiveTransform"), "{text}");
+    assert!(text.contains("ConcatTransform ["), "{text}");
 }

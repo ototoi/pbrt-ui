@@ -99,6 +99,7 @@ fn export_uses_the_explicit_camera_even_when_another_camera_is_last_in_options()
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -225,6 +226,7 @@ fn selected_camera_replay_restores_medium_color_space_and_preserves_camera_coord
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -518,8 +520,14 @@ fn measured_asset_is_staged_for_project_preview_and_preview_color_never_enters_e
         assert!((actual - expected).abs() < 1e-6);
     }
 
-    let exported =
-        export_project(&snapshot, &store, &temp.path().join("exported"), || false).unwrap();
+    let exported = export_project(
+        &snapshot,
+        &store,
+        &temp.path().join("exported"),
+        None,
+        || false,
+    )
+    .unwrap();
     let exported_text = fs::read_to_string(&exported).unwrap();
     assert!(exported_text.contains("filename"));
     assert!(!exported_text.contains("reflectance"), "{exported_text}");
@@ -553,6 +561,7 @@ fn thin_hair_and_subsurface_materials_round_trip_representative_parameters() {
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -592,6 +601,7 @@ fn export_defines_mix_children_before_the_mix() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -622,6 +632,7 @@ fn export_binds_direct_shapes_and_instance_placements_to_native_nodes() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -741,6 +752,7 @@ fn repeated_gzip_includes_and_assets_become_independent_of_original_paths() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -801,6 +813,7 @@ fn exported_assets_are_independent_copies_of_folder_assets() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -920,6 +933,7 @@ fn transform_scope_coordinates_and_camera_match_the_existing_parser() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -976,6 +990,7 @@ fn exact_integers_parameter_omission_duplicates_and_option_quoting_are_preserved
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -1063,13 +1078,21 @@ fn exporting_a_snapshot_is_deterministic_and_cancellation_leaves_no_bundle() {
         || false,
     )
     .unwrap();
-    let a = export_project(&session.snapshot(), &store, &temp.path().join("a"), || {
-        false
-    })
+    let a = export_project(
+        &session.snapshot(),
+        &store,
+        &temp.path().join("a"),
+        None,
+        || false,
+    )
     .unwrap();
-    let b = export_project(&session.snapshot(), &store, &temp.path().join("b"), || {
-        false
-    })
+    let b = export_project(
+        &session.snapshot(),
+        &store,
+        &temp.path().join("b"),
+        None,
+        || false,
+    )
     .unwrap();
     assert_eq!(fs::read(&a).unwrap(), fs::read(b).unwrap());
     let preview = scene_parse::parse_scene(&a, Default::default()).unwrap();
@@ -1087,7 +1110,7 @@ fn exporting_a_snapshot_is_deterministic_and_cancellation_leaves_no_bundle() {
     );
     let cancelled = temp.path().join("cancelled");
     assert!(matches!(
-        export_project(&session.snapshot(), &store, &cancelled, || true),
+        export_project(&session.snapshot(), &store, &cancelled, None, || true),
         Err(pbrt_io::Error::Project(ProjectError::Cancelled))
     ));
     assert!(!cancelled.exists());
@@ -1133,6 +1156,7 @@ fn changed_sources_are_detected_after_copy_and_unicode_asset_paths_roundtrip() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -1214,6 +1238,7 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -1265,7 +1290,7 @@ fn unknown_dependencies_added_by_editing_block_export() {
         .unwrap();
     let bundle = temp.path().join("bundle");
     assert!(matches!(
-        export_project(&session.snapshot(), &store, &bundle, || false),
+        export_project(&session.snapshot(), &store, &bundle, None, || false),
         Err(pbrt_io::Error::Unsupported(_))
     ));
     assert!(!bundle.exists());

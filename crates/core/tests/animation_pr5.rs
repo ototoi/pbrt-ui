@@ -737,3 +737,98 @@ fn real_pbrt_r4_gpu_sequence_uses_static_frames() {
     assert!(!text.contains("StartTime"), "{text}");
     assert!(!text.contains("EndTime"), "{text}");
 }
+
+fn export_request(fixture: &Fixture, destination: &str, extra: Value) -> protocol::Response {
+    let mut params = json!({
+        "project": fixture.project,
+        "destination": fixture._temp.path().join(destination),
+    });
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        params[key.as_str()] = value.clone();
+    }
+    fixture.core.request(request(Method::ProjectExport, params))
+}
+
+#[test]
+fn project_export_requires_timeline_and_time_together() {
+    let fixture = fixture(false);
+    let timeline_only = export_request(
+        &fixture,
+        "timeline-only",
+        json!({"timeline": fixture.timeline}),
+    );
+    let error = timeline_only.error.unwrap();
+    assert_eq!(error.code, protocol::ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"timeline_and_time_required"}))
+    );
+
+    let time_only = export_request(&fixture, "time-only", json!({"time_seconds": 0.5}));
+    let error = time_only.error.unwrap();
+    assert_eq!(error.code, protocol::ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"timeline_and_time_required"}))
+    );
+}
+
+#[test]
+fn project_export_rejects_unknown_timelines_and_out_of_range_times() {
+    let fixture = fixture(false);
+    let unknown = export_request(
+        &fixture,
+        "unknown-timeline",
+        json!({"timeline": uuid::Uuid::new_v4(), "time_seconds": 0.5}),
+    );
+    let error = unknown.error.unwrap();
+    assert_eq!(error.code, protocol::ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"timeline_not_found"}))
+    );
+
+    for time in [-0.5, 3.0] {
+        let response = export_request(
+            &fixture,
+            "bad-time",
+            json!({"timeline": fixture.timeline, "time_seconds": time}),
+        );
+        let error = response.error.unwrap();
+        assert_eq!(error.code, protocol::ErrorCode::InvalidRequest);
+        assert_eq!(
+            error.details.as_deref(),
+            Some(&json!({"reason":"invalid_time", "time_seconds": time, "duration_seconds": 3.0}))
+        );
+    }
+}
+
+#[test]
+fn project_export_writes_the_requested_timeline_frame() {
+    let fixture = fixture(false);
+    let response = export_request(
+        &fixture,
+        "timeline-export",
+        json!({"timeline": fixture.timeline, "time_seconds": 0.5}),
+    );
+    let job = response.result.unwrap();
+    let job = wait(&fixture.core, &job);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let scene = std::fs::read_to_string(job["result"]["scene_path"].as_str().unwrap()).unwrap();
+    assert!(scene.contains("TransformTimes 0 1"), "{scene}");
+    assert_eq!(
+        scene.matches("ActiveTransform StartTime").count(),
+        1,
+        "{scene}"
+    );
+    assert_eq!(
+        scene.matches("ActiveTransform EndTime").count(),
+        1,
+        "{scene}"
+    );
+    assert!(scene.contains("ConcatTransform ["), "{scene}");
+    let translations = concat_translations(&scene);
+    assert_eq!(translations.len(), 2, "{scene}");
+    assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
+    assert!((translations[1] - 1.0).abs() < 1e-6, "{translations:?}");
+}

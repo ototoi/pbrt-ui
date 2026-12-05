@@ -91,7 +91,14 @@ fn import_text(
 
 /// Export a session's project and hand back the exported scene.pbrt path.
 fn export(home: &Path, store: &project::ProjectStore, session: &ProjectSession) -> PathBuf {
-    export_project(&session.snapshot(), store, &home.join("bundle"), || false).unwrap()
+    export_project(
+        &session.snapshot(),
+        store,
+        &home.join("bundle"),
+        None,
+        || false,
+    )
+    .unwrap()
 }
 
 fn reimport(
