@@ -64,6 +64,18 @@ pub(super) fn camera_key_times(clip: &project::AnimationClip) -> Vec<f64> {
     times
 }
 
+/// The length field's text: seconds, with an optional trailing "s".
+pub(super) fn parse_duration(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let seconds = text
+        .strip_suffix('s')
+        .unwrap_or(text)
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
 pub(super) fn key_timeline_time(placement: &project::AnimationPlacement, clip_time: f64) -> f64 {
     placement.start_seconds + (clip_time - placement.source_start_seconds)
 }
@@ -227,6 +239,7 @@ pub(super) struct TimelinePanel {
     pub key_drag_preview: Option<CameraKeyPreview>,
     pub scrub_held: bool,
     pub renaming: Option<TrackRename>,
+    pub duration_edit: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
     pub panel_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub content_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -244,6 +257,7 @@ impl TimelinePanel {
             key_drag_preview: None,
             scrub_held: false,
             renaming: None,
+            duration_edit: None,
             scroll: ScrollHandle::new(),
             panel_bounds: Rc::new(Cell::new(Bounds::default())),
             content_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -537,7 +551,23 @@ impl EditorPanel {
                 });
             });
 
-        let time_label = format!("{time:.3} s   frame {frame}   {fps} fps   {duration:.3} s");
+        let time_label = format!("{time:.3} s   frame {frame}   {fps} fps");
+        // The length is edited here: keys and clips past the end need a longer timeline.
+        let duration_control = if let Some(input) = self.timeline.duration_edit.clone() {
+            div()
+                .w(px(72.0))
+                .child(Input::new(&input).xsmall())
+                .into_any_element()
+        } else {
+            Button::new("timeline-duration")
+                .label(format!("{duration:.3} s"))
+                .xsmall()
+                .disabled(selected_timeline.is_none() || read_only)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.begin_duration_edit(duration, window, cx);
+                }))
+                .into_any_element()
+        };
         let header = div()
             .flex()
             .items_center()
@@ -559,7 +589,8 @@ impl EditorPanel {
                     .child(picker),
             )
             .child(play_button)
-            .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label));
+            .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label))
+            .child(duration_control);
 
         let metrics = TimelineMetrics {
             duration,
@@ -1407,6 +1438,36 @@ impl EditorPanel {
         cx.notify();
     }
 
+    fn begin_duration_edit(&mut self, duration: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).default_value(format!("{duration:.3}")));
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_duration_edit(cx);
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+        });
+        self.timeline.duration_edit = Some(input);
+        cx.notify();
+    }
+
+    fn finish_duration_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.timeline.duration_edit.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(seconds) = parse_duration(input.read(cx).value().as_ref()) else {
+            return;
+        };
+        self.session.update(cx, |session, cx| {
+            session.timeline_operation(json!({"kind":"set_timing","duration_seconds":seconds}), cx);
+        });
+    }
+
     fn finish_track_rename(&mut self, cx: &mut Context<Self>) {
         let Some(rename) = self.timeline.renaming.take() else {
             return;
@@ -1498,7 +1559,7 @@ impl EditorPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{camera_key_times, key_hit, key_marker_x, key_timeline_time};
+    use super::{camera_key_times, key_hit, key_marker_x, key_timeline_time, parse_duration};
 
     fn channel(property: project::AnimationProperty, times: &[f64]) -> project::AnimationChannel {
         project::AnimationChannel {
@@ -1556,5 +1617,14 @@ mod tests {
         assert!(key_hit(125.0, x));
         assert!(key_hit(132.0, x));
         assert!(!key_hit(133.0, x));
+    }
+
+    #[test]
+    fn duration_field_accepts_positive_seconds_only() {
+        assert_eq!(parse_duration(" 2.5 s"), Some(2.5));
+        assert_eq!(parse_duration("3"), Some(3.0));
+        assert_eq!(parse_duration("0"), None);
+        assert_eq!(parse_duration("-1"), None);
+        assert_eq!(parse_duration("abc"), None);
     }
 }
