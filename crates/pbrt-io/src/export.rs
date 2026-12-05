@@ -175,12 +175,14 @@ impl<'a> SequenceExport<'a> {
                     .push(replacement);
             }
         }
-        if self
+        if let Some(node) = self
             .snapshot
             .scene_view()
-            .is_ok_and(|view| view.scene.render_camera.is_some())
+            .ok()
+            .and_then(|view| view.scene.render_camera)
         {
             overrides.camera = Some(crate::emit::SequenceCamera {
+                node,
                 start: poses.start.camera_to_world,
                 end: poses.end.as_ref().map(|end| end.camera_to_world),
                 fov_degrees: poses.start.fov_degrees,

@@ -702,15 +702,10 @@ impl CoreState {
                     let end_time = ((index + 1) as f64 / f64::from(fps)).min(duration);
                     let start_pose = prepared.sample_export(start_time);
                     let end_pose = if motion_blur && end_time > start_time {
-                        // Placements are half-open, so the exact timeline end
-                        // belongs to no placement. The exposure endpoint is
-                        // the left-hand limit at the end of the last frame.
-                        let sample_time = if end_time == duration {
-                            end_time.next_down()
-                        } else {
-                            end_time
-                        };
-                        Some(prepared.sample_export(sample_time))
+                        // The exposure endpoint is the left-hand limit: a STEP
+                        // key or placement edge exactly on the next frame
+                        // belongs to that frame, not this one's motion blur.
+                        Some(prepared.sample_export(end_time.next_down()))
                     } else {
                         None
                     };
@@ -766,7 +761,7 @@ impl CoreState {
                 };
                 let components = plan.components.clone();
                 plan.input_sha256 = crate::sequence::input_sha256(&plan, &components);
-                let mut lock = crate::sequence::SequenceLock::acquire(&output_dir)?;
+                let lock = crate::sequence::SequenceLock::acquire(&output_dir)?;
                 let manifest = crate::sequence::read_manifest(&output_dir)?;
                 if let Some(existing) = &manifest {
                     let fields = crate::sequence::changed_fields(&plan, existing);
@@ -795,9 +790,8 @@ impl CoreState {
                     .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
                 if let Some(&index) = self.job_indices.get(&job_id) {
                     self.jobs[index].job.scene_id = Some(scene_id.0);
-                    self.jobs[index].sequence_lock = Some(lock.path().to_path_buf());
+                    self.jobs[index].sequence_lock = Some(lock);
                 }
-                lock.disarm();
                 response["frames"] = json!(plan.frame_count());
                 response["motion_blur"] = json!(motion_blur);
                 Ok(response)

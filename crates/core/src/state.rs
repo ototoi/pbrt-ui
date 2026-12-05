@@ -47,7 +47,7 @@ struct JobRecord {
     task: LoadTask,
     /// Output-directory lock held until a sequence job reaches a terminal
     /// state; `None` for every other job.
-    sequence_lock: Option<std::path::PathBuf>,
+    sequence_lock: Option<crate::sequence::SequenceLock>,
 }
 pub struct CoreState {
     pub(crate) projects: project_commands::Projects,

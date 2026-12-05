@@ -193,3 +193,95 @@ fn sample_export_locals_and_camera_match_sample() {
     assert_eq!(exported.fov_degrees, sampled.fov_degrees[&camera_id]);
     assert_eq!(exported.fov_degrees, 45.0);
 }
+
+#[test]
+fn a_transform_run_shared_by_inactive_targets_is_exported_once() {
+    let mut document = ProjectDocument::new("shared run");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let transform = Node::new(
+        "Placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10.0, 0.0, 0.0])),
+        },
+    );
+    let mut shape = Node::new(
+        "Sphere",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.0])],
+            pose: None,
+        },
+    );
+    shape.animator = Some(Animator {
+        binding: "Sphere".into(),
+    });
+    let mut actor = Node::new(
+        "Actor",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    actor.animator = Some(Animator {
+        binding: "Actor".into(),
+    });
+    let actor_id = actor.id;
+    let transform_id = transform.id;
+    scene.nodes.insert(transform.id, transform);
+    scene.nodes.insert(shape.id, shape);
+    scene.nodes.insert(actor.id, actor);
+    let world = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.push(actor_id);
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+
+    let clip_id = AssetId::new();
+    document
+        .assets
+        .insert(clip_id, asset(clip_id, "Move.animclip", CLIP_MEDIA_TYPE));
+    // Both placements start later, so neither is active at t = 0.
+    let track = |binding: &str| AnimationTrack {
+        name: None,
+        binding: binding.into(),
+        placements: vec![AnimationPlacement {
+            id: uuid::Uuid::new_v4(),
+            clip: clip_id,
+            start_seconds: 0.5,
+            source_start_seconds: 0.0,
+            duration_seconds: 0.5,
+        }],
+    };
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![track("Actor"), track("Sphere")],
+    };
+    let clips = BTreeMap::from([(
+        clip_id,
+        clip(vec![channel(
+            AnimationProperty::Translation,
+            vec![key(0.0, vec![0.0, 0.0, 0.0]), key(1.0, vec![2.0, 0.0, 0.0])],
+        )]),
+    )]);
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &clips);
+    assert!(
+        prepared.diagnostics().is_empty(),
+        "{:?}",
+        prepared.diagnostics()
+    );
+    let exported = prepared.sample_export(0.0);
+    let writers = exported
+        .targets
+        .iter()
+        .filter(|target| target.transform_ids.first() == Some(&transform_id))
+        .count();
+    assert_eq!(writers, 1, "{:?}", exported.targets);
+}

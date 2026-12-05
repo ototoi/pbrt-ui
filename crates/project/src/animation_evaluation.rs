@@ -582,9 +582,24 @@ impl PreparedAnimation {
     pub fn sample_export(&self, time_seconds: f64) -> ExportFrame {
         let (frame, replacements) = self.evaluate_sample(time_seconds);
         let scene = self.document.scene(Some(self.scene_id));
+        // A run shared by several targets is written once: by the target
+        // replaced at this sample, else by the first one at its base pose.
+        let mut covered: BTreeSet<NodeId> = self
+            .targets
+            .iter()
+            .filter(|target| replacements.contains_key(&target.node))
+            .filter_map(|target| target.transform_ids.first().copied())
+            .collect();
         let targets = self
             .targets
             .iter()
+            .filter(|target| {
+                replacements.contains_key(&target.node)
+                    || target
+                        .transform_ids
+                        .first()
+                        .is_none_or(|first| covered.insert(*first))
+            })
             .filter(|target| {
                 // The render camera is exported from the camera fields below,
                 // not as an object transform replacement.

@@ -256,6 +256,7 @@ pub(crate) struct SequenceTransform {
 /// The render camera's sequence pose. `end` is absent for start-only output.
 #[derive(Clone, Debug)]
 pub(crate) struct SequenceCamera {
+    pub node: NodeId,
     pub start: project::math::Mat4,
     pub end: Option<project::math::Mat4>,
     pub fov_degrees: f64,
@@ -1006,6 +1007,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
     /// it carries one, else the inverse of the transform current at its
     /// declaration — the same two cases the evaluator applies.
     fn referenced_camera_to_world(&self, camera: NodeId) -> Result<([f64; 16], [f64; 16]), Error> {
+        // A sequence frame moves the render camera; groups attached to it
+        // follow the sampled pose, as in playback.
+        if let Some(sampled) = self
+            .sequence
+            .and_then(|sequence| sequence.camera.as_ref())
+            .filter(|sampled| sampled.node == camera)
+        {
+            return Ok((sampled.start.0, sampled.end.unwrap_or(sampled.start).0));
+        }
         if let Some(project::CameraPose { ref start, ref end }) = self
             .view
             .node(camera)

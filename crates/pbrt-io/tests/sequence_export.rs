@@ -55,7 +55,7 @@ struct Fixture {
 }
 
 fn fixture(area_light: bool, camera: bool, static_shape: bool) -> Fixture {
-    fixture_full(area_light, camera, static_shape, false)
+    fixture_full(area_light, camera, static_shape, false, false)
 }
 
 fn fixture_full(
@@ -63,6 +63,7 @@ fn fixture_full(
     camera: bool,
     static_shape: bool,
     shape_animation: bool,
+    attach_to_camera: bool,
 ) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("sequence export");
@@ -144,6 +145,12 @@ fn fixture_full(
         scene.nodes.insert(id, camera);
         id
     });
+    if attach_to_camera
+        && let NodeKind::Scope { parent_camera, .. } =
+            &mut scene.nodes.get_mut(&actor_id).unwrap().data
+    {
+        *parent_camera = camera_id;
+    }
 
     let world = scene.world;
     let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
@@ -688,10 +695,23 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
 
 #[test]
 fn targets_sharing_a_transform_run_keep_both_replacements() {
-    let fixture = fixture_full(false, false, false, true);
+    let fixture = fixture_full(false, false, false, true, false);
     let temp = tempfile::tempdir().unwrap();
     let text = write_frame(&fixture, temp.path(), 0, 0.0, Some(0.5));
     assert_eq!(text.matches("ConcatTransform [").count(), 4, "{text}");
     assert!(text.contains("ActiveTransform StartTime"), "{text}");
     assert!(text.contains("ActiveTransform EndTime"), "{text}");
+}
+
+#[test]
+fn a_group_attached_to_the_render_camera_follows_its_sampled_pose() {
+    let fixture = fixture_full(false, true, false, false, true);
+    let temp = tempfile::tempdir().unwrap();
+    let text = write_frame(&fixture, temp.path(), 0, 0.0, Some(0.5));
+    // Two camera samples plus two for the attached group.
+    let transforms = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Transform ["))
+        .count();
+    assert_eq!(transforms, 4, "{text}");
 }

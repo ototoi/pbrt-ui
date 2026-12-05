@@ -83,9 +83,8 @@ impl CoreState {
         {
             value["node"] = self.project_node_summary(node, &pinned);
         }
-        if let Some(lock) = self.jobs[index].sequence_lock.take() {
-            let _ = std::fs::remove_file(lock);
-        }
+        // Closing the handle releases the output-folder lock.
+        self.jobs[index].sequence_lock = None;
         let job = &mut self.jobs[index].job;
         if cancelled {
             job.state = JobState::Cancelled;
@@ -95,6 +94,14 @@ impl CoreState {
                 Ok(value) => {
                     job.state = JobState::Succeeded;
                     job.phase = "complete".into();
+                    // A final status update can arrive after completion and
+                    // is then dropped; a finished sequence has done them all.
+                    if let Some(frames) = value["frames"].as_u64()
+                        && job.kind == "render_sequence"
+                    {
+                        job.done = Some(frames);
+                        job.total = Some(frames);
+                    }
                     job.result = Some(value);
                 }
                 Err(error) => {

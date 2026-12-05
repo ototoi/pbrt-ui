@@ -532,16 +532,13 @@ fn refuses_changed_input_nonempty_output_and_live_lock() {
 
     let locked = fixture._temp.path().join("locked");
     std::fs::create_dir_all(&locked).unwrap();
-    std::fs::write(
-        locked.join(".pbrt-ui-sequence.lock"),
-        std::process::id().to_string(),
-    )
-    .unwrap();
+    // Another owner holds the OS lock on the lock file.
+    let holder = std::fs::File::create(locked.join(".pbrt-ui-sequence.lock")).unwrap();
+    holder.lock().unwrap();
     let error = sequence_request(&fixture, &locked, "exr", Some((0, 3)))
         .error
         .unwrap();
     assert_eq!(error.details.unwrap()["reason"], "output_busy");
-    std::fs::remove_file(locked.join(".pbrt-ui-sequence.lock")).unwrap();
 }
 
 #[test]

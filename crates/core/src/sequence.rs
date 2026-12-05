@@ -374,106 +374,37 @@ pub(crate) fn check_output_for_start(
     Ok(())
 }
 
+/// Output-folder ownership: an OS lock on the lock file, released when the
+/// handle closes (also when the process dies). The file itself stays.
 #[derive(Debug)]
 pub(crate) struct SequenceLock {
-    path: PathBuf,
-    armed: bool,
+    _file: fs::File,
 }
 
 impl SequenceLock {
     pub(crate) fn acquire(output_dir: &Path) -> Result<Self, ErrorPayload> {
-        let path = lock_path(output_dir);
-        let mut lock = Self { path, armed: true };
-        match OpenOptions::new()
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
             .write(true)
-            .create_new(true)
-            .open(&lock.path)
-        {
-            Ok(mut file) => {
-                write_lock(&mut file)?;
-                return Ok(lock);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        let existing = fs::read_to_string(&lock.path).unwrap_or_default();
-        let pid = existing.trim().parse::<u32>().ok();
-        if pid.is_some_and(pid_alive) {
-            lock.armed = false;
-            return Err(reason(
-                ErrorCode::Busy,
-                "output_busy",
-                "another sequence render is using this output directory",
-            ));
-        }
-        // shortcut: a second process that read the same stale pid can still
-        // delete our fresh lock; needs an OS file lock if this matters.
-        match fs::remove_file(&lock.path) {
+            .open(lock_path(output_dir))
+            .map_err(io_error)?;
+        match file.try_lock() {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
-        }
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock.path)
-        {
-            Ok(mut file) => {
-                write_lock(&mut file)?;
-                Ok(lock)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                lock.armed = false;
-                Err(reason(
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(reason(
                     ErrorCode::Busy,
                     "output_busy",
                     "another sequence render is using this output directory",
-                ))
+                ));
             }
-            Err(error) => Err(io_error(error)),
+            Err(fs::TryLockError::Error(error)) => return Err(io_error(error)),
         }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-fn write_lock(file: &mut fs::File) -> Result<(), ErrorPayload> {
-    file.write_all(std::process::id().to_string().as_bytes())
-        .map_err(io_error)?;
-    file.sync_all().map_err(io_error)
-}
-
-impl Drop for SequenceLock {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn pid_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        if result == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        // Conservative fallback: never steal a lock from a live-looking pid.
-        let _ = pid;
-        true
+        // The pid is informational; the OS lock decides ownership.
+        file.set_len(0).map_err(io_error)?;
+        file.write_all(std::process::id().to_string().as_bytes())
+            .map_err(io_error)?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -494,18 +425,15 @@ mod tests {
     }
 
     #[test]
-    fn lock_is_exclusive_and_reclaims_stale_files() {
+    fn lock_is_exclusive_until_released() {
         let temp = tempfile::tempdir().unwrap();
-        let mut first = SequenceLock::acquire(temp.path()).unwrap();
-        let busy = SequenceLock::acquire(temp.path()).unwrap_err();
-        assert_eq!(busy.details.unwrap()["reason"], "output_busy");
-        first.disarm();
-        drop(first);
-        // The disarmed guard leaves the file; a live pid still refuses.
-        let busy = SequenceLock::acquire(temp.path()).unwrap_err();
-        assert_eq!(busy.details.unwrap()["reason"], "output_busy");
-        fs::write(lock_path(temp.path()), "99999999").unwrap();
-        let mut reclaimed = SequenceLock::acquire(temp.path()).unwrap();
-        reclaimed.disarm();
+        {
+            let _first = SequenceLock::acquire(temp.path()).unwrap();
+            let busy = SequenceLock::acquire(temp.path()).unwrap_err();
+            assert_eq!(busy.details.unwrap()["reason"], "output_busy");
+        }
+        // A leftover file from an ended run does not block a new one.
+        assert!(lock_path(temp.path()).exists());
+        SequenceLock::acquire(temp.path()).unwrap();
     }
 }
