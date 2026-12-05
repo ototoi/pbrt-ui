@@ -91,6 +91,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
 
     let clip_id = AssetId::new();
     let clip = AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![
@@ -141,6 +142,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Camera".into(),
             placements: vec![AnimationPlacement {
                 id: uuid::Uuid::new_v4(),

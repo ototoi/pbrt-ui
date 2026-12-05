@@ -5,9 +5,11 @@ use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
     ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
     ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
-    CreatePreset, CreateResource, NewScene, OpenInEditor,
+    CreatePreset, CreateResource, NewScene, OpenInEditor, OpenTimeline,
 };
 use crate::editor::resource_menu;
+
+const TIMELINE_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.timeline+json";
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{Icon, Sizable, button::Button, spinner::Spinner};
@@ -536,6 +538,9 @@ impl EditorPanel {
         }))
         .on_drop(cx.listener(
             move |this, drag: &super::super::hierarchy::HierarchyDrag, _, cx| {
+                if !drag.movable {
+                    return;
+                }
                 let edit = serde_json::json!({
                     "kind": "copy_object_definition",
                     "node_id": drag.node,
@@ -1024,6 +1029,13 @@ impl EditorPanel {
                                         cx,
                                     );
                                 }
+                            } else if entry["media_type"] == TIMELINE_MEDIA_TYPE
+                                && let Some(id) = entry["id"].as_str()
+                            {
+                                window.dispatch_action(
+                                    Box::new(OpenTimeline { id: id.to_owned() }),
+                                    cx,
+                                );
                             } else if let Some(id) = entry["id"].as_str().filter(|_| {
                                 crate::editor::editor_panels::editor_for(&entry).is_some()
                             }) {

@@ -856,6 +856,8 @@ fn imports_translation_animation_as_a_clip_asset_and_animator_binding() {
     );
     assert_eq!(clip.channels[0].target_path, ["Root"]);
     assert_eq!(clip.channels[0].keys[1].value, [1.0, 2.0, 3.0]);
+    // A dropped clip lands on the track of the Animator the import made.
+    assert_eq!(clip.default_binding.as_deref(), Some("Animated"));
     assert!(codes(&result).contains(&"gltf_animation_value_invalid"));
     assert!(codes(&result).contains(&"gltf_animation_accessor_invalid"));
     assert!(codes(&result).contains(&"gltf_animation_channel_invalid"));

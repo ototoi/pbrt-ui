@@ -83,10 +83,11 @@ def generate():
         'animation.advance': obj({'project': project_ref, 'from_frame': {'type': 'integer', 'minimum': 0}}, ['project', 'from_frame']),
     })
     timeline_operation = {'oneOf': [
-        obj({'kind': {'const': 'add_track'}, 'binding': text}, ['kind', 'binding']),
-        obj({'kind': {'const': 'rename_track'}, 'binding': text, 'to': text}, ['kind', 'binding', 'to']),
+        obj({'kind': {'const': 'add_track'}, 'binding': text, 'name': text}, ['kind', 'binding']),
+        obj({'kind': {'const': 'rename_track'}, 'binding': text, 'name': text}, ['kind', 'binding', 'name']),
+        obj({'kind': {'const': 'set_track_binding'}, 'binding': text, 'to': text}, ['kind', 'binding', 'to']),
         obj({'kind': {'const': 'remove_track'}, 'binding': text}, ['kind', 'binding']),
-        obj({'kind': {'const': 'place_clip'}, 'binding': text, 'clip': identifier, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'binding', 'clip', 'start_seconds']),
+        obj({'kind': {'const': 'place_clip'}, 'binding': text, 'clip': identifier, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'clip', 'start_seconds']),
         obj({'kind': {'const': 'move_placement'}, 'placement': identifier, 'binding': text, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'placement', 'binding', 'start_seconds']),
         obj({'kind': {'const': 'remove_placement'}, 'placement': identifier}, ['kind', 'placement']),
         obj({'kind': {'const': 'set_timing'}, 'fps': {'type': 'integer', 'minimum': 1}, 'duration_seconds': {'type': 'number', 'minimum': 0}}, ['kind']),

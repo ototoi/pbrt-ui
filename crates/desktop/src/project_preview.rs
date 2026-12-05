@@ -376,6 +376,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tree_node_keeps_its_animator_binding() {
+        let node = tree_node(&serde_json::json!({"node_id":"n","animator":"Hero"}));
+        assert_eq!(node["animator"], "Hero");
+    }
+
+    #[test]
     fn a_tree_node_keeps_the_active_flag_for_dimming() {
         let node = tree_node(&serde_json::json!({"node_id":"n","active":false}));
         assert_eq!(node["active"], false);
@@ -1116,6 +1122,7 @@ pub fn tree_node(record: &serde_json::Value) -> serde_json::Value {
         "medium_bound": record["medium_bound"],
         "medium_sigma_t": record["medium_sigma_t"],
         "render_camera": record["render_camera"],
+        "animator": record["animator"],
         "child_count": record["child_count"],
         "loaded": false,
         "children": [],

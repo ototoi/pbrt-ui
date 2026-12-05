@@ -350,6 +350,54 @@ impl EditorPanel {
         }
         self.animated_transform_form = animated_transform;
 
+        // Animator binding: Enter or blur rebinds; tracks keep their names.
+        let animator = details["node"]["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|component| component["kind"] == "animator")
+            .and_then(|component| component["binding"].as_str())
+            .zip(details["node"]["node_id"].as_str())
+            .map(|(binding, node)| (binding.to_owned(), node.to_owned()));
+        self.animator_input = match animator {
+            Some((binding, node)) => {
+                let key = format!("{project}:{node}:{binding}");
+                match self.animator_input.take().filter(|(old, _)| *old == key) {
+                    Some(kept) => Some(kept),
+                    None => {
+                        let input =
+                            cx.new(|cx| InputState::new(window, cx).default_value(&binding));
+                        let session = self.session.clone();
+                        cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+                            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                                return;
+                            }
+                            let value = input.read(cx).value().trim().to_owned();
+                            if value.is_empty() || value == binding {
+                                return;
+                            }
+                            session.update(cx, |session, cx| {
+                                let project = session.project_value();
+                                session.send(
+                                    Command::Apply {
+                                        project,
+                                        edits: vec![serde_json::json!({"kind":"set_animator",
+                                            "node_id":node,"binding":value})],
+                                        follow: Follow::Nothing,
+                                        form: None,
+                                    },
+                                    cx,
+                                );
+                            });
+                        })
+                        .detach();
+                        Some((key, input))
+                    }
+                }
+            }
+            None => None,
+        };
+
         // Label: Enter renames the node or resource.
         let label = details["resource"]["label"]
             .as_str()

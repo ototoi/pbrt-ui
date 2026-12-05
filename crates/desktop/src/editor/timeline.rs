@@ -3,7 +3,7 @@ use super::{EditorPanel, Session};
 use crate::backend::{Command, Follow};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -76,6 +76,38 @@ pub(super) fn parse_duration(text: &str) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
+/// The edits a node drop sends, in one transaction: an Animator named by the
+/// node's label when it has none, then the track rename or a new track.
+pub(super) fn node_binding_edits(
+    timeline: &str,
+    node: &str,
+    binding: Option<&(String, bool)>,
+    track: Option<String>,
+    existing: &[String],
+) -> Vec<Value> {
+    let Some((binding, has_animator)) = binding.filter(|(binding, _)| !binding.is_empty()) else {
+        return Vec::new();
+    };
+    let mut edits = Vec::new();
+    if !has_animator {
+        edits.push(json!({"kind":"set_animator","node_id":node,"binding":binding}));
+    }
+    let operation = match track {
+        Some(track) if track != *binding => {
+            Some(json!({"kind":"set_track_binding","binding":track,"to":binding}))
+        }
+        Some(_) => None,
+        None if existing.contains(binding) => None,
+        None => Some(json!({"kind":"add_track","binding":binding})),
+    };
+    if let Some(operation) = operation {
+        edits.push(
+            json!({"kind":"edit_animation_timeline","timeline":timeline,"operation":operation}),
+        );
+    }
+    edits
+}
+
 pub(super) fn key_timeline_time(placement: &project::AnimationPlacement, clip_time: f64) -> f64 {
     placement.start_seconds + (clip_time - placement.source_start_seconds)
 }
@@ -146,18 +178,6 @@ pub(super) fn unique_track_name(existing: &[String], base: &str) -> String {
     unreachable!("an unbounded suffix search always finds a name")
 }
 
-pub(super) fn clip_track_base(file_name: &str) -> String {
-    let stem = file_name
-        .rsplit_once('.')
-        .map_or(file_name, |(stem, _)| stem)
-        .trim();
-    if stem.is_empty() {
-        "Track".to_owned()
-    } else {
-        stem.to_owned()
-    }
-}
-
 #[cfg(test)]
 pub(super) fn drop_row(y: f32, track_count: usize) -> Option<usize> {
     if y < 0.0 {
@@ -217,6 +237,7 @@ pub(super) struct DropTarget {
 
 pub(super) struct TrackRename {
     pub binding: String,
+    pub name: String,
     pub input: Entity<InputState>,
 }
 
@@ -332,7 +353,15 @@ impl Session {
         );
     }
 
-    pub(super) fn timeline_operations(&mut self, operations: Vec<Value>, cx: &mut Context<Self>) {
+    /// A Hierarchy node dropped on a track header (`track`) or the empty
+    /// area binds that track, or a new one, to the node.
+    pub(super) fn bind_dropped_node(
+        &mut self,
+        drag: &super::hierarchy::HierarchyDrag,
+        track: Option<String>,
+        existing: &[String],
+        cx: &mut Context<Self>,
+    ) {
         let Some(timeline) = self.animation_timeline_id.clone() else {
             return;
         };
@@ -340,16 +369,16 @@ impl Session {
         if !project.is_object() {
             return;
         }
-        let edits = operations
-            .into_iter()
-            .map(|operation| {
-                json!({
-                    "kind":"edit_animation_timeline",
-                    "timeline":timeline,
-                    "operation":operation,
-                })
-            })
-            .collect();
+        let edits = node_binding_edits(
+            &timeline,
+            &drag.node,
+            drag.binding.as_ref(),
+            track,
+            existing,
+        );
+        if edits.is_empty() {
+            return;
+        }
         self.send(
             Command::Apply {
                 project,
@@ -380,16 +409,6 @@ impl EditorPanel {
             if let Some(timeline) = timeline {
                 session.send(Command::AnimationTimeline { project, timeline }, cx);
             }
-        });
-    }
-
-    fn refresh_timeline_list(&mut self, cx: &mut Context<Self>) {
-        let project = self.session.read(cx).project_value();
-        if !project.is_object() {
-            return;
-        }
-        self.session.update(cx, |session, cx| {
-            session.send(Command::AnimationTimelines { project }, cx);
         });
     }
 
@@ -478,53 +497,11 @@ impl EditorPanel {
             .unwrap_or(if selected_timeline.is_some() {
                 "Timeline"
             } else {
-                "None"
+                "No timeline"
             })
             .to_owned();
-        let picker_session = self.session.clone();
-        let picker_timelines = timelines.clone();
-        let picker = Button::new("timeline-picker")
-            .label(picker_label)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
-                let session = picker_session.clone();
-                menu = menu.item(PopupMenuItem::new("None").on_click(move |_, _, cx| {
-                    let session = session.clone();
-                    session.update(cx, |session, cx| {
-                        let project = session.project_value();
-                        session.send(
-                            Command::Animation {
-                                method: Method::AnimationSelectTimeline,
-                                params: json!({"project":project,"timeline":Value::Null}),
-                            },
-                            cx,
-                        );
-                    });
-                }));
-                for entry in &picker_timelines {
-                    let id = entry["id"].as_str().unwrap_or_default().to_owned();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let name = entry["name"].as_str().unwrap_or("Timeline").to_owned();
-                    let session = picker_session.clone();
-                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
-                        let session = session.clone();
-                        let id = id.clone();
-                        session.update(cx, |session, cx| {
-                            let project = session.project_value();
-                            session.send(
-                                Command::Animation {
-                                    method: Method::AnimationSelectTimeline,
-                                    params: json!({"project":project,"timeline":id}),
-                                },
-                                cx,
-                            );
-                        });
-                    }));
-                }
-                menu
-            });
+        // Timelines become current by double-clicking them in Contents.
+        let picker = div().text_xs().child(picker_label);
 
         let play_session = self.session.clone();
         let play_label = if playing { "Pause" } else { "Play" };
@@ -576,18 +553,7 @@ impl EditorPanel {
             .py_1()
             .border_b_1()
             .border_color(rgb(0x353943))
-            .child(
-                // The project-wide listing is fetched here, before the menu
-                // opens, rather than after every edit.
-                div()
-                    .id("timeline-picker-area")
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.refresh_timeline_list(cx);
-                        }
-                    }))
-                    .child(picker),
-            )
+            .child(picker)
             .child(play_button)
             .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label))
             .child(duration_control);
@@ -1223,6 +1189,7 @@ impl EditorPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let binding = track.binding.clone();
+        let name = track.name.clone().unwrap_or_else(|| binding.clone());
         let renaming = self
             .timeline
             .renaming
@@ -1237,14 +1204,22 @@ impl EditorPanel {
                     "timeline-track-header-{}",
                     track.binding
                 )))
-                .truncate()
+                .flex()
+                .gap_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .text_xs()
-                .child(track.binding.clone())
+                .child(name.clone())
+                // The binding shows beside a name that differs from it.
+                .when(track.name.is_some(), |this| {
+                    this.child(div().text_color(rgb(0x7d8390)).child(binding.clone()))
+                })
                 .on_click(cx.listener({
                     let binding = binding.clone();
+                    let name = name.clone();
                     move |this, _, window, cx| {
                         if !read_only {
-                            this.begin_track_rename(binding.clone(), window, cx);
+                            this.begin_track_rename(binding.clone(), name.clone(), window, cx);
                         }
                     }
                 }))
@@ -1266,6 +1241,7 @@ impl EditorPanel {
                 })
         });
         let rename_binding = binding.clone();
+        let rename_name = name.clone();
         let delete_binding = binding.clone();
         let this = cx.entity().downgrade();
         div()
@@ -1280,15 +1256,30 @@ impl EditorPanel {
             .border_color(rgb(0x30333a))
             .child(div().flex_1().overflow_hidden().child(content))
             .children(key_button)
+            .when(!read_only, |this| {
+                let track = binding.clone();
+                let session = self.session.clone();
+                this.drag_over::<super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+                    style.bg(rgb(0x2b3b32))
+                })
+                .on_drop(move |drag: &super::hierarchy::HierarchyDrag, _, cx| {
+                    let track = track.clone();
+                    session.update(cx, |session, cx| {
+                        session.bind_dropped_node(drag, Some(track), &[], cx)
+                    });
+                })
+            })
             .context_menu(move |menu, _, _| {
                 let this_rename = this.clone();
                 let this_delete = this.clone();
                 let rename = rename_binding.clone();
+                let rename_name = rename_name.clone();
                 let delete = delete_binding.clone();
                 menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
                     let rename = rename.clone();
+                    let rename_name = rename_name.clone();
                     let _ = this_rename.update(cx, |this, cx| {
-                        this.begin_track_rename(rename, window, cx);
+                        this.begin_track_rename(rename, rename_name, window, cx);
                     });
                 }))
                 .item(
@@ -1340,8 +1331,19 @@ impl EditorPanel {
                     .h_full()
                     .text_xs()
                     .text_color(rgb(0x676d78))
-                    .child("Drop a clip here to create a track")
+                    .child("Drop a clip or a Hierarchy node here to create a track")
                     .when(!read_only, |this| {
+                        let node_session = session.clone();
+                        let node_bindings = bindings.clone();
+                        let this = this
+                            .drag_over::<super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+                                style.bg(rgb(0x2b3b32))
+                            })
+                            .on_drop(move |drag: &super::hierarchy::HierarchyDrag, _, cx| {
+                                node_session.update(cx, |session, cx| {
+                                    session.bind_dropped_node(drag, None, &node_bindings, cx)
+                                });
+                            });
                         this.drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| {
                             style.bg(rgb(0x2b3b32))
                         })
@@ -1382,21 +1384,16 @@ impl EditorPanel {
                                 let Some(clip) = drag.entry["id"].as_str() else {
                                     return;
                                 };
-                                let file = drag.entry["name"].as_str().unwrap_or("Track");
-                                let base = clip_track_base(file);
-                                let binding = unique_track_name(&bindings, &base);
+                                // No binding: the core uses the clip's default binding (or
+                                // its file name) and adds that track when it is missing.
                                 let clip = clip.to_owned();
                                 session.update(cx, |session, cx| {
-                                    session.timeline_operations(
-                                        vec![
-                                            json!({"kind":"add_track","binding":binding}),
-                                            json!({
-                                                "kind":"place_clip",
-                                                "binding":binding,
-                                                "clip":clip,
-                                                "start_seconds":time,
-                                            }),
-                                        ],
+                                    session.timeline_operation(
+                                        json!({
+                                            "kind":"place_clip",
+                                            "clip":clip,
+                                            "start_seconds":time,
+                                        }),
                                         cx,
                                     );
                                 });
@@ -1422,8 +1419,14 @@ impl EditorPanel {
             .update(cx, |session, cx| session.timeline_scrub(time, cx));
     }
 
-    fn begin_track_rename(&mut self, binding: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(&binding));
+    fn begin_track_rename(
+        &mut self,
+        binding: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(&name));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.finish_track_rename(cx);
@@ -1434,7 +1437,11 @@ impl EditorPanel {
         window.on_next_frame(|window, cx| {
             window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
         });
-        self.timeline.renaming = Some(TrackRename { binding, input });
+        self.timeline.renaming = Some(TrackRename {
+            binding,
+            name,
+            input,
+        });
         cx.notify();
     }
 
@@ -1472,8 +1479,9 @@ impl EditorPanel {
         let Some(rename) = self.timeline.renaming.take() else {
             return;
         };
+        // An empty name shows the binding again.
         let value = rename.input.read(cx).value().trim().to_owned();
-        if value.is_empty() || value == rename.binding {
+        if value == rename.name {
             cx.notify();
             return;
         }
@@ -1482,7 +1490,7 @@ impl EditorPanel {
                 json!({
                     "kind":"rename_track",
                     "binding":rename.binding,
-                    "to":value,
+                    "name":value,
                 }),
                 cx,
             );
@@ -1581,6 +1589,7 @@ mod tests {
     #[test]
     fn camera_key_times_are_unique_sorted_and_ignore_other_targets() {
         let mut clip = project::AnimationClip {
+            default_binding: None,
             format: 1,
             duration_seconds: 2.0,
             channels: vec![
@@ -1626,5 +1635,29 @@ mod tests {
         assert_eq!(parse_duration("0"), None);
         assert_eq!(parse_duration("-1"), None);
         assert_eq!(parse_duration("abc"), None);
+    }
+
+    #[test]
+    fn dropping_a_node_binds_the_track_and_adds_an_animator_only_when_missing() {
+        use super::node_binding_edits;
+        let with = ("Ball".to_owned(), true);
+        assert_eq!(
+            node_binding_edits("t", "n", Some(&with), Some("Track".into()), &[]),
+            [
+                serde_json::json!({"kind":"edit_animation_timeline","timeline":"t",
+                "operation":{"kind":"set_track_binding","binding":"Track","to":"Ball"}})
+            ]
+        );
+        assert!(node_binding_edits("t", "n", Some(&with), Some("Ball".into()), &[]).is_empty());
+        let without = ("Cube".to_owned(), false);
+        assert_eq!(
+            node_binding_edits("t", "n", Some(&without), None, &[]),
+            [
+                serde_json::json!({"kind":"set_animator","node_id":"n","binding":"Cube"}),
+                serde_json::json!({"kind":"edit_animation_timeline","timeline":"t",
+                    "operation":{"kind":"add_track","binding":"Cube"}}),
+            ]
+        );
+        assert!(node_binding_edits("t", "n", Some(&with), None, &["Ball".to_owned()]).is_empty());
     }
 }

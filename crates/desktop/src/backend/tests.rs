@@ -4456,6 +4456,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
     let clip_id = project::AssetId::new();
     let timeline_id = project::AssetId::new();
     let clip = project::AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![project::AnimationChannel {
@@ -4483,6 +4484,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![project::AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: vec![project::AnimationPlacement {
                 id: uuid::Uuid::new_v4(),

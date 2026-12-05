@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn oversized_clips_are_diagnosed_before_asset_creation() {
     let clip = AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {

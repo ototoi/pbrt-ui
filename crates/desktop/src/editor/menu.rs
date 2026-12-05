@@ -160,6 +160,13 @@ pub struct RevealDefinition {
 #[action(namespace = pbrt_editor, no_json)]
 pub struct ShowInspector;
 
+/// Make a timeline current and show the Timeline panel.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = pbrt_editor, no_json)]
+pub struct OpenTimeline {
+    pub id: String,
+}
+
 /// Reveal a where-used scene node in the
 /// Hierarchy, opening its scene first when it is not the active one
 /// (2026-10-29 ruling: the switch is immediate, no dialog).

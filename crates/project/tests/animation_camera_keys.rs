@@ -23,6 +23,7 @@ fn timeline_bytes() -> Vec<u8> {
         fps: FPS,
         duration_seconds: 0.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Camera".into(),
             placements: Vec::new(),
         }],
@@ -869,12 +870,13 @@ fn editing_a_shared_camera_clip_duplicates_it_for_the_target_placement() {
                     timeline,
                     operation: AnimationTimelineOperation::AddTrack {
                         binding: "Actor".into(),
+                        name: None,
                     },
                 },
                 Edit::EditAnimationTimeline {
                     timeline,
                     operation: AnimationTimelineOperation::PlaceClip {
-                        binding: "Actor".into(),
+                        binding: Some("Actor".into()),
                         clip: original_clip,
                         start_seconds: 0.0,
                     },

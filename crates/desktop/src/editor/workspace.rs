@@ -15,10 +15,10 @@ use super::menu::{
     CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
     DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
-    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
+    OpenTimeline, QuitApp, RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera,
+    ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs,
+    ShowAbout, ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
     UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
@@ -2000,6 +2000,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, action: &TogglePanel, window, cx| {
                 this.toggle_window_item(&action.item, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &OpenTimeline, window, cx| {
+                this.session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Animation {
+                            method: Method::AnimationSelectTimeline,
+                            params: json!({"project":project,"timeline":action.id}),
+                        },
+                        cx,
+                    );
+                });
+                if !this.panel_open(PanelKind::Timeline, cx) {
+                    this.show_fixed_panel(PanelKind::Timeline, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowInspector, window, cx| {
                 if !this.panel_open(PanelKind::Inspector, cx) {

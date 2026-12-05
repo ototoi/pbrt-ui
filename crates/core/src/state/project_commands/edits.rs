@@ -479,9 +479,14 @@ fn animation_timeline_operation(
 ) -> project::AnimationTimelineOperation {
     use project::AnimationTimelineOperation as To;
     match operation {
-        dto::AnimationTimelineOperation::AddTrack { binding } => To::AddTrack { binding },
-        dto::AnimationTimelineOperation::RenameTrack { binding, to } => {
-            To::RenameTrack { binding, to }
+        dto::AnimationTimelineOperation::AddTrack { binding, name } => {
+            To::AddTrack { binding, name }
+        }
+        dto::AnimationTimelineOperation::RenameTrack { binding, name } => {
+            To::RenameTrack { binding, name }
+        }
+        dto::AnimationTimelineOperation::SetTrackBinding { binding, to } => {
+            To::SetTrackBinding { binding, to }
         }
         dto::AnimationTimelineOperation::RemoveTrack { binding } => To::RemoveTrack { binding },
         dto::AnimationTimelineOperation::PlaceClip {

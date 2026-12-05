@@ -860,6 +860,7 @@ fn list_scene_graph(
             "kind":node_kind(&node.data),"object":kind,
             "child_count":scene_graph::object_children(view, *id).len(),
             "components":components.summary(*id),
+            "animator":node.animator.as_ref().map(|animator| &animator.binding),
             "render_camera":view.scene.render_camera == Some(*id),
             "medium_bound":medium_bound,"medium_sigma_t":medium_sigma_t,
         }));

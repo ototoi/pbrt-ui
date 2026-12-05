@@ -372,6 +372,8 @@ struct TreeIcon {
     icon: IconName,
     object: String,
     dimmed: bool,
+    /// What a Timeline drop binds to: the Animator's binding, else the label.
+    binding: Option<(String, bool)>,
 }
 
 struct HierarchyRename {
@@ -1269,12 +1271,17 @@ impl Render for Hierarchy {
                     .min_h_0()
                     .child(
                         tree(&self.tree, move |index, entry, _, window, _| {
-                            let (icon, object, dimmed) = icons
+                            let (icon, object, dimmed, drag_binding) = icons
                                 .borrow()
                                 .get(entry.item().id.as_ref())
                                 .cloned()
-                                .map_or((None, String::new(), false), |record| {
-                                    (Some(record.icon), record.object.clone(), record.dimmed)
+                                .map_or((None, String::new(), false, None), |record| {
+                                    (
+                                        Some(record.icon),
+                                        record.object.clone(),
+                                        record.dimmed,
+                                        record.binding.clone(),
+                                    )
                                 });
                             let tree_id = entry.item().id.to_string();
                             let node_id = tree_id.strip_prefix("p:").map(str::to_owned);
@@ -1393,12 +1400,14 @@ impl Render for Hierarchy {
                             // Objects drag onto groups and the Scene root (the
                             // virtual parent of World content) to move there.
                             let item = if let Some(node_id) = source_id.as_ref()
-                                && super::node_edits::movable(&object)
+                                && (super::node_edits::movable(&object) || object == "camera")
                             {
                                 let label = entry.item().label.to_string();
                                 item.on_drag(
                                     HierarchyDrag {
                                         node: node_id.clone(),
+                                        binding: drag_binding.clone(),
+                                        movable: super::node_edits::movable(&object),
                                     },
                                     move |_, _, _, cx| cx.new(|_| DragRow(label.clone())),
                                 )
@@ -1463,6 +1472,9 @@ impl Render for Hierarchy {
                             })
                             .on_drop(
                                 move |drag: &HierarchyDrag, _, cx| {
+                                    if !drag.movable {
+                                        return;
+                                    }
                                     if target_object == "definition_root"
                                         && !definition_root_drop_allowed(&tree, &drag.node, &parent)
                                     {
@@ -1592,6 +1604,11 @@ impl Render for Hierarchy {
 /// What a Hierarchy row carries while it is dragged.
 pub(super) struct HierarchyDrag {
     pub(super) node: String,
+    /// The binding a Timeline drop uses, and whether the node already has
+    /// an Animator with it (otherwise it is the node's label).
+    pub(super) binding: Option<(String, bool)>,
+    /// Cameras drag only to the Timeline: they cannot move into World.
+    pub(super) movable: bool,
 }
 
 /// The label that follows the pointer during a drag.
@@ -1651,6 +1668,12 @@ fn project_items(
             icon: object_icon(node),
             object: node["object"].as_str().unwrap_or_default().to_owned(),
             dimmed: inactive,
+            binding: match node["animator"].as_str() {
+                Some(binding) => Some((binding.to_owned(), true)),
+                None => node["label"]
+                    .as_str()
+                    .map(|label| (label.to_owned(), false)),
+            },
         },
     );
     let mut item = TreeItem::new(tree_id.clone(), label.clone());
@@ -1681,6 +1704,7 @@ fn project_items(
                     icon: IconName::Ellipsis,
                     object: String::new(),
                     dimmed: true,
+                    binding: None,
                 },
             );
         }
@@ -1717,6 +1741,7 @@ fn definition_item(
             icon: IconName::Boxes,
             object: "definition_root".into(),
             dimmed: inactive,
+            binding: None,
         },
     );
     let mut item = TreeItem::new(tree_id.clone(), label.clone());
@@ -1747,6 +1772,7 @@ fn definition_item(
                     icon: IconName::Ellipsis,
                     object: String::new(),
                     dimmed: true,
+                    binding: None,
                 },
             );
         }
@@ -1987,6 +2013,7 @@ fn mark_tree_subtree_dimmed(item: &TreeItem, icons: &mut HashMap<String, TreeIco
             icon: IconName::Ellipsis,
             object: String::new(),
             dimmed: true,
+            binding: None,
         },
     );
     for child in &item.children {
@@ -2266,7 +2293,11 @@ mod contents_drop_tests {
     fn row_drop_keeps_hierarchy_moves_and_filters_contents_rows() {
         use super::{HierarchyDrag, row_accepts_drop};
         use crate::editor::panels::contents::ContentsDrag;
-        let move_drag = HierarchyDrag { node: "N".into() };
+        let move_drag = HierarchyDrag {
+            node: "N".into(),
+            binding: None,
+            movable: true,
+        };
         assert!(row_accepts_drop(&move_drag, false));
         assert!(row_accepts_drop(&move_drag, true));
         let object = ContentsDrag {

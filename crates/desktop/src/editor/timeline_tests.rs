@@ -35,9 +35,6 @@ fn new_track_names_use_the_requested_suffix_rule() {
     assert_eq!(unique_track_name(&existing, "Track"), "Track_2");
     assert_eq!(unique_track_name(&existing, "Run"), "Run");
     assert_eq!(unique_track_name(&existing, " "), "Track_2");
-    assert_eq!(clip_track_base("Walk.animclip"), "Walk");
-    assert_eq!(clip_track_base("no_extension"), "no_extension");
-    assert_eq!(clip_track_base(".animclip"), "Track");
 }
 
 #[test]

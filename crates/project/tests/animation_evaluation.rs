@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 fn clip() -> AnimationClip {
     AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {
@@ -97,6 +98,7 @@ fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: vec![AnimationPlacement {
                 id: uuid::Uuid::new_v4(),
@@ -173,6 +175,7 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
 
     let clip_id = AssetId::new();
     let clip = AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {
@@ -192,6 +195,7 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: vec![AnimationPlacement {
                 id: uuid::Uuid::new_v4(),
