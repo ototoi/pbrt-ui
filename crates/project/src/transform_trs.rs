@@ -29,8 +29,6 @@ pub enum TrsError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalError {
-    /// The transform or its parent changes over the shutter interval.
-    Animated,
     /// The run defines or uses a named coordinate system.
     CoordinateSystem,
     /// The parent transform cannot be inverted.
@@ -196,15 +194,12 @@ pub fn local_matrix(
     exit: &GraphicsState,
     uses_coordinates: bool,
 ) -> Result<Mat4, LocalError> {
-    if entry.start != entry.end || exit.start != exit.end {
-        return Err(LocalError::Animated);
-    }
     if uses_coordinates {
         return Err(LocalError::CoordinateSystem);
     }
-    let parent = inverse(entry.start).ok_or(LocalError::Singular)?;
-    let local = parent.compose(exit.start);
-    if approx_eq(&entry.start.compose(local), &exit.start) {
+    let parent = inverse(entry.transform).ok_or(LocalError::Singular)?;
+    let local = parent.compose(exit.transform);
+    if approx_eq(&entry.transform.compose(local), &exit.transform) {
         Ok(local)
     } else {
         Err(LocalError::Singular)
@@ -355,8 +350,7 @@ mod tests {
 
     fn state(m: Mat4) -> GraphicsState {
         GraphicsState {
-            start: m,
-            end: m,
+            transform: m,
             ..Default::default()
         }
     }
@@ -377,16 +371,6 @@ mod tests {
 
     #[test]
     fn local_matrix_reports_what_it_cannot_express() {
-        let mut moving = state(Mat4::identity());
-        moving.end = Mat4::translation(1., 0., 0.);
-        assert_eq!(
-            local_matrix(&moving, &moving, false),
-            Err(LocalError::Animated)
-        );
-        assert_eq!(
-            local_matrix(&state(Mat4::identity()), &moving, false),
-            Err(LocalError::Animated)
-        );
         let still = state(Mat4::identity());
         assert_eq!(
             local_matrix(&still, &still, true),

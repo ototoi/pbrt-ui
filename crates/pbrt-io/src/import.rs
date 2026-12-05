@@ -975,12 +975,6 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
         CapturedTransform {
             start: self.state.start.0,
             end: self.state.end.0,
-            active: match self.state.active {
-                SampleSelection::All => ActiveSamples::All,
-                SampleSelection::Start => ActiveSamples::Start,
-                SampleSelection::End => ActiveSamples::End,
-            },
-            times: self.state.times,
         }
     }
     fn ensure_static(&self, directive: &Directive, item: &str) -> Result<()> {
@@ -996,14 +990,6 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
     fn apply_state(&mut self, operation: &StateOperation) -> Result<()> {
         match operation {
             StateOperation::Transform(transform) => self.state.apply(transform)?,
-            StateOperation::ActiveTransform(active) => {
-                self.state.active = match active {
-                    ActiveSamples::All => SampleSelection::All,
-                    ActiveSamples::Start => SampleSelection::Start,
-                    ActiveSamples::End => SampleSelection::End,
-                }
-            }
-            StateOperation::TransformTimes(times) => self.state.times = *times,
             StateOperation::Material(binding) => self.state.material = binding.clone(),
             StateOperation::Medium { inside, outside } => {
                 self.state.inside_medium = *inside;

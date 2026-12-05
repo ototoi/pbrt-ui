@@ -2633,7 +2633,7 @@ impl ProjectSession {
                             let inverse = evaluated
                                 .nodes
                                 .get(&at)
-                                .and_then(|state| crate::math::inverse(state.start))
+                                .and_then(|state| crate::math::inverse(state.transform))
                                 .ok_or_else(|| invalid("the preset parent cannot be placed in"))?;
                             Some(crate::presets::PresetView {
                                 position: inverse.transform_point(view.position),
@@ -2654,7 +2654,7 @@ impl ProjectSession {
                                 .nodes
                                 .get(&at)
                                 .ok_or_else(|| invalid("missing definition parent transform"))?
-                                .start;
+                                .transform;
                             let definition = document
                                 .resources
                                 .values()
@@ -2669,7 +2669,7 @@ impl ProjectSession {
                                 .scene(active)
                                 .and_then(|scene| first_instance_of_definition(scene, definition))
                                 .and_then(|instance| evaluated.nodes.get(&instance))
-                                .map(|state| state.start)
+                                .map(|state| state.transform)
                                 .unwrap_or_else(crate::math::Mat4::identity);
                             let inverse =
                                 crate::math::inverse(instance_transform.compose(parent_transform))
@@ -2943,7 +2943,6 @@ impl ProjectSession {
                                     | StateOperation::Medium { .. }
                                     | StateOperation::ReverseOrientation
                                     | StateOperation::ColorSpace(_)
-                                    | StateOperation::TransformTimes(_)
                                     | StateOperation::DefineCoordinates(_),
                             } if scope_kind == ScopeKind::Transform => {
                                 return Err(invalid(
@@ -3174,7 +3173,6 @@ impl ProjectSession {
                                     | StateOperation::Medium { .. }
                                     | StateOperation::ReverseOrientation
                                     | StateOperation::ColorSpace(_)
-                                    | StateOperation::TransformTimes(_)
                                     | StateOperation::DefineCoordinates(_),
                             } if scope_kind == ScopeKind::Transform => {
                                 return Err(invalid(
@@ -3317,45 +3315,15 @@ impl ProjectSession {
                         .get(target)
                         .ok_or_else(|| invalid("missing instance state"))?;
                     let mut prefix = Vec::new();
-                    // TransformTimes is Options-only; the captured interval is
-                    // the scene's, so the samples below keep their meaning.
                     if let Some(transform) = &declared.transform {
-                        if transform.start == transform.end {
-                            prefix.push(Node::new(
-                                "Transform",
-                                NodeKind::State {
-                                    operation: StateOperation::Transform(
-                                        TransformOperation::Concat(transform.start),
-                                    ),
-                                },
-                            ));
-                        } else {
-                            for (sample, matrix) in [
-                                (ActiveSamples::Start, transform.start),
-                                (ActiveSamples::End, transform.end),
-                            ] {
-                                prefix.push(Node::new(
-                                    "ActiveTransform",
-                                    NodeKind::State {
-                                        operation: StateOperation::ActiveTransform(sample),
-                                    },
-                                ));
-                                prefix.push(Node::new(
-                                    "Transform",
-                                    NodeKind::State {
-                                        operation: StateOperation::Transform(
-                                            TransformOperation::Concat(matrix),
-                                        ),
-                                    },
-                                ));
-                            }
-                            prefix.push(Node::new(
-                                "ActiveTransform",
-                                NodeKind::State {
-                                    operation: StateOperation::ActiveTransform(ActiveSamples::All),
-                                },
-                            ));
-                        }
+                        prefix.push(Node::new(
+                            "Transform",
+                            NodeKind::State {
+                                operation: StateOperation::Transform(TransformOperation::Concat(
+                                    transform.start,
+                                )),
+                            },
+                        ));
                     }
                     if let Some(graphics) = &declared.graphics {
                         if graphics.material != site.material {
@@ -3507,49 +3475,32 @@ impl ProjectSession {
                                 .transform_before
                                 .get(source_id)
                                 .ok_or_else(|| invalid("missing definition transform state"))?;
-                            if before.start != before.end {
-                                return Err(invalid(
-                                    "cannot unpack: the definition's transform is animated",
-                                ));
-                            }
-                            let inverse = crate::math::inverse(before.start).ok_or_else(|| {
-                                invalid("cannot unpack: singular definition transform")
-                            })?;
-                            let rebased = match node(
-                                &document,
-                                NodeLocation::Definition,
-                                *source_id,
-                            )
-                            .map(|source| &source.data)
-                            {
-                                Some(NodeKind::State {
-                                    operation:
-                                        StateOperation::Transform(TransformOperation::Identity),
-                                }) => inverse,
-                                Some(NodeKind::State {
-                                    operation:
-                                        StateOperation::Transform(TransformOperation::Replace(matrix)),
-                                }) => inverse.compose(crate::math::Mat4(*matrix)),
-                                Some(NodeKind::State {
-                                    operation: StateOperation::UseCoordinates(_),
-                                }) => {
-                                    let after = &evaluated.nodes[source_id];
-                                    let target = match before.active {
-                                        ActiveSamples::Start => after.start,
-                                        ActiveSamples::End => after.end,
-                                        ActiveSamples::All if after.start == after.end => {
-                                            after.start
-                                        }
-                                        ActiveSamples::All => {
-                                            return Err(invalid(
-                                                "cannot unpack: the definition's coordinates are animated",
-                                            ));
-                                        }
-                                    };
-                                    inverse.compose(target)
-                                }
-                                _ => unreachable!(),
-                            };
+                            let inverse =
+                                crate::math::inverse(before.transform).ok_or_else(|| {
+                                    invalid("cannot unpack: singular definition transform")
+                                })?;
+                            let rebased =
+                                match node(&document, NodeLocation::Definition, *source_id)
+                                    .map(|source| &source.data)
+                                {
+                                    Some(NodeKind::State {
+                                        operation:
+                                            StateOperation::Transform(TransformOperation::Identity),
+                                    }) => inverse,
+                                    Some(NodeKind::State {
+                                        operation:
+                                            StateOperation::Transform(TransformOperation::Replace(
+                                                matrix,
+                                            )),
+                                    }) => inverse.compose(crate::math::Mat4(*matrix)),
+                                    Some(NodeKind::State {
+                                        operation: StateOperation::UseCoordinates(_),
+                                    }) => {
+                                        let after = &evaluated.nodes[source_id];
+                                        inverse.compose(after.transform)
+                                    }
+                                    _ => unreachable!(),
+                                };
                             let NodeKind::State { operation } = &mut copy.data else {
                                 unreachable!()
                             };
@@ -4297,18 +4248,14 @@ impl ProjectSession {
                     if camera {
                         // A camera's local transform is its pose: a
                         // static edit rewrites the pose value and nothing
-                        // else. Animated cameras keep refusing the static
-                        // edit API; a pose-less camera still holds an older
+                        // else. A pose-less camera still holds an older
                         // import's transform run and is refused with the
                         // same reason as a reset run.
-                        let pose = match node(&document, location, *target).map(|node| &node.data) {
-                            Some(NodeKind::Entity {
-                                pose: Some(pose), ..
-                            }) => *pose,
-                            _ => return Err(invalid(OLDER_IMPORT_RESET)),
-                        };
-                        if pose.start != pose.end {
-                            return Err(invalid("the camera pose is animated"));
+                        if !matches!(
+                            node(&document, location, *target).map(|node| &node.data),
+                            Some(NodeKind::Entity { pose: Some(_), .. })
+                        ) {
+                            return Err(invalid(OLDER_IMPORT_RESET));
                         }
                         let matrix = match value {
                             LocalTransform::Matrix(matrix) => crate::math::Mat4(*matrix),
@@ -4404,26 +4351,7 @@ impl ProjectSession {
                             }) => {
                                 return Err(invalid(OLDER_IMPORT_RESET));
                             }
-                            Some(NodeKind::State {
-                                operation:
-                                    StateOperation::ActiveTransform(_)
-                                    | StateOperation::TransformTimes(_),
-                            }) => return Err(invalid("the local transform is animated")),
                             _ => {}
-                        }
-                    }
-                    {
-                        let view = document.scene_view(active)?;
-                        let evaluated = crate::evaluate(&view)?;
-                        // Also refuses an inherited ActiveTransform Start/End:
-                        // new states would then set only one sample.
-                        let animated = |id: &NodeId| {
-                            evaluated.nodes.get(id).is_some_and(|state| {
-                                state.start != state.end || state.active != ActiveSamples::All
-                            })
-                        };
-                        if animated(target) || transforms.iter().any(animated) {
-                            return Err(invalid("the local transform is animated"));
                         }
                     }
                     let operations = local_operations(value)?;

@@ -630,19 +630,6 @@ impl CoreState {
                     asset_root.as_deref(),
                     timeline_id,
                 )?;
-                let legacy = project::legacy_animated_diagnostics(&view);
-                if !legacy.is_empty() {
-                    return Err(invalid(
-                        "scene has legacy AnimatedTransform; sequence rendering is refused",
-                    )
-                    .with_details(json!({
-                        "reason":"legacy_animated_transform",
-                        "causes": legacy
-                            .iter()
-                            .map(super::animation::wire_diagnostic)
-                            .collect::<Vec<_>>(),
-                    })));
-                }
                 let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
                 let fps = prepared.fps();
                 let duration = prepared.timeline_duration();

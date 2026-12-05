@@ -20,7 +20,7 @@ fn shape_world(document: &ProjectDocument) -> project::math::Mat4 {
             )
         })
         .unwrap();
-    evaluated.nodes[&shape.id].start
+    evaluated.nodes[&shape.id].transform
 }
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -31,25 +31,6 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 fn write_scene(source: &std::path::Path, text: &str) {
     std::fs::write(source, text).unwrap();
-}
-
-fn assert_no_legacy_state(document: &ProjectDocument) {
-    for node in document
-        .scenes
-        .values()
-        .flat_map(|scene| scene.nodes.values())
-        .chain(document.definition_nodes.values())
-    {
-        if let NodeKind::State { operation } = &node.data {
-            assert!(
-                !matches!(
-                    operation,
-                    StateOperation::ActiveTransform(_) | StateOperation::TransformTimes(_)
-                ),
-                "unexpected legacy state node: {operation:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -67,7 +48,6 @@ fn equal_start_and_end_samples_fold_into_static_transforms() {
          Shape \"sphere\" \"float radius\" [1]\n",
     );
     let document = parse_unresolved(&source, &ImportOptions::default()).unwrap();
-    assert_no_legacy_state(&document);
     let scene = document.scenes.values().next().unwrap();
     let shape = scene
         .nodes
@@ -85,7 +65,7 @@ fn equal_start_and_end_samples_fold_into_static_transforms() {
     let view = document.default_scene_view().unwrap();
     let evaluated = evaluate(&view).unwrap();
     assert_eq!(
-        evaluated.nodes[&shape.id].start,
+        evaluated.nodes[&shape.id].transform,
         project::math::Mat4::translation(1.0, 2.0, 3.0)
     );
 }
@@ -108,7 +88,6 @@ fn equal_camera_samples_become_a_static_pose() {
     let destination = temp.path().join("project");
     let (_store, session) =
         import_project(&source, &destination, &ImportOptions::default(), || false).unwrap();
-    assert_no_legacy_state(session.document());
     let scene = session.document().scenes.values().next().unwrap();
     let camera = scene
         .nodes
@@ -148,7 +127,6 @@ fn samples_that_converge_before_the_shape_fold_to_the_start_sample() {
          Shape \"sphere\"\n",
     );
     let document = parse_unresolved(&source, &ImportOptions::default()).unwrap();
-    assert_no_legacy_state(&document);
     assert_eq!(shape_world(&document), project::math::Mat4::identity());
 }
 
@@ -188,7 +166,6 @@ fn folded_static_transforms_survive_an_export_round_trip() {
         || false,
     )
     .unwrap();
-    assert_no_legacy_state(reimported.document());
     assert_eq!(shape_world(reimported.document()), before);
 }
 
@@ -210,4 +187,27 @@ fn differing_samples_fail_the_import_with_the_source_location() {
     }
     assert!(error.to_string().contains("animated_transform_unsupported"));
     assert!(!destination.exists());
+}
+
+#[test]
+fn static_export_emits_no_animation_directives() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = fixture("matrix-preview.pbrt");
+    let (store, session) = import_project(
+        &source,
+        &temp.path().join("project"),
+        &ImportOptions::default(),
+        || false,
+    )
+    .unwrap();
+    let exported = export_project(
+        &session.snapshot(),
+        &store,
+        &temp.path().join("bundle"),
+        || false,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(exported).unwrap();
+    assert!(!text.contains("ActiveTransform"), "{text}");
+    assert!(!text.contains("TransformTimes"), "{text}");
 }

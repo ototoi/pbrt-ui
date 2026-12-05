@@ -25,34 +25,6 @@ fn trs_json(matrix: &project::math::Mat4) -> (Value, Value) {
     }
 }
 
-/// Endpoint values for an animated local transform. The matrix remains null
-/// only when that endpoint cannot be recovered; a valid matrix can still be
-/// shown even when its TRS decomposition fails.
-fn local_sample(
-    matrix: Result<project::math::Mat4, transform_trs::LocalError>,
-    parent: &Value,
-) -> Value {
-    match matrix {
-        Ok(matrix) => {
-            let (trs, trs_reason) = trs_json(&matrix);
-            json!({
-                "matrix":matrix.0,
-                "matrix_reason":null,
-                "trs":trs,
-                "trs_reason":trs_reason,
-                "parent":parent,
-            })
-        }
-        Err(reason) => json!({
-            "matrix":null,
-            "matrix_reason":reason,
-            "trs":null,
-            "trs_reason":null,
-            "parent":parent,
-        }),
-    }
-}
-
 /// Object kind shown in the scene graph, or `None` for directive-only nodes
 /// (state, configuration, option, area light).
 pub(super) fn object_kind(kind: &NodeKind) -> Option<&'static str> {
@@ -296,11 +268,9 @@ impl<'a> Components<'a> {
         let NodeKind::Entity { pose, .. } = &node.data else {
             return Some("Camera is not in Options");
         };
-        // a posed camera edits its pose value directly; an animated
-        // pose keeps refusing the static edit API. A camera without a pose
-        // comes from an older import and is refused like a reset run.
+        // a posed camera edits its pose value directly. A camera without a
+        // pose comes from an older import and is refused like a reset run.
         match pose {
-            Some(pose) if pose.start != pose.end => Some("The camera pose is animated"),
             Some(_) => None,
             None => Some("The camera has no pose (an older import; re-import to edit it)"),
         }
@@ -584,16 +554,8 @@ impl<'a> Components<'a> {
                 _ => None,
             };
             match pose {
-                Some(pose) => Some((
-                    project::math::Mat4(pose.start),
-                    project::math::Mat4(pose.end),
-                )),
-                None => state.and_then(|state| {
-                    Some((
-                        project::math::inverse(state.start)?,
-                        project::math::inverse(state.end)?,
-                    ))
-                }),
+                Some(pose) => Some(project::math::Mat4(pose.start)),
+                None => state.and_then(|state| project::math::inverse(state.transform)),
             }
         });
         let pose = |matrix: project::math::Mat4| {
@@ -603,25 +565,17 @@ impl<'a> Components<'a> {
                 Some(matrix)
             }
         };
-        let camera_trs = |start: project::math::Mat4, end: project::math::Mat4| -> (Value, Value) {
-            if start == end {
-                trs_json(&start)
-            } else {
-                (Value::Null, json!("animated"))
-            }
-        };
-        let (world_trs, world_trs_reason) = if let Some(samples) = camera_world {
-            match samples {
-                Some((start, end)) => camera_trs(start, end),
+        let (world_trs, world_trs_reason) = if let Some(matrix) = camera_world {
+            match matrix {
+                Some(matrix) => trs_json(&matrix),
                 None => (Value::Null, json!("singular")),
             }
         } else {
             match state {
-                Some(state) if state.start == state.end => match pose(state.start) {
+                Some(state) => match pose(state.transform) {
                     Some(matrix) => trs_json(&matrix),
                     None => (Value::Null, json!("singular")),
                 },
-                Some(_) => (Value::Null, json!("animated")),
                 None => (Value::Null, Value::Null),
             }
         };
@@ -629,11 +583,12 @@ impl<'a> Components<'a> {
             "kind":"transform",
             "operations":operations,
             "shared_with":shared_with,
-            "world":camera_world.map(|samples| match samples {
-                Some((start, end)) => json!({"start":start.0,"end":end.0}),
+            "world":camera_world.map(|matrix| match matrix {
+                Some(matrix) => json!({"start":matrix.0,"end":matrix.0}),
                 None => Value::Null,
             }).unwrap_or_else(|| state.and_then(|state| {
-                Some(json!({"start":pose(state.start)?.0,"end":pose(state.end)?.0}))
+                let matrix = pose(state.transform)?;
+                Some(json!({"start":matrix.0,"end":matrix.0}))
             }).unwrap_or(Value::Null)),
             "reverse_orientation":state.is_some_and(|state| state.reverse_orientation),
             "local":self.local_transform(id, group),
@@ -705,17 +660,9 @@ impl<'a> Components<'a> {
         let parent = self.local_parent(id, group);
         match local {
             None => Value::Null,
-            Some(Err(reason)) => {
-                let mut local = json!({
-                    "matrix":null,"matrix_reason":reason,"trs":null,"trs_reason":null,"parent":parent,
-                });
-                if reason == transform_trs::LocalError::Animated
-                    && let Some(samples) = self.local_transform_samples(id, group)
-                {
-                    local["samples"] = samples;
-                }
-                local
-            }
+            Some(Err(reason)) => json!({
+                "matrix":null,"matrix_reason":reason,"trs":null,"trs_reason":null,"parent":parent,
+            }),
             Some(Ok(matrix)) => {
                 let (trs, trs_reason) = trs_json(&matrix);
                 json!({
@@ -763,106 +710,11 @@ impl<'a> Components<'a> {
             _ => None,
         };
         match pose {
-            Some(pose) if pose.start == pose.end => Some(Ok(project::math::Mat4(pose.start))),
-            Some(_) => Some(Err(transform_trs::LocalError::Animated)),
+            Some(pose) => Some(Ok(project::math::Mat4(pose.start))),
             None => self.evaluated.nodes.get(&id).map(|state| {
-                if state.start != state.end {
-                    Err(transform_trs::LocalError::Animated)
-                } else {
-                    project::math::inverse(state.start).ok_or(transform_trs::LocalError::Singular)
-                }
+                project::math::inverse(state.transform).ok_or(transform_trs::LocalError::Singular)
             }),
         }
-    }
-
-    /// The two evaluated local endpoints for an animated transform. This is
-    /// a read-only view; the static local-transform edit API still refuses an
-    /// animated local. Samples use the node's TransformTimes interval.
-    fn local_transform_samples(&self, id: NodeId, group: bool) -> Option<Value> {
-        let node = self.view.node(id)?;
-        if matches!(
-            node.data,
-            NodeKind::Entity {
-                entity: EntityKind::Camera,
-                ..
-            }
-        ) {
-            let state = self.evaluated.nodes.get(&id)?;
-            let samples = match &node.data {
-                NodeKind::Entity {
-                    pose: Some(pose), ..
-                } => (
-                    project::math::Mat4(pose.start),
-                    project::math::Mat4(pose.end),
-                ),
-                _ => (
-                    project::math::inverse(state.start)
-                        .ok_or(transform_trs::LocalError::Singular)
-                        .ok()?,
-                    project::math::inverse(state.end)
-                        .ok_or(transform_trs::LocalError::Singular)
-                        .ok()?,
-                ),
-            };
-            let root = json!("root");
-            return Some(json!({
-                "times":state.times,
-                "start":local_sample(Ok(samples.0), &root),
-                "end":local_sample(Ok(samples.1), &root),
-            }));
-        }
-
-        let scope = if group {
-            Some(id)
-        } else {
-            self.dedicated_group(id)
-        }?;
-        let children = self.scope_children(scope)?;
-        let end = if group {
-            children
-                .iter()
-                .position(|child| is_object(&self.view, *child))
-                .unwrap_or(children.len())
-        } else {
-            children.iter().position(|child| *child == id).unwrap_or(0)
-        };
-        let run = &children[..end];
-        let coordinates = run.iter().any(|child| {
-            matches!(
-                self.view.node(*child).map(|node| &node.data),
-                Some(NodeKind::State {
-                    operation: StateOperation::DefineCoordinates(_)
-                        | StateOperation::UseCoordinates(_),
-                })
-            )
-        });
-        let entry = self.evaluated.nodes.get(&scope)?;
-        let exit = if group {
-            run.last()
-                .and_then(|last| self.evaluated.nodes.get(last))
-                .unwrap_or(entry)
-        } else {
-            self.evaluated.nodes.get(&id)?
-        };
-        let parent = self.local_parent(id, group);
-        let sample = |parent_world: project::math::Mat4, world: project::math::Mat4| {
-            if coordinates {
-                return Err(transform_trs::LocalError::CoordinateSystem);
-            }
-            let local = project::math::inverse(parent_world)
-                .ok_or(transform_trs::LocalError::Singular)?
-                .compose(world);
-            if transform_trs::approx_eq(&parent_world.compose(local), &world) {
-                Ok(local)
-            } else {
-                Err(transform_trs::LocalError::Singular)
-            }
-        };
-        Some(json!({
-            "times":exit.times,
-            "start":local_sample(sample(entry.start, exit.start), &parent),
-            "end":local_sample(sample(entry.end, exit.end), &parent),
-        }))
     }
 
     /// The object's dedicated group (D.3 rule 1): an Attribute scope that is

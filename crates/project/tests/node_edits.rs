@@ -351,45 +351,6 @@ fn unpack_keeps_the_wrappers_other_children_in_place() {
 }
 
 #[test]
-fn unpack_keeps_captured_transform_times_out_of_the_world() {
-    let (mut document, _, _) = native_scene();
-    let (definition, _) = common::object_definition(&mut document);
-    let mut start = math::Mat4::identity().0;
-    start[3] = 2.;
-    document.resources.get_mut(&definition).unwrap().declared_in = Some(DeclarationState {
-        transform: Some(CapturedTransform {
-            start,
-            end: start,
-            active: ActiveSamples::All,
-            times: [0., 0.5],
-        }),
-        graphics: None,
-    });
-    let instance = Node::new("Timed", NodeKind::Instance { definition });
-    append_world(&mut document, instance.clone());
-    let mut session = ProjectSession::new(document).unwrap();
-
-    session
-        .apply(
-            &session.revision(),
-            &[Edit::UnpackObjectInstance { node: instance.id }],
-        )
-        .unwrap();
-    assert!(
-        !scene(session.document())
-            .nodes
-            .values()
-            .any(|node| matches!(
-                node.data,
-                NodeKind::State {
-                    operation: StateOperation::TransformTimes(_)
-                }
-            ))
-    );
-    session.document().validate().unwrap();
-}
-
-#[test]
 fn unpack_rebases_identity_and_replace_transforms_to_keep_instance_placement() {
     let (mut document, _, shape) = native_scene();
     let (definition, root) = common::object_definition(&mut document);
@@ -455,7 +416,7 @@ fn unpack_rebases_identity_and_replace_transforms_to_keep_instance_placement() {
         .unwrap();
     assert_eq!(
         evaluated.nodes[&copied_shape.id]
-            .start
+            .transform
             .transform_point([0., 0., 0.]),
         [13., 2., 3.]
     );
@@ -1075,7 +1036,10 @@ fn make_object_definition_moves_group_contents_keeps_transform_and_undoes_as_one
                 && resource.label == "Group")
     );
     let after = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    assert_eq!(before.nodes[&shape].start, after.nodes[&shape].start);
+    assert_eq!(
+        before.nodes[&shape].transform,
+        after.nodes[&shape].transform
+    );
 }
 
 #[test]
@@ -1245,7 +1209,7 @@ fn create_then_unpack_in_one_apply_has_no_transient_history_node() {
     );
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     let placement = evaluated.nodes[&change.created[0]]
-        .start
+        .transform
         .transform_point([0., 0., 0.]);
     assert_eq!(placement, [2., 3., 4.]);
     session.document().validate().unwrap();

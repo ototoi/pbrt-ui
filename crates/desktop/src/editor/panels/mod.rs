@@ -88,7 +88,6 @@ impl EditorPanel {
                 cx.new(|cx| render_settings::SettingsForm::new(session.clone(), window, cx))
             }),
             transform_forms: Vec::new(),
-            animated_transform_form: None,
             parameter_forms: Vec::new(),
             label_input: None,
             animator_input: None,

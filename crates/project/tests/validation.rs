@@ -607,3 +607,25 @@ fn a_camera_attached_group_needs_the_world_and_an_options_camera() {
         "the target must be an options camera"
     );
 }
+
+#[test]
+fn camera_pose_samples_must_match() {
+    let (mut document, _, _) = native_scene();
+    let camera = Node::new(
+        "Camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: Vec::new(),
+            pose: Some(CameraPose {
+                start: project::math::Mat4::identity().0,
+                end: project::math::Mat4::translation(0., 1., 0.).0,
+            }),
+        },
+    );
+    let scene = scene_mut(&mut document);
+    scene.options.push(camera.id);
+    scene.nodes.insert(camera.id, camera);
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("animated"), "{error}");
+}

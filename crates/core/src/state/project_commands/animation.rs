@@ -203,16 +203,6 @@ impl CoreState {
         let view = snapshot
             .scene_view()
             .map_err(crate::project_io::project_error)?;
-        let legacy = project::legacy_animated_diagnostics(&view);
-        if !legacy.is_empty() {
-            return Err(invalid(
-                "scene has legacy AnimatedTransform; timeline selection is refused",
-            )
-            .with_details(json!({
-                "reason":"legacy_animated_transform",
-                "causes": legacy.iter().map(wire_diagnostic).collect::<Vec<_>>(),
-            })));
-        }
         let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
         let duration_seconds = prepared.timeline_duration();
         let fps = prepared.fps();
@@ -414,11 +404,6 @@ impl CoreState {
             let view = snapshot
                 .scene_view()
                 .map_err(crate::project_io::project_error)?;
-            let legacy = project::legacy_animated_diagnostics(&view);
-            if !legacy.is_empty() {
-                return Err(invalid("scene has legacy AnimatedTransform; timeline selection is refused")
-                    .with_details(json!({"reason":"legacy_animated_transform","causes":legacy.iter().map(wire_diagnostic).collect::<Vec<_>>()})));
-            }
             let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
             let duration = prepared.timeline_duration();
             let fps = prepared.fps();
@@ -488,16 +473,6 @@ impl CoreState {
         let view = snapshot
             .scene_view()
             .map_err(crate::project_io::project_error)?;
-        let legacy = project::legacy_animated_diagnostics(&view);
-        if !legacy.is_empty() {
-            return Err(invalid(
-                "scene has legacy AnimatedTransform; timeline selection is refused",
-            )
-            .with_details(json!({
-                "reason":"legacy_animated_transform",
-                "causes": legacy.iter().map(wire_diagnostic).collect::<Vec<_>>(),
-            })));
-        }
         Ok(Some((
             Box::new(project::PreparedAnimation::prepare(
                 &view, &timeline, &clips,

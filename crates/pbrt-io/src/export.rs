@@ -694,7 +694,7 @@ fn normal_map_plan(
         } else {
             Orientation::Standard
         };
-        let mirrored_transform = crate::emit::determinant(&state.start) < 0.;
+        let mirrored_transform = crate::emit::determinant(&state.transform) < 0.;
         let needs_variant = match orientation {
             Orientation::Standard => mirrored_transform,
             Orientation::Mirrored => !mirrored_transform,

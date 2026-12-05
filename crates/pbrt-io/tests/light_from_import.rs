@@ -184,7 +184,7 @@ fn a_point_light_with_a_from_folds_into_its_own_run() {
     assert_eq!(floats(parameters, "I"), Some(vec![10., 10., 10.]));
     let evaluated = evaluate(&document.scene_view(scene(document)).unwrap()).unwrap();
     near_matrix(
-        &evaluated.nodes[&light].start,
+        &evaluated.nodes[&light].transform,
         &Mat4::translation(3., 1., 4.),
         "the world frame is Translate(from) under the identity",
     );
@@ -245,8 +245,8 @@ fn a_distant_light_folds_its_from_and_keeps_its_direction() {
     // now carries the translation, and translations never move vectors.
     let evaluated = evaluate(&document.scene_view(scene(document)).unwrap()).unwrap();
     let state = &evaluated.nodes[&light];
-    let origin = state.start.transform_point([0., 0., 0.]);
-    let toward = state.start.transform_point([-5., 0., 0.]);
+    let origin = state.transform.transform_point([0., 0., 0.]);
+    let toward = state.transform.transform_point([-5., 0., 0.]);
     assert!(
         (toward[0] - origin[0] + 5.).abs() < 1e-9
             && (toward[1] - origin[1]).abs() < 1e-9
@@ -404,8 +404,7 @@ fn the_fold_keeps_every_evaluated_light_exactly_where_it_was() {
                 .nodes
                 .get(id)
                 .unwrap_or_else(|| panic!("a node lost its evaluation"));
-            assert_eq!(was.start, now.start, "node {id} moved");
-            assert_eq!(was.end, now.end, "node {id} moved");
+            assert_eq!(was.transform, now.transform, "node {id} moved");
             continue;
         };
         let NodeKind::Entity {
@@ -428,7 +427,7 @@ fn the_fold_keeps_every_evaluated_light_exactly_where_it_was() {
                 folded_run(&after, scene, *id).is_none(),
                 "{implementation}: nothing to fold"
             );
-            assert_eq!(was.start, now.start, "{implementation}");
+            assert_eq!(was.transform, now.transform, "{implementation}");
             assert_eq!(
                 point3(parameters, "from").unwrap_or([0., 0., 0.]),
                 [0., 0., 0.]
@@ -450,13 +449,11 @@ fn the_fold_keeps_every_evaluated_light_exactly_where_it_was() {
         // the direction (spot and distant) the renderer uses are
         // identical.
         let translate = Mat4::translation(before_from[0], before_from[1], before_from[2]);
-        for (was_sample, now_sample) in [(was.start, now.start), (was.end, now.end)] {
-            near_matrix(
-                &now_sample,
-                &was_sample.compose(translate),
-                &format!("{implementation}'s samples"),
-            );
-        }
+        near_matrix(
+            &now.transform,
+            &was.transform.compose(translate),
+            &format!("{implementation}'s samples"),
+        );
         // `to` moves for the lights that read it; a point light has no
         // `to` and keeps whatever unused row it carried.
         if matches!(implementation.as_str(), "spot" | "distant") {
@@ -593,8 +590,8 @@ fn villa_lights_fold_where_the_evaluation_says() {
         );
         let translate = Mat4::translation(before_from[0], before_from[1], before_from[2]);
         near_matrix(
-            &now.start,
-            &was.start.compose(translate),
+            &now.transform,
+            &was.transform.compose(translate),
             &format!("{implementation}'s world frame"),
         );
         if implementation == "spot" {

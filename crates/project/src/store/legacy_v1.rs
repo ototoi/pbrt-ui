@@ -567,10 +567,8 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                 ResourceKind::Texture | ResourceKind::Medium | ResourceKind::ObjectDefinition
             )
             .then(|| CapturedTransform {
-                start: state.start.0,
-                end: state.end.0,
-                active: state.active,
-                times: state.times,
+                start: state.transform.0,
+                end: state.transform.0,
             }),
             graphics: match old.kind {
                 ResourceKind::ObjectDefinition => Some(CapturedGraphics {
@@ -907,20 +905,10 @@ fn evaluate_legacy(document: &LegacyDocument) -> Result<BTreeMap<ResourceId, Gra
     let mut coordinates = BTreeMap::new();
     let mut state = GraphicsState::default();
     for id in &document.scene.options {
-        if let LegacyNodeKind::State {
-            operation: StateOperation::TransformTimes(times),
-        } = &document.scene.nodes[id].data
-        {
-            state.times = *times;
-        }
-    }
-    for id in &document.scene.options {
         legacy_node(document, *id, &mut state, &mut states, &mut coordinates)?;
     }
-    state.start = crate::math::Mat4::identity();
-    state.end = crate::math::Mat4::identity();
-    state.active = ActiveSamples::All;
-    coordinates.insert("world".into(), (state.start, state.end));
+    state.transform = crate::math::Mat4::identity();
+    coordinates.insert("world".into(), state.transform);
     legacy_node(
         document,
         document.scene.world,
@@ -936,7 +924,7 @@ fn legacy_node(
     id: NodeId,
     state: &mut GraphicsState,
     states: &mut BTreeMap<ResourceId, GraphicsState>,
-    coordinates: &mut BTreeMap<String, (crate::math::Mat4, crate::math::Mat4)>,
+    coordinates: &mut BTreeMap<String, crate::math::Mat4>,
 ) -> Result<()> {
     match &document.scene.nodes[&id].data {
         LegacyNodeKind::Scope { scope, children } => {
@@ -947,17 +935,13 @@ fn legacy_node(
             match scope {
                 ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,
                 ScopeKind::Transform => {
-                    state.start = previous.start;
-                    state.end = previous.end;
-                    state.active = previous.active;
+                    state.transform = previous.transform;
                 }
                 ScopeKind::World => {}
             }
         }
         LegacyNodeKind::State { operation } => match operation {
             StateOperation::Transform(op) => state.apply(op)?,
-            StateOperation::ActiveTransform(active) => state.active = *active,
-            StateOperation::TransformTimes(_) => {}
             StateOperation::Material(binding) => state.material = binding.clone(),
             StateOperation::Medium { inside, outside } => {
                 state.inside_medium = *inside;
@@ -968,13 +952,13 @@ fn legacy_node(
             }
             StateOperation::ColorSpace(name) => state.color_space = name.clone(),
             StateOperation::DefineCoordinates(name) => {
-                coordinates.insert(name.clone(), (state.start, state.end));
+                coordinates.insert(name.clone(), state.transform);
             }
             StateOperation::UseCoordinates(name) => {
-                let (start, end) = coordinates
+                let transform = *coordinates
                     .get(name)
                     .ok_or_else(|| invalid("unknown coordinate system"))?;
-                state.set(*start, *end, true)?;
+                state.set(transform, true)?;
             }
         },
         LegacyNodeKind::ResourceDeclaration {
@@ -1000,11 +984,9 @@ fn legacy_node(
             entity: EntityKind::Camera,
             ..
         } => {
-            let start = crate::math::inverse(state.start)
+            let transform = crate::math::inverse(state.transform)
                 .ok_or_else(|| invalid("singular camera transform"))?;
-            let end = crate::math::inverse(state.end)
-                .ok_or_else(|| invalid("singular camera transform"))?;
-            coordinates.insert("camera".into(), (start, end));
+            coordinates.insert("camera".into(), transform);
         }
         LegacyNodeKind::Retained { .. } => {}
         _ => {}

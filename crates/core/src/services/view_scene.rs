@@ -10,7 +10,7 @@ pub(super) fn write_view_scene(
     let camera = &view.camera;
     let aspect = view.size[0] as f64 / view.size[1] as f64;
     let camera_directive = format!(
-        "ActiveTransform All\nIdentity\n{}LookAt {} {} {} {} {} {} {} {} {}\nMediumInterface \"\" \"\"\nCamera \"perspective\" \"float fov\" [{}] \"float screenwindow\" [{} {} -1 1] \"float lensradius\" [0] \"float shutteropen\" [{}] \"float shutterclose\" [{}]\n",
+        "Identity\n{}LookAt {} {} {} {} {} {} {} {} {}\nMediumInterface \"\" \"\"\nCamera \"perspective\" \"float fov\" [{}] \"float screenwindow\" [{} {} -1 1] \"float lensradius\" [0] \"float shutteropen\" [{}] \"float shutterclose\" [{}]\n",
         // A right-handed scene's mirror, as its own cameras carry it.
         if camera.mirror { "Scale -1 1 1\n" } else { "" },
         camera.eye[0],

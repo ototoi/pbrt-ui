@@ -126,7 +126,7 @@ impl CoreState {
             else {
                 continue;
             };
-            if before.start == after.start && before.end == after.end {
+            if before.transform == after.transform {
                 continue;
             }
             // A node inside an object definition: its draws surface through
@@ -188,13 +188,6 @@ impl CoreState {
     }
 }
 
-/// The `new × base⁻¹` pair for one changed Shape, ObjectInstance, or static light.
-/// The preview keys a draw by its `entity_id` and a light by its own record
-/// ID. Each pair contains the start and end matrices in row-major order. Only static nodes (start == end on both
-/// sides) answer: an animated draw is sampled at shutter times between
-/// the transform times, and a light record carries one sample — either
-/// way endpoint deltas cannot retarget exactly. A non-invertible base
-/// matrix is a fallback too.
 fn animation_transform_deltas(
     animation: &crate::state::project_commands::AnimationSession,
     base: &PreviewBase,
@@ -258,28 +251,21 @@ fn animation_transform_deltas(
     })
 }
 
+/// The `new × base⁻¹` pair for one changed Shape, ObjectInstance, or static light.
+/// The preview keys a draw by its `entity_id` and a light by its own record
+/// ID. The pair repeats the single static matrix in the wire's historical
+/// start/end slots. A non-invertible base matrix is a fallback.
 fn delta_pair(
     before: &project::GraphicsState,
     after: &project::GraphicsState,
     id: project::NodeId,
     deltas: &mut serde_json::Map<String, Value>,
 ) -> Result<(), &'static str> {
-    if before.start != before.end || after.start != after.end {
-        return Err("animated");
-    }
-    let (Some(base_start), Some(base_end)) = (
-        project::math::inverse(before.start),
-        project::math::inverse(before.end),
-    ) else {
+    let Some(base_inverse) = project::math::inverse(before.transform) else {
         return Err("singular_base_matrix");
     };
-    deltas.insert(
-        id.to_string(),
-        json!([
-            after.start.compose(base_start).0,
-            after.end.compose(base_end).0,
-        ]),
-    );
+    let delta = after.transform.compose(base_inverse).0;
+    deltas.insert(id.to_string(), json!([delta, delta]));
     Ok(())
 }
 
@@ -289,8 +275,8 @@ fn delta_pair(
 /// the current one in full. Removing rather than matching transform nodes
 /// lets the desktop's `set_local_trs`, which rebuilds a group's transform
 /// run under new node ids, take the fast path. Anything else that differs
-/// (parameters, resources, definition nodes, other nodes, TransformTimes,
-/// ActiveTransform, …) is a full rebuild; a camera pose counts as a transform.
+/// (parameters, resources, definition nodes, other nodes, …) is a full
+/// rebuild; a camera pose counts as a transform.
 pub(super) fn transform_only(
     base: &project::ProjectDocument,
     current: &project::ProjectDocument,

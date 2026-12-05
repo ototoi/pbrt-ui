@@ -226,7 +226,6 @@ fn assert_document_has_no_transform_stream(document: &ProjectDocument, scene: Sc
                 kind(document, scene, id),
                 NodeKind::State {
                     operation: StateOperation::Transform(_)
-                        | StateOperation::ActiveTransform(_)
                         | StateOperation::DefineCoordinates(_)
                         | StateOperation::UseCoordinates(_)
                 }

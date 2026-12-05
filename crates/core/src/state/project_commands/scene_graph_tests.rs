@@ -311,56 +311,33 @@ fn scene_graph_pose() -> project::CameraPose {
     }
 }
 
-/// A camera's local is its pose and edits refuse the static API:
-/// a posed animated camera reports per-sample poses; a camera without a
-/// pose (an older import) is read-only with the older-import reason.
+/// A camera's local is its pose; a camera without a pose (an older
+/// import) is read-only with the older-import reason.
 #[test]
-fn camera_poses_report_local_samples_and_older_import_reasons() {
-    let times = state("TransformTimes", StateOperation::TransformTimes([2., 5.]));
-    let mut animated = posed_camera("Animated Camera", "perspective");
-    let start = project::math::Mat4::translation(0., 0., 1.).0;
-    let end = project::math::Mat4::translation(0., 4., 0.).0;
+fn camera_poses_report_local_matrices_and_older_import_reasons() {
+    let pose = project::math::Mat4::translation(0., 0., 1.).0;
+    let mut posed = posed_camera("Posed Camera", "perspective");
     if let NodeKind::Entity {
         pose: Some(node_pose),
         ..
-    } = &mut animated.data
+    } = &mut posed.data
     {
-        *node_pose = project::CameraPose { start, end };
+        *node_pose = project::CameraPose {
+            start: pose,
+            end: pose,
+        };
     }
-    let mut core = loaded(document(
-        &[&times, &animated],
-        &[],
-        vec![times.clone(), animated.clone()],
-    ));
+    let mut core = loaded(document(&[&posed], &[], vec![posed.clone()]));
     let details = ok(
         &mut core,
         Method::ProjectGetNode,
-        json!({"node_id":animated.id}),
+        json!({"node_id":posed.id}),
     );
     let transform = component(&details, "transform").clone();
     assert_eq!(transform["local"]["parent"], "root");
-    assert_eq!(transform["local"]["matrix"], Value::Null);
-    assert_eq!(transform["local"]["matrix_reason"], "animated");
-    assert_eq!(transform["local"]["samples"]["times"], json!([2., 5.]));
-    assert_eq!(
-        transform["local"]["samples"]["start"]["matrix"],
-        json!(start)
-    );
-    assert_eq!(transform["local"]["samples"]["end"]["matrix"], json!(end));
-    assert_eq!(transform["editable"], false);
-
-    let rejected = call(
-        &mut core,
-        Method::ProjectApply,
-        json!({"edits":[{"kind":"set_local_matrix","node_id":animated.id,
-            "matrix":project::math::Mat4::identity().0}]}),
-    );
-    assert!(
-        rejected
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.message.contains("animated"))
-    );
+    assert_eq!(transform["local"]["matrix"], json!(pose));
+    assert_eq!(transform["editable"], true);
+    assert!(transform["local"]["samples"].is_null(), "{transform}");
 
     // A camera without a pose is an older import: read-only with the
     // older-import reason, edits refused by the session.
@@ -1185,7 +1162,7 @@ fn a_declared_alpha_mask_is_its_own_component() {
 /// reasons reported where a local matrix or a TRS does not exist.
 #[test]
 fn transform_components_report_the_local_matrix_and_trs() {
-    use project::{ActiveSamples, math::Mat4, transform_trs};
+    use project::{math::Mat4, transform_trs};
     let t = |v: [f64; 3]| {
         state(
             "t",
@@ -1234,13 +1211,6 @@ fn transform_components_report_the_local_matrix_and_trs() {
         shape("H"),
     );
     let h_group = owned_group("HG", &[&h_u, &h], &h);
-    let (k_a, k_t, k_b, k) = (
-        state("end", StateOperation::ActiveTransform(ActiveSamples::End)),
-        t([1., 0., 0.]),
-        state("all", StateOperation::ActiveTransform(ActiveSamples::All)),
-        shape("K"),
-    );
-    let k_group = owned_group("KG", &[&k_a, &k_t, &k_b, &k], &k);
     let (z_s, z) = (scale([0., 1., 1.]), shape("Z"));
     let z_group = owned_group("ZG", &[&z_s, &z], &z);
     let look = state(
@@ -1252,15 +1222,14 @@ fn transform_components_report_the_local_matrix_and_trs() {
     let camera = entity("Camera", EntityKind::Camera, "perspective");
     let nodes: Vec<Node> = [
         &p_t, &p_r, &d_t, &d_r, &d_s, &a, &d, &sibling, &e_i, &e_t, &e, &e_group, &p, &f_c, &f,
-        &f_group, &define, &h_u, &h, &h_group, &k_a, &k_t, &k_b, &k, &k_group, &z_s, &z, &z_group,
-        &look, &camera,
+        &f_group, &define, &h_u, &h, &h_group, &z_s, &z, &z_group, &look, &camera,
     ]
     .into_iter()
     .cloned()
     .collect();
     let mut core = loaded(document(
         &[&look, &camera],
-        &[&p, &f_group, &define, &h_group, &k_group, &z_group],
+        &[&p, &f_group, &define, &h_group, &z_group],
         nodes,
     ));
     let transform = |core: &mut CoreState, node: &Node| {
@@ -1340,9 +1309,6 @@ fn transform_components_report_the_local_matrix_and_trs() {
     let found = transform(&mut core, &h);
     assert_eq!(found["local"]["matrix"], Value::Null);
     assert_eq!(found["local"]["matrix_reason"], "coordinate_system");
-    let found = transform(&mut core, &k);
-    assert_eq!(found["local"]["matrix_reason"], "animated");
-    assert_eq!(found["world_trs_reason"], "animated");
     let found = transform(&mut core, &z);
     assert_eq!(found["local"]["trs_reason"], "singular");
 
@@ -1358,420 +1324,6 @@ fn transform_components_report_the_local_matrix_and_trs() {
     );
 }
 
-#[test]
-fn animated_transform_samples_are_local_and_use_endpoint_specific_roots() {
-    use project::{ActiveSamples, math::Mat4};
-    let times = state("TransformTimes", StateOperation::TransformTimes([0.2, 0.8]));
-    let look = state(
-        "LookAt",
-        StateOperation::Transform(TransformOperation::LookAt([
-            0., 0., 12., 0., 0., 0., 0., 1., 0.,
-        ])),
-    );
-    let camera = entity("Camera", EntityKind::Camera, "perspective");
-
-    // Both the parent and child's Transform samples move. The local values
-    // remain -1 and +1 instead of displaying the child's world positions.
-    let parent_start = state(
-        "Parent Start",
-        StateOperation::ActiveTransform(ActiveSamples::Start),
-    );
-    let parent_start_move = state(
-        "Parent Start Move",
-        StateOperation::Transform(TransformOperation::Translate([5., 0., 0.])),
-    );
-    let parent_end = state(
-        "Parent End",
-        StateOperation::ActiveTransform(ActiveSamples::End),
-    );
-    let parent_end_move = state(
-        "Parent End Move",
-        StateOperation::Transform(TransformOperation::Translate([8., 0., 0.])),
-    );
-    let parent_all = state(
-        "Parent All",
-        StateOperation::ActiveTransform(ActiveSamples::All),
-    );
-    let child_start = state(
-        "Child Start",
-        StateOperation::ActiveTransform(ActiveSamples::Start),
-    );
-    let child_start_move = state(
-        "Child Start Move",
-        StateOperation::Transform(TransformOperation::Translate([-1., 0., 0.])),
-    );
-    let child_end = state(
-        "Child End",
-        StateOperation::ActiveTransform(ActiveSamples::End),
-    );
-    let child_end_move = state(
-        "Child End Move",
-        StateOperation::Transform(TransformOperation::Translate([1., 0., 0.])),
-    );
-    let child_all = state(
-        "Child All",
-        StateOperation::ActiveTransform(ActiveSamples::All),
-    );
-    let child_shape = entity("Child", EntityKind::Shape, "sphere");
-    let child_group = owned_group(
-        "Child Group",
-        &[
-            &child_start,
-            &child_start_move,
-            &child_end,
-            &child_end_move,
-            &child_all,
-            &child_shape,
-        ],
-        &child_shape,
-    );
-    let parent = group(
-        "Parent",
-        &[
-            &parent_start,
-            &parent_start_move,
-            &parent_end,
-            &parent_end_move,
-            &parent_all,
-            &child_group,
-        ],
-    );
-
-    // A mixed run is relative at Start but replaces the CTM at End. Only the
-    // End sample gets root semantics.
-    let root_start = state(
-        "Root Start",
-        StateOperation::ActiveTransform(ActiveSamples::Start),
-    );
-    let root_start_move = state(
-        "Root Start Move",
-        StateOperation::Transform(TransformOperation::Translate([1., 0., 0.])),
-    );
-    let root_end = state(
-        "Root End",
-        StateOperation::ActiveTransform(ActiveSamples::End),
-    );
-    let root_end_replace = state(
-        "Root End Replace",
-        StateOperation::Transform(TransformOperation::Replace(
-            Mat4::translation(30., 0., 0.).0,
-        )),
-    );
-    let root_all = state(
-        "Root All",
-        StateOperation::ActiveTransform(ActiveSamples::All),
-    );
-    let root_shape = entity("Root Reset", EntityKind::Shape, "sphere");
-    let root_group = owned_group(
-        "Mixed Reset Group",
-        &[
-            &root_start,
-            &root_start_move,
-            &root_end,
-            &root_end_replace,
-            &root_all,
-            &root_shape,
-        ],
-        &root_shape,
-    );
-    let world_parent = group("World Parent", &[&parent, &root_group]);
-
-    let nodes = [
-        &times,
-        &look,
-        &camera,
-        &parent_start,
-        &parent_start_move,
-        &parent_end,
-        &parent_end_move,
-        &parent_all,
-        &child_start,
-        &child_start_move,
-        &child_end,
-        &child_end_move,
-        &child_all,
-        &child_shape,
-        &child_group,
-        &parent,
-        &root_start,
-        &root_start_move,
-        &root_end,
-        &root_end_replace,
-        &root_all,
-        &root_shape,
-        &root_group,
-        &world_parent,
-    ]
-    .into_iter()
-    .cloned()
-    .collect();
-    let mut core = loaded(document(&[&times, &look, &camera], &[&world_parent], nodes));
-    let transform = |core: &mut CoreState, node: &Node| {
-        let details = ok(core, Method::ProjectGetNode, json!({"node_id":node.id}));
-        component(&details, "transform").clone()
-    };
-    let child = transform(&mut core, &child_shape);
-    assert_eq!(child["local"]["matrix"], Value::Null);
-    assert_eq!(child["local"]["matrix_reason"], "animated");
-    assert_eq!(child["local"]["samples"]["times"], json!([0.2, 0.8]));
-    assert_eq!(
-        child["local"]["samples"]["start"]["trs"]["translation"][0],
-        -1.
-    );
-    assert_eq!(
-        child["local"]["samples"]["end"]["trs"]["translation"][0],
-        1.
-    );
-    assert_eq!(
-        child["local"]["samples"]["start"]["matrix_reason"],
-        Value::Null
-    );
-    assert_eq!(
-        child["local"]["samples"]["end"]["matrix_reason"],
-        Value::Null
-    );
-
-    let root = transform(&mut core, &root_shape);
-    assert_eq!(root["local"]["matrix_reason"], "animated");
-    assert_eq!(
-        root["local"]["samples"]["start"]["trs"]["translation"][0],
-        1.
-    );
-    assert_eq!(
-        root["local"]["samples"]["end"]["trs"]["translation"][0],
-        30.
-    );
-    // the run's `Transform` reset belongs to an older import; both
-    // endpoints read through the ordinary group relation.
-    assert_eq!(root["local"]["samples"]["start"]["parent"], "group");
-    assert_eq!(root["local"]["samples"]["end"]["parent"], "group");
-
-    let rejected = call(
-        &mut core,
-        Method::ProjectApply,
-        json!({"edits":[{"kind":"set_local_trs","node_id":child_shape.id,
-            "translation":[0.0,0.0,0.0],"rotation_euler_degrees":[0.0,0.0,0.0],
-            "scale":[1.0,1.0,1.0]}]}),
-    );
-    assert!(rejected.is_err(), "animated local edits remain unsupported");
-}
-
-#[test]
-fn animated_camera_shear_and_singular_parent_samples_are_reported_per_endpoint() {
-    use project::{ActiveSamples, math::Mat4};
-    let times = state("TransformTimes", StateOperation::TransformTimes([2., 5.]));
-    let look_start = state(
-        "Camera Start",
-        StateOperation::ActiveTransform(ActiveSamples::Start),
-    );
-    let look_start_pose = state(
-        "Camera Start Pose",
-        StateOperation::Transform(TransformOperation::LookAt([
-            0., 0., 5., 0., 0., 0., 0., 1., 0.,
-        ])),
-    );
-    let look_end = state(
-        "Camera End",
-        StateOperation::ActiveTransform(ActiveSamples::End),
-    );
-    let look_end_pose = state(
-        "Camera End Pose",
-        StateOperation::Transform(TransformOperation::LookAt([
-            3., 1., 7., 0., 0., 0., 0., 1., 0.,
-        ])),
-    );
-    let camera_all = state(
-        "Camera All",
-        StateOperation::ActiveTransform(ActiveSamples::All),
-    );
-    let camera = entity("Animated Camera", EntityKind::Camera, "perspective");
-
-    let shear_group = {
-        let mut shear = Mat4::identity().0;
-        shear[1] = 0.5;
-        let start = state(
-            "Shear Start",
-            StateOperation::ActiveTransform(ActiveSamples::Start),
-        );
-        let start_shear = state(
-            "Start Shear",
-            StateOperation::Transform(TransformOperation::Concat(shear)),
-        );
-        let end = state(
-            "Shear End",
-            StateOperation::ActiveTransform(ActiveSamples::End),
-        );
-        let end_move = state(
-            "End Move",
-            StateOperation::Transform(TransformOperation::Translate([2., 0., 0.])),
-        );
-        let all = state(
-            "Shear All",
-            StateOperation::ActiveTransform(ActiveSamples::All),
-        );
-        let shape = entity("Shear Animated", EntityKind::Shape, "sphere");
-        let group = owned_group(
-            "Shear Group",
-            &[&start, &start_shear, &end, &end_move, &all, &shape],
-            &shape,
-        );
-        (start, start_shear, end, end_move, all, shape, group)
-    };
-
-    let singular_parent = {
-        let start = state(
-            "Singular Start",
-            StateOperation::ActiveTransform(ActiveSamples::Start),
-        );
-        let start_scale = state(
-            "Singular Scale",
-            StateOperation::Transform(TransformOperation::Scale([0., 1., 1.])),
-        );
-        let end = state(
-            "Singular End",
-            StateOperation::ActiveTransform(ActiveSamples::End),
-        );
-        let end_move = state(
-            "Parent End Move",
-            StateOperation::Transform(TransformOperation::Translate([5., 0., 0.])),
-        );
-        let all = state(
-            "Singular All",
-            StateOperation::ActiveTransform(ActiveSamples::All),
-        );
-        let child_start = state(
-            "Local Start",
-            StateOperation::ActiveTransform(ActiveSamples::Start),
-        );
-        let child_start_move = state(
-            "Local Start Move",
-            StateOperation::Transform(TransformOperation::Translate([2., 0., 0.])),
-        );
-        let child_end = state(
-            "Local End",
-            StateOperation::ActiveTransform(ActiveSamples::End),
-        );
-        let child_end_move = state(
-            "Local End Move",
-            StateOperation::Transform(TransformOperation::Translate([3., 0., 0.])),
-        );
-        let child_all = state(
-            "Local All",
-            StateOperation::ActiveTransform(ActiveSamples::All),
-        );
-        let shape = entity("Singular Child", EntityKind::Shape, "sphere");
-        let child = owned_group(
-            "Singular Child Group",
-            &[
-                &child_start,
-                &child_start_move,
-                &child_end,
-                &child_end_move,
-                &child_all,
-                &shape,
-            ],
-            &shape,
-        );
-        let parent = group(
-            "Singular Parent",
-            &[&start, &start_scale, &end, &end_move, &all, &child],
-        );
-        (
-            start,
-            start_scale,
-            end,
-            end_move,
-            all,
-            child_start,
-            child_start_move,
-            child_end,
-            child_end_move,
-            child_all,
-            shape,
-            child,
-            parent,
-        )
-    };
-
-    let nodes = [
-        &times,
-        &look_start,
-        &look_start_pose,
-        &look_end,
-        &look_end_pose,
-        &camera_all,
-        &camera,
-        &shear_group.0,
-        &shear_group.1,
-        &shear_group.2,
-        &shear_group.3,
-        &shear_group.4,
-        &shear_group.5,
-        &shear_group.6,
-        &singular_parent.0,
-        &singular_parent.1,
-        &singular_parent.2,
-        &singular_parent.3,
-        &singular_parent.4,
-        &singular_parent.5,
-        &singular_parent.6,
-        &singular_parent.7,
-        &singular_parent.8,
-        &singular_parent.9,
-        &singular_parent.10,
-        &singular_parent.11,
-        &singular_parent.12,
-    ]
-    .into_iter()
-    .cloned()
-    .collect();
-    let mut core = loaded(document(
-        &[
-            &times,
-            &look_start,
-            &look_start_pose,
-            &look_end,
-            &look_end_pose,
-            &camera_all,
-            &camera,
-        ],
-        &[&shear_group.6, &singular_parent.12],
-        nodes,
-    ));
-    let transform = |core: &mut CoreState, node: &Node| {
-        let details = ok(core, Method::ProjectGetNode, json!({"node_id":node.id}));
-        component(&details, "transform").clone()
-    };
-    let camera_view = transform(&mut core, &camera);
-    let samples = &camera_view["local"]["samples"];
-    assert_eq!(camera_view["local"]["matrix_reason"], "animated");
-    assert_eq!(samples["times"], json!([2., 5.]));
-    assert_eq!(samples["start"]["trs"]["translation"], json!([0., 0., 5.]));
-    assert_eq!(samples["end"]["trs"]["translation"], json!([3., 1., 7.]));
-
-    let shear = transform(&mut core, &shear_group.5);
-    assert_eq!(shear["local"]["matrix_reason"], "animated");
-    assert_eq!(shear["local"]["samples"]["start"]["trs"], Value::Null);
-    assert_eq!(shear["local"]["samples"]["start"]["trs_reason"], "shear");
-    assert!(shear["local"]["samples"]["start"]["matrix"].is_array());
-    assert!(shear["local"]["samples"]["end"]["trs"].is_object());
-
-    let singular = transform(&mut core, &singular_parent.10);
-    assert_eq!(singular["local"]["matrix_reason"], "animated");
-    assert_eq!(singular["local"]["samples"]["start"]["matrix"], Value::Null);
-    assert_eq!(
-        singular["local"]["samples"]["start"]["matrix_reason"],
-        "singular"
-    );
-    assert!(singular["local"]["samples"]["end"]["matrix"].is_array());
-    assert_eq!(
-        singular["local"]["samples"]["end"]["trs"]["translation"][0],
-        3.
-    );
-}
-
-/// A preset adds no PBRT `Identity`, so under a moved parent it inherits the
-/// parent's transform and its local is the identity.
 #[test]
 fn presets_inherit_their_parents_transform() {
     use project::math::Mat4;

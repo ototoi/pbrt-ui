@@ -4,16 +4,24 @@
 //! subscribe to the same event stream (P1/P5 parity by construction).
 use crate::{Error, check, invalid, unsupported};
 use project::{
-    ActiveSamples, AssetId, ConfigurationKind, EntityKind, EvaluatedScene, FloatValue,
-    MaterialBinding, NodeId, NodeKind, OptionValue, ParameterValues, ProjectDocument, ProjectStore,
-    Resource, ResourceId, ResourceKind, SceneView, ScopeKind, StateOperation, TextureValueType,
-    TransformOperation,
+    AssetId, ConfigurationKind, EntityKind, EvaluatedScene, FloatValue, MaterialBinding, NodeId,
+    NodeKind, OptionValue, ParameterValues, ProjectDocument, ProjectStore, Resource, ResourceId,
+    ResourceKind, SceneView, ScopeKind, StateOperation, TextureValueType, TransformOperation,
 };
 use protocol::EntityId;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
 };
+
+/// PBRT's ActiveTransform selector. Only the sequence writer emits these;
+/// the static project model has no such concept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActiveSamples {
+    All,
+    Start,
+    End,
+}
 
 /// One emitted token in its scene.pbrt spelling. `Quoted` holds the unescaped
 /// text; the lexeme re-quotes it.
@@ -592,17 +600,8 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if let Some(camera) = sequence_camera {
             self.sequence_camera(sink, camera)?;
         } else {
-            if state.times != final_state.times {
-                sink.begin("TransformTimes", false)?;
-                for time in state.times {
-                    sink.positional(&Token::Number(format!("{time}")))?;
-                }
-                sink.end_directive()?;
-            }
-            // A posed camera writes its own inverse pose — one transform when
-            // static, a per-sample split with `ActiveTransform` choreography when
-            // animated. No pose (a saved project) keeps reproducing the evaluated
-            // declaration state exactly as the parser saw it.
+            // A posed camera writes its own inverse pose. No pose (an older
+            // saved project) reproduces the evaluated declaration state.
             match pose.as_ref() {
                 Some(pose) => self.emit_pose(sink, pose)?,
                 None => self.declaration_transform(sink, state)?,
@@ -646,13 +645,6 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         }
         if state.color_space != final_state.color_space {
             self.color_space(sink, &final_state.color_space)?;
-        }
-        if sequence_camera.is_none() && state.times != final_state.times {
-            sink.begin("TransformTimes", false)?;
-            for time in final_state.times {
-                sink.positional(&Token::Number(format!("{time}")))?;
-            }
-            sink.end_directive()?;
         }
         Ok(())
     }
@@ -943,70 +935,33 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         let Some(transform) = r.declared_in.as_ref().and_then(|d| d.transform.as_ref()) else {
             return Ok(());
         };
-        if self.sequence.is_none() && transform.times != [0., 1.] {
-            sink.begin("TransformTimes", false)?;
-            for n in transform.times {
-                sink.positional(&Token::Number(format!("{n}")))?;
-            }
-            sink.end_directive()?;
-        }
-        if transform.start == transform.end {
-            self.matrix(sink, "Transform", &transform.start)?;
-        } else {
-            self.active_transform(sink, ActiveSamples::Start)?;
-            self.matrix(sink, "Transform", &transform.start)?;
-            self.active_transform(sink, ActiveSamples::End)?;
-            self.matrix(sink, "Transform", &transform.end)?;
-            self.active_transform(sink, ActiveSamples::All)?;
-        }
+        self.matrix(sink, "Transform", &transform.start)?;
         Ok(())
     }
 
-    /// A posed camera's world-to-camera transform block: a single
-    /// `Transform [inverse(pose)]` before the `Camera` directive when static;
-    /// `ActiveTransform StartTime` / `EndTime` splits of both samples, then
-    /// `ActiveTransform All`, when animated.
+    /// A posed camera's world-to-camera transform block:
+    /// `Transform [inverse(pose)]` before the `Camera` directive.
     fn emit_pose(&self, sink: &mut dyn Emission, pose: &project::CameraPose) -> Result<(), Error> {
-        let inverse_of = |sample: &[f64; 16]| -> Result<[f64; 16], Error> {
-            project::math::inverse(project::math::Mat4(*sample))
-                .map(|matrix| matrix.0)
-                .ok_or_else(|| invalid("a camera pose is not invertible"))
-        };
-        if pose.start == pose.end {
-            self.matrix(sink, "Transform", &inverse_of(&pose.start)?)?;
-        } else {
-            self.active_transform(sink, ActiveSamples::Start)?;
-            self.matrix(sink, "Transform", &inverse_of(&pose.start)?)?;
-            self.active_transform(sink, ActiveSamples::End)?;
-            self.matrix(sink, "Transform", &inverse_of(&pose.end)?)?;
-            self.active_transform(sink, ActiveSamples::All)?;
-        }
-        Ok(())
+        let inverse = project::math::inverse(project::math::Mat4(pose.start))
+            .map(|matrix| matrix.0)
+            .ok_or_else(|| invalid("a camera pose is not invertible"))?;
+        self.matrix(sink, "Transform", &inverse)
     }
 
     /// The camera declaration's own transform reproduction, for cameras that
-    /// carry no pose (saved projects): both samples of the evaluated state,
-    /// per sample, then back to `ActiveTransform All`.
+    /// carry no pose (older saved projects).
     fn declaration_transform(
         &self,
         sink: &mut dyn Emission,
         state: &project::GraphicsState,
     ) -> Result<(), Error> {
-        let samples = [
-            (ActiveSamples::Start, &state.start),
-            (ActiveSamples::End, &state.end),
-        ];
-        for (active, sample) in samples {
-            self.active_transform(sink, active)?;
-            self.matrix(sink, "Transform", &sample.0)?;
-        }
-        self.active_transform(sink, ActiveSamples::All)
+        self.matrix(sink, "Transform", &state.transform.0)
     }
 
     /// The camera-to-world matrices of a referenced camera: its `pose` when
     /// it carries one, else the inverse of the transform current at its
     /// declaration — the same two cases the evaluator applies.
-    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<([f64; 16], [f64; 16]), Error> {
+    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<[f64; 16], Error> {
         // A sequence frame moves the render camera; groups attached to it
         // follow the sampled pose, as in playback.
         if let Some(sampled) = self
@@ -1014,9 +969,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .and_then(|sequence| sequence.camera.as_ref())
             .filter(|sampled| sampled.node == camera)
         {
-            return Ok((sampled.start.0, sampled.end.unwrap_or(sampled.start).0));
+            return Ok(sampled.start.0);
         }
-        if let Some(project::CameraPose { ref start, ref end }) = self
+        if let Some(project::CameraPose { ref start, .. }) = self
             .view
             .node(camera)
             .map(|node| &node.data)
@@ -1025,19 +980,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 _ => None,
             })
         {
-            return Ok((*start, *end));
+            return Ok(*start);
         }
         let state = self
             .evaluated
             .nodes
             .get(&camera)
             .ok_or_else(|| invalid("camera is missing from scene options"))?;
-        let inverse_of = |sample: &project::math::Mat4| -> Result<[f64; 16], Error> {
-            project::math::inverse(*sample)
-                .map(|matrix| matrix.0)
-                .ok_or_else(|| invalid("singular camera transform"))
-        };
-        Ok((inverse_of(&state.start)?, inverse_of(&state.end)?))
+        project::math::inverse(state.transform)
+            .map(|matrix| matrix.0)
+            .ok_or_else(|| invalid("singular camera transform"))
     }
 
     fn active_transform(
@@ -1195,25 +1147,30 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 // camera-to-world transform, so the exported group renders
                 // where the camera is without referencing it.
                 if let Some(camera) = parent_camera {
-                    let (start_matrix, end_matrix) = self.referenced_camera_to_world(*camera)?;
-                    // The evaluator sets both samples whatever selector is
-                    // active, and the children keep the entry selector.
-                    let entry = self.evaluated.nodes[&id].active;
-                    let last = if start_matrix == end_matrix {
-                        if entry != ActiveSamples::All {
-                            self.active_transform(sink, ActiveSamples::All)?;
+                    // A sequence frame moves the render camera; attached
+                    // groups follow its sampled pose. Static export writes
+                    // one matrix.
+                    if let Some(sampled) = self
+                        .sequence
+                        .and_then(|sequence| sequence.camera.as_ref())
+                        .filter(|sampled| sampled.node == *camera)
+                    {
+                        match sampled.end {
+                            Some(end) if end != sampled.start => {
+                                self.active_transform(sink, ActiveSamples::Start)?;
+                                self.matrix(sink, "Transform", &sampled.start.0)?;
+                                self.active_transform(sink, ActiveSamples::End)?;
+                                self.matrix(sink, "Transform", &end.0)?;
+                                self.active_transform(sink, ActiveSamples::All)?;
+                            }
+                            _ => {
+                                self.active_transform(sink, ActiveSamples::All)?;
+                                self.matrix(sink, "Transform", &sampled.start.0)?;
+                            }
                         }
-                        self.matrix(sink, "Transform", &start_matrix)?;
-                        ActiveSamples::All
                     } else {
-                        self.active_transform(sink, ActiveSamples::Start)?;
-                        self.matrix(sink, "Transform", &start_matrix)?;
-                        self.active_transform(sink, ActiveSamples::End)?;
-                        self.matrix(sink, "Transform", &end_matrix)?;
-                        ActiveSamples::End
-                    };
-                    if last != entry {
-                        self.active_transform(sink, entry)?;
+                        let transform = self.referenced_camera_to_world(*camera)?;
+                        self.matrix(sink, "Transform", &transform)?;
                     }
                 }
                 if let Some(sequence) = self.sequence
@@ -1281,28 +1238,6 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         sink.end_directive()?;
                     }
                 },
-                StateOperation::ActiveTransform(active) => {
-                    sink.begin("ActiveTransform", false)?;
-                    sink.positional(&Token::Word(
-                        match active {
-                            ActiveSamples::All => "All",
-                            ActiveSamples::Start => "StartTime",
-                            ActiveSamples::End => "EndTime",
-                        }
-                        .into(),
-                    ))?;
-                    sink.end_directive()?;
-                }
-                StateOperation::TransformTimes(t) => {
-                    if self.sequence.is_some() {
-                        return Ok(());
-                    }
-                    sink.begin("TransformTimes", false)?;
-                    for n in t {
-                        sink.positional(&Token::Number(format!("{n}")))?;
-                    }
-                    sink.end_directive()?;
-                }
                 StateOperation::Material(binding) => match binding {
                     MaterialBinding::Resource(id) => {
                         sink.begin("NamedMaterial", false)?;
@@ -1389,7 +1324,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 };
                 let split_uv = matches!(orientation, Orientation::Mixed)
                     && !crate::mesh_uv::needs_ply_displacement(parameters);
-                let mirrored_transform = determinant(&self.evaluated.nodes[&id].start) < 0.;
+                let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
                     .filter(|_| {

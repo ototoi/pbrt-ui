@@ -234,33 +234,3 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
         "shear is not arbitrarily decomposed"
     );
 }
-
-#[test]
-fn intermediate_transform_state_does_not_make_a_static_object_legacy_animated() {
-    let (mut document, scene_id, shape_id) = one_shape_document();
-    let mut scene = document.scenes[&scene_id].as_ref().clone();
-    let active_end = Node::new(
-        "ActiveEnd",
-        NodeKind::State {
-            operation: StateOperation::ActiveTransform(ActiveSamples::End),
-        },
-    );
-    scene.nodes.insert(active_end.id, active_end);
-    let state_id = scene
-        .nodes
-        .keys()
-        .find(|id| **id != scene.world && **id != shape_id)
-        .copied()
-        .unwrap();
-    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
-        children.push(state_id);
-        children.push(shape_id);
-    }
-    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
-    let view = document.scene_view(Some(scene_id)).unwrap();
-    assert!(
-        legacy_animated_diagnostics(&view).is_empty(),
-        "{:?}",
-        legacy_animated_diagnostics(&view)
-    );
-}

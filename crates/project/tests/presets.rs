@@ -150,7 +150,7 @@ fn oriented_world(preset: presets::BuiltinPreset, up: Axis) -> math::Mat4 {
         })
         .expect("the preset creates a shape");
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    evaluated.nodes[shape].start
+    evaluated.nodes[shape].transform
 }
 
 #[test]
@@ -502,7 +502,9 @@ fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
         // The evaluated body sits at the look-at point, sized by the view.
         let shape = *change.created.last().unwrap();
         let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-        let origin = evaluated.nodes[&shape].start.transform_point([0., 0., 0.]);
+        let origin = evaluated.nodes[&shape]
+            .transform
+            .transform_point([0., 0., 0.]);
         assert!(
             (origin[0] - view.look_at[0]).abs() < 1e-9
                 && (origin[1] - view.look_at[1]).abs() < 1e-9
@@ -511,7 +513,9 @@ fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
             preset.name
         );
         if preset.id == presets::SHAPE_CUBE.id {
-            let edge = evaluated.nodes[&shape].start.transform_point([1., 0., 0.]);
+            let edge = evaluated.nodes[&shape]
+                .transform
+                .transform_point([1., 0., 0.]);
             let span = ((edge[0] - origin[0]) * (edge[0] - origin[0])
                 + (edge[1] - origin[1]) * (edge[1] - origin[1])
                 + (edge[2] - origin[2]) * (edge[2] - origin[2]))
@@ -555,8 +559,12 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let change = create_with(&mut session, presets::SHAPE_CUBE.id, parent, Some(view));
     let shape = *change.created.last().unwrap();
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    let origin = evaluated.nodes[&shape].start.transform_point([0., 0., 0.]);
-    let edge = evaluated.nodes[&shape].start.transform_point([1., 0., 0.]);
+    let origin = evaluated.nodes[&shape]
+        .transform
+        .transform_point([0., 0., 0.]);
+    let edge = evaluated.nodes[&shape]
+        .transform
+        .transform_point([1., 0., 0.]);
     assert!(
         (0..3).all(|i| (origin[i] - view.look_at[i]).abs() < 1e-9),
         "the cube sits at {origin:?}, not the look-at point"
@@ -797,7 +805,7 @@ fn instance_preset_with_a_view_moves_to_the_look_at_point_without_scaling() {
         }),
     );
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    let matrix = evaluated.nodes[&change.created[1]].start;
+    let matrix = evaluated.nodes[&change.created[1]].transform;
     let origin = matrix.transform_point([0., 0., 0.]);
     assert_eq!(origin, [2., 0., -3.]);
     for (index, expected) in [1., 1., 1.].into_iter().enumerate() {
@@ -858,7 +866,7 @@ fn instance_preset_view_is_local_to_a_moved_parent() {
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     assert_eq!(
         evaluated.nodes[&change.created[1]]
-            .start
+            .transform
             .transform_point([0., 0., 0.]),
         [2., 0., -3.]
     );
@@ -886,7 +894,7 @@ fn instance_preset_without_a_view_stays_at_the_origin() {
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     assert_eq!(
         evaluated.nodes[&change.created[1]]
-            .start
+            .transform
             .transform_point([0., 0., 0.]),
         [0., 0., 0.]
     );

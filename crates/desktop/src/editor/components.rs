@@ -478,7 +478,6 @@ pub fn trs_rows(trs: &Value) -> Vec<(&'static str, String)> {
 /// "The local transform …" / "TRS unavailable: the matrix …".
 pub fn transform_reason(reason: &Value) -> Option<&'static str> {
     Some(match reason.as_str()? {
-        "animated" => "changes over the shutter interval",
         "coordinate_system" => "uses a named coordinate system",
         "singular" => "is singular",
         "shear" => "has shear",

@@ -127,11 +127,15 @@ fn legacy_animated_node(raw: &serde_json::Value) -> Option<(NodeId, String)> {
 }
 
 fn reject_legacy_animated_scene(raw: &serde_json::Value) -> Result<()> {
+    reject_legacy_animated_nodes(raw, "scene")
+}
+
+fn reject_legacy_animated_nodes(raw: &serde_json::Value, fallback: &str) -> Result<()> {
     if let Some((node, label)) = legacy_animated_node(raw) {
         let scene = raw
             .get("label")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("scene")
+            .unwrap_or(fallback)
             .to_owned();
         return Err(ProjectError::LegacyAnimatedTransform { scene, node, label });
     }
@@ -517,6 +521,7 @@ impl FolderStore {
                 "resource" => {
                     let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    reject_legacy_animated_nodes(&raw, "resource")?;
                     if raw["format"].as_str() != Some(FOLDER_RESOURCE_FORMAT)
                         && contains_owned_object_field(&raw)
                     {
