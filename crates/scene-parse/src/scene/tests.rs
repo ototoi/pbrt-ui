@@ -1,12 +1,15 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scene(source: &str) -> PreviewGeometry {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("pbrt-ui-scene-parse-{unique}"));
+    // Parallel tests can read the same clock tick (macOS); a counter keeps dirs apart.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "pbrt-ui-scene-parse-{}-{unique}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("scene.pbrt");
     fs::write(&path, source).unwrap();
