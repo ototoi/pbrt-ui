@@ -536,6 +536,9 @@ impl EditorPanel {
         }))
         .on_drop(cx.listener(
             move |this, drag: &super::super::hierarchy::HierarchyDrag, _, cx| {
+                if !drag.movable {
+                    return;
+                }
                 let edit = serde_json::json!({
                     "kind": "copy_object_definition",
                     "node_id": drag.node,

@@ -76,6 +76,38 @@ pub(super) fn parse_duration(text: &str) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
+/// The edits a node drop sends, in one transaction: an Animator named by the
+/// node's label when it has none, then the track rename or a new track.
+pub(super) fn node_binding_edits(
+    timeline: &str,
+    node: &str,
+    binding: Option<&(String, bool)>,
+    track: Option<String>,
+    existing: &[String],
+) -> Vec<Value> {
+    let Some((binding, has_animator)) = binding.filter(|(binding, _)| !binding.is_empty()) else {
+        return Vec::new();
+    };
+    let mut edits = Vec::new();
+    if !has_animator {
+        edits.push(json!({"kind":"set_animator","node_id":node,"binding":binding}));
+    }
+    let operation = match track {
+        Some(track) if track != *binding => {
+            Some(json!({"kind":"rename_track","binding":track,"to":binding}))
+        }
+        Some(_) => None,
+        None if existing.contains(binding) => None,
+        None => Some(json!({"kind":"add_track","binding":binding})),
+    };
+    if let Some(operation) = operation {
+        edits.push(
+            json!({"kind":"edit_animation_timeline","timeline":timeline,"operation":operation}),
+        );
+    }
+    edits
+}
+
 pub(super) fn key_timeline_time(placement: &project::AnimationPlacement, clip_time: f64) -> f64 {
     placement.start_seconds + (clip_time - placement.source_start_seconds)
 }
@@ -325,6 +357,43 @@ impl Session {
                     "timeline":timeline,
                     "operation":operation,
                 })],
+                follow: Follow::Nothing,
+                form: None,
+            },
+            cx,
+        );
+    }
+
+    /// A Hierarchy node dropped on a track header (`track`) or the empty
+    /// area binds that track, or a new one, to the node.
+    pub(super) fn bind_dropped_node(
+        &mut self,
+        drag: &super::hierarchy::HierarchyDrag,
+        track: Option<String>,
+        existing: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(timeline) = self.animation_timeline_id.clone() else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        let edits = node_binding_edits(
+            &timeline,
+            &drag.node,
+            drag.binding.as_ref(),
+            track,
+            existing,
+        );
+        if edits.is_empty() {
+            return;
+        }
+        self.send(
+            Command::Apply {
+                project,
+                edits,
                 follow: Follow::Nothing,
                 form: None,
             },
@@ -1280,6 +1349,19 @@ impl EditorPanel {
             .border_color(rgb(0x30333a))
             .child(div().flex_1().overflow_hidden().child(content))
             .children(key_button)
+            .when(!read_only, |this| {
+                let track = binding.clone();
+                let session = self.session.clone();
+                this.drag_over::<super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+                    style.bg(rgb(0x2b3b32))
+                })
+                .on_drop(move |drag: &super::hierarchy::HierarchyDrag, _, cx| {
+                    let track = track.clone();
+                    session.update(cx, |session, cx| {
+                        session.bind_dropped_node(drag, Some(track), &[], cx)
+                    });
+                })
+            })
             .context_menu(move |menu, _, _| {
                 let this_rename = this.clone();
                 let this_delete = this.clone();
@@ -1340,8 +1422,19 @@ impl EditorPanel {
                     .h_full()
                     .text_xs()
                     .text_color(rgb(0x676d78))
-                    .child("Drop a clip here to create a track")
+                    .child("Drop a clip or a Hierarchy node here to create a track")
                     .when(!read_only, |this| {
+                        let node_session = session.clone();
+                        let node_bindings = bindings.clone();
+                        let this = this
+                            .drag_over::<super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+                                style.bg(rgb(0x2b3b32))
+                            })
+                            .on_drop(move |drag: &super::hierarchy::HierarchyDrag, _, cx| {
+                                node_session.update(cx, |session, cx| {
+                                    session.bind_dropped_node(drag, None, &node_bindings, cx)
+                                });
+                            });
                         this.drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| {
                             style.bg(rgb(0x2b3b32))
                         })
@@ -1626,5 +1719,29 @@ mod tests {
         assert_eq!(parse_duration("0"), None);
         assert_eq!(parse_duration("-1"), None);
         assert_eq!(parse_duration("abc"), None);
+    }
+
+    #[test]
+    fn dropping_a_node_binds_the_track_and_adds_an_animator_only_when_missing() {
+        use super::node_binding_edits;
+        let with = ("Ball".to_owned(), true);
+        assert_eq!(
+            node_binding_edits("t", "n", Some(&with), Some("Track".into()), &[]),
+            [
+                serde_json::json!({"kind":"edit_animation_timeline","timeline":"t",
+                "operation":{"kind":"rename_track","binding":"Track","to":"Ball"}})
+            ]
+        );
+        assert!(node_binding_edits("t", "n", Some(&with), Some("Ball".into()), &[]).is_empty());
+        let without = ("Cube".to_owned(), false);
+        assert_eq!(
+            node_binding_edits("t", "n", Some(&without), None, &[]),
+            [
+                serde_json::json!({"kind":"set_animator","node_id":"n","binding":"Cube"}),
+                serde_json::json!({"kind":"edit_animation_timeline","timeline":"t",
+                    "operation":{"kind":"add_track","binding":"Cube"}}),
+            ]
+        );
+        assert!(node_binding_edits("t", "n", Some(&with), None, &["Ball".to_owned()]).is_empty());
     }
 }
