@@ -3,7 +3,7 @@ use super::{EditorPanel, Session};
 use crate::backend::{Command, Follow};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -412,16 +412,6 @@ impl EditorPanel {
         });
     }
 
-    fn refresh_timeline_list(&mut self, cx: &mut Context<Self>) {
-        let project = self.session.read(cx).project_value();
-        if !project.is_object() {
-            return;
-        }
-        self.session.update(cx, |session, cx| {
-            session.send(Command::AnimationTimelines { project }, cx);
-        });
-    }
-
     /// Delete removes the selected band. Bound on the panel wrapper because
     /// that element holds the panel's focus handle.
     pub(super) fn timeline_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -507,53 +497,11 @@ impl EditorPanel {
             .unwrap_or(if selected_timeline.is_some() {
                 "Timeline"
             } else {
-                "None"
+                "No timeline"
             })
             .to_owned();
-        let picker_session = self.session.clone();
-        let picker_timelines = timelines.clone();
-        let picker = Button::new("timeline-picker")
-            .label(picker_label)
-            .xsmall()
-            .dropdown_menu(move |mut menu, _, _| {
-                let session = picker_session.clone();
-                menu = menu.item(PopupMenuItem::new("None").on_click(move |_, _, cx| {
-                    let session = session.clone();
-                    session.update(cx, |session, cx| {
-                        let project = session.project_value();
-                        session.send(
-                            Command::Animation {
-                                method: Method::AnimationSelectTimeline,
-                                params: json!({"project":project,"timeline":Value::Null}),
-                            },
-                            cx,
-                        );
-                    });
-                }));
-                for entry in &picker_timelines {
-                    let id = entry["id"].as_str().unwrap_or_default().to_owned();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let name = entry["name"].as_str().unwrap_or("Timeline").to_owned();
-                    let session = picker_session.clone();
-                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
-                        let session = session.clone();
-                        let id = id.clone();
-                        session.update(cx, |session, cx| {
-                            let project = session.project_value();
-                            session.send(
-                                Command::Animation {
-                                    method: Method::AnimationSelectTimeline,
-                                    params: json!({"project":project,"timeline":id}),
-                                },
-                                cx,
-                            );
-                        });
-                    }));
-                }
-                menu
-            });
+        // Timelines become current by double-clicking them in Contents.
+        let picker = div().text_xs().child(picker_label);
 
         let play_session = self.session.clone();
         let play_label = if playing { "Pause" } else { "Play" };
@@ -605,18 +553,7 @@ impl EditorPanel {
             .py_1()
             .border_b_1()
             .border_color(rgb(0x353943))
-            .child(
-                // The project-wide listing is fetched here, before the menu
-                // opens, rather than after every edit.
-                div()
-                    .id("timeline-picker-area")
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.refresh_timeline_list(cx);
-                        }
-                    }))
-                    .child(picker),
-            )
+            .child(picker)
             .child(play_button)
             .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label))
             .child(duration_control);

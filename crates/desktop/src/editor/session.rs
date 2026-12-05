@@ -1982,6 +1982,13 @@ impl Session {
                                                 // A revision-only change keeps the shown
                                                 // timeline until the re-read arrives.
                                                 if new_id != this.animation_timeline_id {
+                                                    // The header shows the name from this list.
+                                                    this.send(
+                                                        Command::AnimationTimelines {
+                                                            project: project.clone(),
+                                                        },
+                                                        cx,
+                                                    );
                                                     this.animation_timeline = None;
                                                     this.animation_clip_names.clear();
                                                     this.animation_clips.clear();
