@@ -1831,6 +1831,9 @@
                           },
                           "binding": {
                             "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -1844,6 +1847,26 @@
                         "properties": {
                           "kind": {
                             "const": "rename_track"
+                          },
+                          "binding": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "binding",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "set_track_binding"
                           },
                           "binding": {
                             "type": "string"
@@ -1895,7 +1918,6 @@
                         },
                         "required": [
                           "kind",
-                          "binding",
                           "clip",
                           "start_seconds"
                         ],

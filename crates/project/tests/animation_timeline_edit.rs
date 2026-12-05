@@ -15,7 +15,12 @@ fn asset(id: AssetId, location: &str, media_type: &str, bytes: &[u8]) -> Asset {
 }
 
 fn clip_bytes() -> Vec<u8> {
+    clip_bytes_for(None)
+}
+
+fn clip_bytes_for(default_binding: Option<&str>) -> Vec<u8> {
     serde_json::to_vec(&AnimationClip {
+        default_binding: default_binding.map(str::to_owned),
         format: 1,
         duration_seconds: 2.0,
         channels: vec![AnimationChannel {
@@ -51,6 +56,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(None)
+}
+
+fn fixture_with(default_binding: Option<&str>) -> Fixture {
+    let clip_bytes = || clip_bytes_for(default_binding);
     let temp = tempfile::tempdir().unwrap();
     let clip = AssetId::new();
     let timeline = AssetId::new();
@@ -131,12 +141,13 @@ fn payload(session: &mut ProjectSession, timeline: AssetId) -> AnimationTimeline
 fn add_track(binding: &str) -> AnimationTimelineOperation {
     AnimationTimelineOperation::AddTrack {
         binding: binding.into(),
+        name: None,
     }
 }
 
 fn place(clip: AssetId, binding: &str, start_seconds: f64) -> AnimationTimelineOperation {
     AnimationTimelineOperation::PlaceClip {
-        binding: binding.into(),
+        binding: Some(binding.into()),
         clip,
         start_seconds,
     }
@@ -168,7 +179,7 @@ fn add_track_appends_and_undoes_as_one_step() {
 }
 
 #[test]
-fn rename_track_changes_only_the_binding_name() {
+fn set_track_binding_changes_only_the_binding() {
     let Fixture {
         _temp,
         mut session,
@@ -181,7 +192,7 @@ fn rename_track_changes_only_the_binding_name() {
     apply(
         &mut session,
         timeline,
-        AnimationTimelineOperation::RenameTrack {
+        AnimationTimelineOperation::SetTrackBinding {
             binding: "Actor".into(),
             to: "Hero".into(),
         },
@@ -189,9 +200,35 @@ fn rename_track_changes_only_the_binding_name() {
     .unwrap();
     let renamed = payload(&mut session, timeline);
     assert_eq!(renamed.tracks[0].binding, "Hero");
+    assert_eq!(renamed.tracks[0].name, None);
     assert_eq!(renamed.tracks[0].placements, before.tracks[0].placements);
     session.undo(&session.revision()).unwrap();
     assert_eq!(payload(&mut session, timeline), before);
+}
+
+#[test]
+fn rename_track_changes_only_the_shown_name() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply(&mut session, timeline, add_track("Actor")).unwrap();
+    let rename = |name: &str| AnimationTimelineOperation::RenameTrack {
+        binding: "Actor".into(),
+        name: name.into(),
+    };
+    apply(&mut session, timeline, rename("Hero walk")).unwrap();
+    let renamed = payload(&mut session, timeline);
+    assert_eq!(renamed.tracks[0].binding, "Actor");
+    assert_eq!(renamed.tracks[0].name.as_deref(), Some("Hero walk"));
+    // The binding itself, or an empty name, shows the binding again.
+    apply(&mut session, timeline, rename("Actor")).unwrap();
+    assert_eq!(payload(&mut session, timeline).tracks[0].name, None);
+    apply(&mut session, timeline, rename("Walk")).unwrap();
+    apply(&mut session, timeline, rename("  ")).unwrap();
+    assert_eq!(payload(&mut session, timeline).tracks[0].name, None);
 }
 
 #[test]
@@ -377,17 +414,21 @@ fn refused_edits_leave_payload_revision_and_history_untouched() {
         add_track("Actor"),
         add_track(""),
         add_track("   "),
-        AnimationTimelineOperation::RenameTrack {
+        AnimationTimelineOperation::SetTrackBinding {
             binding: "Missing".into(),
             to: "New".into(),
         },
-        AnimationTimelineOperation::RenameTrack {
+        AnimationTimelineOperation::SetTrackBinding {
             binding: "Actor".into(),
             to: "Extra".into(),
         },
-        AnimationTimelineOperation::RenameTrack {
+        AnimationTimelineOperation::SetTrackBinding {
             binding: "Actor".into(),
             to: " ".into(),
+        },
+        AnimationTimelineOperation::RenameTrack {
+            binding: "Missing".into(),
+            name: "New".into(),
         },
         AnimationTimelineOperation::RemoveTrack {
             binding: "Missing".into(),
@@ -537,4 +578,48 @@ fn several_operations_in_one_apply_are_one_undo_step() {
     session.redo(&session.revision()).unwrap();
     assert_eq!(session.document().assets[&timeline].sha256, edited_sha);
     assert_eq!(payload(&mut session, timeline), edited);
+}
+
+fn place_by_default(clip: AssetId, start_seconds: f64) -> AnimationTimelineOperation {
+    AnimationTimelineOperation::PlaceClip {
+        binding: None,
+        clip,
+        start_seconds,
+    }
+}
+
+#[test]
+fn a_clip_placed_without_a_binding_uses_its_default_binding_and_reuses_the_track() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        clip,
+    } = fixture_with(Some("BoxAnimated"));
+    apply(&mut session, timeline, place_by_default(clip, 0.0)).unwrap();
+    apply(&mut session, timeline, place_by_default(clip, 3.0)).unwrap();
+    let placed = payload(&mut session, timeline);
+    assert_eq!(placed.tracks.len(), 1);
+    assert_eq!(placed.tracks[0].binding, "BoxAnimated");
+    assert_eq!(placed.tracks[0].placements.len(), 2);
+    // An overlap on that track is still refused and changes nothing.
+    let revision = session.revision();
+    assert!(apply(&mut session, timeline, place_by_default(clip, 1.0)).is_err());
+    assert_eq!(session.revision(), revision);
+}
+
+#[test]
+fn a_clip_without_a_default_binding_falls_back_to_its_file_name() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        clip,
+    } = fixture();
+    apply(&mut session, timeline, place_by_default(clip, 0.0)).unwrap();
+    let placed = payload(&mut session, timeline);
+    assert_eq!(placed.tracks[0].binding, "Walk");
+    // Placing alone creates the track in the same Undo step.
+    session.undo(&session.revision()).unwrap();
+    assert!(payload(&mut session, timeline).tracks.is_empty());
 }

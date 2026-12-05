@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 fn clip() -> AnimationClip {
     AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {
@@ -68,6 +69,7 @@ fn timeline_rejects_overlapping_placements() {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: [0.0, 0.25]
                 .into_iter()

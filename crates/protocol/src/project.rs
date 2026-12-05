@@ -653,16 +653,27 @@ pub struct Parameter {
 pub enum AnimationTimelineOperation {
     AddTrack {
         binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
+    /// Change the shown name only; the binding stays.
     RenameTrack {
+        binding: String,
+        name: String,
+    },
+    /// Rebind the track to another Animator binding.
+    SetTrackBinding {
         binding: String,
         to: String,
     },
     RemoveTrack {
         binding: String,
     },
+    /// Without `binding`, the track is the clip's `default_binding` (or its
+    /// file name), created when missing.
     PlaceClip {
-        binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
         clip: Uuid,
         start_seconds: f64,
     },

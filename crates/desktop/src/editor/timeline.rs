@@ -94,7 +94,7 @@ pub(super) fn node_binding_edits(
     }
     let operation = match track {
         Some(track) if track != *binding => {
-            Some(json!({"kind":"rename_track","binding":track,"to":binding}))
+            Some(json!({"kind":"set_track_binding","binding":track,"to":binding}))
         }
         Some(_) => None,
         None if existing.contains(binding) => None,
@@ -178,18 +178,6 @@ pub(super) fn unique_track_name(existing: &[String], base: &str) -> String {
     unreachable!("an unbounded suffix search always finds a name")
 }
 
-pub(super) fn clip_track_base(file_name: &str) -> String {
-    let stem = file_name
-        .rsplit_once('.')
-        .map_or(file_name, |(stem, _)| stem)
-        .trim();
-    if stem.is_empty() {
-        "Track".to_owned()
-    } else {
-        stem.to_owned()
-    }
-}
-
 #[cfg(test)]
 pub(super) fn drop_row(y: f32, track_count: usize) -> Option<usize> {
     if y < 0.0 {
@@ -249,6 +237,7 @@ pub(super) struct DropTarget {
 
 pub(super) struct TrackRename {
     pub binding: String,
+    pub name: String,
     pub input: Entity<InputState>,
 }
 
@@ -390,35 +379,6 @@ impl Session {
         if edits.is_empty() {
             return;
         }
-        self.send(
-            Command::Apply {
-                project,
-                edits,
-                follow: Follow::Nothing,
-                form: None,
-            },
-            cx,
-        );
-    }
-
-    pub(super) fn timeline_operations(&mut self, operations: Vec<Value>, cx: &mut Context<Self>) {
-        let Some(timeline) = self.animation_timeline_id.clone() else {
-            return;
-        };
-        let project = self.project_value();
-        if !project.is_object() {
-            return;
-        }
-        let edits = operations
-            .into_iter()
-            .map(|operation| {
-                json!({
-                    "kind":"edit_animation_timeline",
-                    "timeline":timeline,
-                    "operation":operation,
-                })
-            })
-            .collect();
         self.send(
             Command::Apply {
                 project,
@@ -1292,6 +1252,7 @@ impl EditorPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let binding = track.binding.clone();
+        let name = track.name.clone().unwrap_or_else(|| binding.clone());
         let renaming = self
             .timeline
             .renaming
@@ -1306,14 +1267,22 @@ impl EditorPanel {
                     "timeline-track-header-{}",
                     track.binding
                 )))
-                .truncate()
+                .flex()
+                .gap_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .text_xs()
-                .child(track.binding.clone())
+                .child(name.clone())
+                // The binding shows beside a name that differs from it.
+                .when(track.name.is_some(), |this| {
+                    this.child(div().text_color(rgb(0x7d8390)).child(binding.clone()))
+                })
                 .on_click(cx.listener({
                     let binding = binding.clone();
+                    let name = name.clone();
                     move |this, _, window, cx| {
                         if !read_only {
-                            this.begin_track_rename(binding.clone(), window, cx);
+                            this.begin_track_rename(binding.clone(), name.clone(), window, cx);
                         }
                     }
                 }))
@@ -1335,6 +1304,7 @@ impl EditorPanel {
                 })
         });
         let rename_binding = binding.clone();
+        let rename_name = name.clone();
         let delete_binding = binding.clone();
         let this = cx.entity().downgrade();
         div()
@@ -1366,11 +1336,13 @@ impl EditorPanel {
                 let this_rename = this.clone();
                 let this_delete = this.clone();
                 let rename = rename_binding.clone();
+                let rename_name = rename_name.clone();
                 let delete = delete_binding.clone();
                 menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
                     let rename = rename.clone();
+                    let rename_name = rename_name.clone();
                     let _ = this_rename.update(cx, |this, cx| {
-                        this.begin_track_rename(rename, window, cx);
+                        this.begin_track_rename(rename, rename_name, window, cx);
                     });
                 }))
                 .item(
@@ -1475,21 +1447,16 @@ impl EditorPanel {
                                 let Some(clip) = drag.entry["id"].as_str() else {
                                     return;
                                 };
-                                let file = drag.entry["name"].as_str().unwrap_or("Track");
-                                let base = clip_track_base(file);
-                                let binding = unique_track_name(&bindings, &base);
+                                // No binding: the core uses the clip's default binding (or
+                                // its file name) and adds that track when it is missing.
                                 let clip = clip.to_owned();
                                 session.update(cx, |session, cx| {
-                                    session.timeline_operations(
-                                        vec![
-                                            json!({"kind":"add_track","binding":binding}),
-                                            json!({
-                                                "kind":"place_clip",
-                                                "binding":binding,
-                                                "clip":clip,
-                                                "start_seconds":time,
-                                            }),
-                                        ],
+                                    session.timeline_operation(
+                                        json!({
+                                            "kind":"place_clip",
+                                            "clip":clip,
+                                            "start_seconds":time,
+                                        }),
                                         cx,
                                     );
                                 });
@@ -1515,8 +1482,14 @@ impl EditorPanel {
             .update(cx, |session, cx| session.timeline_scrub(time, cx));
     }
 
-    fn begin_track_rename(&mut self, binding: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(&binding));
+    fn begin_track_rename(
+        &mut self,
+        binding: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(&name));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.finish_track_rename(cx);
@@ -1527,7 +1500,11 @@ impl EditorPanel {
         window.on_next_frame(|window, cx| {
             window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
         });
-        self.timeline.renaming = Some(TrackRename { binding, input });
+        self.timeline.renaming = Some(TrackRename {
+            binding,
+            name,
+            input,
+        });
         cx.notify();
     }
 
@@ -1565,8 +1542,9 @@ impl EditorPanel {
         let Some(rename) = self.timeline.renaming.take() else {
             return;
         };
+        // An empty name shows the binding again.
         let value = rename.input.read(cx).value().trim().to_owned();
-        if value.is_empty() || value == rename.binding {
+        if value == rename.name {
             cx.notify();
             return;
         }
@@ -1575,7 +1553,7 @@ impl EditorPanel {
                 json!({
                     "kind":"rename_track",
                     "binding":rename.binding,
-                    "to":value,
+                    "name":value,
                 }),
                 cx,
             );
@@ -1674,6 +1652,7 @@ mod tests {
     #[test]
     fn camera_key_times_are_unique_sorted_and_ignore_other_targets() {
         let mut clip = project::AnimationClip {
+            default_binding: None,
             format: 1,
             duration_seconds: 2.0,
             channels: vec![
@@ -1729,7 +1708,7 @@ mod tests {
             node_binding_edits("t", "n", Some(&with), Some("Track".into()), &[]),
             [
                 serde_json::json!({"kind":"edit_animation_timeline","timeline":"t",
-                "operation":{"kind":"rename_track","binding":"Track","to":"Ball"}})
+                "operation":{"kind":"set_track_binding","binding":"Track","to":"Ball"}})
             ]
         );
         assert!(node_binding_edits("t", "n", Some(&with), Some("Ball".into()), &[]).is_empty());

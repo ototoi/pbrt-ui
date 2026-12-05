@@ -1665,6 +1665,7 @@ impl ProjectSession {
                             camera_key_values(document, scene_id, camera)?;
                         let clip_time = time;
                         let mut clip = AnimationClip {
+                            default_binding: Some(binding.to_owned()),
                             format: 1,
                             duration_seconds: 0.0,
                             channels: Vec::new(),
@@ -2382,7 +2383,29 @@ impl ProjectSession {
                     }
                     let clips =
                         self.animation_clips_for_edit(&document, clip_ids, &staged_payloads)?;
-                    operation.apply_to(&mut edited, &clips)?;
+                    match operation {
+                        AnimationTimelineOperation::PlaceClip {
+                            binding: None,
+                            clip,
+                            start_seconds,
+                        } => {
+                            let binding = default_clip_binding(&document, &clips, *clip)?;
+                            if !edited.tracks.iter().any(|track| track.binding == binding) {
+                                AnimationTimelineOperation::AddTrack {
+                                    binding: binding.clone(),
+                                    name: None,
+                                }
+                                .apply_to(&mut edited, &clips)?;
+                            }
+                            AnimationTimelineOperation::PlaceClip {
+                                binding: Some(binding),
+                                clip: *clip,
+                                start_seconds: *start_seconds,
+                            }
+                            .apply_to(&mut edited, &clips)?;
+                        }
+                        _ => operation.apply_to(&mut edited, &clips)?,
+                    }
                     let updated = self.stage_timeline_payload(
                         &document,
                         &current,
@@ -7067,6 +7090,34 @@ fn checked_camera_key_time(time: f64) -> Result<f64> {
         return Err(invalid("camera key time must be finite and nonnegative"));
     }
     Ok(time)
+}
+
+/// The track a clip dropped without a binding goes to: the binding it was
+/// made for, else its file name.
+fn default_clip_binding(
+    document: &ProjectDocument,
+    clips: &BTreeMap<AssetId, AnimationClip>,
+    clip: AssetId,
+) -> Result<String> {
+    let value = clips
+        .get(&clip)
+        .ok_or_else(|| invalid("timeline references a missing clip"))?;
+    if let Some(binding) = value
+        .default_binding
+        .as_deref()
+        .map(str::trim)
+        .filter(|binding| !binding.is_empty())
+    {
+        return Ok(binding.to_owned());
+    }
+    let location = &document
+        .assets
+        .get(&clip)
+        .ok_or_else(|| invalid("timeline references a missing clip"))?
+        .location;
+    let file = location.rsplit('/').next().unwrap_or(location);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem).trim();
+    Ok(if stem.is_empty() { "Track" } else { stem }.to_owned())
 }
 
 fn snap_camera_key_time(time: f64, fps: u32) -> Result<f64> {

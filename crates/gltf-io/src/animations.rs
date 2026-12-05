@@ -202,7 +202,7 @@ pub fn prepare(
                     continue;
                 }
                 let channel_duration = *times.last().unwrap();
-                if (AnimationClip { format: 1, duration_seconds: channel_duration, channels: vec![channel.clone()] }).validate().is_err() {
+                if (AnimationClip { format: 1, duration_seconds: channel_duration, channels: vec![channel.clone()], default_binding: None }).validate().is_err() {
                     diagnostics.push(warning(&animation, channel_index, "gltf_animation_channel_invalid", "The channel does not match the animation format and was skipped."));
                     continue;
                 }
@@ -213,6 +213,8 @@ pub fn prepare(
                 return None;
             }
             let clip = AnimationClip {
+                // The same name the import gives the model root's Animator.
+                default_binding: Some(title.to_owned()),
                 format: 1,
                 duration_seconds: duration,
                 channels,

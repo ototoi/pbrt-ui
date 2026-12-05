@@ -72,6 +72,9 @@ pub struct AnimationClip {
     pub format: u32,
     pub duration_seconds: f64,
     pub channels: Vec<AnimationChannel>,
+    /// The Animator binding this clip was made for (a dropped clip's track).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_binding: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +91,9 @@ pub struct AnimationPlacement {
 #[serde(deny_unknown_fields)]
 pub struct AnimationTrack {
     pub binding: String,
+    /// The name shown in the Timeline; `None` shows the binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub placements: Vec<AnimationPlacement>,
 }
 
@@ -117,16 +123,27 @@ pub enum CameraKeyOperation {
 pub enum AnimationTimelineOperation {
     AddTrack {
         binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
+    /// Change the shown name only; the binding stays.
     RenameTrack {
+        binding: String,
+        name: String,
+    },
+    /// Rebind the track to another Animator binding.
+    SetTrackBinding {
         binding: String,
         to: String,
     },
     RemoveTrack {
         binding: String,
     },
+    /// Without `binding`, the track is the clip's `default_binding` (or its
+    /// file name), created when missing.
     PlaceClip {
-        binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
         clip: AssetId,
         start_seconds: f64,
     },
@@ -153,14 +170,19 @@ impl AnimationTimelineOperation {
         clips: &std::collections::BTreeMap<AssetId, AnimationClip>,
     ) -> Result<()> {
         match self {
-            Self::AddTrack { binding } => {
+            Self::AddTrack { binding, name } => {
                 validate_new_binding(timeline, binding, None)?;
                 timeline.tracks.push(AnimationTrack {
+                    name: track_name(name.as_deref(), binding)?,
                     binding: binding.clone(),
                     placements: Vec::new(),
                 });
             }
-            Self::RenameTrack { binding, to } => {
+            Self::RenameTrack { binding, name } => {
+                let index = track_index(timeline, binding)?;
+                timeline.tracks[index].name = track_name(Some(name), binding)?;
+            }
+            Self::SetTrackBinding { binding, to } => {
                 let index = track_index(timeline, binding)?;
                 validate_new_binding(timeline, to, Some(index))?;
                 timeline.tracks[index].binding = to.clone();
@@ -175,6 +197,9 @@ impl AnimationTimelineOperation {
                 start_seconds,
             } => {
                 finite_nonnegative(*start_seconds, "placement start")?;
+                let binding = binding
+                    .as_ref()
+                    .ok_or_else(|| invalid("place_clip needs a resolved binding"))?;
                 let track = timeline
                     .tracks
                     .iter_mut()
@@ -282,6 +307,17 @@ fn track_index(timeline: &AnimationTimeline, binding: &str) -> Result<usize> {
         .iter()
         .position(|track| track.binding == binding)
         .ok_or_else(|| invalid("timeline track not found"))
+}
+
+/// A track name equal to the binding (or empty) is stored as `None`.
+fn track_name(name: Option<&str>, binding: &str) -> Result<Option<String>> {
+    let Some(name) = name.map(str::trim) else {
+        return Ok(None);
+    };
+    if name.len() > 1024 {
+        return Err(invalid("track names are limited to 1024 UTF-8 bytes"));
+    }
+    Ok((!name.is_empty() && name != binding).then(|| name.to_owned()))
 }
 
 fn validate_new_binding(

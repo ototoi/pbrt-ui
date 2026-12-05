@@ -337,6 +337,7 @@ mod evaluation_tests {
 
     fn camera_clip(duration_seconds: f64, channels: Vec<AnimationChannel>) -> AnimationClip {
         AnimationClip {
+            default_binding: None,
             format: 1,
             duration_seconds,
             channels,
@@ -403,6 +404,7 @@ mod evaluation_tests {
             fps: 24,
             duration_seconds: 1.0,
             tracks: vec![AnimationTrack {
+                name: None,
                 binding: "Camera".into(),
                 placements: vec![AnimationPlacement {
                     id: uuid::Uuid::new_v4(),
@@ -494,6 +496,7 @@ mod evaluation_tests {
             fps: 24,
             duration_seconds: 1.0,
             tracks: vec![AnimationTrack {
+                name: None,
                 binding: "Camera".into(),
                 placements: vec![AnimationPlacement {
                     id: uuid::Uuid::new_v4(),

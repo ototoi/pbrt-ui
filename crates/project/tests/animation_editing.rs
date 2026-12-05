@@ -16,6 +16,7 @@ fn asset(id: AssetId, location: &str, media_type: &str, bytes: &[u8]) -> Asset {
 
 fn clip_bytes() -> Vec<u8> {
     serde_json::to_vec(&AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels: vec![AnimationChannel {
@@ -74,6 +75,7 @@ fn timeline(clip: AssetId, start: f64) -> AnimationTimeline {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: vec![AnimationPlacement {
                 id: uuid::Uuid::new_v4(),
