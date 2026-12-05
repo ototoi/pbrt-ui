@@ -31,6 +31,7 @@ pub(crate) fn queues_project_io(method: &Method) -> bool {
             | Method::ProjectExport
             | Method::ProjectPreview
             | Method::ProjectRender
+            | Method::AnimationRenderSequence
             | Method::ProjectCapture
             | Method::ProjectPick
             | Method::ProjectOpenScene
@@ -85,6 +86,11 @@ pub(crate) enum Work {
         store_id: Uuid,
         snapshot: ProjectSnapshot,
         destination: String,
+    },
+    SequenceExport {
+        store_id: Uuid,
+        snapshot: ProjectSnapshot,
+        plan: crate::sequence::SequencePlan,
     },
     Preview {
         store_id: Uuid,
@@ -175,6 +181,8 @@ pub(crate) enum IoOutput {
         path: String,
         warnings: Vec<pbrt_io::ExportWarning>,
     },
+    SequencePrepared(pbrt_io::SequenceExport<'static>),
+
     Previewed {
         path: String,
         draws: usize,
@@ -246,6 +254,10 @@ pub(crate) enum Pending {
         reference: dto::ProjectRef,
         settings: RenderSettings,
         view: Option<ViewState>,
+    },
+    SequenceRender {
+        config: crate::services::ServiceConfig,
+        plan: crate::sequence::SequencePlan,
     },
     PreviewUpdate {
         snapshot: ProjectSnapshot,
@@ -581,8 +593,11 @@ impl CoreState {
                 artifacts: vec![],
                 project: reference,
                 result: None,
+                done: None,
+                total: None,
             },
             task: control.clone(),
+            sequence_lock: None,
         });
         self.projects.pending.insert(id, pending);
         self.projects

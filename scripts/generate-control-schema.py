@@ -81,6 +81,12 @@ def generate():
         'animation.play': obj({'project': project_ref}, ['project']),
         'animation.pause': obj({'project': project_ref}, ['project']),
         'animation.advance': obj({'project': project_ref, 'from_frame': {'type': 'integer', 'minimum': 0}}, ['project', 'from_frame']),
+        'animation.render_sequence': obj({'project': project_ref, 'scene': nullable(identifier), 'timeline': identifier,
+                                          'output_dir': text, 'format': {'enum': ['exr', 'png']},
+                                          'start_frame': {'type': 'integer', 'minimum': 0},
+                                          'end_frame': {'type': 'integer', 'minimum': 0},
+                                          'expected_settings_revision': ref('counter')},
+                                         ['project', 'timeline', 'output_dir', 'format', 'expected_settings_revision']),
     })
     timeline_operation = {'oneOf': [
         obj({'kind': {'const': 'add_track'}, 'binding': text, 'name': text}, ['kind', 'binding']),

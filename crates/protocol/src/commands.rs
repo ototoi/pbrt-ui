@@ -133,6 +133,12 @@ pub struct Job {
     pub error: Option<ErrorPayload>,
     #[serde(default)]
     pub artifacts: Vec<crate::ArtifactId>,
+    /// Completed units for jobs that report progress (render_sequence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u64>,
+    /// Total units for jobs that report progress (render_sequence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -268,4 +274,40 @@ pub struct AnimationPauseParams {
 pub struct AnimationAdvanceParams {
     pub project: crate::project::ProjectRef,
     pub from_frame: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SequenceFormat {
+    Exr,
+    Png,
+}
+
+/// Alternate names kept for callers that include the operation in the type.
+pub type RenderSequenceFormat = SequenceFormat;
+pub type AnimationRenderSequenceFormat = SequenceFormat;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationRenderSequenceParams {
+    pub project: crate::project::ProjectRef,
+    #[serde(default)]
+    pub scene: Option<crate::SceneId>,
+    pub timeline: uuid::Uuid,
+    pub output_dir: String,
+    pub format: SequenceFormat,
+    #[serde(default)]
+    pub start_frame: Option<u64>,
+    /// Exclusive end frame; defaults to the timeline's last frame + 1.
+    #[serde(default)]
+    pub end_frame: Option<u64>,
+    pub expected_settings_revision: Revision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationRenderSequence {
+    pub job_id: JobId,
+    pub frames: u64,
+    pub motion_blur: bool,
 }

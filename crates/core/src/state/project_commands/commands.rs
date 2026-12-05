@@ -506,11 +506,10 @@ impl CoreState {
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
                     ));
                 }
-                if self
-                    .jobs
-                    .iter()
-                    .any(|record| record.job.kind == "render" && !record.job.state.is_terminal())
-                {
+                if self.jobs.iter().any(|record| {
+                    matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                        && !record.job.state.is_terminal()
+                }) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Busy,
                         "a render job is already active",
@@ -576,6 +575,232 @@ impl CoreState {
                         view,
                     },
                 ))
+            }
+            Method::AnimationRenderSequence => {
+                let p: protocol::commands::AnimationRenderSequenceParams = params(request)?;
+                self.projects.check(&p.project)?;
+                revision(
+                    &p.expected_settings_revision,
+                    self.settings_revision,
+                    "settings",
+                )?;
+                let (snapshot, asset_root, scene_id, store_id, job_path) = {
+                    let active = self.projects.active.as_mut().unwrap();
+                    let scene_id = p
+                        .scene
+                        .map(project::SceneId)
+                        .or_else(|| active.session.active_scene())
+                        .ok_or_else(|| {
+                            invalid("no active scene")
+                                .with_details(json!({"reason":"no_active_scene"}))
+                        })?;
+                    let snapshot = snapshot_for_scene(active, Some(scene_id.0))?;
+                    let job_path = active
+                        .path
+                        .clone()
+                        .or_else(|| active.source_path.clone())
+                        .unwrap_or_default();
+                    (
+                        snapshot,
+                        active.asset_root.clone(),
+                        scene_id,
+                        active.store_id,
+                        job_path,
+                    )
+                };
+                let view = snapshot
+                    .scene_view()
+                    .map_err(crate::project_io::project_error)?;
+                if view.scene.render_camera.is_none_or(|id| {
+                    !matches!(
+                        view.scene.nodes.get(&id).map(|node| &node.data),
+                        Some(project::NodeKind::Entity {
+                            entity: project::EntityKind::Camera,
+                            ..
+                        })
+                    )
+                }) {
+                    return Err(invalid("No camera is set for rendering").with_details(
+                        json!({"reason":"no_render_camera","scene_id":scene_id.0,"action":"open_render_settings"}),
+                    ));
+                }
+                let timeline_id = project::AssetId(p.timeline);
+                let (timeline, clips) = super::animation::load_timeline_and_clips(
+                    &snapshot,
+                    asset_root.as_deref(),
+                    timeline_id,
+                )?;
+                let legacy = project::legacy_animated_diagnostics(&view);
+                if !legacy.is_empty() {
+                    return Err(invalid(
+                        "scene has legacy AnimatedTransform; sequence rendering is refused",
+                    )
+                    .with_details(json!({
+                        "reason":"legacy_animated_transform",
+                        "causes": legacy
+                            .iter()
+                            .map(super::animation::wire_diagnostic)
+                            .collect::<Vec<_>>(),
+                    })));
+                }
+                let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
+                let fps = prepared.fps();
+                let duration = prepared.timeline_duration();
+                let last_frame = Self::animation_last_frame(duration, fps);
+                let start_frame = p.start_frame.unwrap_or(0);
+                let end_frame = p.end_frame.unwrap_or_else(|| last_frame.saturating_add(1));
+                if start_frame >= end_frame || end_frame > last_frame.saturating_add(1) {
+                    return Err(
+                        invalid("sequence frame range is empty or outside the timeline")
+                            .with_details(json!({
+                                "reason":"invalid_frame_range",
+                                "start_frame":start_frame,
+                                "end_frame":end_frame,
+                                "last_frame":last_frame,
+                            })),
+                    );
+                }
+                if !self.capabilities.render || self.service_config.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    ));
+                }
+                if self.jobs.iter().any(|record| {
+                    matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                        && !record.job.state.is_terminal()
+                }) {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Busy,
+                        "a render job is already active",
+                    ));
+                }
+                let config = self
+                    .service_config
+                    .as_ref()
+                    .unwrap()
+                    .for_project(self.projects.project_folder())?;
+                let renderer_path = config.renderer.clone().ok_or_else(|| {
+                    ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    )
+                })?;
+                if p.format == protocol::commands::SequenceFormat::Png && config.capture.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        "PNG conversion requires the capture binary",
+                    )
+                    .with_details(json!({"reason":"png_unavailable"})));
+                }
+                let renderer = crate::sequence::renderer_identity(&renderer_path)?;
+                let settings = self.settings.clone();
+                let motion_blur = !settings.gpu;
+                let mut frames = Vec::new();
+                for index in start_frame..end_frame {
+                    let start_time = index as f64 / f64::from(fps);
+                    let end_time = ((index + 1) as f64 / f64::from(fps)).min(duration);
+                    let start_pose = prepared.sample_export(start_time);
+                    let end_pose = if motion_blur && end_time > start_time {
+                        // Placements are half-open, so the exact timeline end
+                        // belongs to no placement. The exposure endpoint is
+                        // the left-hand limit at the end of the last frame.
+                        let sample_time = if end_time == duration {
+                            end_time.next_down()
+                        } else {
+                            end_time
+                        };
+                        Some(prepared.sample_export(sample_time))
+                    } else {
+                        None
+                    };
+                    frames.push(crate::sequence::SequenceFrameRequest {
+                        index,
+                        start: start_pose,
+                        end: end_pose,
+                    });
+                }
+                let timeline_sha = snapshot
+                    .document()
+                    .assets
+                    .get(&timeline_id)
+                    .map(|asset| asset.sha256.clone())
+                    .unwrap_or_default();
+                let components = crate::sequence::SequenceInputComponents {
+                    snapshot: project::ContentId::of(snapshot.document()).to_string(),
+                    timeline: timeline_sha,
+                    clips: clips
+                        .keys()
+                        .map(|id| {
+                            (
+                                id.to_string(),
+                                snapshot.document().assets[id].sha256.clone(),
+                            )
+                        })
+                        .collect(),
+                };
+                let output_dir = std::path::PathBuf::from(&p.output_dir);
+                if !output_dir.is_absolute() {
+                    return Err(invalid("sequence output_dir must be absolute"));
+                }
+                std::fs::create_dir_all(&output_dir)
+                    .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
+                let job_dir = config
+                    .directory
+                    .path()
+                    .join(format!("sequence-input-{}", Uuid::new_v4()));
+                let mut plan = crate::sequence::SequencePlan {
+                    scene: scene_id,
+                    timeline: timeline_id,
+                    output_dir: output_dir.clone(),
+                    job_dir,
+                    format: p.format,
+                    start_frame,
+                    end_frame,
+                    motion_blur,
+                    settings,
+                    renderer,
+                    input_sha256: String::new(),
+                    components,
+                    frames,
+                };
+                let components = plan.components.clone();
+                plan.input_sha256 = crate::sequence::input_sha256(&plan, &components);
+                let mut lock = crate::sequence::SequenceLock::acquire(&output_dir)?;
+                let manifest = crate::sequence::read_manifest(&output_dir)?;
+                if let Some(existing) = &manifest {
+                    let fields = crate::sequence::changed_fields(&plan, existing);
+                    if !fields.is_empty() {
+                        return Err(invalid("sequence input differs from the existing manifest")
+                            .with_details(json!({
+                                "reason":"sequence_input_changed",
+                                "fields":fields,
+                            })));
+                    }
+                }
+                crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
+                self.ipr_preempt();
+                let work = Work::SequenceExport {
+                    store_id,
+                    snapshot,
+                    plan: plan.clone(),
+                };
+                let pending = Pending::SequenceRender {
+                    config: config.clone(),
+                    plan: plan.clone(),
+                };
+                let mut response =
+                    self.project_job("render_sequence", job_path, Some(p.project), work, pending);
+                let job_id: Uuid = serde_json::from_value(response["job_id"].clone())
+                    .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
+                if let Some(&index) = self.job_indices.get(&job_id) {
+                    self.jobs[index].job.scene_id = Some(scene_id.0);
+                    self.jobs[index].sequence_lock = Some(lock.path().to_path_buf());
+                }
+                lock.disarm();
+                response["frames"] = json!(plan.frame_count());
+                response["motion_blur"] = json!(motion_blur);
+                Ok(response)
             }
             Method::ProjectCapture | Method::ProjectPick => {
                 let (project, view, pick, scene, debug_albedo, debug_ao, camera) =

@@ -45,6 +45,9 @@ impl LoadTask {
 struct JobRecord {
     job: Job,
     task: LoadTask,
+    /// Output-directory lock held until a sequence job reaches a terminal
+    /// state; `None` for every other job.
+    sequence_lock: Option<std::path::PathBuf>,
 }
 pub struct CoreState {
     pub(crate) projects: project_commands::Projects,
@@ -93,6 +96,7 @@ fn changing(method: &Method) -> bool {
             | Method::ProjectExport
             | Method::ProjectPreview
             | Method::ProjectRender
+            | Method::AnimationRenderSequence
             | Method::ProjectCapture
             | Method::ProjectPick
             | Method::ProjectOpenScene
@@ -296,7 +300,8 @@ impl CoreState {
             | Method::AnimationSeek
             | Method::AnimationPlay
             | Method::AnimationPause
-            | Method::AnimationAdvance => self.handle_project(request),
+            | Method::AnimationAdvance
+            | Method::AnimationRenderSequence => self.handle_project(request),
             // Static information: the parameter
             // table does not depend on an open project.
             Method::ProjectGetParameterSchema => self.handle_parameter_schema(request),

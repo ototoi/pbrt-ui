@@ -55,6 +55,16 @@ fn playback_subcommands_pass_argument_validation() {
         &["animation", "play"][..],
         &["animation", "pause"][..],
         &["animation", "advance", "0"][..],
+        &[
+            "animation",
+            "render-sequence",
+            "00000000-0000-0000-0000-000000000000",
+            "/tmp/frames",
+            "--format",
+            "png",
+            "--frames",
+            "0:3",
+        ][..],
     ] {
         let output = ctl(args);
         assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
@@ -65,5 +75,32 @@ fn playback_subcommands_pass_argument_validation() {
                 && !message.contains("wrong number of command arguments"),
             "{args:?} was rejected by argument validation: {message}"
         );
+    }
+}
+
+#[test]
+fn render_sequence_rejects_bad_format_and_frame_range_syntax() {
+    for args in [
+        &[
+            "animation",
+            "render-sequence",
+            "00000000-0000-0000-0000-000000000000",
+            "/tmp/f",
+            "--format",
+            "jpg",
+        ][..],
+        &[
+            "animation",
+            "render-sequence",
+            "00000000-0000-0000-0000-000000000000",
+            "/tmp/f",
+            "--frames",
+            "0-3",
+        ][..],
+    ] {
+        let output = ctl(args);
+        assert!(!output.status.success());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "client_error");
     }
 }

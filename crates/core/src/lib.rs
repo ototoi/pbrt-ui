@@ -4,6 +4,7 @@ pub mod preview_bindings;
 pub mod preview_update;
 mod project_io;
 pub mod runtime;
+pub mod sequence;
 pub mod services;
 pub mod socket;
 pub mod state;

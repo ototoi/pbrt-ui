@@ -275,9 +275,10 @@ impl CoreState {
     }
 
     fn final_render_active(&self) -> bool {
-        self.jobs
-            .iter()
-            .any(|record| record.job.kind == "render" && !record.job.state.is_terminal())
+        self.jobs.iter().any(|record| {
+            matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                && !record.job.state.is_terminal()
+        })
     }
 
     pub(crate) fn ipr_render_settings(&self) -> RenderSettings {
