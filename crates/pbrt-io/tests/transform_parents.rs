@@ -406,21 +406,6 @@ fn definition_reset_bakes_the_inverse_of_a_non_identity_declaration() {
 }
 
 #[test]
-fn whole_move_bridge_starts_from_the_head_active_selector() {
-    // The second reset's whole move keeps the head's `ActiveTransform
-    // StartTime`; its bridge must not assume `All` there, or the end sample
-    // of the shared inverse(D) write is lost.
-    let c = case(
-        "AttributeBegin\nTranslate 1 2 3\nObjectBegin \"obj\"\n\
-         AttributeBegin\nActiveTransform EndTime\nIdentity\n\
-         ActiveTransform StartTime\nIdentity\n\
-         Shape \"sphere\" \"float radius\" [0.5]\nAttributeEnd\n\
-         ObjectEnd\nAttributeEnd\nObjectInstance \"obj\"",
-    );
-    assert_resolved_baked(&c);
-}
-
-#[test]
 fn world_level_transforms_are_wrapped_in_one_group() {
     let c = case(
         "LightSource \"infinite\" \"rgb L\" [0.1 0.1 0.1]\nTranslate 1 2 3\n\

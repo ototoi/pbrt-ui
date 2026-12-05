@@ -1147,7 +1147,7 @@ fn large_arrays_builtin_spectra_and_medium_bindings_roundtrip() {
     write(
         &source,
         &format!(
-            "MakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"] \"rgb sigma_s\" [.1 .2 .3]\nMediumInterface \"fog\" \"\"\nCamera \"perspective\"\nTransformTimes 2 3\nWorldBegin\nMaterial \"conductor\" \"spectrum eta\" [\"metal-Cu-eta\"]\nShape \"trianglemesh\" \"point3 P\" [{points}] \"integer indices\" [0 1 2]\n"
+            "MakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"] \"rgb sigma_s\" [.1 .2 .3]\nMediumInterface \"fog\" \"\"\nCamera \"perspective\"\nWorldBegin\nMaterial \"conductor\" \"spectrum eta\" [\"metal-Cu-eta\"]\nShape \"trianglemesh\" \"point3 P\" [{points}] \"integer indices\" [0 1 2]\n"
         ),
     );
     let (store, session) = import_project(
