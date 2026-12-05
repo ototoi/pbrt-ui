@@ -11,7 +11,7 @@ use project::{
 };
 use protocol::EntityId;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
 };
 
@@ -245,6 +245,34 @@ pub(crate) trait Emission {
     }
 }
 
+/// One transform run's replacement in a sequence frame. `end` is absent for
+/// start-only output (GPU policy, area-light scopes, or the last sample).
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceTransform {
+    pub start: project::math::Mat4,
+    pub end: Option<project::math::Mat4>,
+}
+
+/// The render camera's sequence pose. `end` is absent for start-only output.
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceCamera {
+    pub node: NodeId,
+    pub start: project::math::Mat4,
+    pub end: Option<project::math::Mat4>,
+    pub fov_degrees: f64,
+}
+
+/// Per-frame overrides applied on top of the snapshot's static emission.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SequenceOverrides {
+    /// Transform-run replacements keyed by the first replaced transform node.
+    pub transforms: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    /// Replacements for targets with no transform run, keyed by target node.
+    pub injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    pub skip_transforms: BTreeSet<NodeId>,
+    pub camera: Option<SequenceCamera>,
+}
+
 /// The node traversal. `document`, `evaluated`, `store` and `assets` are the
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
@@ -252,7 +280,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
     pub evaluated: &'a EvaluatedScene,
-    pub store: &'a ProjectStore,
+    pub store: Option<&'a ProjectStore>,
     pub assets: &'a BTreeMap<AssetId, String>,
     pub channels: &'a BTreeMap<(AssetId, String), String>,
     pub mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
@@ -264,6 +292,11 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     /// fallback until the direct-preview expansion lands.
     pub spectra: &'a BTreeMap<ResourceId, String>,
     pub cancelled: &'a F,
+    /// Sequence-frame replacements. `None` keeps ordinary export unchanged.
+    pub sequence: Option<&'a SequenceOverrides>,
+    /// Source asset paths for a sequence writer that no longer has the
+    /// project store. Ordinary export resolves through `store` instead.
+    pub asset_paths: Option<&'a BTreeMap<AssetId, std::path::PathBuf>>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -396,6 +429,20 @@ pub(crate) fn unset_imagemaps<'a>(
 }
 
 impl<'a, F: Fn() -> bool> Emitter<'a, F> {
+    fn asset_path(&self, id: AssetId) -> Result<std::path::PathBuf, Error> {
+        if let Some(paths) = self.asset_paths {
+            return paths
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| invalid("missing sequence asset path"));
+        }
+        match (self.snapshot, self.store) {
+            (Some(snapshot), Some(store)) => Ok(snapshot.asset_path(store, id)?),
+            (None, Some(store)) => Ok(store.asset_path(id)?),
+            _ => Err(invalid("no project store for asset resolution")),
+        }
+    }
+
     fn inline_mesh(
         &self,
         parameters: &[project::Parameter],
@@ -413,10 +460,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if record.media_type != mesh::MEDIA_TYPE {
             return Ok(None);
         }
-        let path = match self.snapshot {
-            Some(snapshot) => snapshot.asset_path(self.store, asset)?,
-            None => self.store.asset_path(asset)?,
-        };
+        let path = self.asset_path(asset)?;
         // Ordinary meshes stay in their derived PLY. PBRT needs an inline
         // trianglemesh to preserve S or bind the two UV groups separately.
         if !split_uv
@@ -456,6 +500,64 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         self.names.get(&id).cloned().unwrap_or_else(|| name(id))
     }
 
+    fn sequence_transform_times(&self, sink: &mut dyn Emission) -> Result<(), Error> {
+        sink.begin("TransformTimes", false)?;
+        sink.positional(&Token::Number("0".into()))?;
+        sink.positional(&Token::Number("1".into()))?;
+        sink.end_directive()
+    }
+
+    fn sequence_transform(
+        &self,
+        sink: &mut dyn Emission,
+        replacement: &SequenceTransform,
+    ) -> Result<(), Error> {
+        match replacement.end {
+            Some(end) if end != replacement.start => {
+                self.active_transform(sink, ActiveSamples::Start)?;
+                self.matrix(sink, "ConcatTransform", &replacement.start.0)?;
+                self.active_transform(sink, ActiveSamples::End)?;
+                self.matrix(sink, "ConcatTransform", &end.0)?;
+                self.active_transform(sink, ActiveSamples::All)?;
+            }
+            Some(_) => self.matrix(sink, "ConcatTransform", &replacement.start.0)?,
+            None => {
+                // Start-only output (GPU policy) must be a static transform:
+                // explicitly select both samples, whatever the ambient state.
+                self.active_transform(sink, ActiveSamples::All)?;
+                self.matrix(sink, "ConcatTransform", &replacement.start.0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sequence_camera(
+        &self,
+        sink: &mut dyn Emission,
+        camera: &SequenceCamera,
+    ) -> Result<(), Error> {
+        let inverse_of = |sample: &project::math::Mat4| -> Result<[f64; 16], Error> {
+            project::math::inverse(*sample)
+                .map(|matrix| matrix.0)
+                .ok_or_else(|| invalid("a camera pose is not invertible"))
+        };
+        match camera.end {
+            Some(end) if end != camera.start => {
+                self.active_transform(sink, ActiveSamples::Start)?;
+                self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?;
+                self.active_transform(sink, ActiveSamples::End)?;
+                self.matrix(sink, "Transform", &inverse_of(&end)?)?;
+                self.active_transform(sink, ActiveSamples::All)?;
+            }
+            Some(_) => self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?,
+            None => {
+                self.active_transform(sink, ActiveSamples::All)?;
+                self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Emit the selected camera after restoring state captured at its source
     /// declaration. PBRT consumes Options sequentially, so it must be last.
     fn selected_camera(&self, sink: &mut dyn Emission, id: NodeId) -> Result<(), Error> {
@@ -486,20 +588,25 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .and_then(|option| self.evaluated.nodes.get(option))
             .cloned()
             .unwrap_or_default();
-        if state.times != final_state.times {
-            sink.begin("TransformTimes", false)?;
-            for time in state.times {
-                sink.positional(&Token::Number(format!("{time}")))?;
+        let sequence_camera = self.sequence.and_then(|sequence| sequence.camera.as_ref());
+        if let Some(camera) = sequence_camera {
+            self.sequence_camera(sink, camera)?;
+        } else {
+            if state.times != final_state.times {
+                sink.begin("TransformTimes", false)?;
+                for time in state.times {
+                    sink.positional(&Token::Number(format!("{time}")))?;
+                }
+                sink.end_directive()?;
             }
-            sink.end_directive()?;
-        }
-        // A posed camera writes its own inverse pose — one transform when
-        // static, a per-sample split with `ActiveTransform` choreography when
-        // animated. No pose (a saved project) keeps reproducing the evaluated
-        // declaration state exactly as the parser saw it.
-        match pose.as_ref() {
-            Some(pose) => self.emit_pose(sink, pose)?,
-            None => self.declaration_transform(sink, state)?,
+            // A posed camera writes its own inverse pose — one transform when
+            // static, a per-sample split with `ActiveTransform` choreography when
+            // animated. No pose (a saved project) keeps reproducing the evaluated
+            // declaration state exactly as the parser saw it.
+            match pose.as_ref() {
+                Some(pose) => self.emit_pose(sink, pose)?,
+                None => self.declaration_transform(sink, state)?,
+            }
         }
         if (state.inside_medium, state.outside_medium)
             != (final_state.inside_medium, final_state.outside_medium)
@@ -512,7 +619,23 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         sink.checkpoint(id)?;
         sink.begin("Camera", false)?;
         sink.positional(&Token::Quoted(implementation.clone()))?;
-        self.parameters(sink, parameters, &state.color_space)?;
+        if let Some(camera) = sequence_camera {
+            let mut overridden = parameters.clone();
+            overridden.retain(|parameter| {
+                !matches!(
+                    parameter.name.as_str(),
+                    "fov" | "halffov" | "shutteropen" | "shutterclose"
+                )
+            });
+            if implementation == "perspective" {
+                overridden.push(project::Parameter::floats("fov", [camera.fov_degrees]));
+            }
+            overridden.push(project::Parameter::floats("shutteropen", [0.0]));
+            overridden.push(project::Parameter::floats("shutterclose", [1.0]));
+            self.parameters(sink, &overridden, &state.color_space)?;
+        } else {
+            self.parameters(sink, parameters, &state.color_space)?;
+        }
         sink.end_directive()?;
         // Camera is moved to the end of Options, so put the sequential state
         // back exactly as it was for the WorldBegin and following world.
@@ -524,7 +647,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if state.color_space != final_state.color_space {
             self.color_space(sink, &final_state.color_space)?;
         }
-        if state.times != final_state.times {
+        if sequence_camera.is_none() && state.times != final_state.times {
             sink.begin("TransformTimes", false)?;
             for time in final_state.times {
                 sink.positional(&Token::Number(format!("{time}")))?;
@@ -560,6 +683,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
     /// WorldBegin, canonical resource declarations, and the world tree.
     pub fn whole_scene(&self, sink: &mut dyn Emission) -> Result<(), Error> {
         let scene = self.view.scene;
+        if self.sequence.is_some() {
+            self.sequence_transform_times(sink)?;
+        }
         // The selected camera is emitted last by `selected_camera` (last
         // Camera wins in PBRT). Emitting its node here as well would put two
         // `Camera` directives for one node in the text, so every
@@ -817,7 +943,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         let Some(transform) = r.declared_in.as_ref().and_then(|d| d.transform.as_ref()) else {
             return Ok(());
         };
-        if transform.times != [0., 1.] {
+        if self.sequence.is_none() && transform.times != [0., 1.] {
             sink.begin("TransformTimes", false)?;
             for n in transform.times {
                 sink.positional(&Token::Number(format!("{n}")))?;
@@ -881,6 +1007,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
     /// it carries one, else the inverse of the transform current at its
     /// declaration — the same two cases the evaluator applies.
     fn referenced_camera_to_world(&self, camera: NodeId) -> Result<([f64; 16], [f64; 16]), Error> {
+        // A sequence frame moves the render camera; groups attached to it
+        // follow the sampled pose, as in playback.
+        if let Some(sampled) = self
+            .sequence
+            .and_then(|sequence| sequence.camera.as_ref())
+            .filter(|sampled| sampled.node == camera)
+        {
+            return Ok((sampled.start.0, sampled.end.unwrap_or(sampled.start).0));
+        }
         if let Some(project::CameraPose { ref start, ref end }) = self
             .view
             .node(camera)
@@ -991,6 +1126,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         check(self.cancelled)?;
         sink.checkpoint(id)?;
         let source = self.view.node(id).ok_or_else(|| invalid("missing node"))?;
+        if let Some(sequence) = self.sequence {
+            if let Some(replacements) = sequence.transforms.get(&id) {
+                for replacement in replacements {
+                    self.sequence_transform(sink, replacement)?;
+                }
+                return Ok(());
+            }
+            if sequence.skip_transforms.contains(&id) {
+                return Ok(());
+            }
+        }
         if !source.active {
             return Ok(());
         }
@@ -1012,6 +1158,14 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             && self.view.node(*owner).is_some_and(|node| !node.active)
         {
             return Ok(());
+        }
+        if !matches!(source.data, NodeKind::Scope { .. })
+            && let Some(sequence) = self.sequence
+            && let Some(injections) = sequence.injections.get(&id)
+        {
+            for injection in injections {
+                self.sequence_transform(sink, injection)?;
+            }
         }
         match &self
             .view
@@ -1060,6 +1214,13 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     };
                     if last != entry {
                         self.active_transform(sink, entry)?;
+                    }
+                }
+                if let Some(sequence) = self.sequence
+                    && let Some(injections) = sequence.injections.get(&id)
+                {
+                    for injection in injections {
+                        self.sequence_transform(sink, injection)?;
                     }
                 }
                 for child in children {
@@ -1133,6 +1294,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.end_directive()?;
                 }
                 StateOperation::TransformTimes(t) => {
+                    if self.sequence.is_some() {
+                        return Ok(());
+                    }
                     sink.begin("TransformTimes", false)?;
                     for n in t {
                         sink.positional(&Token::Number(format!("{n}")))?;
@@ -1450,12 +1614,8 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                                 .view
                                 .resource(*id)
                                 .ok_or_else(|| invalid("missing spectrum data resource"))?;
-                            let (wavelengths, values) = spectrum_samples(resource, |asset| {
-                                Ok(match self.snapshot {
-                                    Some(snapshot) => snapshot.asset_path(self.store, asset)?,
-                                    None => self.store.asset_path(asset)?,
-                                })
-                            })?;
+                            let (wavelengths, values) =
+                                spectrum_samples(resource, |asset| self.asset_path(asset))?;
                             // The preview transfer decimates long curves. The text
                             // export's sink never reaches this code.
                             let curve = decimated_preview_curve(
@@ -1494,10 +1654,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         return Err(invalid("missing array asset"));
                     }
                     let mut input =
-                        std::io::BufReader::new(std::fs::File::open(match self.snapshot {
-                            Some(snapshot) => snapshot.asset_path(self.store, *asset)?,
-                            None => self.store.asset_path(*asset)?,
-                        })?);
+                        std::io::BufReader::new(std::fs::File::open(self.asset_path(*asset)?)?);
                     for index in 0..*count {
                         if index % 4096 == 0 {
                             check(self.cancelled)?;
@@ -1822,7 +1979,7 @@ mod tests {
                 snapshot: None,
                 view,
                 evaluated: &evaluated,
-                store: &store,
+                store: Some(&store),
                 assets: &assets,
                 channels: &channels,
                 mirrored_materials: &std::collections::BTreeSet::new(),
@@ -1830,6 +1987,8 @@ mod tests {
                 names: &names,
                 spectra: &spectra,
                 cancelled: &|| false,
+                sequence: None,
+                asset_paths: None,
             };
             let mut sink = ProgramSink::new();
             emitter.whole_scene(&mut sink)?;

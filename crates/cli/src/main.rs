@@ -50,6 +50,8 @@ const QUERY_OPTIONS: &[&str] = &[
     "size",
     "axes",
     "time",
+    "format",
+    "frames",
 ];
 
 fn arguments() -> clap::Command {
@@ -97,7 +99,7 @@ fn arguments() -> clap::Command {
 }
 
 fn help() -> Value {
-    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|animation state|camera NODE|select-timeline ID|unselect|seek T|play|pause|advance FRAME|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]})
+    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|animation state|camera NODE|select-timeline ID|unselect|seek T|play|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]})
 }
 
 fn run() -> Result<Value, ClientError> {
@@ -190,6 +192,7 @@ fn run() -> Result<Value, ClientError> {
         "animation" => match argument(1)? {
             "state" | "unselect" | "deselect" | "play" | "pause" => 2,
             "select-timeline" | "seek" | "advance" => 3,
+            "render-sequence" => 4,
             _ => return Err(invalid("unknown animation subcommand")),
         },
         "raw" => 3,
@@ -217,6 +220,7 @@ fn run() -> Result<Value, ClientError> {
                 _ => &[],
             },
             "ipr" if argument(1)? == "submit" => &["scene"],
+            "animation" if argument(1)? == "render-sequence" => &["format", "frames", "scene"],
             _ => &[],
         }
     };
@@ -780,6 +784,45 @@ fn run() -> Result<Value, ClientError> {
                         Method::AnimationAdvance,
                         json!({"project":project,"from_frame":frame}),
                     )
+                }
+                "render-sequence" => {
+                    let format = query_options
+                        .get("format")
+                        .and_then(Value::as_str)
+                        .unwrap_or("exr");
+                    if !["exr", "png"].contains(&format) {
+                        return Err(invalid("--format must be exr or png"));
+                    }
+                    let output_dir = std::path::absolute(argument(3)?)
+                        .map_err(|error| invalid(error.to_string()))?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| invalid("sequence output path is not UTF-8"))?;
+                    let mut params = json!({
+                        "project": project,
+                        "timeline": argument(2)?,
+                        "output_dir": output_dir,
+                        "format": format,
+                    });
+                    if let Some(scene) = query_options.get("scene") {
+                        params["scene"] = scene.clone();
+                    }
+                    if let Some(frames) = query_options.get("frames").and_then(Value::as_str) {
+                        let (start, end) = frames
+                            .split_once(':')
+                            .ok_or_else(|| invalid("--frames must be A:B"))?;
+                        let start = start
+                            .parse::<u64>()
+                            .map_err(|_| invalid("sequence frame start must be an integer"))?;
+                        let end = end
+                            .parse::<u64>()
+                            .map_err(|_| invalid("sequence frame end must be an integer"))?;
+                        params["start_frame"] = json!(start);
+                        params["end_frame"] = json!(end);
+                    }
+                    let settings = client.call(Method::RenderGetSettings, json!({}))?;
+                    params["expected_settings_revision"] = settings["settings_revision"].clone();
+                    (Method::AnimationRenderSequence, params)
                 }
                 _ => return Err(invalid("unknown animation subcommand")),
             }

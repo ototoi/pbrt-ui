@@ -49,8 +49,31 @@ impl Display {
                     let camera = if view.is_some() { "view" } else { "scene" };
                     request(&self.core, Method::ProjectRender, json!({"project":project,"expected_settings_revision":state["settings_revision"],"view":view,"camera":camera}))
                 }).map(|_|()),
+                Command::RenderSequence { project, scene, timeline, output_dir, format } => {
+                    request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
+                        let mut params = json!({
+                            "project": project,
+                            "timeline": timeline,
+                            "output_dir": output_dir,
+                            "format": format,
+                            "expected_settings_revision": state["settings_revision"],
+                        });
+                        if let Some(scene) = scene {
+                            params["scene"] = json!(scene);
+                        }
+                        let result = request(&self.core, Method::AnimationRenderSequence, params)?;
+                        let frames = result["frames"].as_u64().unwrap_or(0);
+                        let message = if result["motion_blur"] == false {
+                            format!("Sequence render started: {frames} frames (GPU: no motion blur / GPU ではモーションブラーなし)")
+                        } else {
+                            format!("Sequence render started: {frames} frames")
+                        };
+                        let _ = self.tx.send(Update::Status(message));
+                        Ok(())
+                    })
+                }
                 Command::CancelRender=>request(&self.core,Method::JobList,json!({"limit":1000})).and_then(|jobs|{
-                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|job["kind"]=="render" && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
+                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|["render","render_sequence"].contains(&job["kind"].as_str().unwrap_or("")) && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
                         request(&self.core,Method::JobCancel,json!({"job_id":job["job_id"]}))?;
                     } Ok(())
                 }),

@@ -156,6 +156,8 @@ pub enum Method {
     AnimationPause,
     #[serde(rename = "animation.advance")]
     AnimationAdvance,
+    #[serde(rename = "animation.render_sequence")]
+    AnimationRenderSequence,
 }
 
 /// A client request. `params` is method-specific and validated by core.

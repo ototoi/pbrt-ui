@@ -742,6 +742,75 @@
       ],
       "additionalProperties": false
     },
+    "params.animation.render_sequence": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "scene": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeline": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "output_dir": {
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "exr",
+            "png"
+          ]
+        },
+        "start_frame": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_frame": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expected_settings_revision": {
+          "$ref": "#/$defs/counter"
+        }
+      },
+      "required": [
+        "project",
+        "timeline",
+        "output_dir",
+        "format",
+        "expected_settings_revision"
+      ],
+      "additionalProperties": false
+    },
     "params.project.get_state": {
       "anyOf": [
         {
@@ -6080,6 +6149,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.animation.advance"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.render_sequence"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.render_sequence"
             }
           },
           "required": [

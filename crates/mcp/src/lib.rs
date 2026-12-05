@@ -71,6 +71,7 @@ const METHODS: &[&str] = &[
     "animation.play",
     "animation.pause",
     "animation.advance",
+    "animation.render_sequence",
 ];
 /// Read-only methods never change project, scene or view state.
 fn is_read_only(method: &str) -> bool {
@@ -257,6 +258,9 @@ fn describe(method: &str) -> String {
         }
         "animation.advance" => {
             "Advances exactly one frame when playing and from_frame is the current frame. Returns details.reason=stale_frame or not_playing without changing state; stops at the last frame without looping. Session-only; no project revision, Undo/Redo or dirty changes."
+        }
+        "animation.render_sequence" => {
+            "Renders the timeline frame range as a sequence job. format is exr or png; start_frame defaults to 0 and end_frame is exclusive, defaulting to the last timeline frame + 1. output_dir is absolute. The response is {job_id, frames, motion_blur}; poll job_get for done/total and phase 'frame N / M'. Resumes when called again with the same input and output directory; refuses a changed input, existing untracked images, or a live output lock. Mutating: supply current revisions from app_get_state."
         }
         _ => "pbrt-ui control method.",
     };

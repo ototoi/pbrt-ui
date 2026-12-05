@@ -187,6 +187,43 @@ impl CoreState {
                 }
                 return;
             }
+            Pending::SequenceRender { config, plan } => {
+                let prepared = match result {
+                    Ok(IoOutput::SequencePrepared(sequence)) if !cancelled => Ok(sequence),
+                    Ok(_) if cancelled => Err(ErrorPayload::new(
+                        ErrorCode::Cancelled,
+                        "sequence render cancelled",
+                    )),
+                    Ok(_) => Err(ErrorPayload::new(
+                        ErrorCode::OutputInvalid,
+                        "sequence export returned an invalid result",
+                    )),
+                    Err(error) => Err(error),
+                };
+                match prepared {
+                    Ok(sequence) => {
+                        let record = &mut self.jobs[self.job_indices[&id]];
+                        record.job.phase = "rendering".into();
+                        self.service_tasks.push_back(crate::services::ServiceTask {
+                            task: record.task.clone(),
+                            work: crate::services::Work::ProjectSequence {
+                                plan,
+                                sequence: Box::new(sequence),
+                            },
+                            config,
+                        });
+                        self.emit_job(id);
+                    }
+                    Err(error) => self.service_finished(
+                        id,
+                        crate::services::WorkResult {
+                            result: Err(error),
+                            artifacts: vec![],
+                        },
+                    ),
+                }
+                return;
+            }
             Pending::Ipr {
                 config,
                 reference,

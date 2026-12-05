@@ -52,11 +52,14 @@ impl CoreState {
                 scene_id: None,
                 error: None,
                 artifacts: Vec::new(),
+                done: None,
+                total: None,
             };
             self.job_indices.insert(id, self.jobs.len());
             self.jobs.push(JobRecord {
                 job,
                 task: task.clone(),
+                sequence_lock: None,
             });
             self.emit_job(id);
         }
@@ -80,6 +83,8 @@ impl CoreState {
         {
             value["node"] = self.project_node_summary(node, &pinned);
         }
+        // Closing the handle releases the output-folder lock.
+        self.jobs[index].sequence_lock = None;
         let job = &mut self.jobs[index].job;
         if cancelled {
             job.state = JobState::Cancelled;
@@ -89,6 +94,14 @@ impl CoreState {
                 Ok(value) => {
                     job.state = JobState::Succeeded;
                     job.phase = "complete".into();
+                    // A final status update can arrive after completion and
+                    // is then dropped; a finished sequence has done them all.
+                    if let Some(frames) = value["frames"].as_u64()
+                        && job.kind == "render_sequence"
+                    {
+                        job.done = Some(frames);
+                        job.total = Some(frames);
+                    }
                     job.result = Some(value);
                 }
                 Err(error) => {
@@ -102,6 +115,19 @@ impl CoreState {
             self.ipr_finalized(id);
         }
         self.emit_job(id);
+    }
+    pub(crate) fn service_status(&mut self, update: crate::services::StatusUpdate) {
+        let Some(&index) = self.job_indices.get(&update.job_id) else {
+            return;
+        };
+        if self.jobs[index].job.state.is_terminal() {
+            return;
+        }
+        let job = &mut self.jobs[index].job;
+        job.done = Some(update.done);
+        job.total = Some(update.total);
+        job.phase = update.phase;
+        self.emit_job(update.job_id);
     }
     pub(crate) fn service_started(&mut self, id: JobId) {
         let Some(&index) = self.job_indices.get(&id) else {

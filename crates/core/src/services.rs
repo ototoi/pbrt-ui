@@ -98,6 +98,10 @@ pub enum Work {
         view: Option<protocol::view::ViewState>,
         ipr: bool,
     },
+    ProjectSequence {
+        plan: crate::sequence::SequencePlan,
+        sequence: Box<pbrt_io::SequenceExport<'static>>,
+    },
     ProjectCapture {
         destination: Option<String>,
         project: protocol::project::ProjectRef,
@@ -132,6 +136,14 @@ fn fail(error: impl ToString) -> ErrorPayload {
 pub struct WorkResult {
     pub result: Result<Value, ErrorPayload>,
     pub artifacts: Vec<Artifact>,
+}
+/// Mid-job progress for jobs with a known unit count (sequence frames).
+#[derive(Clone, Debug)]
+pub struct StatusUpdate {
+    pub job_id: protocol::JobId,
+    pub done: u64,
+    pub total: u64,
+    pub phase: String,
 }
 /// A temp directory only this user can enter: render jobs and previews hold
 /// the scene and hard links to project assets. Windows' `%TEMP%` is already
@@ -203,6 +215,7 @@ pub mod capture_daemon;
 mod child_group;
 mod process;
 mod render;
+mod sequence;
 mod view_scene;
 use artifact_io::artifact;
 use process::run_process;
@@ -210,6 +223,7 @@ use view_scene::write_view_scene;
 pub fn execute(
     work: ServiceTask,
     progress: std::sync::mpsc::Sender<(protocol::JobId, Artifact)>,
+    status: std::sync::mpsc::Sender<StatusUpdate>,
 ) -> WorkResult {
     let directory = work
         .config
@@ -227,6 +241,9 @@ pub fn execute(
             Work::ProjectRender { .. } => {
                 render::execute(&work, &directory, &mut artifacts, progress)
             }
+            Work::ProjectSequence { plan, sequence } => {
+                sequence::execute(&work, plan, sequence.as_ref(), &mut artifacts, status)
+            }
             Work::Export { .. } => artifact_io::export(&work),
         }
     })();
@@ -236,6 +253,11 @@ pub fn execute(
     if let Work::ProjectRender { project, .. } | Work::ProjectCapture { project, .. } = &work.work {
         for artifact in &mut artifacts {
             artifact.metadata["project"] = json!(project);
+        }
+    }
+    if let Work::ProjectSequence { plan, .. } = &work.work {
+        for artifact in &mut artifacts {
+            artifact.metadata["project"] = json!(plan.scene);
         }
     }
     WorkResult { result, artifacts }

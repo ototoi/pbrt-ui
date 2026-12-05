@@ -156,7 +156,7 @@ impl CoreState {
             .max(0.0) as u64
     }
 
-    fn animation_last_frame(duration_seconds: f64, fps: u32) -> u64 {
+    pub(crate) fn animation_last_frame(duration_seconds: f64, fps: u32) -> u64 {
         ((duration_seconds * f64::from(fps.max(1)) - 1e-6)
             .ceil()
             .max(0.0) as u64)
@@ -507,7 +507,7 @@ impl CoreState {
     }
 }
 
-fn load_timeline_and_clips(
+pub(crate) fn load_timeline_and_clips(
     snapshot: &project::ProjectSnapshot,
     asset_root: Option<&str>,
     timeline_id: project::AssetId,

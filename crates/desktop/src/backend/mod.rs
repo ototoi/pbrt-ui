@@ -79,6 +79,14 @@ pub enum Command {
     Settings(protocol::jobs::RenderSettings, protocol::Revision),
     ResetLayout,
     Render(bool),
+    /// Start an animation.render_sequence job for the selected timeline.
+    RenderSequence {
+        project: Value,
+        scene: Option<String>,
+        timeline: String,
+        output_dir: String,
+        format: String,
+    },
     CancelRender,
     /// Jobs panel: cancel one job by id.
     CancelJob(String),

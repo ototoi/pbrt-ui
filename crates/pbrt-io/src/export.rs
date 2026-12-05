@@ -10,6 +10,247 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The start/end poses for one sequence frame. `end` is absent for GPU
+/// (start-only) output and for a sample at the timeline's end.
+#[derive(Clone, Debug)]
+pub struct FramePoses {
+    pub start: project::ExportFrame,
+    pub end: Option<project::ExportFrame>,
+}
+
+/// A self-contained sequence input directory: assets are staged once, then
+/// each frame's PBRT text is written with the same snapshot and pose data.
+#[derive(Clone)]
+pub struct SequenceExport<'a> {
+    snapshot: ProjectSnapshot,
+    job_dir: PathBuf,
+    assets: BTreeMap<AssetId, String>,
+    channels: BTreeMap<(AssetId, String), String>,
+    spectra: BTreeMap<ResourceId, String>,
+    names: BTreeMap<ResourceId, String>,
+    mirrored_materials: BTreeSet<ResourceId>,
+    mesh_uv: BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+    source_paths: BTreeMap<AssetId, PathBuf>,
+    evaluated: EvaluatedScene,
+    cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync + 'a>,
+}
+
+impl<'a> SequenceExport<'a> {
+    /// Stage assets, channels and spectra once into `job_dir`. The returned
+    /// writer owns the snapshot and staged paths, so frames can be written
+    /// later without the project store.
+    pub fn prepare(
+        snapshot: &ProjectSnapshot,
+        store: &ProjectStore,
+        job_dir: &Path,
+        cancelled: impl Fn() -> bool + Send + Sync + 'a,
+    ) -> Result<Self> {
+        check(&cancelled)?;
+        let document = snapshot.document();
+        let view = snapshot.scene_view()?;
+        let evaluated = evaluate(&view)?;
+        crate::schema::exportable(document)?;
+        crate::schema::missing_required_resources(document)?;
+        let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
+        fs::create_dir_all(job_dir)?;
+        let assets = stage_snapshot_assets(snapshot, store, job_dir, &cancelled)?;
+        // The writer reads inline-mesh sources and array payloads after the
+        // store is gone. Point those reads at stable copies in the job dir:
+        // staged assets for ordinary files, and a private copy of the source
+        // `.mesh` for the tangent/split-UV inline path.
+        let mut source_paths = BTreeMap::new();
+        let sources_dir = job_dir.join(".sources");
+        for (id, asset) in &document.assets {
+            if asset.media_type == mesh::MEDIA_TYPE {
+                if let Ok(source) = snapshot.asset_path(store, *id) {
+                    fs::create_dir_all(&sources_dir)?;
+                    let copy = sources_dir.join(format!("{id}.mesh"));
+                    fs::copy(source, &copy)?;
+                    source_paths.insert(*id, copy);
+                }
+            } else if let Some(staged) = assets.get(id) {
+                source_paths.insert(*id, job_dir.join(staged));
+            }
+        }
+        let channels = stage_channels(snapshot, store, job_dir, &cancelled, &normal_maps.assets)?;
+        let spectra = stage_spectrum_files(snapshot, store, job_dir, &cancelled)?;
+        let names = crate::emit::resource_names(document);
+        project::sync_path(job_dir.join("assets"))?;
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            job_dir: job_dir.to_path_buf(),
+            assets,
+            channels,
+            spectra,
+            names,
+            mirrored_materials: normal_maps.materials,
+            mesh_uv: normal_maps.meshes,
+            source_paths,
+            evaluated,
+            cancelled: std::sync::Arc::new(cancelled),
+        })
+    }
+
+    /// Write `frame_NNNNNN.pbrt` for one pose pair and return its path.
+    pub fn write_frame(&self, index: u64, poses: &FramePoses) -> Result<PathBuf> {
+        self.check_cancelled()?;
+        let overrides = self.overrides(poses);
+        let cancelled = || (self.cancelled)();
+        let view = self.snapshot.scene_view()?;
+        let path = self.job_dir.join(format!("frame_{index:06}.pbrt"));
+        let mut node_sources = BTreeMap::new();
+        let file = LineWriter {
+            inner: BufWriter::new(File::create(&path)?),
+            line: 1,
+        };
+        {
+            let emitter = Emitter {
+                preview: false,
+                snapshot: Some(&self.snapshot),
+                view,
+                evaluated: &self.evaluated,
+                store: None,
+                assets: &self.assets,
+                channels: &self.channels,
+                mirrored_materials: &self.mirrored_materials,
+                mesh_uv: &self.mesh_uv,
+                names: &self.names,
+                spectra: &self.spectra,
+                cancelled: &cancelled,
+                sequence: Some(&overrides),
+                asset_paths: Some(&self.source_paths),
+            };
+            let mut sink = TextSink::new(file, &mut node_sources);
+            emitter.whole_scene(&mut sink)?;
+            let mut file = sink.file;
+            file.flush()?;
+            file.inner.get_ref().sync_all()?;
+        }
+        self.check_cancelled()?;
+        Ok(path)
+    }
+
+    fn check_cancelled(&self) -> Result<()> {
+        if (self.cancelled)() {
+            Err(project::ProjectError::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn overrides(&self, poses: &FramePoses) -> crate::emit::SequenceOverrides {
+        let mut overrides = crate::emit::SequenceOverrides::default();
+        for target in &poses.start.targets {
+            let area_light = self.scope_has_area_light(target.scope);
+            let end = if area_light {
+                // PBRT v4 area lights take the frame-start pose only, and
+                // must not be wrapped in ActiveTransform selectors.
+                Some(target.local)
+            } else {
+                poses.end.as_ref().and_then(|end| {
+                    end.targets
+                        .iter()
+                        .find(|candidate| candidate.node == target.node)
+                        .map(|candidate| candidate.local)
+                })
+            };
+            let replacement = crate::emit::SequenceTransform {
+                start: target.local,
+                end,
+            };
+            if let Some(first) = target.transform_ids.first().copied() {
+                overrides
+                    .transforms
+                    .entry(first)
+                    .or_default()
+                    .push(replacement);
+                overrides
+                    .skip_transforms
+                    .extend(target.transform_ids.iter().skip(1).copied());
+            } else {
+                overrides
+                    .injections
+                    .entry(target.node)
+                    .or_default()
+                    .push(replacement);
+            }
+        }
+        if let Some(node) = self
+            .snapshot
+            .scene_view()
+            .ok()
+            .and_then(|view| view.scene.render_camera)
+        {
+            overrides.camera = Some(crate::emit::SequenceCamera {
+                node,
+                start: poses.start.camera_to_world,
+                end: poses.end.as_ref().map(|end| end.camera_to_world),
+                fov_degrees: poses.start.fov_degrees,
+            });
+        }
+        overrides
+    }
+
+    /// Whether the target's output scope contains an area light, directly or
+    /// through an Object Instance's referenced definition. Such scopes are
+    /// written at the frame-start pose only (PBRT v4 animated area lights are
+    /// not supported).
+    fn scope_has_area_light(&self, scope: NodeId) -> bool {
+        let Ok(view) = self.snapshot.scene_view() else {
+            return false;
+        };
+        let mut stack = vec![scope];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = view.node(id) else {
+                continue;
+            };
+            if !node.active {
+                continue;
+            }
+            match &node.data {
+                NodeKind::Entity {
+                    entity: EntityKind::AreaLight,
+                    ..
+                } => return true,
+                NodeKind::Entity {
+                    entity: EntityKind::Shape,
+                    ..
+                } => {
+                    let state = self.evaluated.nodes.get(&id);
+                    if state.is_some_and(|state| state.area_light.is_some()) {
+                        return true;
+                    }
+                    if !view.document.definition_nodes.contains_key(&id)
+                        && let Some(state) = state
+                        && let MaterialBinding::Resource(material) = &state.material
+                        && let Some(resource) = view.resource(*material)
+                        && resource.kind == ResourceKind::Material
+                        && resource.implementation == project::gltf_material::IMPLEMENTATION
+                        && crate::gltf_export::emissive(resource).is_some()
+                    {
+                        return true;
+                    }
+                }
+                NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+                NodeKind::Instance { definition } => {
+                    if let Some(root) = view
+                        .resource(*definition)
+                        .and_then(|resource| resource.definition_scope)
+                    {
+                        stack.push(root);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
 /// Generate a fixed input bundle. Inputs never refer back to imported sources.
 /// Film output is redirected to render.exr; original declarations stay in the project.
 pub fn export_project(
@@ -52,7 +293,7 @@ pub fn export_project(
                 preview: false,
                 snapshot: Some(snapshot),
                 view,
-                store,
+                store: Some(store),
                 assets: &assets,
                 channels: &channels,
                 mirrored_materials: &normal_maps.materials,
@@ -61,6 +302,8 @@ pub fn export_project(
                 spectra: &spectra,
                 cancelled: &cancelled,
                 evaluated: &evaluated,
+                sequence: None,
+                asset_paths: None,
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -804,7 +1047,7 @@ pub fn program_from_project(
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
-        store,
+        store: Some(store),
         assets,
         channels: &channels,
         mirrored_materials: &mirrored_materials,
@@ -812,6 +1055,8 @@ pub fn program_from_project(
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,
+        sequence: None,
+        asset_paths: None,
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();

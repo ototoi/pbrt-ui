@@ -474,6 +474,22 @@ fn execute(
                 warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
             })
         }
+        Work::SequenceExport {
+            store_id,
+            snapshot,
+            plan,
+        } => {
+            let store = stores.get(&store_id).ok_or_else(|| {
+                ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
+            })?;
+            let control = task.control.clone();
+            let sequence =
+                pbrt_io::SequenceExport::prepare(&snapshot, store, &plan.job_dir, move || {
+                    control.is_cancelled()
+                })
+                .map_err(interchange_error)?;
+            Ok(IoOutput::SequencePrepared(sequence))
+        }
         Work::PreviewUpdate {
             store_id,
             snapshot,

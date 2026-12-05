@@ -272,6 +272,35 @@ fn test_ipr_requests_are_deduplicated_by_canonical_operation() {
 }
 
 #[test]
+fn test_animation_render_sequence_params_round_trip() {
+    use protocol::commands::AnimationRenderSequenceParams;
+    let request: Request = serde_json::from_str(
+        r#"{"protocol":"2","request_id":"r","method":"animation.render_sequence","params":{"project":{"project_id":"00000000-0000-0000-0000-000000000000","activation":"1","revision":"1"},"scene":"00000000-0000-0000-0000-000000000001","timeline":"00000000-0000-0000-0000-000000000002","output_dir":"/tmp/frames","format":"png","start_frame":2,"end_frame":5,"expected_settings_revision":"3"}}"#,
+    )
+    .unwrap();
+    assert_eq!(request.method, protocol::Method::AnimationRenderSequence);
+    let params: AnimationRenderSequenceParams = serde_json::from_value(request.params).unwrap();
+    assert_eq!(
+        params.timeline.to_string(),
+        "00000000-0000-0000-0000-000000000002"
+    );
+    assert_eq!(params.output_dir, "/tmp/frames");
+    assert_eq!(params.format, protocol::commands::SequenceFormat::Png);
+    assert_eq!((params.start_frame, params.end_frame), (Some(2), Some(5)));
+    assert!(
+        serde_json::from_value::<AnimationRenderSequenceParams>(serde_json::json!({
+            "project":{"project_id":"00000000-0000-0000-0000-000000000000","activation":"1","revision":"1"},
+            "timeline":"00000000-0000-0000-0000-000000000002",
+            "output_dir":"/tmp/frames",
+            "format":"exr",
+            "expected_settings_revision":"3",
+            "extra":true
+        }))
+        .is_err()
+    );
+}
+
+#[test]
 fn test_wire_accepts_project_preview_method() {
     // Positive registration pin: "project.preview" must not decode as unknown.
     let request: Request = serde_json::from_str(
