@@ -1,6 +1,6 @@
-//! Interpretation of `project view`'s JSON argument and its `--mode`,
-//! `--size` and `--time` flags into the camera for `project.set_camera`
-//! and the size/mode/time for `project.configure_view`.
+//! Interpretation of `project view`'s JSON argument and its `--mode` and
+//! `--size` flags into the camera for `project.set_camera` and the size/mode
+//! for `project.configure_view`.
 // Every small parse here returns the crate's `ClientError`, whose
 // `Remote` variant is as large as the rest of the crate's
 // API already makes it; this lint would flag each helper like it flags
@@ -31,12 +31,11 @@ impl ViewUpdate {
 /// Interpret the subcommand's optional JSON argument (a [`Camera`], a view
 /// state carrying its `camera` plus optional `size`/`mode`/`time`, or a
 /// `project.get_view` result, digging `view` then `camera`) and merge it
-/// with the `--mode`, `--size` and `--time` flags, which win.
+/// with the `--mode` and `--size` flags, which win.
 pub fn interpret_view_update(
     json: Option<&Value>,
     mode: Option<&str>,
     size: Option<&str>,
-    time: Option<&str>,
 ) -> Result<ViewUpdate, ClientError> {
     let mut update = ViewUpdate::default();
     if let Some(json) = json {
@@ -66,9 +65,6 @@ pub fn interpret_view_update(
     }
     if let Some(size) = size {
         update.size = Some(parse_size(size)?);
-    }
-    if let Some(time) = time {
-        update.time = Some(parse_time(time)?);
     }
     Ok(update)
 }
@@ -110,14 +106,6 @@ fn parse_size(size: &str) -> Result<[u32; 2], ClientError> {
             .ok_or_else(|| invalid(MESSAGE))
     };
     Ok([dimension(width)?, dimension(height)?])
-}
-
-/// `--time T`: a finite number.
-fn parse_time(time: &str) -> Result<f64, ClientError> {
-    time.parse::<f64>()
-        .ok()
-        .filter(|t| t.is_finite())
-        .ok_or_else(|| invalid("--time must be a finite number"))
 }
 
 /// A JSON field that is absent or null leaves the stored value untouched.
@@ -212,7 +200,7 @@ mod tests {
     /// with nothing to configure.
     #[test]
     fn camera_json_sets_only_the_camera() {
-        let update = interpret_view_update(Some(&camera_json()), None, None, None).unwrap();
+        let update = interpret_view_update(Some(&camera_json()), None, None).unwrap();
         assert_eq!(update.camera, Some(camera()));
         assert_eq!(update.size, None);
         assert_eq!(update.mode, None);
@@ -223,7 +211,7 @@ mod tests {
     /// A view state argument carries its camera plus size, mode and time.
     #[test]
     fn view_state_json_sets_camera_and_view_fields() {
-        let update = interpret_view_update(Some(&view_state_json()), None, None, None).unwrap();
+        let update = interpret_view_update(Some(&view_state_json()), None, None).unwrap();
         assert_eq!(update.camera, Some(camera()));
         assert_eq!(update.size, Some([976, 1280]));
         assert_eq!(update.mode, Some(DisplayMode::Lit));
@@ -235,8 +223,7 @@ mod tests {
     #[test]
     fn view_state_json_may_omit_size_mode_and_time() {
         let update =
-            interpret_view_update(Some(&json!({"camera": camera_json()})), None, None, None)
-                .unwrap();
+            interpret_view_update(Some(&json!({"camera": camera_json()})), None, None).unwrap();
         assert_eq!(update.camera, Some(camera()));
         assert!(update.nothing_to_configure());
     }
@@ -249,7 +236,7 @@ mod tests {
             "view": view_state_json(),
             "view_revision": "3",
         });
-        let update = interpret_view_update(Some(&result), None, None, None).unwrap();
+        let update = interpret_view_update(Some(&result), None, None).unwrap();
         assert_eq!(update.camera, Some(camera()));
         assert_eq!(update.size, Some([976, 1280]));
         assert_eq!(update.mode, Some(DisplayMode::Lit));
@@ -259,24 +246,19 @@ mod tests {
     /// The flags override the matching JSON fields.
     #[test]
     fn flags_override_the_json() {
-        let update = interpret_view_update(
-            Some(&view_state_json()),
-            Some("solid"),
-            Some("320x200"),
-            Some("9"),
-        )
-        .unwrap();
+        let update =
+            interpret_view_update(Some(&view_state_json()), Some("solid"), Some("320x200"))
+                .unwrap();
         assert_eq!(update.camera, Some(camera()));
         assert_eq!(update.size, Some([320, 200]));
         assert_eq!(update.mode, Some(DisplayMode::Solid));
-        assert_eq!(update.time, Some(9.));
+        assert_eq!(update.time, Some(0.25));
     }
 
     /// Flags without any JSON configure the view without touching the camera.
     #[test]
     fn flags_without_json_leave_the_camera_alone() {
-        let update =
-            interpret_view_update(None, Some("wireframe"), Some("976x1280"), None).unwrap();
+        let update = interpret_view_update(None, Some("wireframe"), Some("976x1280")).unwrap();
         assert_eq!(update.camera, None);
         assert_eq!(update.size, Some([976, 1280]));
         assert_eq!(update.mode, Some(DisplayMode::Wireframe));
@@ -295,7 +277,7 @@ mod tests {
             "ax1280",
             "976.5x1280",
         ] {
-            let error = interpret_view_update(None, None, Some(size), None)
+            let error = interpret_view_update(None, None, Some(size))
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("size"), "{size}: {error}");
@@ -308,7 +290,7 @@ mod tests {
             json!([-976, -1280]),
         ] {
             let value = json!({"camera": camera_json(), "size": size});
-            let error = interpret_view_update(Some(&value), None, None, None)
+            let error = interpret_view_update(Some(&value), None, None)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("size"), "{size}: {error}");
@@ -320,29 +302,23 @@ mod tests {
     #[test]
     fn bad_mode_is_a_client_error() {
         for mode in ["shaded", "Solid", ""] {
-            let error = interpret_view_update(None, Some(mode), None, None)
+            let error = interpret_view_update(None, Some(mode), None)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("mode"), "{mode}: {error}");
         }
         let value = json!({"camera": camera_json(), "mode": 5});
-        let error = interpret_view_update(Some(&value), None, None, None)
+        let error = interpret_view_update(Some(&value), None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("mode"), "{error}");
     }
 
-    /// --time must be a finite number.
+    /// A non-finite or non-numeric time in the JSON is a client error.
     #[test]
-    fn bad_time_is_a_client_error() {
-        for time in ["inf", "abc", ""] {
-            let error = interpret_view_update(None, None, None, Some(time))
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("time"), "{time}: {error}");
-        }
+    fn bad_json_time_is_a_client_error() {
         let value = json!({"camera": camera_json(), "time": "now"});
-        let error = interpret_view_update(Some(&value), None, None, None)
+        let error = interpret_view_update(Some(&value), None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("time"), "{error}");
@@ -353,7 +329,7 @@ mod tests {
     #[test]
     fn json_without_camera_or_view_is_rejected() {
         for value in [json!({"foo": 1}), json!(5), json!("camera")] {
-            let error = interpret_view_update(Some(&value), None, None, None)
+            let error = interpret_view_update(Some(&value), None, None)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -372,7 +348,7 @@ mod tests {
             "view": null,
             "view_revision": "0",
         });
-        let update = interpret_view_update(Some(&result), Some("lit"), None, None).unwrap();
+        let update = interpret_view_update(Some(&result), Some("lit"), None).unwrap();
         assert_eq!(update.camera, None);
         assert_eq!(update.mode, Some(DisplayMode::Lit));
     }
@@ -380,7 +356,7 @@ mod tests {
     /// No JSON and no flags configures nothing (the plain `project view` read).
     #[test]
     fn empty_input_configures_nothing() {
-        let update = interpret_view_update(None, None, None, None).unwrap();
+        let update = interpret_view_update(None, None, None).unwrap();
         assert_eq!(update.camera, None);
         assert!(update.nothing_to_configure());
     }

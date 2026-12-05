@@ -82,12 +82,11 @@ impl Display {
         };
         if current["view"]["size"] != json!(self.render_size())
             || current["view"]["mode"] != json!(mode)
-            || current["view"]["time"] != json!(self.project_time)
         {
             match request(
                 &self.core,
                 Method::ProjectConfigureView,
-                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode,"time":self.project_time}),
+                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode}),
             ) {
                 Ok(_) => self.synced_mode = Some(self.mode),
                 Err(_) => self.view_due = Some(Instant::now()),
@@ -179,7 +178,7 @@ impl Display {
         }
         let view = json!({
             "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-            "size":self.render_size(),"mode":"solid","time":self.project_time,
+            "size":self.render_size(),"mode":"solid","time":0.0,
         });
         if let Err(error) = request(
             &self.core,

@@ -56,8 +56,8 @@ mod toolbar;
 mod transform_form;
 mod workspace;
 use crate::backend::Backend;
+use gpui_kit::component::dock::DockArea;
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::{dock::DockArea, slider::SliderState};
 use gpui_kit::*;
 use protocol::project::ProjectState;
 use scene_view::PreviewMode;
@@ -127,9 +127,6 @@ struct Session {
     /// an uncommitted move never stays on screen.
     gizmo_reset: bool,
     preview_mode: PreviewMode,
-    time_slider: Entity<SliderState>,
-    supported_times: Vec<f64>,
-    view_time: f64,
     project: ProjectState,
     project_tree: serde_json::Value,
     /// project_id / activation that `project_tree` was loaded for.

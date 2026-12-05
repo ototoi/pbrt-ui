@@ -9,14 +9,13 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// A request for the current snapshot and pose. The time is the legacy
-/// shutter sample; the timeline playhead belongs to the core session.
+/// A request for the current snapshot and pose. Timeline playback is read
+/// from the core session, not from the request.
 #[derive(Clone, Debug)]
 pub struct PreviewUpdateRequest {
     pub project: protocol::project::ProjectRef,
     pub request_id: u64,
     pub applied: AppliedIds,
-    pub time_seconds: f64,
 }
 
 pub(crate) struct PreparedPreview {
@@ -302,11 +301,7 @@ impl CoreState {
             base: ids.base,
             appearance_gen: ids.appearance_gen,
             request_id: ids.request_id,
-            time_index: manifest
-                .supported_times
-                .iter()
-                .position(|t| *t == request.time_seconds)
-                .unwrap_or(0),
+            time_index: 0,
             draws: manifest.draws,
             lights: manifest.lights,
             camera: manifest.camera,

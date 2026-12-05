@@ -8261,7 +8261,6 @@ with open(sys.argv[3], 'w') as output:
             project: serde_json::from_value(reference.clone()).unwrap(),
             request_id,
             applied,
-            time_seconds: 0.0,
         })
         .unwrap()
     };
@@ -8407,7 +8406,6 @@ with open(sys.argv[3], 'w') as output:
             project: serde_json::from_value(reference.clone()).unwrap(),
             request_id,
             applied,
-            time_seconds: 0.0,
         })
         .unwrap()
     };
@@ -8539,7 +8537,6 @@ fn material_edits_and_their_undo_redo_keep_the_base_and_meshes() {
             project: serde_json::from_value(reference()).unwrap(),
             request_id,
             applied,
-            time_seconds: 0.0,
         })
         .unwrap()
     };

@@ -94,7 +94,6 @@ pub enum Command {
     Mode(PreviewMode),
     /// Show or hide Scene viewport gizmos, light guides and selection outline.
     Overlays(bool),
-    Time(f64),
     FrameAll,
     FrameSelection,
     ViewSceneCamera,
@@ -390,7 +389,6 @@ pub enum Update {
         received: Option<(String, f64)>,
     },
     Mode(PreviewMode),
-    Time(f64),
     Log(String),
     Status(String),
     /// Why an open or import did not publish. Unlike a status, the editor
@@ -575,8 +573,6 @@ pub enum Update {
     PreviewUnavailable(Option<String>),
     ProjectPreview {
         key: String,
-        times: Vec<f64>,
-        time: f64,
     },
     AnimationState {
         project: Value,
@@ -830,7 +826,6 @@ struct Display {
     project_pick_nodes: BTreeMap<u32, String>,
     project_tree_snapshot: Value,
     project_object_bounds: BTreeMap<u64, protocol::Bounds>,
-    project_time: f64,
     animation_pose_generation: u64,
     animation_timeline: Option<String>,
     animation_time_seconds: f64,
@@ -861,7 +856,7 @@ struct Display {
     /// preview, and the they were computed for.
     highlight: BTreeSet<u32>,
     overlays_visible: bool,
-    highlight_key: Option<(Option<String>, Option<String>, f64)>,
+    highlight_key: Option<(Option<String>, Option<String>)>,
     /// Lit notes already sent to the Console, so re-uploads after edits do
     /// not repeat them.
     logged_lit_notes: Vec<String>,

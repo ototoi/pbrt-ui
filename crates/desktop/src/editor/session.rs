@@ -2,7 +2,6 @@
 use super::Session;
 use super::contents_thumbnails::ThumbnailId;
 use crate::backend::{self, Backend, Command, PreviewKind, Update};
-use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use protocol::Method;
 use scene_view::PreviewMode;
@@ -40,7 +39,7 @@ pub(super) enum PreviewUpdate {
 impl PreviewUpdate {
     fn after_command(self, command: &Command) -> Self {
         match command {
-            Command::Mode(_) | Command::Time(_) => Self::Scene,
+            Command::Mode(_) => Self::Scene,
             Command::FrameAll
             | Command::FrameSelection
             | Command::Orbit(..)
@@ -1298,23 +1297,6 @@ impl Session {
         cx.notify();
     }
     pub(super) fn new(backend: Backend, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let time_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(60.)
-                .step(1.)
-                .default_value(30.)
-        });
-        cx.subscribe(&time_slider, |this, _, event, cx| {
-            if let SliderEvent::Change(value) = event {
-                let index = value.start().round().max(0.) as usize;
-                if let Some(time) = this.supported_times.get(index).copied() {
-                    this.view_time = time;
-                    this.send(Command::Time(time), cx);
-                }
-            }
-        })
-        .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1388,18 +1370,6 @@ impl Session {
                                     }
                                 }
                                 Update::Mode(mode) => this.preview_mode = mode,
-                                Update::Time(time) => {
-                                    this.view_time = time;
-                                    if let Some(index) = this
-                                        .supported_times
-                                        .iter()
-                                        .position(|sample| *sample == time)
-                                    {
-                                        this.time_slider.update(cx, |slider, cx| {
-                                            slider.set_value(index as f32, window, cx)
-                                        });
-                                    }
-                                }
                                 Update::Status(status) => {
                                     if status.starts_with("Preview:") {
                                         this.preview_update = PreviewUpdate::Idle;
@@ -1935,19 +1905,8 @@ impl Session {
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;
                                 }
-                                Update::ProjectPreview { key, times, time } => {
+                                Update::ProjectPreview { key } => {
                                     this.scene_key = key;
-                                    this.supported_times =
-                                        if times.is_empty() { vec![0.] } else { times };
-                                    this.view_time = time;
-                                    let time_index = this
-                                        .supported_times
-                                        .iter()
-                                        .position(|t| *t == time)
-                                        .unwrap_or(0);
-                                    this.time_slider.update(cx, |slider, cx| {
-                                        slider.set_value(time_index as f32, window, cx)
-                                    });
                                     this.preview_update = PreviewUpdate::Scene;
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = None;
@@ -2515,9 +2474,6 @@ impl Session {
             preview_error: None,
             gizmo_reset: false,
             preview_mode: PreviewMode::Solid,
-            time_slider,
-            supported_times: vec![0.],
-            view_time: 0.,
             project: super::document::empty_project_state(),
             animation_state: None,
             animation_timelines: Vec::new(),

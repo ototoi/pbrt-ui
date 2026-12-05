@@ -24,6 +24,16 @@ fn help_and_version_work_without_an_endpoint() {
             .unwrap()
             .contains(&json!("--up +X|-X|+Y|-Y|+Z|-Z"))
     );
+    let usage = help["usage"].as_str().unwrap();
+    assert!(
+        !usage.contains("view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]")
+    );
+    assert!(
+        !help["query_options"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--time T"))
+    );
 
     let version = ctl(&["--version"]);
     assert!(version.status.success());
@@ -47,6 +57,18 @@ fn option_errors_keep_the_client_error_envelope() {
             .unwrap()
             .contains("--unknown")
     );
+}
+
+#[test]
+fn view_time_option_points_to_animation_seek() {
+    let output = ctl(&["project", "view", "--time", "0.5"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "client_error");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("animation seek"), "{message}");
+    assert!(message.contains("animation.seek"), "{message}");
 }
 
 #[test]

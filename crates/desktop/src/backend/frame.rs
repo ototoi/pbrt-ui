@@ -7,7 +7,6 @@ impl Display {
         let key = (
             self.selected_project_node.clone(),
             self.project_preview_key.clone(),
-            self.project_time,
         );
         if self.highlight_key.as_ref() == Some(&key) {
             return;
@@ -28,7 +27,6 @@ impl Display {
                 geometry,
                 &self.project_pick_nodes,
                 &self.project_object_bounds,
-                self.project_time,
                 &nodes,
             )
         });
@@ -223,7 +221,6 @@ impl Display {
                 camera: self.camera,
                 size: self.size,
                 mode: self.mode,
-                time: self.project_time,
                 highlight: highlight_for_overlays(self.overlays_visible, &self.highlight),
             })
             .is_ok()

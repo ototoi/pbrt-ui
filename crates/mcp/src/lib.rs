@@ -127,10 +127,10 @@ fn describe(method: &str) -> String {
             "Exports a pinned project snapshot as PBRT files to destination. Runs as a job; poll job_get."
         }
         "project.render" => {
-            "Renders a pinned project snapshot with pbrt-r4. Camera \"scene\" requires the scene's explicitly selected Render Settings camera (otherwise refused with reason no_render_camera); an explicit view overrides camera, size and shutter time, and camera \"view\" without one uses the shared project view (refused with reason no_shared_view when there is none). samples_per_pixel optionally overrides the scene Sampler for this render; null uses the scene Sampler. max_depth comes from the scene Integrator. Threads is shared, where null lets the renderer choose. Runs as a job; poll job_get, then artifact_get."
+            "Renders a pinned project snapshot with pbrt-r4. Camera \"scene\" requires the scene's explicitly selected Render Settings camera (otherwise refused with reason no_render_camera); an explicit view overrides camera, size and display mode, and camera \"view\" without one uses the shared project view (refused with reason no_shared_view when there is none). samples_per_pixel optionally overrides the scene Sampler for this render; null uses the scene Sampler. max_depth comes from the scene Integrator. Threads is shared, where null lets the renderer choose. Runs as a job; poll job_get, then artifact_get."
         }
         "project.capture" => {
-            "Fast approximate raster preview (PNG) of a pinned project snapshot, no ray tracing. Optional view sets camera, size, mode (solid, normal, wireframe, lit) and time; omitted uses the scene camera. Optional camera \"scene\" frames the scene's own camera at the film's aspect ratio (long side 1280 pixels), keeping only the shared view's mode and time; camera \"view\" or an omitted camera keeps the shared view behavior, and an explicit view cannot be combined with camera. Set debug_albedo true to capture linear diffuse reflectance without lighting or film exposure for texture comparisons, or debug_ao true to capture the environment light's screen-space AO (white = unoccluded). Lit captures include lit_notes describing approximations. Use it to check an edit visually; runs as a job, then artifact_get."
+            "Fast approximate raster preview (PNG) of a pinned project snapshot, no ray tracing. Optional view sets camera, size and mode (solid, normal, wireframe, lit); omitted uses the scene camera. Optional camera \"scene\" frames the scene's own camera at the film's aspect ratio (long side 1280 pixels), keeping only the shared view's mode; camera \"view\" or an omitted camera keeps the shared view behavior, and an explicit view cannot be combined with camera. Set debug_albedo true to capture linear diffuse reflectance without lighting or film exposure for texture comparisons, or debug_ao true to capture the environment light's screen-space AO (white = unoccluded). Lit captures include lit_notes describing approximations. Use it to check an edit visually; runs as a job, then artifact_get."
         }
         "project.pick" => {
             "Finds which project node (shape or instance placement) appears at normalized_xy ([0,1] x [0,1], origin top-left) in a project_capture-style view. Result node_id is null for background or unmapped pixels; result.node summarizes it (kind, label, entity/implementation, current=false if the project changed since); pass node_id to project_get_node. Runs as a job; read result from job_get."
@@ -157,13 +157,13 @@ fn describe(method: &str) -> String {
             "Answers where one project item is used (the where-used list, G6). Each row names its source - a scene node (scene + node), an object definition's inner node (through the definition's resource), or a resource - plus what the reference is through: \"material\", \"medium inside\", \"medium outside\", \"instance\", or \"parameter:NAME\". Page with offset/limit; the delete refusal's details use the same rows. Read-only."
         }
         "project.get_view" => {
-            "Reads the project's shared native view (camera, size, mode, time) with its view revision. View is null until established; captures then frame the scene camera."
+            "Reads the project's shared native view (camera, size, mode; time is always 0) with its view revision. View is null until established; captures then frame the scene camera."
         }
         "project.set_camera" => {
             "Sets the shared native view's camera under expected_view_revision; stale requests fail with revision_conflict. Later captures, renders and IPR without an explicit view reuse it."
         }
         "project.configure_view" => {
-            "Adjusts size, display mode or time of the shared native view under expected_view_revision. None fields keep their value."
+            "Adjusts size or display mode of the shared native view under expected_view_revision. None fields keep their value. time is accepted only when omitted or 0; non-zero values are refused with reason view_time_removed, and animation.seek moves the playhead instead."
         }
         "project.search_nodes" => {
             "Searches project nodes by label substring (case-insensitive) across the whole tree. Each hit reports its ancestor path; page with offset/limit. view \"scene_graph\" matches only objects, omits the World scope from paths, and ends paths at the Scene root. Read-only."

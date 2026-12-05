@@ -25,8 +25,8 @@ pub(super) fn write_view_scene(
         camera.fov_y_degrees,
         -aspect,
         aspect,
-        view.time,
-        view.time,
+        0.0,
+        0.0,
     );
     let mut output = String::new();
     if !document
