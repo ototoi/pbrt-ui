@@ -59,6 +59,7 @@ pub(super) fn execute(
         let temp_exr = plan
             .output_dir
             .join(format!(".frame_{index:06}-{}.exr", Uuid::new_v4()));
+        let mut temps = TempFiles(vec![temp_exr.clone()]);
         let renderer = work
             .config
             .renderer
@@ -89,6 +90,7 @@ pub(super) fn execute(
                 let temp_png = plan
                     .output_dir
                     .join(format!(".frame_{index:06}-{}.png", Uuid::new_v4()));
+                temps.0.push(temp_png.clone());
                 let convert_log = plan.job_dir.join(format!("frame_{index:06}.convert.log"));
                 let converter = work.config.capture.as_ref().ok_or_else(|| {
                     ErrorPayload::new(ErrorCode::Unsupported, "PNG converter unavailable")
@@ -136,6 +138,8 @@ pub(super) fn execute(
             },
         );
         sequence::write_manifest(&plan.output_dir, &manifest)?;
+        // The pending entry now names this file; resume reconciles it.
+        temps.0.retain(|path| path != &publish_source);
 
         let final_path = plan.output_dir.join(&final_name);
         pbrt_io::publish(&publish_source, &final_path).map_err(|error| match error {
@@ -160,9 +164,6 @@ pub(super) fn execute(
         if let Err(error) = sequence::write_manifest(&plan.output_dir, &manifest) {
             push_log(artifacts, &render_log, index);
             return Err(error);
-        }
-        if plan.format == protocol::commands::SequenceFormat::Png {
-            let _ = fs::remove_file(&temp_exr);
         }
         completed.insert(index);
         done += 1;
@@ -330,3 +331,15 @@ fn send_status(
 use std::io::Read;
 use std::path::Path;
 use uuid::Uuid;
+
+/// Temporary images in the output folder, removed when the frame ends
+/// unless a pending manifest entry has taken one over.
+struct TempFiles(Vec<PathBuf>);
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}

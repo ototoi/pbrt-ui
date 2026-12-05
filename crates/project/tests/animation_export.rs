@@ -13,6 +13,7 @@ fn key(time_seconds: f64, value: Vec<f64>) -> AnimationKey {
 
 fn clip(channels: Vec<AnimationChannel>) -> AnimationClip {
     AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels,
@@ -122,6 +123,7 @@ fn sample_export_locals_and_camera_match_sample() {
         duration_seconds: 1.0,
         tracks: vec![
             AnimationTrack {
+                name: None,
                 binding: "Actor".into(),
                 placements: vec![AnimationPlacement {
                     id: uuid::Uuid::new_v4(),
@@ -132,6 +134,7 @@ fn sample_export_locals_and_camera_match_sample() {
                 }],
             },
             AnimationTrack {
+                name: None,
                 binding: "Camera".into(),
                 placements: vec![AnimationPlacement {
                     id: uuid::Uuid::new_v4(),

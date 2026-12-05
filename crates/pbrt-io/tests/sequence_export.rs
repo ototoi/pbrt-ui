@@ -25,6 +25,7 @@ fn channel(property: AnimationProperty, keys: Vec<AnimationKey>) -> AnimationCha
 
 fn clip(channels: Vec<AnimationChannel>) -> AnimationClip {
     AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 1.0,
         channels,
@@ -193,6 +194,7 @@ fn fixture_full(
     payloads.insert(actor_clip_id, bytes);
     let mut clips = BTreeMap::from([(actor_clip_id, actor_clip)]);
     let mut tracks = vec![AnimationTrack {
+        name: None,
         binding: "Actor".into(),
         placements: vec![AnimationPlacement {
             id: Default::default(),
@@ -221,6 +223,7 @@ fn fixture_full(
         payloads.insert(shape_clip_id, bytes);
         clips.insert(shape_clip_id, shape_clip);
         tracks.push(AnimationTrack {
+            name: None,
             binding: "Shape".into(),
             placements: vec![AnimationPlacement {
                 id: Default::default(),
@@ -257,6 +260,7 @@ fn fixture_full(
         payloads.insert(camera_clip_id, bytes);
         clips.insert(camera_clip_id, camera_clip);
         tracks.push(AnimationTrack {
+            name: None,
             binding: "Camera".into(),
             placements: vec![AnimationPlacement {
                 id: Default::default(),
@@ -546,6 +550,7 @@ fn area_light_inside_a_referenced_definition_uses_only_the_start_pose() {
         fps: 24,
         duration_seconds: 1.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Instance".into(),
             placements: vec![AnimationPlacement {
                 id: Default::default(),

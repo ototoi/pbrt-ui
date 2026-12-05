@@ -249,6 +249,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
 
     let clip_id = AssetId::new();
     let clip = AnimationClip {
+        default_binding: None,
         format: 1,
         duration_seconds: 3.0,
         channels: vec![AnimationChannel {
@@ -273,6 +274,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
         fps: 1,
         duration_seconds: 3.0,
         tracks: vec![AnimationTrack {
+            name: None,
             binding: "Actor".into(),
             placements: vec![AnimationPlacement {
                 id: Default::default(),

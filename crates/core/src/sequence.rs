@@ -406,13 +406,32 @@ impl SequenceLock {
                 "another sequence render is using this output directory",
             ));
         }
-        let mut file = OpenOptions::new()
+        // shortcut: a second process that read the same stale pid can still
+        // delete our fresh lock; needs an OS file lock if this matters.
+        match fs::remove_file(&lock.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        match OpenOptions::new()
             .write(true)
-            .truncate(true)
+            .create_new(true)
             .open(&lock.path)
-            .map_err(io_error)?;
-        write_lock(&mut file)?;
-        Ok(lock)
+        {
+            Ok(mut file) => {
+                write_lock(&mut file)?;
+                Ok(lock)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                lock.armed = false;
+                Err(reason(
+                    ErrorCode::Busy,
+                    "output_busy",
+                    "another sequence render is using this output directory",
+                ))
+            }
+            Err(error) => Err(io_error(error)),
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
