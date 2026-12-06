@@ -465,6 +465,8 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 ),
             MenuItem::action("Focus Selected", FrameSelected).disabled(!state.document_action()),
             MenuItem::action("Frame All", FrameAll).disabled(!state.document_action()),
+            MenuItem::action("Preview Clipping…", PreviewClippingDialog)
+                .disabled(!state.document_action()),
             MenuItem::separator(),
             MenuItem::submenu(modes),
             MenuItem::separator(),

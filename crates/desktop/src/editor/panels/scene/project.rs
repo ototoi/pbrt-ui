@@ -166,7 +166,14 @@ impl EditorPanel {
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
-        let mut toolbar = div().flex().items_center().gap_2().p_2().bg(rgb(0x303238));
+        // Wrap rather than push the ⋯ menu out of a narrow panel.
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .bg(rgb(0x303238));
         {
             let session = session_entity.clone();
             toolbar = toolbar.child(
