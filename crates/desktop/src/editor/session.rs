@@ -71,6 +71,17 @@ pub(super) fn scene_geometry_interactive(updating: bool, stale_frame: bool) -> b
     !updating && !stale_frame
 }
 
+/// A completed preview update's effect on the viewport chrome. Pose-only
+/// updates (playback and scrubbing) keep the badge off and the gizmo visible;
+/// resource rebuilds show the badge and hide the stale frame's gizmo.
+pub(super) fn project_preview_state(pose_only: bool, has_image: bool) -> (PreviewUpdate, bool) {
+    if pose_only {
+        (PreviewUpdate::Idle, false)
+    } else {
+        (PreviewUpdate::Scene, has_image)
+    }
+}
+
 /// Whether a newly arrived animation state should re-frame the followed
 /// camera: the pose generation or the project revision moved.
 pub(super) fn follow_needs_query(
@@ -1905,10 +1916,12 @@ impl Session {
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;
                                 }
-                                Update::ProjectPreview { key } => {
+                                Update::ProjectPreview { key, pose_only } => {
                                     this.scene_key = key;
-                                    this.preview_update = PreviewUpdate::Scene;
-                                    this.stale_frame = this.image.is_some();
+                                    let (preview_update, stale_frame) =
+                                        project_preview_state(pose_only, this.image.is_some());
+                                    this.preview_update = preview_update;
+                                    this.stale_frame = stale_frame;
                                     this.preview_error = None;
                                 }
                                 Update::BoneGizmos(segments) => {
@@ -2723,6 +2736,24 @@ mod preview_lifetime_tests {
         assert!(scene_geometry_interactive(false, false));
         assert!(!scene_geometry_interactive(true, false));
         assert!(!scene_geometry_interactive(false, true));
+    }
+
+    #[test]
+    fn pose_only_preview_completion_keeps_the_badge_and_gizmo_clear() {
+        use super::{PreviewUpdate, project_preview_state};
+
+        assert_eq!(
+            project_preview_state(true, true),
+            (PreviewUpdate::Idle, false)
+        );
+        assert_eq!(
+            project_preview_state(false, true),
+            (PreviewUpdate::Scene, true)
+        );
+        assert_eq!(
+            project_preview_state(false, false),
+            (PreviewUpdate::Scene, false)
+        );
     }
 }
 

@@ -167,7 +167,10 @@ impl Display {
         let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
         self.preview_ready = true;
         self.dirty = true;
-        let _ = self.tx.send(Update::ProjectPreview { key });
+        let _ = self.tx.send(Update::ProjectPreview {
+            key,
+            pose_only: false,
+        });
         let _ = self.tx.send(Update::Status(format!(
             "Project preview: {draws} draws · {unsupported} unsupported"
         )));
@@ -421,6 +424,7 @@ impl Display {
             // `updating`.
             let _ = self.tx.send(Update::ProjectPreview {
                 key: key.to_owned(),
+                pose_only: true,
             });
             preview_timing::record("transform_fast_path", started, None, key, None);
             return true;
@@ -466,6 +470,7 @@ impl Display {
         // the badge never appears and the next frame clears `updating`.
         let _ = self.tx.send(Update::ProjectPreview {
             key: key.to_owned(),
+            pose_only: true,
         });
         preview_timing::record("transform_fast_path", started, None, key, None);
         true

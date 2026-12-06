@@ -3604,8 +3604,9 @@ fn installed_applies_metadata_and_camera_owner() {
     let mut status = false;
     while let Ok(update) = updates.try_recv() {
         match update {
-            Update::ProjectPreview { key } => {
+            Update::ProjectPreview { key, pose_only } => {
                 assert_eq!(key, "k");
+                assert!(!pose_only);
                 preview = true;
             }
             Update::Status(text) => {
@@ -5460,6 +5461,32 @@ fn an_edit_during_playback_stops_and_does_not_publish_the_late_frame() {
             .try_iter()
             .any(|update| matches!(update, Update::ProjectPreview { .. }))
     );
+}
+
+#[test]
+fn pose_updates_publish_a_pose_only_preview() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    while animation.updates.try_recv().is_ok() {}
+
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+
+    let updates = animation.updates.try_iter().collect::<Vec<_>>();
+    let pose_only = updates.iter().any(|update| {
+        matches!(
+            update,
+            Update::ProjectPreview {
+                pose_only: true,
+                ..
+            }
+        )
+    });
+    assert!(pose_only, "no pose-only ProjectPreview update");
 }
 
 #[test]
