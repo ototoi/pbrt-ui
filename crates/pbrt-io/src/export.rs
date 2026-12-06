@@ -100,9 +100,15 @@ impl<'a> SequenceExport<'a> {
         let overrides = self.overrides(poses);
         let cancelled = || (self.cancelled)();
         let view = self.snapshot.scene_view()?;
+        let prefix = format!("frame_{index:06}_");
         let deformed_meshes = write_deformed_meshes(
-            &view,
-            &self.evaluated,
+            DeformOutput {
+                view: &view,
+                evaluated: &self.evaluated,
+                mesh_uv: &self.mesh_uv,
+                directory: &self.job_dir,
+                prefix: &prefix,
+            },
             Some(&poses.world_from_node),
             |asset| {
                 self.source_paths
@@ -110,8 +116,6 @@ impl<'a> SequenceExport<'a> {
                     .cloned()
                     .ok_or_else(|| invalid("missing sequence mesh source"))
             },
-            &self.job_dir,
-            &format!("frame_{index:06}_"),
             &cancelled,
         )?;
         let path = self.job_dir.join(format!("frame_{index:06}.pbrt"));
@@ -219,6 +223,8 @@ fn sequence_overrides(
 
 struct DeformOutput<'a, 'b> {
     view: &'a SceneView<'b>,
+    evaluated: &'a EvaluatedScene,
+    mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
     directory: &'a Path,
     prefix: &'a str,
 }
@@ -229,27 +235,65 @@ struct SkinPose<'a> {
     joint_world: &'a BTreeMap<NodeId, project::math::Mat4>,
 }
 
-/// Write one non-asset PLY per skinned shape. Scene shapes use the frame's
+/// Whether a skinned shape exports one deformed PLY per UV handedness
+/// group. This mirrors the emitter's non-deformed split condition for the
+/// same shape.
+fn split_deformed_uv(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+    node: &Node,
+    mesh_uv: &BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+) -> bool {
+    let NodeKind::Entity {
+        entity: EntityKind::Shape,
+        implementation,
+        parameters,
+        ..
+    } = &node.data
+    else {
+        return false;
+    };
+    if implementation != "plymesh" {
+        return false;
+    }
+    let normal_mapped = match evaluated.nodes.get(&id).map(|state| &state.material) {
+        Some(MaterialBinding::Resource(material)) => {
+            view.resource(*material).is_some_and(|resource| {
+                resource.kind == ResourceKind::Material
+                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && resource.parameters.iter().any(|parameter| {
+                        parameter.name == project::gltf_material::NORMAL_MAP
+                            && matches!(
+                                &parameter.values,
+                                ParameterValues::Assets(ids) if !ids.is_empty()
+                            )
+                    })
+            })
+        }
+        _ => false,
+    };
+    normal_mapped
+        && crate::mesh_uv::filename_asset(parameters)
+            .and_then(|asset| mesh_uv.get(&asset))
+            .is_some_and(|orientation| matches!(orientation, crate::mesh_uv::Orientation::Mixed))
+        && !crate::mesh_uv::needs_ply_displacement(parameters)
+}
+
+/// Write one non-asset PLY per skinned shape, or one per UV handedness
+/// group for a mixed-UV normal-mapped shape. Scene shapes use the frame's
 /// world matrices when supplied; object-definition shapes use their local
 /// evaluated pose, which is invariant under the instance transform.
 fn write_deformed_meshes(
-    view: &SceneView<'_>,
-    evaluated: &EvaluatedScene,
+    output: DeformOutput<'_, '_>,
     frame_world: Option<&BTreeMap<NodeId, project::math::Mat4>>,
     source_path: impl Fn(AssetId) -> Result<PathBuf>,
-    output_dir: &Path,
-    prefix: &str,
     cancelled: &impl Fn() -> bool,
-) -> Result<BTreeMap<NodeId, String>> {
-    let base_world = project::world_matrices_from_evaluated(view, evaluated);
+) -> Result<BTreeMap<NodeId, crate::emit::DeformedMesh>> {
+    let base_world = project::world_matrices_from_evaluated(output.view, output.evaluated);
     let frame_world = frame_world.filter(|world| !world.is_empty());
-    let output = DeformOutput {
-        view,
-        directory: output_dir,
-        prefix,
-    };
     let mut deformed = BTreeMap::new();
-    for (id, node) in &view.scene.nodes {
+    for (id, node) in &output.view.scene.nodes {
         if !node.active {
             continue;
         }
@@ -262,7 +306,7 @@ fn write_deformed_meshes(
         else {
             continue;
         };
-        if let Some(name) = write_deformed_mesh(
+        if let Some(mesh) = write_deformed_mesh(
             &output,
             *id,
             node,
@@ -274,10 +318,10 @@ fn write_deformed_meshes(
             &source_path,
             cancelled,
         )? {
-            deformed.insert(*id, name);
+            deformed.insert(*id, mesh);
         }
     }
-    for (id, node) in &view.document.definition_nodes {
+    for (id, node) in &output.view.document.definition_nodes {
         if !node.active {
             continue;
         }
@@ -287,7 +331,7 @@ fn write_deformed_meshes(
         let Some(shape_world) = base_world.get(id) else {
             continue;
         };
-        if let Some(name) = write_deformed_mesh(
+        if let Some(mesh) = write_deformed_mesh(
             &output,
             *id,
             node,
@@ -299,7 +343,7 @@ fn write_deformed_meshes(
             &source_path,
             cancelled,
         )? {
-            deformed.insert(*id, name);
+            deformed.insert(*id, mesh);
         }
     }
     Ok(deformed)
@@ -313,7 +357,7 @@ fn write_deformed_mesh(
     pose: SkinPose<'_>,
     source_path: &impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
-) -> Result<Option<String>> {
+) -> Result<Option<crate::emit::DeformedMesh>> {
     let NodeKind::Entity { parameters, .. } = &node.data else {
         return Ok(None);
     };
@@ -329,14 +373,47 @@ fn write_deformed_mesh(
     check(cancelled)?;
     let source_path = source_path(asset_id)?;
     let source = crate::mesh_uv::read_verified(asset, &source_path)?;
+    if split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv) {
+        let standard = write_deformed_group(output, id, &source, skin, pose, false, cancelled)?;
+        let mirrored = write_deformed_group(output, id, &source, skin, pose, true, cancelled)?;
+        Ok(Some(crate::emit::DeformedMesh::Split {
+            standard,
+            mirrored,
+        }))
+    } else {
+        let deformed =
+            project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
+        let name = format!("{}skin_{id}.ply", output.prefix);
+        write_deformed_ply(output, &name, &deformed.mesh)?;
+        Ok(Some(crate::emit::DeformedMesh::Whole(name)))
+    }
+}
+
+fn write_deformed_group(
+    output: &DeformOutput<'_, '_>,
+    id: NodeId,
+    source: &mesh::Mesh,
+    skin: &Skin,
+    pose: SkinPose<'_>,
+    mirrored: bool,
+    cancelled: &impl Fn() -> bool,
+) -> Result<String> {
+    check(cancelled)?;
+    let partition = crate::mesh_uv::partition(source, mirrored);
     let deformed =
-        project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
-    let name = format!("{}skin_{id}.ply", output.prefix);
-    let mut writer = BufWriter::new(File::create(output.directory.join(&name))?);
-    mesh::to_ply(&deformed.mesh, &mut writer).map_err(|error| invalid(error.to_string()))?;
+        project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world);
+    let group = if mirrored { "mirrored" } else { "standard" };
+    let name = format!("{}skin_{id}_{group}.ply", output.prefix);
+    write_deformed_ply(output, &name, &deformed.mesh)?;
+    Ok(name)
+}
+
+fn write_deformed_ply(output: &DeformOutput<'_, '_>, name: &str, mesh: &mesh::Mesh) -> Result<()> {
+    let mut writer = BufWriter::new(File::create(output.directory.join(name))?);
+    mesh::to_ply(mesh, &mut writer).map_err(|error| invalid(error.to_string()))?;
     writer.flush()?;
     writer.get_ref().sync_all()?;
-    Ok(Some(name))
+    Ok(())
 }
 
 /// Whether the target's output scope contains an area light, directly or
@@ -421,12 +498,15 @@ pub fn export_project(
     let channels = stage_channels(snapshot, store, &staged, &cancelled, &normal_maps.assets)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
     let deformed_meshes = write_deformed_meshes(
-        &view,
-        &evaluated,
+        DeformOutput {
+            view: &view,
+            evaluated: &evaluated,
+            mesh_uv: &normal_maps.meshes,
+            directory: &staged,
+            prefix: "",
+        },
         frame.map(|poses| &poses.world_from_node),
         |asset| Ok(snapshot.asset_path(store, asset)?),
-        &staged,
-        "",
         &cancelled,
     )?;
     // Hash while writing: scene.pbrt stays write-only and the previous

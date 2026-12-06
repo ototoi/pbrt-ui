@@ -300,6 +300,14 @@ pub(crate) struct SequenceCamera {
     pub fov_degrees: f64,
 }
 
+/// Deformed PLY export product for one skinned shape: one file for the
+/// whole mesh, or one file per UV handedness group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeformedMesh {
+    Whole(String),
+    Split { standard: String, mirrored: String },
+}
+
 /// Per-frame overrides applied on top of the snapshot's static emission.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SequenceOverrides {
@@ -337,7 +345,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub asset_paths: Option<&'a BTreeMap<AssetId, std::path::PathBuf>>,
     /// Deformed PLY paths for skinned shapes, keyed by shape node. These are
     /// export products, not project assets.
-    pub deformed_meshes: &'a BTreeMap<NodeId, String>,
+    pub deformed_meshes: &'a BTreeMap<NodeId, DeformedMesh>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -1347,11 +1355,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     Orientation::Standard
                 };
                 let deformed = self.deformed_meshes.get(&id);
-                // shortcut: a deformed mesh is written whole, so mixed-handedness UVs get one
-                // normal-map variant; split the deformed PLY too if mirrored skinned meshes show up.
-                let split_uv = deformed.is_none()
-                    && matches!(orientation, Orientation::Mixed)
-                    && !crate::mesh_uv::needs_ply_displacement(parameters);
+                // A mixed-UV normal-mapped deformed mesh is written as one
+                // PLY per handedness group; every other deformed mesh is
+                // written whole.
+                let split_uv = match deformed {
+                    Some(DeformedMesh::Split { .. }) => true,
+                    Some(DeformedMesh::Whole(_)) => false,
+                    None => {
+                        matches!(orientation, Orientation::Mixed)
+                            && !crate::mesh_uv::needs_ply_displacement(parameters)
+                    }
+                };
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
@@ -1380,7 +1394,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     None
                 };
-                let deformed_parameters = deformed.map(|path| ply_parameters(parameters, path));
+                let whole_deformed_parameters = match deformed {
+                    Some(DeformedMesh::Whole(path)) => Some(ply_parameters(parameters, path)),
+                    _ => None,
+                };
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -1456,7 +1473,24 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         }
                         .to_owned(),
                     ))?;
-                    let source_parameters = deformed_parameters.as_deref().unwrap_or(parameters);
+                    let group_parameters;
+                    let source_parameters = match deformed {
+                        Some(DeformedMesh::Split { standard, mirrored }) => {
+                            group_parameters = ply_parameters(
+                                parameters,
+                                if group == Some(true) {
+                                    mirrored
+                                } else {
+                                    standard
+                                },
+                            );
+                            &group_parameters
+                        }
+                        Some(DeformedMesh::Whole(_)) => whole_deformed_parameters
+                            .as_deref()
+                            .expect("whole deformed parameters built above"),
+                        None => parameters,
+                    };
                     if let Some(mesh) = &inline_mesh {
                         let partition =
                             group.map(|mirrored| crate::mesh_uv::partition(mesh, mirrored));
