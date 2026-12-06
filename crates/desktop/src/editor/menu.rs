@@ -40,6 +40,7 @@ actions!(
         NormalMode,
         WireframeMode,
         LitMode,
+        PreviewClippingDialog,
         UnsavedSave,
         UnsavedDiscard,
         UnsavedCancel,

@@ -522,6 +522,21 @@ impl Session {
         }
     }
 
+    /// Change preview clipping for this project and push it to the display.
+    pub(super) fn set_preview_clipping(
+        &mut self,
+        clipping: crate::preview_clipping::PreviewClipping,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_clipping = clipping;
+        if let Some(path) = &self.preview_clipping_file
+            && let Err(error) = crate::preview_clipping::save(path, clipping)
+        {
+            eprintln!("pbrt-ui: could not save preview clipping: {error}");
+        }
+        self.send(Command::PreviewClipping(clipping), cx);
+    }
+
     /// Classify the current document for menus, panels and the Inspector.
     pub(super) fn document(&self) -> super::document::DocumentState {
         super::document::DocumentState::from_state(&self.project)
@@ -1562,6 +1577,26 @@ impl Session {
                                         }
                                         this.node_positions_file = file;
                                     }
+                                    // Preview clipping is per-project desktop UI
+                                    // state, kept in the project's `.pbrtui`
+                                    // sidecar rather than its format.
+                                    let clipping_file = (this.project.mode
+                                        == Some(protocol::project::ProjectMode::Project))
+                                    .then_some(this.project.path.as_deref())
+                                    .flatten()
+                                    .map(std::path::Path::new)
+                                    .map(crate::preview_clipping::file_path);
+                                    if clipping_file != this.preview_clipping_file {
+                                        this.preview_clipping_file = clipping_file.clone();
+                                        this.preview_clipping = clipping_file
+                                            .as_deref()
+                                            .map(crate::preview_clipping::load)
+                                            .unwrap_or_default();
+                                        this.send(
+                                            Command::PreviewClipping(this.preview_clipping),
+                                            cx,
+                                        );
+                                    }
                                     if revision_changed && !activation_changed {
                                         // The search box survives the revision.
                                         // The same query is re-run at the new revision
@@ -2473,6 +2508,8 @@ impl Session {
             image_size: [1280, 720],
             view_camera: None,
             preview_update: PreviewUpdate::Idle,
+            preview_clipping: crate::preview_clipping::PreviewClipping::Auto,
+            preview_clipping_file: None,
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,

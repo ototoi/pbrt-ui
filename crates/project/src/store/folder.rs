@@ -2505,11 +2505,14 @@ fn rename_checked(source: &Path, destination: &Path) -> std::io::Result<()> {
 /// The desktop's per-project layout (node positions) belongs to the project,
 /// so Save As carries it to the new folder.
 pub(super) fn copy_ui_sidecars(source: &Path, staged: &Path) -> Result<()> {
-    let name = Path::new(".pbrtui").join("node-positions.json");
-    match fs::copy(source.join(&name), staged.join(&name)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
+    for file in ["node-positions.json", "preview-clipping.json"] {
+        let name = Path::new(".pbrtui").join(file);
+        match fs::copy(source.join(&name), staged.join(&name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 pub(super) fn prepare_save_as_destination(destination: &Path) -> Result<(PathBuf, PathBuf)> {

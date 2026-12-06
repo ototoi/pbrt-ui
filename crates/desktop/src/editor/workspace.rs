@@ -16,11 +16,11 @@ use super::menu::{
     DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
     OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
-    OpenTimeline, QuitApp, RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera,
-    RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem,
-    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
-    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
-    UnsavedDiscard, UnsavedSave, WireframeMode,
+    OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
+    RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition,
+    RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint,
+    ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance,
+    UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -1783,6 +1783,14 @@ impl Workspace {
         });
     }
 
+    fn preview_clipping_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let current = session.read(cx).preview_clipping;
+        prompt::preview_clipping(window, cx, current, move |clipping, _, cx| {
+            session.update(cx, |session, cx| session.set_preview_clipping(clipping, cx));
+        });
+    }
+
     fn show_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panel_open(PanelKind::Console, cx) {
             let index = PanelKind::ALL
@@ -2229,6 +2237,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.about_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &ShowControlEndpoint, window, cx| {
                 this.endpoint_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviewClippingDialog, window, cx| {
+                this.preview_clipping_dialog(window, cx)
             }))
             .size_full()
             .flex()

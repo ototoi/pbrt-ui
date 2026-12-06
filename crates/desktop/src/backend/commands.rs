@@ -90,6 +90,14 @@ impl Display {
                     }
                     Ok(())
                 }
+                Command::PreviewClipping(clipping) => {
+                    if self.preview_clipping != clipping {
+                        self.preview_clipping = clipping;
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                    }
+                    Ok(())
+                }
                 Command::Resize(size) => {
                     let size = fit_viewport(size);
                     if size != self.size {
@@ -1239,23 +1247,7 @@ pub(super) fn clipping_for_eye(
     eye: [f64; 3],
     bounds: Option<&protocol::geometry::Bounds>,
 ) -> (f64, f64) {
-    let (center, radius) = bounds
-        .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
-        .unwrap_or(([0.; 3], 1.));
-    let distance = (0..3)
-        .map(|axis| (eye[axis] - center[axis]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    // The bounds' bounding sphere contains every scene point, so the near
-    // and far planes bracket it from any eye. The margin keeps the bounds
-    // inside the depth range after f32 projection rounding as well.
-    let far = (distance + radius * 2.).max(radius * 2.);
-    // Reversed-Z with a 32-bit float depth buffer stays precise at a 1e5
-    // near/far ratio; the 0.001 floor keeps very small scenes usable. When
-    // the eye is inside the bounds the distance term is negative and this
-    // floor is the near plane.
-    let near_floor = (far * 1e-5).max(0.001);
-    ((distance - radius * 2.).max(near_floor), far)
+    crate::preview_clipping::auto_for_eye(eye, bounds)
 }
 
 impl Display {
@@ -1266,7 +1258,10 @@ impl Display {
             .project_geometry
             .as_ref()
             .and_then(|geometry| geometry.bounds.as_ref());
-        let (near, far) = clipping_for_eye(self.camera.eye, bounds);
+        let (near, far) = match self.preview_clipping {
+            PreviewClipping::Auto => clipping_for_eye(self.camera.eye, bounds),
+            manual => manual.resolve(self.camera.eye, bounds),
+        };
         self.camera.near = near;
         self.camera.far = far;
     }

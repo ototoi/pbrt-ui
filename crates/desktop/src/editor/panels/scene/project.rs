@@ -4,7 +4,8 @@ use super::coordinates::{image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
-use crate::editor::menu::{LitMode, NormalMode, SolidMode, WireframeMode};
+use crate::editor::menu::{LitMode, NormalMode, PreviewClippingDialog, SolidMode, WireframeMode};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
@@ -310,6 +311,18 @@ impl EditorPanel {
                     "Show gizmo, light guides and selection outline"
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
+        );
+        // Scene-level settings live in the ⋯ menu at the toolbar's end.
+        toolbar = toolbar.child(div().flex_1());
+        toolbar = toolbar.child(
+            Button::new("scene-menu")
+                .icon(assets::IconName::Ellipsis)
+                .small()
+                .tooltip("Scene menu")
+                .accessibility_label("Scene menu")
+                .dropdown_menu(|menu, _, _| {
+                    menu.menu("Preview Clipping…", Box::new(PreviewClippingDialog))
+                }),
         );
         let bounds = self.viewport.clone();
         let drop_bounds = bounds.clone();
