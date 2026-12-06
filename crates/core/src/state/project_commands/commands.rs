@@ -724,7 +724,8 @@ impl CoreState {
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
                 let settings = self.settings.clone();
-                let motion_blur = !settings.gpu;
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
+                let motion_blur = true;
                 let mut frames = Vec::new();
                 for index in start_frame..end_frame {
                     let start_time = index as f64 / f64::from(fps);

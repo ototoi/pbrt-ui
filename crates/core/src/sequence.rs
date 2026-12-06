@@ -56,7 +56,7 @@ pub struct SequencePlan {
 
 impl SequencePlan {
     pub(crate) fn policy(&self) -> &'static str {
-        if self.motion_blur { "cpu" } else { "gpu" }
+        if self.settings.gpu { "gpu" } else { "cpu" }
     }
 
     pub(crate) fn frame_count(&self) -> u64 {
