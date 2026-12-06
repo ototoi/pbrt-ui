@@ -3,6 +3,7 @@
 use super::lit;
 use super::{LitDebug, PreviewFrame, PreviewMode, ViewerCamera, cross};
 use protocol::geometry::{DrawRecord, GeometryManifest};
+use protocol::preview_update::DeformedMesh;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
@@ -1506,7 +1507,7 @@ impl PreviewRenderer {
         manifest: &GeometryManifest,
         blobs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), String> {
-        self.set_scene(manifest, blobs, &BTreeMap::new(), false)?;
+        self.set_scene(manifest, blobs, &BTreeMap::new(), false, &BTreeMap::new())?;
         self.applied = Default::default();
         Ok(())
     }
@@ -1520,7 +1521,7 @@ impl PreviewRenderer {
         blobs: &BTreeMap<String, Vec<u8>>,
         editions: &BTreeMap<u64, u64>,
     ) -> Result<(), String> {
-        self.set_scene(manifest, blobs, editions, true)?;
+        self.set_scene(manifest, blobs, editions, true, &BTreeMap::new())?;
         self.applied = Default::default();
         Ok(())
     }
@@ -1598,17 +1599,90 @@ impl PreviewRenderer {
                 .iter()
                 .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
                 .collect();
-            self.set_scene(&manifest, &blobs, &resources.editions, true)
+            self.set_scene(
+                &manifest,
+                &blobs,
+                &resources.editions,
+                true,
+                &frame.deformed_meshes,
+            )
         } else {
-            self.update_placements(&frame.draws, Some(&frame.lights))
+            self.validate_deformed_meshes(&frame.deformed_meshes)
+                .and_then(|()| self.update_placements(&frame.draws, Some(&frame.lights)))
         };
         match result {
             Ok(()) => {
+                self.apply_deformed_meshes(&frame.deformed_meshes);
                 self.applied = ids;
                 ApplyResult::Applied { ids }
             }
             Err(reason) => ApplyResult::Error { reason },
         }
+    }
+
+    /// Rewrite the resident vertex buffers for this frame's skinned meshes.
+    /// Meshes with no entry return to their bind-pose vertices; index
+    /// buffers, UVs and pick ids are never touched.
+    fn apply_deformed_meshes(&mut self, deformed: &BTreeMap<u64, DeformedMesh>) {
+        let scene = self
+            .scene
+            .as_mut()
+            .expect("deformation was validated against the staged scene");
+        let emitter_ids: BTreeSet<u64> = scene.lit.emitter_geometry.keys().copied().collect();
+        let queue = &self.queue;
+        let mut geometry_changed = false;
+        let mut changed_emitters = Vec::new();
+        for (id, mesh) in &mut scene.meshes {
+            if let Some(data) = deformed.get(id) {
+                mesh.apply_deformed(queue, data);
+                geometry_changed = true;
+                if emitter_ids.contains(id) {
+                    changed_emitters.push(*id);
+                }
+            } else if mesh.restore_bind_pose(queue) {
+                geometry_changed = true;
+                if emitter_ids.contains(id) {
+                    changed_emitters.push(*id);
+                }
+            }
+        }
+        let relight = !changed_emitters.is_empty();
+        for id in changed_emitters {
+            let Some(template) = scene.lit.emitter_geometry.get(&id).cloned() else {
+                continue;
+            };
+            let Some(mesh) = scene.meshes.get(&id) else {
+                continue;
+            };
+            let base_positions;
+            let positions = if let Some(data) = deformed.get(&id) {
+                &data.positions
+            } else {
+                base_positions = mesh.base_positions();
+                &base_positions
+            };
+            let geometry = lit::emitter_geometry_from_positions(
+                positions,
+                mesh.triangle_indices(),
+                template.shape.as_ref(),
+                template.origin,
+            );
+            scene.lit.emitter_geometry.insert(id, geometry);
+        }
+        if relight {
+            lit::rebind(&scene.draws, &mut scene.lit);
+        }
+        if geometry_changed {
+            scene.shadow_dirty = true;
+        }
+    }
+
+    fn validate_deformed_meshes(
+        &self,
+        deformed: &BTreeMap<u64, DeformedMesh>,
+    ) -> Result<(), String> {
+        let scene = self.scene.as_ref().ok_or("no preview scene uploaded")?;
+        validate_deformed_against(&scene.meshes, deformed)
     }
 
     /// Last resource and frame IDs confirmed applied.
@@ -1622,6 +1696,7 @@ impl PreviewRenderer {
         blobs: &BTreeMap<String, Vec<u8>>,
         editions: &BTreeMap<u64, u64>,
         reuse: bool,
+        deformed: &BTreeMap<u64, DeformedMesh>,
     ) -> Result<(), String> {
         if manifest.supported_times.is_empty()
             || manifest.supported_times.iter().any(|t| !t.is_finite())
@@ -1679,6 +1754,7 @@ impl PreviewRenderer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(format!("preview mesh allocation failed: {error}"));
         }
+        validate_deformed_against(&meshes, deformed)?;
         timings.mesh = mesh_started.elapsed();
         let started = Instant::now();
         let (environment, environment_work) =
@@ -4045,6 +4121,21 @@ fn ltc_table(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// Validate every deformed entry against the meshes a staged scene will
+/// actually contain. Called before the scene or its placements commit.
+fn validate_deformed_against(
+    meshes: &BTreeMap<u64, Mesh>,
+    deformed: &BTreeMap<u64, DeformedMesh>,
+) -> Result<(), String> {
+    for (id, data) in deformed {
+        let mesh = meshes
+            .get(id)
+            .ok_or_else(|| format!("deformed mesh {id} is not in the preview"))?;
+        mesh.validate_deformed(data)?;
+    }
+    Ok(())
 }
 
 /// Union of the draws' bounds, when every draw has bounds.

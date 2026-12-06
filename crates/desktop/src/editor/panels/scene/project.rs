@@ -595,6 +595,11 @@ impl EditorPanel {
                 },
             }
         };
+        let bone_shapes = if !self.overlays_visible || stale_frame || updating {
+            Vec::new()
+        } else {
+            self.bone_paint_list(cx)
+        };
         viewport = viewport.child(
             canvas(
                 move |rect, window, _| {
@@ -623,8 +628,9 @@ impl EditorPanel {
                         {
                             paint_drop_marker(window, rect, camera, drop_size, world_point);
                         }
-                        // The light's thin wire-frame goes first: it sits
-                        // under the transform gizmo's own handles.
+                        // Bone lines and the light's thin wire-frame sit under the
+                        // transform gizmo's own handles.
+                        super::gizmo::paint(&bone_shapes, window, px(super::gizmo::BONE_WIDTH));
                         super::gizmo::paint(&light_shapes, window, px(super::gizmo::LIGHT_WIDTH));
                         super::gizmo::paint(&gizmo_shapes, window, px(2.5))
                     })

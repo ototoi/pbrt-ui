@@ -331,6 +331,25 @@ impl<'a> Components<'a> {
                         _ => statistics(implementation, parameters),
                     },
                 }));
+                if let Some(skin) = &node.skin {
+                    let joint_labels = skin
+                        .joints
+                        .iter()
+                        .map(|id| {
+                            self.view
+                                .node(*id)
+                                .map(|joint| joint.label.clone())
+                                .unwrap_or_else(|| "<missing>".to_owned())
+                        })
+                        .collect::<Vec<_>>();
+                    components.push(json!({
+                        "kind":"skin",
+                        "joints":&skin.joints,
+                        "joint_count":skin.joints.len(),
+                        "joint_labels":joint_labels,
+                        "inverse_bind":&skin.inverse_bind,
+                    }));
+                }
                 // The shape's alpha mask: its
                 // own component while alpha or shadowalpha is declared, so it
                 // can be added and removed like the others.
@@ -414,6 +433,9 @@ impl<'a> Components<'a> {
         }
         if let Some(animator) = &node.animator {
             components.push(json!({"kind":"animator","binding":animator.binding}));
+        }
+        if node.bone.is_some() {
+            components.push(json!({"kind":"bone"}));
         }
         components
     }

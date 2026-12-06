@@ -425,6 +425,21 @@ pub enum OptionValue {
     String(String),
 }
 
+/// A skin binding on a shape: mesh joint indices resolve through `joints`
+/// in mesh joint order, and `inverse_bind` holds one row-major matrix per
+/// joint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skin {
+    pub joints: Vec<NodeId>,
+    pub inverse_bind: Vec<[f64; 16]>,
+}
+
+/// Empty marker for a node that is a skeleton joint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bone {}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
@@ -442,6 +457,10 @@ pub struct Node {
     /// Used only when it still composes to the current local matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_trs: Option<crate::BaseTrs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<Skin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<Bone>,
     pub data: NodeKind,
 }
 
@@ -464,6 +483,8 @@ impl Node {
             animator: None,
             binding_override: None,
             base_trs: None,
+            skin: None,
+            bone: None,
             data,
         }
     }

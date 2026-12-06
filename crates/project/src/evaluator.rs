@@ -150,6 +150,53 @@ pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
     }
     Ok(evaluator.result)
 }
+
+/// World matrix of every scene and object-definition node in `view`.
+/// A scope's own leading transform run is part of its world matrix, matching
+/// `FramePose`'s node convention and the export's skinning pose.
+pub fn world_matrices(view: &SceneView) -> Result<BTreeMap<NodeId, Mat4>> {
+    let evaluated = evaluate(view)?;
+    Ok(world_matrices_from_evaluated(view, &evaluated))
+}
+
+/// [`world_matrices`] for an already evaluated scene.
+pub fn world_matrices_from_evaluated(
+    view: &SceneView,
+    evaluated: &EvaluatedScene,
+) -> BTreeMap<NodeId, Mat4> {
+    view.scene
+        .nodes
+        .keys()
+        .chain(view.document.definition_nodes.keys())
+        .filter_map(|id| node_world(view, evaluated, *id).map(|matrix| (*id, matrix)))
+        .collect()
+}
+
+fn node_world(view: &SceneView, evaluated: &EvaluatedScene, id: NodeId) -> Option<Mat4> {
+    let node = view.node(id)?;
+    let state = evaluated.nodes.get(&id)?;
+    let NodeKind::Scope { children, .. } = &node.data else {
+        return Some(state.transform);
+    };
+    let mut world = state.transform;
+    for child in children {
+        match view.node(*child).map(|node| &node.data) {
+            Some(NodeKind::State {
+                operation: StateOperation::Transform(operation),
+            }) => {
+                let mut child_state = GraphicsState {
+                    transform: world,
+                    ..Default::default()
+                };
+                child_state.apply(operation).ok()?;
+                world = child_state.transform;
+            }
+            Some(NodeKind::State { .. }) => {}
+            _ => break,
+        }
+    }
+    Some(world)
+}
 struct Evaluator<'a> {
     view: SceneView<'a>,
     result: EvaluatedScene,

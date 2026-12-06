@@ -67,6 +67,36 @@ pub(crate) fn determinant(matrix: &project::math::Mat4) -> f64 {
         + m[2] * (m[4] * m[9] - m[5] * m[8])
 }
 
+/// Replace a mesh asset reference with the export-local deformed PLY path.
+fn ply_parameters(parameters: &[project::Parameter], path: &str) -> Vec<project::Parameter> {
+    let mut result = Vec::with_capacity(parameters.len() + 1);
+    let mut wrote_filename = false;
+    for parameter in parameters {
+        if parameter.name == "filename" {
+            if !wrote_filename {
+                result.push(project::Parameter {
+                    value_type: "string".into(),
+                    name: "filename".into(),
+                    color_space: Default::default(),
+                    values: ParameterValues::Strings(vec![path.to_owned()]),
+                });
+                wrote_filename = true;
+            }
+        } else {
+            result.push(parameter.clone());
+        }
+    }
+    if !wrote_filename {
+        result.push(project::Parameter {
+            value_type: "string".into(),
+            name: "filename".into(),
+            color_space: Default::default(),
+            values: ParameterValues::Strings(vec![path.to_owned()]),
+        });
+    }
+    result
+}
+
 fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
     let mut out = Vec::new();
     let positions = match &mesh.positions {
@@ -270,6 +300,14 @@ pub(crate) struct SequenceCamera {
     pub fov_degrees: f64,
 }
 
+/// Deformed PLY export product for one skinned shape: one file for the
+/// whole mesh, or one file per UV handedness group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeformedMesh {
+    Whole(String),
+    Split { standard: String, mirrored: String },
+}
+
 /// Per-frame overrides applied on top of the snapshot's static emission.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SequenceOverrides {
@@ -305,6 +343,9 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     /// Source asset paths for a sequence writer that no longer has the
     /// project store. Ordinary export resolves through `store` instead.
     pub asset_paths: Option<&'a BTreeMap<AssetId, std::path::PathBuf>>,
+    /// Deformed PLY paths for skinned shapes, keyed by shape node. These are
+    /// export products, not project assets.
+    pub deformed_meshes: &'a BTreeMap<NodeId, DeformedMesh>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -1313,8 +1354,18 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     Orientation::Standard
                 };
-                let split_uv = matches!(orientation, Orientation::Mixed)
-                    && !crate::mesh_uv::needs_ply_displacement(parameters);
+                let deformed = self.deformed_meshes.get(&id);
+                // A mixed-UV normal-mapped deformed mesh is written as one
+                // PLY per handedness group; every other deformed mesh is
+                // written whole.
+                let split_uv = match deformed {
+                    Some(DeformedMesh::Split { .. }) => true,
+                    Some(DeformedMesh::Whole(_)) => false,
+                    None => {
+                        matches!(orientation, Orientation::Mixed)
+                            && !crate::mesh_uv::needs_ply_displacement(parameters)
+                    }
+                };
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
@@ -1336,12 +1387,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.end_parameter()?;
                     sink.end_directive()?;
                 }
-                let inline_mesh =
-                    if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
-                        self.inline_mesh(parameters, split_uv)?
-                    } else {
-                        None
-                    };
+                let inline_mesh = if deformed.is_some() {
+                    None
+                } else if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
+                    self.inline_mesh(parameters, split_uv)?
+                } else {
+                    None
+                };
+                let whole_deformed_parameters = match deformed {
+                    Some(DeformedMesh::Whole(path)) => Some(ply_parameters(parameters, path)),
+                    _ => None,
+                };
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -1410,17 +1466,37 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.positional(&Token::Quoted(
                         if inline_mesh.is_some() {
                             "trianglemesh"
+                        } else if deformed.is_some() {
+                            "plymesh"
                         } else {
                             implementation
                         }
                         .to_owned(),
                     ))?;
+                    let group_parameters;
+                    let source_parameters = match deformed {
+                        Some(DeformedMesh::Split { standard, mirrored }) => {
+                            group_parameters = ply_parameters(
+                                parameters,
+                                if group == Some(true) {
+                                    mirrored
+                                } else {
+                                    standard
+                                },
+                            );
+                            &group_parameters
+                        }
+                        Some(DeformedMesh::Whole(_)) => whole_deformed_parameters
+                            .as_deref()
+                            .expect("whole deformed parameters built above"),
+                        None => parameters,
+                    };
                     if let Some(mesh) = &inline_mesh {
                         let partition =
                             group.map(|mirrored| crate::mesh_uv::partition(mesh, mirrored));
                         let mut values = mesh_parameters(partition.as_ref().unwrap_or(mesh));
                         values.extend(
-                            parameters
+                            source_parameters
                                 .iter()
                                 .filter(|p| {
                                     !matches!(
@@ -1435,11 +1511,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         }
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else if let Some(coverage) = coverage.clone() {
-                        let mut values = parameters.clone();
+                        let mut values = source_parameters.to_vec();
                         apply_coverage(&mut values, coverage);
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else {
-                        self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                        self.parameters(
+                            sink,
+                            source_parameters,
+                            &self.evaluated.nodes[&id].color_space,
+                        )?;
                     }
                     sink.end_directive()?;
                     if variant.is_some() {
@@ -1915,6 +1995,7 @@ mod tests {
                 cancelled: &|| false,
                 sequence: None,
                 asset_paths: None,
+                deformed_meshes: &BTreeMap::new(),
             };
             let mut sink = ProgramSink::new();
             emitter.whole_scene(&mut sink)?;

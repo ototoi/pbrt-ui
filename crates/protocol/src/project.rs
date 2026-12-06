@@ -264,7 +264,10 @@ fn page_limit() -> usize {
 /// `inside`/`outside` on shapes and lights, but a camera uses one `binding`
 /// for its ray medium (PBRT's outside value) and an
 /// opaque `preserved_inside` value. Editing a camera binding preserves that
-/// inside value for file round-tripping.
+/// inside value for file round-tripping. A shape's `skin` component exposes
+/// `joints` (node ids in mesh joint order), matching `joint_labels`, one
+/// `inverse_bind` matrix per joint, and `joint_count`; a `bone` component is
+/// the empty marker of a skeleton joint. Both are read-only here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeView {

@@ -9,6 +9,13 @@ fn full() -> Mesh {
         tangents: Some(vec![[1., 0., 0.]; 4]),
         uvs: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
         face_indices: Some(vec![7, -1]),
+        joints: Some(vec![[0, 1, 2, 3], [3, 2, 1, 0], [0, 0, 0, 0], [7, 5, 3, 1]]),
+        weights: Some(vec![
+            [0.1, 0.2, 0.3, 0.4],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.25; 4],
+            [0.0, 0.5, 0.0, 0.5],
+        ]),
     }
 }
 
@@ -44,7 +51,7 @@ fn round_trips_f64_positions() {
 fn writes_the_documented_header() {
     let out = bytes(&full());
     assert_eq!(&out[..8], b"PUIMESH\0");
-    assert_eq!(&out[8..12], &1u32.to_le_bytes());
+    assert_eq!(&out[8..12], &2u32.to_le_bytes());
 }
 
 /// Appends one chunk and bumps the header's chunk count.
@@ -89,12 +96,22 @@ fn rejects_duplicate_chunks() {
 }
 
 #[test]
-fn rejects_other_versions_and_files() {
-    let mut out = bytes(&full());
-    out[8..12].copy_from_slice(&2u32.to_le_bytes());
+fn reads_version_1_and_rejects_other_versions_and_files() {
+    let mut old = bytes(&full());
+    old[8..12].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(decode(&old).unwrap(), full());
+    let mut zero = bytes(&full());
+    zero[8..12].copy_from_slice(&0u32.to_le_bytes());
+    let error = decode(&zero).unwrap_err();
+    assert!(
+        error.to_string().contains("version 0"),
+        "the version must be named: {error}"
+    );
+    let mut future = bytes(&full());
+    future[8..12].copy_from_slice(&3u32.to_le_bytes());
     assert!(matches!(
-        decode(&out),
-        Err(MeshError::UnsupportedVersion(2))
+        decode(&future),
+        Err(MeshError::UnsupportedVersion(3))
     ));
     assert!(matches!(
         decode(b"ply\nformat ascii 1.0\nend_header\n"),
@@ -128,6 +145,18 @@ fn rejects_inconsistent_meshes() {
         },
         Mesh {
             face_indices: Some(vec![1]),
+            ..full()
+        },
+        Mesh {
+            joints: Some(vec![[0, 1, 2, 3]; 3]),
+            ..full()
+        },
+        Mesh {
+            weights: Some(vec![[0.25; 4]; 3]),
+            ..full()
+        },
+        Mesh {
+            weights: Some(vec![[0.0, f32::NAN, 0.0, 0.0]; 4]),
             ..full()
         },
     ];

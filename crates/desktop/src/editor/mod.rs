@@ -129,6 +129,8 @@ struct Session {
     preview_mode: PreviewMode,
     project: ProjectState,
     project_tree: serde_json::Value,
+    /// Bone gizmo lines for the current preview pose (world space).
+    bone_segments: Vec<protocol::preview_update::BoneSegment>,
     /// project_id / activation that `project_tree` was loaded for.
     tree_scope: String,
     project_search_query: String,
