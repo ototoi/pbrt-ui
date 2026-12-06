@@ -20,17 +20,15 @@ pub(super) fn execute(
             manifest
         }
     };
-    let total = plan.frames.len() as u64;
+    let total = plan.frame_count();
     let mut completed = reconcile(plan, &mut manifest)?;
-    let mut done = plan
-        .frames
-        .iter()
-        .filter(|frame| completed.contains(&frame.index))
+    let mut done = (plan.start_frame..plan.end_frame)
+        .filter(|index| completed.contains(index))
         .count() as u64;
     send_status(&status, work.task.job_id, done, total);
 
-    for frame in &plan.frames {
-        if completed.contains(&frame.index) {
+    for index in plan.start_frame..plan.end_frame {
+        if completed.contains(&index) {
             continue;
         }
         if work.task.is_cancelled() {
@@ -39,13 +37,13 @@ pub(super) fn execute(
                 "sequence render cancelled",
             ));
         }
-        let index = frame.index;
+        let frame = plan.frame(index);
         let scene = match sequence.write_frame(
             index,
             &pbrt_io::FramePoses {
-                start: frame.start.clone(),
-                end: frame.end.clone(),
-                world_from_node: frame.world_from_node.clone(),
+                start: frame.start,
+                end: frame.end,
+                world_from_node: frame.world_from_node,
             },
         ) {
             Ok(path) => path,

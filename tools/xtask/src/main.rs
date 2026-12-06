@@ -1,11 +1,17 @@
 //! `cargo xtask dist [--dev] [--bundle-r4] [OUT [RENDERER]]`: the release
-//! folder, the same on Linux, macOS and Windows.
+//! folder on Linux, macOS and Windows.
 //!
 //! Installs `pbrt-ui`, `pbrt-ui-host`, `pbrt-ui-ctl`, `pbrt-ui-mcp` and
 //! `pbrt-ui-capture` side by side (the host discovers its siblings).
 //! `--bundle-r4` builds the pinned pbrt-r4 from crates.io with its own
 //! lockfile (its exact pins conflict with this workspace) and installs it,
 //! with its license, beside them. RENDERER bundles an existing binary instead.
+//! On macOS the programs go into `OUT/pbrt-ui.app/Contents/MacOS`, signed.
+//!
+//! `cargo xtask dmg DIST OUT.dmg` (macOS) packs that folder into a disk image.
+//!
+//! The app is signed ad hoc only (Apple Silicon runs no unsigned code), so
+//! Gatekeeper asks once before the first launch; see `macos::sign`.
 use clap::{Parser, Subcommand};
 use std::{
     env, fs,
@@ -14,7 +20,7 @@ use std::{
 };
 
 /// Version of the bundled pbrt-r4 renderer.
-const R4_VERSION: &str = "4.5.5";
+const R4_VERSION: &str = "4.6.0";
 const BINARIES: [&str; 5] = [
     "pbrt-ui",
     "pbrt-ui-host",
@@ -40,10 +46,21 @@ enum Task {
         out: Option<PathBuf>,
         renderer: Option<PathBuf>,
     },
+    /// Pack a macOS release folder (from `dist`) into a disk image.
+    Dmg { dist: PathBuf, out: PathBuf },
 }
 
 fn main() -> ExitCode {
-    match run(Args::parse().command) {
+    let result = match Args::parse().command {
+        Task::Dist {
+            dev,
+            bundle_r4,
+            out,
+            renderer,
+        } => dist(dev, bundle_r4, out, renderer),
+        Task::Dmg { dist, out } => dmg(&dist, &out),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("xtask: {error}");
@@ -52,20 +69,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(
-    Task::Dist {
-        dev,
-        bundle_r4,
-        out,
-        mut renderer,
-    }: Task,
-) -> Result<(), String> {
+fn workspace_root() -> Result<PathBuf, String> {
     // tools/xtask → the workspace root; not canonicalized (Windows would get `\\?\` paths).
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .ok_or("no workspace root")?
-        .to_path_buf();
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "no workspace root".into())
+}
+
+fn dist(
+    dev: bool,
+    bundle_r4: bool,
+    out: Option<PathBuf>,
+    mut renderer: Option<PathBuf>,
+) -> Result<(), String> {
+    let root = workspace_root()?;
     let output = out.unwrap_or_else(|| root.join("target/dist"));
 
     let mut build = cargo();
@@ -93,15 +112,26 @@ fn run(
         r4_license = Some(registry_license()?);
     }
 
-    fs::create_dir_all(&output).map_err(|e| format!("{}: {e}", output.display()))?;
+    // The programs stay side by side; on macOS that folder is inside the app.
+    let programs = if cfg!(target_os = "macos") {
+        let app = output.join(APP);
+        if app.exists() {
+            // A stale bundle would keep files the new one no longer has.
+            fs::remove_dir_all(&app).map_err(|e| format!("{}: {e}", app.display()))?;
+        }
+        app.join("Contents/MacOS")
+    } else {
+        output.clone()
+    };
+    fs::create_dir_all(&programs).map_err(|e| format!("{}: {e}", programs.display()))?;
     let profile = root
         .join("target")
         .join(if dev { "debug" } else { "release" });
     for binary in BINARIES {
-        copy(&profile.join(exe(binary)), &output.join(exe(binary)))?;
+        copy(&profile.join(exe(binary)), &programs.join(exe(binary)))?;
     }
     if let Some(renderer) = renderer {
-        copy(&renderer, &output.join(exe("pbrt-r4")))?;
+        copy(&renderer, &programs.join(exe("pbrt-r4")))?;
     }
     if let Some(license) = r4_license {
         copy(&license, &output.join("LICENSE-pbrt-r4"))?;
@@ -123,8 +153,22 @@ fn run(
             copy(&from, &output.join(name))?;
         }
     }
+    #[cfg(target_os = "macos")]
+    macos::bundle(&root, &output.join(APP))?;
     println!("Built distribution: {}", output.display());
     Ok(())
+}
+
+const APP: &str = "pbrt-ui.app";
+
+#[cfg(target_os = "macos")]
+fn dmg(dist: &Path, out: &Path) -> Result<(), String> {
+    macos::dmg(&workspace_root()?, dist, out)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dmg(_dist: &Path, _out: &Path) -> Result<(), String> {
+    Err("dmg needs macOS (hdiutil)".into())
 }
 
 fn cargo() -> Command {
@@ -148,6 +192,9 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .map(drop)
         .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))
 }
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// `cargo install` keeps the unpacked crate under `$CARGO_HOME/registry/src/<index>/`.
 fn registry_license() -> Result<PathBuf, String> {

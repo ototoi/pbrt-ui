@@ -63,11 +63,7 @@ impl Display {
                         }
                         let result = request(&self.core, Method::AnimationRenderSequence, params)?;
                         let frames = result["frames"].as_u64().unwrap_or(0);
-                        let message = if result["motion_blur"] == false {
-                            format!("Sequence render started: {frames} frames (GPU: no motion blur / GPU ではモーションブラーなし)")
-                        } else {
-                            format!("Sequence render started: {frames} frames")
-                        };
+                        let message = format!("Sequence render started: {frames} frames");
                         let _ = self.tx.send(Update::Status(message));
                         Ok(())
                     })
