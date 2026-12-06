@@ -3,6 +3,7 @@
 use super::lit;
 use super::{LitDebug, PreviewFrame, PreviewMode, ViewerCamera, cross};
 use protocol::geometry::{DrawRecord, GeometryManifest};
+use protocol::preview_update::DeformedMesh;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
@@ -1604,11 +1605,41 @@ impl PreviewRenderer {
         };
         match result {
             Ok(()) => {
+                if let Err(reason) = self.apply_deformed_meshes(&frame.deformed_meshes) {
+                    return ApplyResult::Error { reason };
+                }
                 self.applied = ids;
                 ApplyResult::Applied { ids }
             }
             Err(reason) => ApplyResult::Error { reason },
         }
+    }
+
+    /// Rewrite the resident vertex buffers for this frame's skinned meshes.
+    /// Meshes with no entry return to their bind-pose vertices; index
+    /// buffers, UVs and pick ids are never touched.
+    fn apply_deformed_meshes(
+        &mut self,
+        deformed: &BTreeMap<u64, DeformedMesh>,
+    ) -> Result<(), String> {
+        let scene = self.scene.as_ref().ok_or("no preview scene uploaded")?;
+        for (id, data) in deformed {
+            let mesh = scene
+                .meshes
+                .get(id)
+                .ok_or_else(|| format!("deformed mesh {id} is not in the preview"))?;
+            mesh.validate_deformed(data)?;
+        }
+        let queue = &self.queue;
+        let scene = self.scene.as_mut().expect("checked above");
+        for (id, mesh) in &mut scene.meshes {
+            if let Some(data) = deformed.get(id) {
+                mesh.apply_deformed(queue, data);
+            } else {
+                mesh.restore_bind_pose(queue);
+            }
+        }
+        Ok(())
     }
 
     /// Last resource and frame IDs confirmed applied.
