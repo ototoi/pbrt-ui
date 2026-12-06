@@ -1347,6 +1347,8 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     Orientation::Standard
                 };
                 let deformed = self.deformed_meshes.get(&id);
+                // shortcut: a deformed mesh is written whole, so mixed-handedness UVs get one
+                // normal-map variant; split the deformed PLY too if mirrored skinned meshes show up.
                 let split_uv = deformed.is_none()
                     && matches!(orientation, Orientation::Mixed)
                     && !crate::mesh_uv::needs_ply_displacement(parameters);

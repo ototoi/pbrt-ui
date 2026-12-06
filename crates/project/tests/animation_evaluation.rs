@@ -74,8 +74,30 @@ fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
     scene.nodes.insert(transform.id, transform);
     scene.nodes.insert(shape.id, shape);
     scene.nodes.insert(group_id, group);
+    // A scope no channel targets (a static joint) keeps its own transform.
+    let lift = Node::new(
+        "Transform",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Concat(
+                math::Mat4::translation(0.0, 5.0, 0.0).0,
+            )),
+        },
+    );
+    let still = Node::new(
+        "Still",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![lift.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let still_id = still.id;
+    scene.nodes.insert(lift.id, lift);
+    scene.nodes.insert(still_id, still);
     if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
         children.push(group_id);
+        children.push(still_id);
     }
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
 
@@ -124,6 +146,7 @@ fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
         "group={group_id:?} shape={shape_id:?} frame={frame:?}"
     );
     assert_eq!(frame.world_from_node[&shape_id].0[3], 1.0);
+    assert_eq!(frame.world_from_node[&still_id].0[7], 5.0);
 }
 
 fn one_shape_document() -> (ProjectDocument, SceneId, NodeId) {

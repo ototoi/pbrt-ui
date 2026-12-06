@@ -1166,20 +1166,36 @@ fn pose_node_world(
 ) -> Option<Mat4> {
     scene.nodes.get(&id)?;
     let state = evaluated.nodes.get(&id)?;
-    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
+    let Some(NodeKind::Scope { children, .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
         return Some(state.transform);
     };
-    targets
-        .iter()
-        .find(|t| t.node == id)
-        .map(|target| {
-            let local = replacements
-                .get(&id)
-                .map(|r| prepared_local(target, r))
-                .unwrap_or(target.base_local);
-            state.transform.compose(local)
-        })
-        .or(Some(state.transform))
+    if let Some(target) = targets.iter().find(|t| t.node == id) {
+        let local = replacements
+            .get(&id)
+            .map(|r| prepared_local(target, r))
+            .unwrap_or(target.base_local);
+        return Some(state.transform.compose(local));
+    }
+    // A scope that is not an animation target still owns its leading
+    // transform run; `state.transform` is only its entry state.
+    let mut world = state.transform;
+    for child in children {
+        match scene.nodes.get(child).map(|node| &node.data) {
+            Some(NodeKind::State {
+                operation: StateOperation::Transform(operation),
+            }) => {
+                let mut child_state = GraphicsState {
+                    transform: world,
+                    ..Default::default()
+                };
+                child_state.apply(operation).ok()?;
+                world = child_state.transform;
+            }
+            Some(NodeKind::State { .. }) => {}
+            _ => break,
+        }
+    }
+    Some(world)
 }
 
 fn prepared_local(target: &PreparedTarget, replacement: &Replacements) -> Mat4 {
