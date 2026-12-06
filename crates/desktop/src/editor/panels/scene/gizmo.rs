@@ -19,6 +19,9 @@ const LENGTH: f64 = 90.;
 /// thinner than the gizmo's handles. A dragged or hovered spot handle
 /// takes the lighter `LIGHT_HIGHLIGHT`, like the gizmo's hover.
 pub(super) const LIGHT_WIDTH: f32 = 1.5;
+/// Bone gizmo lines: thin neutral lines under the transform handles.
+pub(super) const BONE_WIDTH: f32 = 1.5;
+const BONE_COLOUR: u32 = 0xb8b8b8;
 const LIGHT_COLOUR: u32 = 0xf0b429;
 const LIGHT_HIGHLIGHT: u32 = 0xffe699;
 /// While a transform-gizmo handle is hovered or a gizmo drag
@@ -447,6 +450,41 @@ impl EditorPanel {
                     Shape::Line(a, b) => (vec![screen(a), screen(b)], false, color),
                     Shape::Fill(points) => (points.into_iter().map(screen).collect(), true, color),
                 }
+            })
+            .collect()
+    }
+
+    /// Bone gizmo lines in screen pixels. Always shown while overlays are
+    /// visible; the backend sends them for the current pose.
+    pub(super) fn bone_paint_list(&self, cx: &App) -> Vec<(Vec<Point<Pixels>>, bool, Hsla)> {
+        let session = self.session.read(cx);
+        if session.bone_segments.is_empty() {
+            return Vec::new();
+        }
+        let Some(camera) = session.view_camera else {
+            return Vec::new();
+        };
+        let size = session.image_size;
+        let Some(projector) = Projector::new(&camera, size[0], size[1]) else {
+            return Vec::new();
+        };
+        let Some((origin, scale)) = image_placement(self.viewport.get(), size) else {
+            return Vec::new();
+        };
+        let screen = |p: [f64; 2]| {
+            point(
+                origin.x + px((p[0] * scale) as f32),
+                origin.y + px((p[1] * scale) as f32),
+            )
+        };
+        let color: Hsla = rgba((BONE_COLOUR << 8) | 0xff).into();
+        session
+            .bone_segments
+            .iter()
+            .filter_map(|segment| {
+                let start = projector.project(segment.start)?;
+                let end = projector.project(segment.end)?;
+                Some((vec![screen(start), screen(end)], false, color))
             })
             .collect()
     }

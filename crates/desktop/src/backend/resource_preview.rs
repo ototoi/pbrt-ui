@@ -166,6 +166,14 @@ impl Display {
             if current {
                 self.set_preview_camera(&manifest);
                 self.update_preview_camera_medium(&manifest);
+                // Deformed meshes keep their base object-space bounds key;
+                // selection framing reads the current shape's bounds.
+                for (mesh_id, deformed) in &frame.deformed_meshes {
+                    self.project_object_bounds
+                        .insert(*mesh_id, deformed.bounds.clone());
+                }
+                self.bone_segments = frame.bone_segments.clone();
+                let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
             }
             self.project_geometry = Some(manifest);
         }

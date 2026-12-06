@@ -158,8 +158,12 @@ impl Display {
                     slot,
                 });
         }
-        // The edited scene replaces a committed gizmo drag.
+        // The edited scene replaces a committed gizmo drag. Bone lines are
+        // read from the core's current base pose; animation frames replace
+        // them with the posed lines.
         self.gizmo_delta = None;
+        self.bone_segments = self.core.preview_bones();
+        let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
         self.preview_ready = true;
         self.dirty = true;
         let _ = self.tx.send(Update::ProjectPreview { key });

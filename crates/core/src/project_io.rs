@@ -540,7 +540,14 @@ fn execute(
                 .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
             };
             let skins = crate::preview_update::prepare_skinning(&snapshot, store, &preview);
-            let base_world = if skins.is_empty() {
+            let document = snapshot.document();
+            let has_bones = document
+                .scenes
+                .values()
+                .flat_map(|scene| scene.nodes.values())
+                .chain(document.definition_nodes.values())
+                .any(|node| node.bone.is_some());
+            let base_world = if skins.is_empty() && !has_bones {
                 Default::default()
             } else {
                 snapshot

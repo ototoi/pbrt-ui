@@ -119,10 +119,17 @@ fn fixture() -> Fixture {
             }),
         },
     );
+    let joint1_transform = Node::new(
+        "Joint1 translation",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([1., 0., 0.])),
+        },
+    );
     let mut joint0 = Node::new(
         "Joint0",
         NodeKind::Scope {
             scope: ScopeKind::Attribute,
+            // joint1 is attached below as a child bone.
             children: vec![joint0_transform.id],
             owned_object: None,
             parent_camera: None,
@@ -136,12 +143,15 @@ fn fixture() -> Fixture {
         "Joint1",
         NodeKind::Scope {
             scope: ScopeKind::Attribute,
-            children: Vec::new(),
+            children: vec![joint1_transform.id],
             owned_object: None,
             parent_camera: None,
         },
     );
     joint1.bone = Some(Bone {});
+    if let NodeKind::Scope { children, .. } = &mut joint0.data {
+        children.push(joint1.id);
+    }
 
     let shape_parameters = || {
         vec![Parameter {
@@ -162,7 +172,9 @@ fn fixture() -> Fixture {
     );
     shape.skin = Some(Skin {
         joints: vec![joint0.id, joint1.id],
-        inverse_bind: vec![IDENTITY, IDENTITY],
+        // Joint1 sits one unit along x at bind time, so its inverse bind
+        // cancels that translation and the bind pose stays undeformed.
+        inverse_bind: vec![IDENTITY, Mat4::translation(-1., 0., 0.).0],
     });
     // Same mesh asset, no Skin component: a static draw.
     let static_shape = Node::new(
@@ -179,7 +191,7 @@ fn fixture() -> Fixture {
         "Rig",
         NodeKind::Scope {
             scope: ScopeKind::Attribute,
-            children: vec![joint0.id, joint1.id, shape.id, static_shape.id],
+            children: vec![joint0.id, shape.id, static_shape.id],
             owned_object: None,
             parent_camera: None,
         },
@@ -190,6 +202,7 @@ fn fixture() -> Fixture {
     };
     children.push(rig.id);
     scene.nodes.insert(joint0_transform.id, joint0_transform);
+    scene.nodes.insert(joint1_transform.id, joint1_transform);
     scene.nodes.insert(joint0.id, joint0);
     scene.nodes.insert(joint1.id, joint1);
     let skinned_id = shape.id;
@@ -339,6 +352,11 @@ fn mesh_for(frame: &protocol::preview_update::PreviewFrame, node: NodeId) -> u64
 #[test]
 fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
     let fixture = fixture();
+    // The static base pose already answers the bone gizmo.
+    let base_bones = fixture.core.preview_bones();
+    assert_eq!(base_bones.len(), 1);
+    assert!(base_bones[0].start.iter().all(|value| value.abs() < 1e-9));
+    assert!((base_bones[0].end[0] - 1.).abs() < 1e-9 && base_bones[0].end[1].abs() < 1e-9);
     call(
         &fixture.core,
         Method::AnimationSelectTimeline,
@@ -367,9 +385,15 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
     };
     let skinned_mesh = mesh_for(&frame, fixture.skinned);
     let static_mesh = mesh_for(&frame, fixture.statically_shaded);
-    assert!(frame.deformed_meshes.contains_key(&skinned_mesh));
+    assert!(!frame.deformed_meshes.contains_key(&skinned_mesh));
     assert!(!frame.deformed_meshes.contains_key(&static_mesh));
-    let at_start = frame.deformed_meshes[&skinned_mesh].positions.clone();
+    assert_eq!(frame.bone_segments.len(), 1);
+    let bone = frame.bone_segments[0];
+    assert!(bone.start.iter().all(|value| value.abs() < 1e-9));
+    assert!(
+        (bone.end[0] - 1.).abs() < 1e-9 && bone.end[1].abs() < 1e-9,
+        "bone={bone:?}"
+    );
     assert!(
         frame
             .draws
@@ -384,10 +408,21 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
         panic!("expected a fresh request to install the same base")
     };
     let at_middle = moved.deformed_meshes[&skinned_mesh].positions.clone();
-    assert_ne!(at_start, at_middle);
+    let bind_positions = vec![[0., 0., 0.], [-1., 1., 0.], [0., 0., 0.]];
+    assert_ne!(at_middle, bind_positions);
+    let moved_bone = moved.bone_segments[0];
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((moved_bone.end[0] - half).abs() < 1e-9 && (moved_bone.end[1] - half).abs() < 1e-9);
     assert_ne!(
-        frame.deformed_meshes[&skinned_mesh].bounds,
-        moved.deformed_meshes[&skinned_mesh].bounds
+        frame.bone_segments[0], moved.bone_segments[0],
+        "the bone gizmo follows the pose"
+    );
+    assert_ne!(
+        moved.deformed_meshes[&skinned_mesh].bounds,
+        protocol::Bounds {
+            min: [-1., 0., 0.],
+            max: [0., 1., 0.],
+        }
     );
     assert!(!moved.deformed_meshes.contains_key(&static_mesh));
 
@@ -409,6 +444,6 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
     else {
         panic!("the same base should apply a frame")
     };
-    assert_eq!(applied.deformed_meshes[&skinned_mesh].positions, at_start);
+    assert!(!applied.deformed_meshes.contains_key(&skinned_mesh));
     assert!(!applied.deformed_meshes.contains_key(&static_mesh));
 }

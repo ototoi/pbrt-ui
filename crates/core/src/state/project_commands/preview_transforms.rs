@@ -78,6 +78,17 @@ impl CoreState {
             return fallback("base_revision_mismatch");
         }
         let current = active.session.document();
+        // Skinning deforms vertices on the CPU, which a transform-only delta
+        // cannot express: always take the resource update path.
+        let has_skin = current
+            .scenes
+            .values()
+            .flat_map(|scene| scene.nodes.values())
+            .chain(current.definition_nodes.values())
+            .any(|node| node.skin.is_some());
+        if has_skin {
+            return fallback("skinning");
+        }
         // A sampled pose can reuse the installed base only while its geometry,
         // materials, and bindings still describe this revision.
         let compatible = if std::ptr::eq(base.snapshot.document(), current) {

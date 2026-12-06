@@ -119,6 +119,7 @@ fn frame(
         changed_draws: Vec::new(),
         changed_lights: Vec::new(),
         deformed_meshes,
+        bone_segments: Vec::new(),
     }
 }
 

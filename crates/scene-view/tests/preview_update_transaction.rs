@@ -56,6 +56,7 @@ fn rejected_appearance_update_leaves_the_committed_frame_and_can_be_retried() {
         changed_draws: Vec::new(),
         changed_lights: Vec::new(),
         deformed_meshes: Default::default(),
+        bone_segments: Vec::new(),
     };
     let install = PreviewUpdate::InstallBase {
         ids: base,

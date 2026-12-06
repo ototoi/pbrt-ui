@@ -583,6 +583,8 @@ impl Display {
     fn clear_preview_gpu(&mut self) {
         self.preview_update = None;
         self.applied_preview_ids = Default::default();
+        self.bone_segments.clear();
+        let _ = self.tx.send(Update::BoneGizmos(Vec::new()));
         let _ = self.gpu.requests.send(gpu::GpuRequest::Clear);
     }
 

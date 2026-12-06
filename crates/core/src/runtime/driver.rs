@@ -214,6 +214,9 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
             Ok(Command::PreviewUpdate(request, reply)) => {
                 state.start_preview_update(request, reply);
             }
+            Ok(Command::PreviewBones(reply)) => {
+                let _ = reply.send(state.preview_bones());
+            }
             Ok(Command::Request(request, reply)) => {
                 if matches!(
                     request.method,

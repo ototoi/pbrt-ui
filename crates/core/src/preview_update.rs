@@ -5,7 +5,7 @@
 //! frame. The confirmed GPU resource IDs determine which update to send.
 use crate::state::CoreState;
 use protocol::preview_update::{
-    AppliedIds, DeformedMesh, PreviewFrame, PreviewResources, PreviewUpdate,
+    AppliedIds, BoneSegment, DeformedMesh, PreviewFrame, PreviewResources, PreviewUpdate,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,6 +18,8 @@ pub(crate) struct PreparedSkin {
     pub skin: project::Skin,
     pub mesh: mesh::Mesh,
     pub origin: [f64; 3],
+    /// The bind-pose vertex data already resident in the GPU buffer.
+    pub base_vertices: project::DeformedVertices,
 }
 
 /// Read the `.mesh` assets behind every active skinned shape and the base
@@ -89,6 +91,7 @@ pub(crate) fn prepare_skinning(
         if source.joints.is_none() || source.weights.is_none() {
             continue;
         }
+        let base_vertices = project::deformed_vertices(&source, origin);
         skins.insert(
             mesh_id,
             PreparedSkin {
@@ -96,10 +99,69 @@ pub(crate) fn prepare_skinning(
                 skin: skin.clone(),
                 mesh: source,
                 origin,
+                base_vertices,
             },
         );
     }
     skins
+}
+
+/// World-space bone gizmo lines for one scene: each Bone node to every
+/// direct child Bone node. `frame` supplies the posed world matrices when
+/// animation is active; `base_world` covers static nodes and definitions.
+pub(crate) fn bone_segments_for(
+    scene: &project::SceneDocument,
+    frame: Option<&project::FramePose>,
+    base_world: &BTreeMap<project::NodeId, project::math::Mat4>,
+) -> Vec<BoneSegment> {
+    let world = |id: project::NodeId| {
+        frame
+            .and_then(|frame| frame.world_from_node.get(&id))
+            .or_else(|| base_world.get(&id))
+    };
+    let position =
+        |id: project::NodeId| world(id).map(|matrix| [matrix.0[3], matrix.0[7], matrix.0[11]]);
+    let mut segments = Vec::new();
+    for (id, node) in &scene.nodes {
+        if !node.active || node.bone.is_none() {
+            continue;
+        }
+        let project::NodeKind::Scope { children, .. } = &node.data else {
+            continue;
+        };
+        let Some(start) = position(*id) else {
+            continue;
+        };
+        for child in children {
+            let Some(child_node) = scene.nodes.get(child) else {
+                continue;
+            };
+            if !child_node.active || child_node.bone.is_none() {
+                continue;
+            }
+            if let Some(end) = position(*child) {
+                segments.push(BoneSegment { start, end });
+            }
+        }
+    }
+    segments
+}
+
+/// World-space bone gizmo lines for the active scene: each Bone node to
+/// every direct child Bone node. Object-definition skeletons are omitted
+/// because one definition can be placed by many instances.
+fn bone_segments(
+    prepared: &PreparedPreview,
+    frame: Option<&project::FramePose>,
+) -> Vec<BoneSegment> {
+    let Some(scene) = prepared
+        .snapshot
+        .scene()
+        .and_then(|id| prepared.snapshot.document().scene(id))
+    else {
+        return Vec::new();
+    };
+    bone_segments_for(scene, frame, &prepared.base_world)
 }
 
 fn shape_mesh_asset(node: &project::Node) -> Option<project::AssetId> {
@@ -173,6 +235,28 @@ pub type PreviewUpdateReceiver =
 type PreviewUpdateReply = std::sync::mpsc::Sender<Result<PreviewUpdate, PreviewUpdateError>>;
 
 impl CoreState {
+    /// Bone gizmo lines for the active scene at the current pose. Internal
+    /// typed read; the public wire is unchanged.
+    pub(crate) fn preview_bones(&self) -> Vec<BoneSegment> {
+        let Some(active) = self.projects.active.as_ref() else {
+            return Vec::new();
+        };
+        let Some(scene_id) = active.session.active_scene() else {
+            return Vec::new();
+        };
+        let Ok(view) = active.session.document().scene_view(scene_id) else {
+            return Vec::new();
+        };
+        let base_world = project::world_matrices(&view).unwrap_or_default();
+        let frame = self
+            .projects
+            .animation
+            .prepared
+            .as_ref()
+            .map(|animation| animation.sample(self.projects.animation.time_seconds));
+        bone_segments_for(view.scene, frame.as_ref(), &base_world)
+    }
+
     /// Reuse the prepared snapshot or dispatch preparation to its store owner.
     pub(crate) fn start_preview_update(
         &mut self,
@@ -439,6 +523,13 @@ impl CoreState {
                 joint_world,
             );
             let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
+            // The GPU already holds the bind-pose buffer; send only a
+            // deformation that actually differs from it.
+            if vertices.positions == source.base_vertices.positions
+                && vertices.normals == source.base_vertices.normals
+            {
+                continue;
+            }
             object_bounds.insert(*mesh_id, vertices.bounds.clone());
             deformed_meshes.insert(
                 *mesh_id,
@@ -472,6 +563,7 @@ impl CoreState {
             changed_draws: Vec::new(),
             changed_lights: Vec::new(),
             deformed_meshes,
+            bone_segments: bone_segments(prepared, sampled.as_ref()),
         };
         if request.applied.base != ids.base {
             PreviewUpdate::InstallBase {
