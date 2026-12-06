@@ -96,14 +96,16 @@ fn rejects_duplicate_chunks() {
 }
 
 #[test]
-fn rejects_other_versions_and_files() {
+fn reads_version_1_and_rejects_other_versions_and_files() {
     let mut old = bytes(&full());
     old[8..12].copy_from_slice(&1u32.to_le_bytes());
-    let error = decode(&old).unwrap_err();
-    assert!(matches!(error, MeshError::UnsupportedVersion(1)));
+    assert_eq!(decode(&old).unwrap(), full());
+    let mut zero = bytes(&full());
+    zero[8..12].copy_from_slice(&0u32.to_le_bytes());
+    let error = decode(&zero).unwrap_err();
     assert!(
-        error.to_string().contains("version 1"),
-        "the old version must be named: {error}"
+        error.to_string().contains("version 0"),
+        "the version must be named: {error}"
     );
     let mut future = bytes(&full());
     future[8..12].copy_from_slice(&3u32.to_le_bytes());

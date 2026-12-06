@@ -152,7 +152,8 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
     }
     reader.take(MAGIC.len() as u64)?;
     let version = u32::from_le_bytes(reader.array()?);
-    if version != VERSION {
+    // A version-1 file is a version-2 file without the skin chunks.
+    if !(1..=VERSION).contains(&version) {
         return Err(MeshError::UnsupportedVersion(version));
     }
     let count = u32::from_le_bytes(reader.array()?);

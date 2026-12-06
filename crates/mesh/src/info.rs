@@ -38,7 +38,8 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
         return Err(MeshError::NotAMesh);
     }
     let version = u32::from_le_bytes(array(&mut reader)?);
-    if version != VERSION {
+    // A version-1 file is a version-2 file without the skin chunks.
+    if !(1..=VERSION).contains(&version) {
         return Err(MeshError::UnsupportedVersion(version));
     }
     let count = u32::from_le_bytes(array(&mut reader)?);

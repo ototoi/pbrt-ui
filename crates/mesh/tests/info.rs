@@ -63,8 +63,5 @@ fn info_rejects_what_decode_rejects() {
     assert!(got.joints && got.weights);
     let mut old = bytes(&mesh);
     old[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert!(matches!(
-        info(Cursor::new(old)),
-        Err(MeshError::UnsupportedVersion(1))
-    ));
+    assert!(info(Cursor::new(old)).is_ok());
 }
