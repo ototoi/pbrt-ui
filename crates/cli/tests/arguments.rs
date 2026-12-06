@@ -130,6 +130,7 @@ fn pick_rejects_export_only_timeline_options() {
 fn playback_subcommands_pass_argument_validation() {
     for args in [
         &["animation", "play"][..],
+        &["animation", "play", "--loop"][..],
         &["animation", "pause"][..],
         &["animation", "advance", "0"][..],
         &[

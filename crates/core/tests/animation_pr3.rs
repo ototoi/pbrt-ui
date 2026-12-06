@@ -96,11 +96,15 @@ fn state(fixture: &Fixture) -> Value {
 }
 
 fn play(fixture: &Fixture) -> Value {
-    call(
-        &fixture.core,
-        Method::AnimationPlay,
-        json!({"project":current_project(&fixture.core)}),
-    )
+    play_with_loop(fixture, None)
+}
+
+fn play_with_loop(fixture: &Fixture, looping: Option<bool>) -> Value {
+    let mut params = json!({"project":current_project(&fixture.core)});
+    if let Some(looping) = looping {
+        params["loop"] = json!(looping);
+    }
+    call(&fixture.core, Method::AnimationPlay, params)
 }
 
 fn pause(fixture: &Fixture) -> Value {
@@ -265,6 +269,36 @@ fn play_advances_every_frame_and_stops_at_the_last_one_without_looping() {
     let paused = pause(&fixture);
     assert_eq!(paused["playing"], false);
     assert_eq!(paused["pose_generation"], generation + 1);
+}
+
+#[test]
+fn looping_play_wraps_to_zero_and_reports_looping() {
+    let fixture = fixture();
+    playable(&fixture);
+    let state = play_with_loop(&fixture, Some(true));
+    assert_eq!(state["looping"], true);
+    assert_eq!(state["playing"], true);
+    let mut generation = state["pose_generation"].as_u64().unwrap();
+    for frame in 1..24 {
+        let state = advance(&fixture, frame - 1);
+        assert_eq!(state["frame"], frame);
+        assert_eq!(state["looping"], true);
+        generation = state["pose_generation"].as_u64().unwrap();
+    }
+    let wrapped = advance(&fixture, 23);
+    assert_eq!(wrapped["frame"], 0);
+    assert_eq!(wrapped["time_seconds"], 0.0);
+    assert_eq!(wrapped["playing"], true);
+    assert_eq!(wrapped["looping"], true);
+    assert_eq!(wrapped["pose_generation"], generation + 1);
+
+    // A play request without loop turns looping back off.
+    let stopped = play_with_loop(&fixture, None);
+    assert_eq!(stopped["looping"], false);
+    assert_eq!(stopped["playing"], true);
+    let last = (0..24).fold(stopped, |_, frame| advance(&fixture, frame));
+    assert_eq!(last["frame"], 23);
+    assert_eq!(last["playing"], false);
 }
 
 #[test]

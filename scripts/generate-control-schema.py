@@ -78,7 +78,7 @@ def generate():
         'animation.camera': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
-        'animation.play': obj({'project': project_ref}, ['project']),
+        'animation.play': obj({'project': project_ref, 'loop': {'type': 'boolean', 'default': False}}, ['project']),
         'animation.pause': obj({'project': project_ref}, ['project']),
         'animation.advance': obj({'project': project_ref, 'from_frame': {'type': 'integer', 'minimum': 0}}, ['project', 'from_frame']),
         'animation.render_sequence': obj({'project': project_ref, 'scene': nullable(identifier), 'timeline': identifier,
