@@ -65,13 +65,15 @@ fn import_skin(
     if joints.is_empty() {
         return None;
     }
-    let inverse_bind = match skin.inverse_bind_matrices() {
+    let mut inverse_bind = match skin.inverse_bind_matrices() {
         Some(accessor) => read_inverse_bind(buffers, &accessor)?,
         None => vec![identity(); joints.len()],
     };
-    if inverse_bind.len() != joints.len() {
+    // glTF allows more inverse-bind matrices than joints; extras are unused.
+    if inverse_bind.len() < joints.len() {
         return None;
     }
+    inverse_bind.truncate(joints.len());
     Some(Skin {
         joints,
         inverse_bind,

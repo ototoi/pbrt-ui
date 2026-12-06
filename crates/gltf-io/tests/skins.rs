@@ -100,19 +100,21 @@ fn imports_skin_joints_weights_inverse_bind_and_bone() {
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 2., 3., 4., 1.,
         ],
     );
+    // An extra matrix beyond the joint count is allowed by glTF and dropped.
+    push_f32(&mut bytes, &IDENTITY.map(|v| v as f32));
     let root = json!({
         "asset":{"version":"2.0"},
         "bufferViews":[
             {"buffer":0,"byteOffset":0,"byteLength":36},
             {"buffer":0,"byteOffset":joints_offset,"byteLength":24},
             {"buffer":0,"byteOffset":weights_offset,"byteLength":48},
-            {"buffer":0,"byteOffset":ibm_offset,"byteLength":64}
+            {"buffer":0,"byteOffset":ibm_offset,"byteLength":128}
         ],
         "accessors":[
             {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
             {"bufferView":1,"componentType":5123,"count":3,"type":"VEC4"},
             {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},
-            {"bufferView":3,"componentType":5126,"count":1,"type":"MAT4"}
+            {"bufferView":3,"componentType":5126,"count":2,"type":"MAT4"}
         ],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],
         "nodes":[{"name":"Hip"},{"name":"Skinned","mesh":0,"skin":0}],
