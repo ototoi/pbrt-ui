@@ -125,6 +125,7 @@ impl Display {
         self.log_lit_notes(&lit_notes);
         self.log_preview_warnings(&diagnostics);
         self.install_pick_nodes(bindings);
+        self.project_base_object_bounds = bounds.clone();
         self.project_object_bounds = bounds;
         self.set_preview_camera(&manifest);
         let draws = manifest.draws.len();

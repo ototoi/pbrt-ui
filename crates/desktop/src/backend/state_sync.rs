@@ -228,6 +228,7 @@ impl Display {
                     self.project_pick_nodes.clear();
                     self.project_tree_snapshot = Value::Null;
                     self.project_object_bounds.clear();
+                    self.project_base_object_bounds.clear();
                     self.project_camera_owner = None;
                     let _ = self.tx.send(Update::ProjectInspector(
                         json!({"message":"Select a project node"}),

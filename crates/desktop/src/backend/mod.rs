@@ -828,6 +828,10 @@ struct Display {
     project_pick_nodes: BTreeMap<u32, String>,
     project_tree_snapshot: Value,
     project_object_bounds: BTreeMap<u64, protocol::Bounds>,
+    /// Bind-pose object-space bounds from the installed resources. Frame
+    /// deformations overlay `project_object_bounds`; returning to bind pose
+    /// restores from this map.
+    project_base_object_bounds: BTreeMap<u64, protocol::Bounds>,
     bone_segments: Vec<protocol::preview_update::BoneSegment>,
     animation_pose_generation: u64,
     animation_timeline: Option<String>,
