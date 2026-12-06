@@ -32,6 +32,86 @@ fn skinned_mesh() -> mesh::Mesh {
     }
 }
 
+/// One standard and one mirrored UV triangle, both skinned to joint 0.
+fn mixed_uv_skinned_mesh() -> mesh::Mesh {
+    mesh::Mesh {
+        positions: mesh::Positions::F32(vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [2., 0., 0.],
+            [3., 0., 0.],
+            [2., 1., 0.],
+        ]),
+        triangles: vec![[0, 1, 2], [3, 4, 5]],
+        normals: Some(vec![[0., 0., 1.]; 6]),
+        uvs: Some(vec![
+            [0., 0.],
+            [1., 0.],
+            [0., 1.],
+            [0., 1.],
+            [1., 1.],
+            [0., 0.],
+        ]),
+        joints: Some(vec![[0, 0, 0, 0]; 6]),
+        weights: Some(vec![[1., 0., 0., 0.]; 6]),
+        ..Default::default()
+    }
+}
+
+/// One standard UV triangle, skinned to joint 0.
+fn standard_uv_skinned_mesh() -> mesh::Mesh {
+    mesh::Mesh {
+        positions: mesh::Positions::F32(vec![[1., 0., 0.], [0., 1., 0.], [0., 0., 0.]]),
+        triangles: vec![[0, 1, 2]],
+        normals: Some(vec![[0., 0., 1.]; 3]),
+        uvs: Some(vec![[0., 0.], [1., 0.], [0., 1.]]),
+        joints: Some(vec![[0, 0, 0, 0]; 3]),
+        weights: Some(vec![[1., 0., 0., 0.]; 3]),
+        ..Default::default()
+    }
+}
+
+fn normal_map_png() -> Vec<u8> {
+    let image = image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 255]).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn gltf_material(label: &str, normal_map: AssetId) -> Resource {
+    Resource {
+        id: ResourceId::new(),
+        label: label.into(),
+        location: format!("Materials/{label}.material"),
+        edition: Revision::initial(),
+        kind: ResourceKind::Material,
+        texture_value_type: None,
+        implementation: project::gltf_material::IMPLEMENTATION.into(),
+        parameters: vec![
+            Parameter {
+                value_type: "rgb".into(),
+                name: "base_color".into(),
+                color_space: ColorSpaceBinding::Inherit,
+                values: ParameterValues::Floats([0.8, 0.2, 0.1].map(FloatValue::Finite).into()),
+            },
+            Parameter::floats("metallic", [0.]),
+            Parameter::floats("roughness", [0.5]),
+            Parameter {
+                value_type: "string".into(),
+                name: project::gltf_material::NORMAL_MAP.into(),
+                color_space: ColorSpaceBinding::Inherit,
+                values: ParameterValues::Assets(vec![normal_map]),
+            },
+        ],
+        definition_scope: None,
+        declared_in: None,
+        origin: None,
+    }
+}
+
 fn key(time_seconds: f64, value: Vec<f64>) -> AnimationKey {
     AnimationKey {
         time_seconds,
@@ -50,6 +130,19 @@ struct Fixture {
 }
 
 fn fixture(timeline: bool, base_rotation_degrees: f64) -> Fixture {
+    fixture_with_mesh(skinned_mesh(), timeline, base_rotation_degrees, false)
+}
+
+fn normal_mapped_fixture(source: mesh::Mesh, base_rotation_degrees: f64) -> Fixture {
+    fixture_with_mesh(source, false, base_rotation_degrees, true)
+}
+
+fn fixture_with_mesh(
+    source: mesh::Mesh,
+    timeline: bool,
+    base_rotation_degrees: f64,
+    normal_mapped: bool,
+) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("Skinned export");
     let scene_id = document.default_scene.unwrap();
@@ -59,7 +152,7 @@ fn fixture(timeline: bool, base_rotation_degrees: f64) -> Fixture {
 
     let mesh_asset = AssetId::new();
     let mut mesh_bytes = Vec::new();
-    mesh::encode(&skinned_mesh(), &mut mesh_bytes).unwrap();
+    mesh::encode(&source, &mut mesh_bytes).unwrap();
     document.assets.insert(
         mesh_asset,
         asset_record(
@@ -69,6 +162,33 @@ fn fixture(timeline: bool, base_rotation_degrees: f64) -> Fixture {
             &mesh_bytes,
         ),
     );
+    let mut payloads = BTreeMap::from([(mesh_asset, mesh_bytes)]);
+    let material = normal_mapped.then(|| {
+        let normal_bytes = normal_map_png();
+        let normal_asset = AssetId::new();
+        document.assets.insert(
+            normal_asset,
+            asset_record(
+                normal_asset,
+                "Textures/Normal.png",
+                "image/png",
+                &normal_bytes,
+            ),
+        );
+        payloads.insert(normal_asset, normal_bytes);
+        let material = gltf_material("Skin", normal_asset);
+        let id = material.id;
+        document.resources.insert(id, material);
+        id
+    });
+    let material_node = material.map(|material| {
+        Node::new(
+            "Material",
+            NodeKind::State {
+                operation: StateOperation::Material(MaterialBinding::Resource(material)),
+            },
+        )
+    });
 
     let rig_transform = Node::new(
         "Rig placement",
@@ -131,11 +251,16 @@ fn fixture(timeline: bool, base_rotation_degrees: f64) -> Fixture {
     });
     let shape_id = shape.id;
 
+    let mut rig_children = vec![rig_transform.id, joint0.id, joint1.id];
+    if let Some(material_node) = &material_node {
+        rig_children.push(material_node.id);
+    }
+    rig_children.push(shape.id);
     let mut rig = Node::new(
         "Rig",
         NodeKind::Scope {
             scope: ScopeKind::Attribute,
-            children: vec![rig_transform.id, joint0.id, joint1.id, shape.id],
+            children: rig_children,
             owned_object: None,
             parent_camera: None,
         },
@@ -150,11 +275,13 @@ fn fixture(timeline: bool, base_rotation_degrees: f64) -> Fixture {
     scene.nodes.insert(joint0_transform.id, joint0_transform);
     scene.nodes.insert(joint0.id, joint0);
     scene.nodes.insert(joint1.id, joint1);
+    if let Some(material_node) = material_node {
+        scene.nodes.insert(material_node.id, material_node);
+    }
     scene.nodes.insert(shape.id, shape);
     scene.nodes.insert(rig.id, rig);
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
 
-    let mut payloads = BTreeMap::from([(mesh_asset, mesh_bytes)]);
     let mut timeline_id = None;
     let mut clips = BTreeMap::new();
     if timeline {
@@ -401,4 +528,106 @@ fn sequence_frames_write_distinct_deformed_plys() {
     assert_position(first_positions[0], [1., 0., 0.]);
     let half = std::f64::consts::FRAC_1_SQRT_2;
     assert_position(second_positions[0], [half, half, 0.]);
+}
+
+fn split_deformed_names(shape: NodeId) -> (String, String) {
+    (
+        format!("skin_{shape}_standard.ply"),
+        format!("skin_{shape}_mirrored.ply"),
+    )
+}
+
+#[test]
+fn mixed_uv_skinned_mesh_exports_one_deformed_ply_per_handedness() {
+    let fixture = normal_mapped_fixture(mixed_uv_skinned_mesh(), 90.);
+    let destination = fixture._temp.path().join("export");
+    let scene = export_project(
+        &fixture.snapshot,
+        &fixture.store,
+        &destination,
+        None,
+        || false,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(scene).unwrap();
+    let (standard_name, mirrored_name) = split_deformed_names(fixture.shape);
+
+    assert!(
+        destination.join(&standard_name).is_file(),
+        "{standard_name}"
+    );
+    assert!(
+        destination.join(&mirrored_name).is_file(),
+        "{mirrored_name}"
+    );
+    assert!(!destination.join(deformed_name(fixture.shape)).exists());
+
+    let lines = text.lines().collect::<Vec<_>>();
+    let shapes = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("Shape \"plymesh\""))
+        .collect::<Vec<_>>();
+    assert_eq!(shapes.len(), 2, "{text}");
+    assert!(
+        shapes[0].1.contains(&format!("\"{standard_name}\"")),
+        "{}",
+        shapes[0].1
+    );
+    assert!(
+        shapes[1].1.contains(&format!("\"{mirrored_name}\"")),
+        "{}",
+        shapes[1].1
+    );
+    assert_eq!(lines[shapes[0].0 - 1], "NamedMaterial \"Skin\"", "{text}");
+    assert_eq!(
+        lines[shapes[1].0 - 1],
+        "NamedMaterial \"Skin:mirrored\"",
+        "{text}"
+    );
+
+    let standard = read_ply(&destination.join(&standard_name));
+    assert_eq!(standard.vertex_count(), 3);
+    let standard_positions = positions(&standard);
+    assert_position(standard_positions[0], [0., 0., 0.]);
+    assert_position(standard_positions[1], [0., 1., 0.]);
+    assert_position(standard_positions[2], [-1., 0., 0.]);
+
+    let mirrored = read_ply(&destination.join(&mirrored_name));
+    assert_eq!(mirrored.vertex_count(), 3);
+    let mirrored_positions = positions(&mirrored);
+    assert_position(mirrored_positions[0], [0., 2., 0.]);
+    assert_position(mirrored_positions[1], [0., 3., 0.]);
+    assert_position(mirrored_positions[2], [-1., 2., 0.]);
+}
+
+#[test]
+fn standard_uv_skinned_mesh_still_exports_one_deformed_ply() {
+    let fixture = normal_mapped_fixture(standard_uv_skinned_mesh(), 90.);
+    let destination = fixture._temp.path().join("export");
+    let scene = export_project(
+        &fixture.snapshot,
+        &fixture.store,
+        &destination,
+        None,
+        || false,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(scene).unwrap();
+    let name = deformed_name(fixture.shape);
+    let (standard_name, mirrored_name) = split_deformed_names(fixture.shape);
+
+    assert!(destination.join(&name).is_file(), "{name}");
+    assert!(!destination.join(&standard_name).exists());
+    assert!(!destination.join(&mirrored_name).exists());
+    assert_eq!(text.matches("Shape \"plymesh\"").count(), 1, "{text}");
+    assert!(text.contains(&format!("\"{name}\"")), "{text}");
+    assert!(!text.contains("Skin:mirrored"), "{text}");
+
+    let deformed = read_ply(&destination.join(&name));
+    let positions = positions(&deformed);
+    assert_eq!(positions.len(), 3);
+    assert_position(positions[0], [0., 1., 0.]);
+    assert_position(positions[1], [-1., 0., 0.]);
+    assert_position(positions[2], [0., 0., 0.]);
 }
