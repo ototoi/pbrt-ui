@@ -23,6 +23,7 @@ mod payload;
 pub mod presets;
 mod references;
 mod session;
+pub mod skinning;
 mod spectrum_data;
 mod store;
 mod temp_stage;
@@ -58,6 +59,7 @@ pub use session::{
     AreaLightContent, ChangeSet, Edit, LocalTransform, MediumInterface, ParameterTarget,
     ProjectSession, ProjectSnapshot, RelocatedPayloads,
 };
+pub use skinning::{SkinnedMesh, linear_blend_skinning};
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
     AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,

@@ -45,6 +45,7 @@ pub(super) fn execute(
             &pbrt_io::FramePoses {
                 start: frame.start.clone(),
                 end: frame.end.clone(),
+                world_from_node: frame.world_from_node.clone(),
             },
         ) {
             Ok(path) => path,
