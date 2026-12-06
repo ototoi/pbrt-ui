@@ -167,8 +167,7 @@ impl Display {
                         // Orbit turns about the camera's up, so keep the scene's up axis
                         // rather than the camera's own (tilted) up; a rolled camera loses its roll.
                         self.camera.eye=eye; self.camera.target=target; self.camera.up=up_for_view(eye, target, self.scene_up().vector(), camera_up); self.camera.fov_y_degrees=vertical;
-                        let bounds = self.project_geometry.as_ref().and_then(|geometry| geometry.bounds.as_ref());
-                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.apply_preview_clipping();
                         self.camera.mirror=self.scene_mirror();
                         self.dirty=true; self.arm_ipr_submit(); Ok(())
                     })()
@@ -441,11 +440,7 @@ impl Display {
                         self.camera.target = target;
                         self.camera.up = up;
                         self.camera.fov_y_degrees = vertical;
-                        let bounds = self
-                            .project_geometry
-                            .as_ref()
-                            .and_then(|geometry| geometry.bounds.as_ref());
-                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.apply_preview_clipping();
                         self.camera.mirror = self.scene_mirror();
                         self.dirty = true;
                         self.arm_ipr_submit();
@@ -1240,7 +1235,10 @@ fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<Str
     }
 }
 
-fn clipping_for_eye(eye: [f64; 3], bounds: Option<&protocol::geometry::Bounds>) -> (f64, f64) {
+pub(super) fn clipping_for_eye(
+    eye: [f64; 3],
+    bounds: Option<&protocol::geometry::Bounds>,
+) -> (f64, f64) {
     let (center, radius) = bounds
         .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
         .unwrap_or(([0.; 3], 1.));
@@ -1248,7 +1246,30 @@ fn clipping_for_eye(eye: [f64; 3], bounds: Option<&protocol::geometry::Bounds>) 
         .map(|axis| (eye[axis] - center[axis]).powi(2))
         .sum::<f64>()
         .sqrt();
-    ((distance - radius * 2.).max(0.001), distance + radius * 2.)
+    // The bounds' bounding sphere contains every scene point, so the near
+    // and far planes bracket it from any eye. The margin keeps the bounds
+    // inside the depth range after f32 projection rounding as well.
+    let far = (distance + radius * 2.).max(radius * 2.);
+    // Reversed-Z with a 32-bit float depth buffer stays precise at a 1e5
+    // near/far ratio; the 0.001 floor keeps very small scenes usable. When
+    // the eye is inside the bounds the distance term is negative and this
+    // floor is the near plane.
+    let near_floor = (far * 1e-5).max(0.001);
+    ((distance - radius * 2.).max(near_floor), far)
+}
+
+impl Display {
+    /// Apply the current preview clipping setting to the camera that the
+    /// next render (and therefore pick/instance drop) will use.
+    pub(super) fn apply_preview_clipping(&mut self) {
+        let bounds = self
+            .project_geometry
+            .as_ref()
+            .and_then(|geometry| geometry.bounds.as_ref());
+        let (near, far) = clipping_for_eye(self.camera.eye, bounds);
+        self.camera.near = near;
+        self.camera.far = far;
+    }
 }
 
 /// Keep the scene axis as screen-up unless it would make the view basis
@@ -1324,6 +1345,59 @@ mod tests {
         let (near, far) = clipping_for_eye([0., 0., 1000.], Some(&bounds));
         assert!(near > 990.);
         assert!(far > 1000.);
+        assert!(near < far);
+    }
+
+    #[test]
+    fn auto_clipping_inside_large_bounds_keeps_a_safe_depth_ratio() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        };
+        let (near, far) = clipping_for_eye([0.; 3], Some(&bounds));
+        let floor = (far * 1e-5).max(0.001);
+        assert!(far >= 500_000. * 3f64.sqrt(), "far={far}");
+        assert!(
+            (near - floor).abs() <= floor * 1e-12,
+            "near={near} floor={floor} far={far}"
+        );
+        assert!(near / far >= 1e-5, "near={near} far={far}");
+    }
+
+    #[test]
+    fn auto_clipping_after_orbit_contains_the_scene_bounds() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-2., -2., -2.],
+            max: [2., 2., 2.],
+        };
+        let mut camera = scene_view::ViewerCamera::frame(Some(&bounds), 16. / 9.);
+        // Orbit around a target away from the bounds centre: the eye's distance
+        // to the scene changes, so clipping must be recomputed for the new eye.
+        camera.target = [1.5, 0., 0.];
+        camera.orbit(0.9, -0.4).unwrap();
+        let (near, far) = clipping_for_eye(camera.eye, Some(&bounds));
+        let mut nearest = f64::INFINITY;
+        let mut farthest = 0f64;
+        for x in [bounds.min[0], bounds.max[0]] {
+            for y in [bounds.min[1], bounds.max[1]] {
+                for z in [bounds.min[2], bounds.max[2]] {
+                    let distance = (0..3)
+                        .map(|axis| {
+                            let corner = [x, y, z];
+                            (camera.eye[axis] - corner[axis]).powi(2)
+                        })
+                        .sum::<f64>()
+                        .sqrt();
+                    nearest = nearest.min(distance);
+                    farthest = farthest.max(distance);
+                }
+            }
+        }
+        assert!(
+            near > 0. && near <= nearest,
+            "near={near} nearest={nearest}"
+        );
+        assert!(far >= farthest, "far={far} farthest={farthest}");
         assert!(near < far);
     }
 }

@@ -211,6 +211,10 @@ impl Display {
         let Some(key) = self.project_preview_key.clone() else {
             return;
         };
+        // Auto clipping follows the eye every frame; a manual setting is
+        // applied here too so the render, pick buffer and instance drop all
+        // use the same near/far.
+        self.apply_preview_clipping();
         let next = self.frame_id + 1;
         if self
             .gpu

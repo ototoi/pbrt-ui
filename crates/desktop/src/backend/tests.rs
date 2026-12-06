@@ -4334,6 +4334,44 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
     }
 }
 
+/// Auto clipping is recomputed for the eye of every preview render, not
+/// only when the camera is aligned or framed.
+#[test]
+fn every_preview_render_uses_clipping_for_its_current_eye() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (tx, _updates) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    let (requests, request_rx) = mpsc::channel();
+    display.gpu = gpu::GpuHandle::for_tests(requests);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        }),
+        ..Default::default()
+    });
+    display.preview_ready = true;
+    display.project_preview_key = Some("clipping-test".into());
+    display.camera.eye = [0.; 3];
+    display.camera.target = [0., 0., -1.];
+    display.dirty = true;
+
+    display.issue_gpu();
+
+    let request = request_rx.try_recv().expect("a preview render request");
+    let gpu::GpuRequest::Render { camera, .. } = request else {
+        panic!("expected a preview render request");
+    };
+    let floor = (camera.far * 1e-5).max(0.001);
+    assert!(camera.far >= 500_000. * 3f64.sqrt(), "far={}", camera.far);
+    assert!(
+        (camera.near - floor).abs() <= floor * 1e-12,
+        "near={} floor={floor} far={}",
+        camera.near,
+        camera.far
+    );
+}
+
 /// A render the core refuses before any job starts (no renderer here)
 /// reaches the window with its reason, for the Render panel to show.
 #[test]
