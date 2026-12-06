@@ -181,6 +181,8 @@ impl EditorPanel {
         );
         if let Some(sequence) = &sequence {
             status_lines.insert(0, sequence_status_line(sequence));
+        } else if let Some(line) = finished_sequence_line(&session.jobs) {
+            status_lines.insert(0, line);
         }
         if let Some(error) = &session.render_request_error {
             status_lines.push(RenderStatusLine {
@@ -328,6 +330,30 @@ pub(super) fn active_sequence(jobs: &serde_json::Value) -> Option<SequenceStatus
     })
 }
 
+/// How the newest sequence job ended, so a finished or cancelled sequence
+/// does not just silently re-enable the buttons.
+pub(super) fn finished_sequence_line(jobs: &serde_json::Value) -> Option<RenderStatusLine> {
+    let job = jobs["jobs"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|job| job["kind"] == "render_sequence")?;
+    let state = job["state"].as_str()?;
+    let done = job["done"].as_u64().unwrap_or(0);
+    let total = job["total"].as_u64().unwrap_or(done);
+    let text = match state {
+        "succeeded" => format!("Sequence finished: {done} frames"),
+        "cancelled" => format!("Sequence cancelled at {done}/{total}"),
+        "failed" => format!("Sequence failed at {done}/{total}"),
+        _ => return None,
+    };
+    Some(RenderStatusLine {
+        text,
+        color: state_color(state),
+        spinner: false,
+    })
+}
+
 /// Why Render Scene / Render View are disabled while a sequence runs.
 pub(super) fn sequence_block_reason(sequence_running: bool) -> Option<&'static str> {
     sequence_running.then_some("Sequence rendering")
@@ -469,9 +495,10 @@ fn render_running(jobs: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        SequenceStatus, active_ipr_fraction, active_sequence, ipr_status_label, latest_render_job,
-        medium_dark_warning, missing_render_camera, render_running, render_status_lines,
-        running_render_fraction, sequence_block_reason, sequence_status_line,
+        SequenceStatus, active_ipr_fraction, active_sequence, finished_sequence_line,
+        ipr_status_label, latest_render_job, medium_dark_warning, missing_render_camera,
+        render_running, render_status_lines, running_render_fraction, sequence_block_reason,
+        sequence_status_line,
     };
     use crate::editor::jobs::job_rows;
     use serde_json::json;
@@ -497,6 +524,21 @@ mod tests {
         assert!(render_running(&json!({"jobs": [
             {"kind": "render", "state": "queued"},
         ]})));
+    }
+
+    #[test]
+    fn a_finished_sequence_reports_how_it_ended() {
+        let job = |state: &str| json!({"jobs": [{"kind": "render_sequence", "state": state, "done": 4, "total": 6}]});
+        assert_eq!(
+            finished_sequence_line(&job("succeeded")).unwrap().text,
+            "Sequence finished: 4 frames"
+        );
+        assert_eq!(
+            finished_sequence_line(&job("cancelled")).unwrap().text,
+            "Sequence cancelled at 4/6"
+        );
+        assert!(finished_sequence_line(&job("running")).is_none());
+        assert!(finished_sequence_line(&json!({"jobs": []})).is_none());
     }
 
     #[test]
