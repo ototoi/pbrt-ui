@@ -22,6 +22,21 @@ pub(crate) struct PreparedSkin {
     pub base_vertices: project::DeformedVertices,
 }
 
+/// CPU skinning inputs and the base world pose they resolve in. Shared by
+/// preview frames and capture jobs so both deform the same source geometry.
+pub struct PreparedSkinning {
+    pub(crate) skins: BTreeMap<u64, PreparedSkin>,
+    pub(crate) base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+}
+
+/// Everything a capture job needs from a prepared preview: the package
+/// resources plus the skinning inputs that are not part of the wire format.
+#[derive(Clone)]
+pub struct PreparedCapture {
+    pub(crate) resources: Arc<PreviewResources>,
+    pub(crate) skinning: Arc<PreparedSkinning>,
+}
+
 /// Read the `.mesh` assets behind every active skinned shape and the base
 /// world matrices its joints resolve in. Mesh ids come from the same stable
 /// shape-node mapping the preview uses.
@@ -161,7 +176,7 @@ fn bone_segments(
     else {
         return Vec::new();
     };
-    bone_segments_for(scene, frame, &prepared.base_world)
+    bone_segments_for(scene, frame, &prepared.skinning.base_world)
 }
 
 fn shape_mesh_asset(node: &project::Node) -> Option<project::AssetId> {
@@ -199,14 +214,13 @@ pub(crate) struct PreparedPreview {
     mesh_keys: BTreeMap<u64, String>,
     appearance_key: String,
     structure_key: String,
-    skins: BTreeMap<u64, PreparedSkin>,
-    base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+    pub skinning: Arc<PreparedSkinning>,
 }
 
 pub(crate) struct CapturePreviewBase {
     pub reference: protocol::project::ProjectRef,
     pub snapshot: project::ProjectSnapshot,
-    pub resources: Arc<PreviewResources>,
+    pub capture: PreparedCapture,
 }
 
 pub(crate) fn diagnostic_lines(diagnostics: &[scene_parse::Diagnostic]) -> Arc<[String]> {
@@ -215,6 +229,61 @@ pub(crate) fn diagnostic_lines(diagnostics: &[scene_parse::Diagnostic]) -> Arc<[
         .filter(|d| d.is_warning() || d.is_info())
         .map(|d| format!("Preview: {}: {}", d.code, d.message))
         .collect()
+}
+
+/// Deform every prepared skin for one frame. `frame` is the accepted
+/// animation sample, or `None` for the static base pose; `scene` decides
+/// whether a skin belongs to the active scene or falls back to `base_world`.
+/// Object bounds are updated for each mesh whose geometry actually changes.
+pub(crate) fn deform_skinned_meshes(
+    scene: Option<&project::SceneDocument>,
+    skinning: &PreparedSkinning,
+    frame: Option<&project::FramePose>,
+    object_bounds: &mut BTreeMap<u64, protocol::Bounds>,
+) -> BTreeMap<u64, DeformedMesh> {
+    let mut deformed_meshes = BTreeMap::new();
+    for (mesh_id, source) in &skinning.skins {
+        let in_scene = scene.is_some_and(|scene| scene.nodes.contains_key(&source.node));
+        let posed = if in_scene {
+            frame.and_then(|frame| {
+                frame
+                    .world_from_node
+                    .get(&source.node)
+                    .map(|shape| (shape, &frame.world_from_node))
+            })
+        } else {
+            None
+        };
+        let (shape_world, joint_world) = match posed {
+            Some(posed) => posed,
+            None => {
+                let Some(shape_world) = skinning.base_world.get(&source.node) else {
+                    continue;
+                };
+                (shape_world, &skinning.base_world)
+            }
+        };
+        let deformed =
+            project::linear_blend_skinning(&source.mesh, &source.skin, *shape_world, joint_world);
+        let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
+        // The GPU already holds the bind-pose buffer; send only a deformation
+        // that actually differs from it.
+        if vertices.positions == source.base_vertices.positions
+            && vertices.normals == source.base_vertices.normals
+        {
+            continue;
+        }
+        object_bounds.insert(*mesh_id, vertices.bounds.clone());
+        deformed_meshes.insert(
+            *mesh_id,
+            DeformedMesh {
+                positions: vertices.positions,
+                normals: vertices.normals,
+                bounds: vertices.bounds,
+            },
+        );
+    }
+    deformed_meshes
 }
 
 fn key_of<T: serde::Serialize>(value: &T) -> String {
@@ -471,8 +540,7 @@ impl CoreState {
             mesh_keys,
             appearance_key,
             structure_key,
-            skins,
-            base_world,
+            skinning: Arc::new(PreparedSkinning { skins, base_world }),
         };
         let result = self.preview_update_from_resources(request, &prepared);
         self.projects.prepared_preview = Some(prepared);
@@ -494,52 +562,12 @@ impl CoreState {
             .scene()
             .and_then(|id| prepared.snapshot.document().scene(id));
         let mut object_bounds = resources.object_bounds.as_ref().clone();
-        let mut deformed_meshes = BTreeMap::new();
-        for (mesh_id, source) in &prepared.skins {
-            let in_scene = scene.is_some_and(|scene| scene.nodes.contains_key(&source.node));
-            let posed = if in_scene {
-                sampled.as_ref().and_then(|frame| {
-                    frame
-                        .world_from_node
-                        .get(&source.node)
-                        .map(|shape| (shape, &frame.world_from_node))
-                })
-            } else {
-                None
-            };
-            let (shape_world, joint_world) = match posed {
-                Some(posed) => posed,
-                None => {
-                    let Some(shape_world) = prepared.base_world.get(&source.node) else {
-                        continue;
-                    };
-                    (shape_world, &prepared.base_world)
-                }
-            };
-            let deformed = project::linear_blend_skinning(
-                &source.mesh,
-                &source.skin,
-                *shape_world,
-                joint_world,
-            );
-            let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
-            // The GPU already holds the bind-pose buffer; send only a
-            // deformation that actually differs from it.
-            if vertices.positions == source.base_vertices.positions
-                && vertices.normals == source.base_vertices.normals
-            {
-                continue;
-            }
-            object_bounds.insert(*mesh_id, vertices.bounds.clone());
-            deformed_meshes.insert(
-                *mesh_id,
-                DeformedMesh {
-                    positions: vertices.positions,
-                    normals: vertices.normals,
-                    bounds: vertices.bounds,
-                },
-            );
-        }
+        let deformed_meshes = deform_skinned_meshes(
+            scene,
+            &prepared.skinning,
+            sampled.as_ref(),
+            &mut object_bounds,
+        );
         if let (Some(animation), Some(frame)) = (animation, &sampled) {
             project::apply_frame_to_preview(animation, frame, &mut manifest, &object_bounds);
         } else if !deformed_meshes.is_empty() {
@@ -588,7 +616,7 @@ impl CoreState {
         &self,
         reference: &protocol::project::ProjectRef,
         snapshot: &project::ProjectSnapshot,
-    ) -> Option<Arc<PreviewResources>> {
+    ) -> Option<PreparedCapture> {
         let matches = |other: &project::ProjectSnapshot| {
             other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
         };
@@ -596,11 +624,14 @@ impl CoreState {
             .prepared_preview
             .as_ref()
             .filter(|p| p.reference == *reference && matches(&p.snapshot))
-            .map(|p| p.resources.clone())
+            .map(|p| PreparedCapture {
+                resources: p.resources.clone(),
+                skinning: p.skinning.clone(),
+            })
             .or_else(|| {
                 let base = self.projects.capture_base.as_ref()?;
                 (base.reference == *reference && matches(&base.snapshot))
-                    .then(|| base.resources.clone())
+                    .then(|| base.capture.clone())
             })
     }
 }
