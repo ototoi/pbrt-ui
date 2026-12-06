@@ -574,6 +574,12 @@ impl PreparedAnimation {
     /// The same evaluation as [`Self::sample`], arranged for PBRT export:
     /// per-target local replacements plus the render camera pose and fov.
     pub fn sample_export(&self, time_seconds: f64) -> ExportFrame {
+        self.sample_export_with_pose(time_seconds).0
+    }
+
+    /// [`Self::sample_export`] together with the evaluated world matrices,
+    /// for exporters that need the pose of non-target nodes (skin joints).
+    pub fn sample_export_with_pose(&self, time_seconds: f64) -> (ExportFrame, FramePose) {
         let (frame, replacements) = self.evaluate_sample(time_seconds);
         let scene = self.document.scene(Some(self.scene_id));
         // A run shared by several targets is written once: by the target
@@ -622,7 +628,7 @@ impl PreparedAnimation {
             })
             .collect();
         let camera = self.render_camera();
-        ExportFrame {
+        let export = ExportFrame {
             targets,
             camera_to_world: camera
                 .and_then(|id| frame.camera_to_world.get(&id).copied())
@@ -630,7 +636,8 @@ impl PreparedAnimation {
             fov_degrees: camera
                 .and_then(|id| frame.fov_degrees.get(&id).copied())
                 .unwrap_or(0.0),
-        }
+        };
+        (export, frame)
     }
 
     fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
