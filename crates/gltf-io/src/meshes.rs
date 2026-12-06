@@ -1,6 +1,8 @@
 use crate::source::Buffers;
 use project::ImportDiagnostic;
 
+type SkinAttributes = (Option<Vec<[u16; 4]>>, Option<Vec<[f32; 4]>>);
+
 pub fn primitive_mesh(
     primitive: &gltf::Primitive<'_>,
     buffers: &Buffers,
@@ -85,6 +87,7 @@ pub fn primitive_mesh(
     {
         return invalid(warn);
     }
+    let (joints, weights) = read_skin_attributes(primitive, buffers, count, warn);
     let mesh = mesh::Mesh {
         positions: mesh::Positions::F32(positions),
         triangles,
@@ -93,8 +96,8 @@ pub fn primitive_mesh(
         tangents: None,
         uvs,
         face_indices: None,
-        joints: None,
-        weights: None,
+        joints,
+        weights,
     };
     if mesh.validate().is_err() {
         return invalid(warn);
@@ -118,6 +121,138 @@ fn read_vec3(
     let values = read_accessor(buffers, &accessor)?;
     (accessor.dimensions() == gltf::accessor::Dimensions::Vec3)
         .then(|| values.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect())
+}
+
+/// Reads every JOINTS_n / WEIGHTS_n set. More than four influences are
+/// reduced to the four largest weights and renormalized.
+fn read_skin_attributes(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    count: usize,
+    warn: &mut Vec<ImportDiagnostic>,
+) -> SkinAttributes {
+    let mut sets = Vec::new();
+    for set in 0.. {
+        let joints = primitive.get(&gltf::Semantic::Joints(set));
+        let weights = primitive.get(&gltf::Semantic::Weights(set));
+        if joints.is_none() && weights.is_none() {
+            break;
+        }
+        if joints.is_none() || weights.is_none() {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "JOINTS_n and WEIGHTS_n must appear together; skin attributes were skipped.",
+            ));
+            return (None, None);
+        }
+        let (Some(joints), Some(weights)) = (
+            read_joint_set(primitive, buffers, set),
+            read_weight_set(primitive, buffers, set),
+        ) else {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "Skin joint or weight accessors are invalid; skin attributes were skipped.",
+            ));
+            return (None, None);
+        };
+        if joints.len() != count || weights.len() != count {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "Skin joint or weight count does not match the vertex count; skin attributes were skipped.",
+            ));
+            return (None, None);
+        }
+        sets.push((joints, weights));
+    }
+    if sets.is_empty() {
+        return (None, None);
+    }
+    if sets.len() > 1 {
+        warn.push(warning(
+            "gltf_skin_influences_truncated",
+            "More than 4 joint influences per vertex; kept the 4 largest weights and renormalized.",
+        ));
+    }
+    let mut joints = vec![[0u16; 4]; count];
+    let mut weights = vec![[0f32; 4]; count];
+    for vertex in 0..count {
+        let mut influences = Vec::with_capacity(sets.len() * 4);
+        for (set_joints, set_weights) in &sets {
+            for i in 0..4 {
+                influences.push((set_joints[vertex][i], set_weights[vertex][i]));
+            }
+        }
+        if sets.len() > 1 {
+            // Stable, so equal weights keep their original order.
+            influences.sort_by(|a, b| b.1.total_cmp(&a.1));
+            influences.truncate(4);
+            let sum = influences.iter().map(|(_, weight)| *weight).sum::<f32>();
+            if sum > 0. && sum.is_finite() {
+                for (_, weight) in &mut influences {
+                    *weight /= sum;
+                }
+            }
+        }
+        for (slot, (joint, weight)) in influences.into_iter().enumerate() {
+            joints[vertex][slot] = joint;
+            weights[vertex][slot] = weight;
+        }
+    }
+    (Some(joints), Some(weights))
+}
+
+fn read_joint_set(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    set: u32,
+) -> Option<Vec<[u16; 4]>> {
+    let accessor = primitive.get(&gltf::Semantic::Joints(set))?;
+    if accessor.dimensions() != gltf::accessor::Dimensions::Vec4 {
+        return None;
+    }
+    let values = read_components(buffers, &accessor, |bytes| match accessor.data_type() {
+        gltf::accessor::DataType::U8 => Some(bytes[0] as u16),
+        gltf::accessor::DataType::U16 => Some(u16::from_le_bytes(bytes.try_into().ok()?)),
+        _ => None,
+    })?;
+    Some(
+        values
+            .chunks_exact(4)
+            .map(|v| [v[0], v[1], v[2], v[3]])
+            .collect(),
+    )
+}
+
+fn read_weight_set(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    set: u32,
+) -> Option<Vec<[f32; 4]>> {
+    let accessor = primitive.get(&gltf::Semantic::Weights(set))?;
+    if accessor.dimensions() != gltf::accessor::Dimensions::Vec4 {
+        return None;
+    }
+    let data_type = accessor.data_type();
+    let normalized = accessor.normalized();
+    let values = read_components(buffers, &accessor, |bytes| {
+        let value = match data_type {
+            gltf::accessor::DataType::U8 => bytes[0] as f32,
+            gltf::accessor::DataType::U16 => u16::from_le_bytes(bytes.try_into().ok()?) as f32,
+            gltf::accessor::DataType::F32 => f32::from_le_bytes(bytes.try_into().ok()?),
+            _ => return None,
+        };
+        Some(if normalized {
+            normalize(value, data_type)
+        } else {
+            value
+        })
+    })?;
+    Some(
+        values
+            .chunks_exact(4)
+            .map(|v| [v[0], v[1], v[2], v[3]])
+            .collect(),
+    )
 }
 
 fn read_indices(primitive: &gltf::Primitive<'_>, buffers: &Buffers) -> Option<Vec<u32>> {
@@ -165,7 +300,7 @@ fn read_accessor(buffers: &Buffers, accessor: &gltf::Accessor<'_>) -> Option<Vec
 
 /// Every component of `accessor`, decoded by `decode` from its little-endian
 /// bytes. `None` when any byte is out of range or the accessor is sparse.
-fn read_components<T>(
+pub(crate) fn read_components<T>(
     buffers: &Buffers,
     accessor: &gltf::Accessor<'_>,
     decode: impl Fn(&[u8]) -> Option<T>,
@@ -191,6 +326,7 @@ fn read_components<T>(
         gltf::accessor::Dimensions::Vec2 => 2,
         gltf::accessor::Dimensions::Vec3 => 3,
         gltf::accessor::Dimensions::Vec4 => 4,
+        gltf::accessor::Dimensions::Mat4 => 16,
         _ => return None,
     };
     let element_size = component_size.checked_mul(dimensions)?;
