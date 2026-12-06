@@ -14,6 +14,13 @@ fn full() -> Mesh {
         tangents: None,
         uvs: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
         face_indices: Some(vec![3, 4]),
+        joints: Some(vec![[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5], [3, 4, 5, 6]]),
+        weights: Some(vec![
+            [0.4, 0.3, 0.2, 0.1],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.25; 4],
+        ]),
     }
 }
 
@@ -73,8 +80,14 @@ end_header
 
 #[test]
 fn ply_mesh_ply_round_trip() {
+    // PLY has no skin columns, so those optional attributes stay in `.mesh`.
+    let without_skin = Mesh {
+        joints: None,
+        weights: None,
+        ..full()
+    };
     let first = from_ply("a.ply", &ply(&full())).unwrap().mesh;
-    assert_eq!(first, full());
+    assert_eq!(first, without_skin);
     let mut stored = Vec::new();
     encode(&first, &mut stored).unwrap();
     let again = from_ply("b.ply", &ply(&decode(&stored).unwrap()))
@@ -109,4 +122,18 @@ fn tangents_stay_in_the_mesh_only() {
     let text = header(&ply(&mesh));
     assert!(!text.contains("tx") && !text.contains(" s\n"), "{text}");
     assert_eq!(header(&ply(&mesh)), header(&ply(&full())));
+}
+
+#[test]
+fn skin_attributes_stay_in_the_mesh_only() {
+    let mesh = full();
+    let mut stored = Vec::new();
+    encode(&mesh, &mut stored).unwrap();
+    let back = decode(&stored).unwrap();
+    assert_eq!(back.joints, mesh.joints);
+    assert_eq!(back.weights, mesh.weights);
+    // The derived PLY pbrt renders has no skin columns.
+    let text = header(&ply(&mesh));
+    assert!(!text.contains("joint"), "{text}");
+    assert!(!text.contains("weight"), "{text}");
 }
