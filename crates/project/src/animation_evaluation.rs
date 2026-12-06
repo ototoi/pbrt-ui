@@ -574,6 +574,12 @@ impl PreparedAnimation {
     /// The same evaluation as [`Self::sample`], arranged for PBRT export:
     /// per-target local replacements plus the render camera pose and fov.
     pub fn sample_export(&self, time_seconds: f64) -> ExportFrame {
+        self.sample_export_with_pose(time_seconds).0
+    }
+
+    /// [`Self::sample_export`] together with the evaluated world matrices,
+    /// for exporters that need the pose of non-target nodes (skin joints).
+    pub fn sample_export_with_pose(&self, time_seconds: f64) -> (ExportFrame, FramePose) {
         let (frame, replacements) = self.evaluate_sample(time_seconds);
         let scene = self.document.scene(Some(self.scene_id));
         // A run shared by several targets is written once: by the target
@@ -622,7 +628,7 @@ impl PreparedAnimation {
             })
             .collect();
         let camera = self.render_camera();
-        ExportFrame {
+        let export = ExportFrame {
             targets,
             camera_to_world: camera
                 .and_then(|id| frame.camera_to_world.get(&id).copied())
@@ -630,7 +636,8 @@ impl PreparedAnimation {
             fov_degrees: camera
                 .and_then(|id| frame.fov_degrees.get(&id).copied())
                 .unwrap_or(0.0),
-        }
+        };
+        (export, frame)
     }
 
     fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
@@ -1159,20 +1166,36 @@ fn pose_node_world(
 ) -> Option<Mat4> {
     scene.nodes.get(&id)?;
     let state = evaluated.nodes.get(&id)?;
-    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
+    let Some(NodeKind::Scope { children, .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
         return Some(state.transform);
     };
-    targets
-        .iter()
-        .find(|t| t.node == id)
-        .map(|target| {
-            let local = replacements
-                .get(&id)
-                .map(|r| prepared_local(target, r))
-                .unwrap_or(target.base_local);
-            state.transform.compose(local)
-        })
-        .or(Some(state.transform))
+    if let Some(target) = targets.iter().find(|t| t.node == id) {
+        let local = replacements
+            .get(&id)
+            .map(|r| prepared_local(target, r))
+            .unwrap_or(target.base_local);
+        return Some(state.transform.compose(local));
+    }
+    // A scope that is not an animation target still owns its leading
+    // transform run; `state.transform` is only its entry state.
+    let mut world = state.transform;
+    for child in children {
+        match scene.nodes.get(child).map(|node| &node.data) {
+            Some(NodeKind::State {
+                operation: StateOperation::Transform(operation),
+            }) => {
+                let mut child_state = GraphicsState {
+                    transform: world,
+                    ..Default::default()
+                };
+                child_state.apply(operation).ok()?;
+                world = child_state.transform;
+            }
+            Some(NodeKind::State { .. }) => {}
+            _ => break,
+        }
+    }
+    Some(world)
 }
 
 fn prepared_local(target: &PreparedTarget, replacement: &Replacements) -> Mat4 {

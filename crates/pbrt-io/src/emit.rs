@@ -67,6 +67,36 @@ pub(crate) fn determinant(matrix: &project::math::Mat4) -> f64 {
         + m[2] * (m[4] * m[9] - m[5] * m[8])
 }
 
+/// Replace a mesh asset reference with the export-local deformed PLY path.
+fn ply_parameters(parameters: &[project::Parameter], path: &str) -> Vec<project::Parameter> {
+    let mut result = Vec::with_capacity(parameters.len() + 1);
+    let mut wrote_filename = false;
+    for parameter in parameters {
+        if parameter.name == "filename" {
+            if !wrote_filename {
+                result.push(project::Parameter {
+                    value_type: "string".into(),
+                    name: "filename".into(),
+                    color_space: Default::default(),
+                    values: ParameterValues::Strings(vec![path.to_owned()]),
+                });
+                wrote_filename = true;
+            }
+        } else {
+            result.push(parameter.clone());
+        }
+    }
+    if !wrote_filename {
+        result.push(project::Parameter {
+            value_type: "string".into(),
+            name: "filename".into(),
+            color_space: Default::default(),
+            values: ParameterValues::Strings(vec![path.to_owned()]),
+        });
+    }
+    result
+}
+
 fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
     let mut out = Vec::new();
     let positions = match &mesh.positions {
@@ -305,6 +335,9 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     /// Source asset paths for a sequence writer that no longer has the
     /// project store. Ordinary export resolves through `store` instead.
     pub asset_paths: Option<&'a BTreeMap<AssetId, std::path::PathBuf>>,
+    /// Deformed PLY paths for skinned shapes, keyed by shape node. These are
+    /// export products, not project assets.
+    pub deformed_meshes: &'a BTreeMap<NodeId, String>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -1313,7 +1346,11 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     Orientation::Standard
                 };
-                let split_uv = matches!(orientation, Orientation::Mixed)
+                let deformed = self.deformed_meshes.get(&id);
+                // shortcut: a deformed mesh is written whole, so mixed-handedness UVs get one
+                // normal-map variant; split the deformed PLY too if mirrored skinned meshes show up.
+                let split_uv = deformed.is_none()
+                    && matches!(orientation, Orientation::Mixed)
                     && !crate::mesh_uv::needs_ply_displacement(parameters);
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
@@ -1336,12 +1373,14 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.end_parameter()?;
                     sink.end_directive()?;
                 }
-                let inline_mesh =
-                    if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
-                        self.inline_mesh(parameters, split_uv)?
-                    } else {
-                        None
-                    };
+                let inline_mesh = if deformed.is_some() {
+                    None
+                } else if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
+                    self.inline_mesh(parameters, split_uv)?
+                } else {
+                    None
+                };
+                let deformed_parameters = deformed.map(|path| ply_parameters(parameters, path));
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -1410,17 +1449,20 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.positional(&Token::Quoted(
                         if inline_mesh.is_some() {
                             "trianglemesh"
+                        } else if deformed.is_some() {
+                            "plymesh"
                         } else {
                             implementation
                         }
                         .to_owned(),
                     ))?;
+                    let source_parameters = deformed_parameters.as_deref().unwrap_or(parameters);
                     if let Some(mesh) = &inline_mesh {
                         let partition =
                             group.map(|mirrored| crate::mesh_uv::partition(mesh, mirrored));
                         let mut values = mesh_parameters(partition.as_ref().unwrap_or(mesh));
                         values.extend(
-                            parameters
+                            source_parameters
                                 .iter()
                                 .filter(|p| {
                                     !matches!(
@@ -1435,11 +1477,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         }
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else if let Some(coverage) = coverage.clone() {
-                        let mut values = parameters.clone();
+                        let mut values = source_parameters.to_vec();
                         apply_coverage(&mut values, coverage);
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else {
-                        self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                        self.parameters(
+                            sink,
+                            source_parameters,
+                            &self.evaluated.nodes[&id].color_space,
+                        )?;
                     }
                     sink.end_directive()?;
                     if variant.is_some() {
@@ -1915,6 +1961,7 @@ mod tests {
                 cancelled: &|| false,
                 sequence: None,
                 asset_paths: None,
+                deformed_meshes: &BTreeMap::new(),
             };
             let mut sink = ProgramSink::new();
             emitter.whole_scene(&mut sink)?;

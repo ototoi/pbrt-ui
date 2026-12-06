@@ -19,6 +19,8 @@ pub struct SequenceFrameRequest {
     pub index: u64,
     pub start: project::ExportFrame,
     pub end: Option<project::ExportFrame>,
+    /// World matrix of every scene node at the frame's start sample.
+    pub world_from_node: BTreeMap<project::NodeId, project::math::Mat4>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

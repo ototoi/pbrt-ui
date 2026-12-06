@@ -401,10 +401,18 @@ fn write_frame(
 ) -> String {
     let start = fixture.prepared.sample_export(start_time);
     let end = end_time.map(|time| fixture.prepared.sample_export(time));
+    let world_from_node = fixture.prepared.sample(start_time).world_from_node;
     let sequence = SequenceExport::prepare(&fixture.snapshot, &fixture.store, job_dir, || false)
         .expect("sequence export prepares");
     let path = sequence
-        .write_frame(index, &FramePoses { start, end })
+        .write_frame(
+            index,
+            &FramePoses {
+                start,
+                end,
+                world_from_node,
+            },
+        )
         .expect("frame writes");
     std::fs::read_to_string(path).unwrap()
 }
@@ -667,6 +675,7 @@ fn area_light_inside_a_referenced_definition_uses_only_the_start_pose() {
     );
     let start = prepared.sample_export(0.0);
     let end = prepared.sample_export(0.5);
+    let world_from_node = prepared.sample(0.0).world_from_node;
     let sequence = SequenceExport::prepare(&snapshot, &store, temp.path(), || false).unwrap();
     let path = sequence
         .write_frame(
@@ -674,6 +683,7 @@ fn area_light_inside_a_referenced_definition_uses_only_the_start_pose() {
             &FramePoses {
                 start,
                 end: Some(end),
+                world_from_node,
             },
         )
         .unwrap();
@@ -744,6 +754,7 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
             &FramePoses {
                 start,
                 end: Some(end),
+                world_from_node: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -784,6 +795,7 @@ fn export_with_frame(fixture: &Fixture, start_time: f64, end_time: f64) -> Strin
     let poses = FramePoses {
         start: fixture.prepared.sample_export(start_time),
         end: Some(fixture.prepared.sample_export(end_time)),
+        world_from_node: fixture.prepared.sample(start_time).world_from_node,
     };
     let scene = pbrt_io::export_project(
         &fixture.snapshot,

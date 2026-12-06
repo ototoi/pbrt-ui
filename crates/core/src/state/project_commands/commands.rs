@@ -414,9 +414,11 @@ impl CoreState {
                         Self::validate_animation_time(time_seconds, duration)?;
                         let end_sample =
                             Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
+                        let (start, start_pose) = prepared.sample_export_with_pose(time_seconds);
                         Some(pbrt_io::FramePoses {
-                            start: prepared.sample_export(time_seconds),
+                            start,
                             end: Some(prepared.sample_export(end_sample)),
+                            world_from_node: start_pose.world_from_node,
                         })
                     }
                     (None, None) => None,
@@ -729,7 +731,7 @@ impl CoreState {
                 for index in start_frame..end_frame {
                     let start_time = index as f64 / f64::from(fps);
                     let end_time = ((index + 1) as f64 / f64::from(fps)).min(duration);
-                    let start_pose = prepared.sample_export(start_time);
+                    let (start_pose, start_world) = prepared.sample_export_with_pose(start_time);
                     let end_pose = if motion_blur && end_time > start_time {
                         // The exposure endpoint is the left-hand limit: a STEP
                         // key or placement edge exactly on the next frame
@@ -742,6 +744,7 @@ impl CoreState {
                         index,
                         start: start_pose,
                         end: end_pose,
+                        world_from_node: start_world.world_from_node,
                     });
                 }
                 let timeline_sha = snapshot

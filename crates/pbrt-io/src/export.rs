@@ -16,6 +16,9 @@ use std::{
 pub struct FramePoses {
     pub start: project::ExportFrame,
     pub end: Option<project::ExportFrame>,
+    /// World matrix of every scene node at the start sample. Empty means
+    /// the export uses the evaluated base pose.
+    pub world_from_node: BTreeMap<NodeId, project::math::Mat4>,
 }
 
 /// A self-contained sequence input directory: assets are staged once, then
@@ -97,6 +100,20 @@ impl<'a> SequenceExport<'a> {
         let overrides = self.overrides(poses);
         let cancelled = || (self.cancelled)();
         let view = self.snapshot.scene_view()?;
+        let deformed_meshes = write_deformed_meshes(
+            &view,
+            &self.evaluated,
+            Some(&poses.world_from_node),
+            |asset| {
+                self.source_paths
+                    .get(&asset)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing sequence mesh source"))
+            },
+            &self.job_dir,
+            &format!("frame_{index:06}_"),
+            &cancelled,
+        )?;
         let path = self.job_dir.join(format!("frame_{index:06}.pbrt"));
         let mut node_sources = BTreeMap::new();
         let file = LineWriter {
@@ -119,6 +136,7 @@ impl<'a> SequenceExport<'a> {
                 cancelled: &cancelled,
                 sequence: Some(&overrides),
                 asset_paths: Some(&self.source_paths),
+                deformed_meshes: &deformed_meshes,
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -197,6 +215,172 @@ fn sequence_overrides(
         });
     }
     overrides
+}
+
+struct DeformOutput<'a, 'b> {
+    view: &'a SceneView<'b>,
+    directory: &'a Path,
+    prefix: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct SkinPose<'a> {
+    shape_world: project::math::Mat4,
+    joint_world: &'a BTreeMap<NodeId, project::math::Mat4>,
+}
+
+/// Write one non-asset PLY per skinned shape. Scene shapes use the frame's
+/// world matrices when supplied; object-definition shapes use their local
+/// evaluated pose, which is invariant under the instance transform.
+fn write_deformed_meshes(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    frame_world: Option<&BTreeMap<NodeId, project::math::Mat4>>,
+    source_path: impl Fn(AssetId) -> Result<PathBuf>,
+    output_dir: &Path,
+    prefix: &str,
+    cancelled: &impl Fn() -> bool,
+) -> Result<BTreeMap<NodeId, String>> {
+    let base_scene = base_world_matrices(&view.scene.nodes, evaluated);
+    let base_definitions = base_world_matrices(&view.document.definition_nodes, evaluated);
+    let frame_world = frame_world.filter(|world| !world.is_empty());
+    let output = DeformOutput {
+        view,
+        directory: output_dir,
+        prefix,
+    };
+    let mut deformed = BTreeMap::new();
+    for (id, node) in &view.scene.nodes {
+        if !node.active {
+            continue;
+        }
+        let Some(skin) = &node.skin else {
+            continue;
+        };
+        let Some((shape_world, joint_world)) = frame_world
+            .and_then(|world| world.get(id).map(|shape| (shape, world)))
+            .or_else(|| base_scene.get(id).map(|shape| (shape, &base_scene)))
+        else {
+            continue;
+        };
+        if let Some(name) = write_deformed_mesh(
+            &output,
+            *id,
+            node,
+            skin,
+            SkinPose {
+                shape_world: *shape_world,
+                joint_world,
+            },
+            &source_path,
+            cancelled,
+        )? {
+            deformed.insert(*id, name);
+        }
+    }
+    for (id, node) in &view.document.definition_nodes {
+        if !node.active {
+            continue;
+        }
+        let Some(skin) = &node.skin else {
+            continue;
+        };
+        let Some(shape_world) = base_definitions.get(id) else {
+            continue;
+        };
+        if let Some(name) = write_deformed_mesh(
+            &output,
+            *id,
+            node,
+            skin,
+            SkinPose {
+                shape_world: *shape_world,
+                joint_world: &base_definitions,
+            },
+            &source_path,
+            cancelled,
+        )? {
+            deformed.insert(*id, name);
+        }
+    }
+    Ok(deformed)
+}
+
+fn write_deformed_mesh(
+    output: &DeformOutput<'_, '_>,
+    id: NodeId,
+    node: &Node,
+    skin: &Skin,
+    pose: SkinPose<'_>,
+    source_path: &impl Fn(AssetId) -> Result<PathBuf>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Option<String>> {
+    let NodeKind::Entity { parameters, .. } = &node.data else {
+        return Ok(None);
+    };
+    let Some(asset_id) = crate::mesh_uv::filename_asset(parameters) else {
+        return Ok(None);
+    };
+    let Some(asset) = output.view.document.assets.get(&asset_id) else {
+        return Err(invalid("skinned shape references a missing mesh asset"));
+    };
+    if asset.media_type != mesh::MEDIA_TYPE {
+        return Ok(None);
+    }
+    check(cancelled)?;
+    let source_path = source_path(asset_id)?;
+    let source = crate::mesh_uv::read_verified(asset, &source_path)?;
+    let deformed =
+        project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
+    let name = format!("{}skin_{id}.ply", output.prefix);
+    let mut writer = BufWriter::new(File::create(output.directory.join(&name))?);
+    mesh::to_ply(&deformed.mesh, &mut writer).map_err(|error| invalid(error.to_string()))?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(Some(name))
+}
+
+/// World matrices for scene or definition nodes in their own coordinate
+/// system. A scope's own transform run is part of its world matrix, matching
+/// `FramePose`'s node convention.
+fn base_world_matrices(
+    nodes: &BTreeMap<NodeId, Node>,
+    evaluated: &EvaluatedScene,
+) -> BTreeMap<NodeId, project::math::Mat4> {
+    nodes
+        .keys()
+        .filter_map(|id| base_world(nodes, evaluated, *id).map(|matrix| (*id, matrix)))
+        .collect()
+}
+
+fn base_world(
+    nodes: &BTreeMap<NodeId, Node>,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+) -> Option<project::math::Mat4> {
+    let node = nodes.get(&id)?;
+    let state = evaluated.nodes.get(&id)?;
+    let NodeKind::Scope { children, .. } = &node.data else {
+        return Some(state.transform);
+    };
+    let mut world = state.transform;
+    for child in children {
+        match nodes.get(child).map(|node| &node.data) {
+            Some(NodeKind::State {
+                operation: StateOperation::Transform(operation),
+            }) => {
+                let mut child_state = GraphicsState {
+                    transform: world,
+                    ..Default::default()
+                };
+                child_state.apply(operation).ok()?;
+                world = child_state.transform;
+            }
+            Some(NodeKind::State { .. }) => {}
+            _ => break,
+        }
+    }
+    Some(world)
 }
 
 /// Whether the target's output scope contains an area light, directly or
@@ -280,6 +464,15 @@ pub fn export_project(
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
     let channels = stage_channels(snapshot, store, &staged, &cancelled, &normal_maps.assets)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
+    let deformed_meshes = write_deformed_meshes(
+        &view,
+        &evaluated,
+        frame.map(|poses| &poses.world_from_node),
+        |asset| Ok(snapshot.asset_path(store, asset)?),
+        &staged,
+        "",
+        &cancelled,
+    )?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
     let mut hash = Sha256::new();
@@ -310,6 +503,7 @@ pub fn export_project(
                 evaluated: &evaluated,
                 sequence: overrides.as_ref(),
                 asset_paths: None,
+                deformed_meshes: &deformed_meshes,
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -1063,6 +1257,7 @@ pub fn program_from_project(
         cancelled: &cancelled,
         sequence: None,
         asset_paths: None,
+        deformed_meshes: &BTreeMap::new(),
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();
