@@ -53,17 +53,22 @@ jobs:
       - name: Build the release folder
         shell: bash
         run: cargo xtask dist --bundle-r4 "dist/pbrt-ui-$TAG-${{ matrix.target }}"
+      # macOS ships a disk image with the app (signed ad hoc for now).
       - name: Archive
         shell: bash
         run: |
-          cd dist
           name="pbrt-ui-$TAG-${{ matrix.target }}"
-          if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
+          case "$RUNNER_OS" in
+            Windows) (cd dist && 7z a "$name.zip" "$name") ;;
+            macOS) cargo xtask dmg "dist/$name" "dist/$name.dmg" ;;
+            *) (cd dist && tar czf "$name.tar.gz" "$name") ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
             dist/*.zip
+            dist/*.dmg
             dist/*.tar.gz
           if-no-files-found: error
 

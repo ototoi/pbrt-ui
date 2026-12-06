@@ -620,7 +620,7 @@ fn refuses_missing_camera_png_converter_and_invalid_ranges() {
 }
 
 #[test]
-fn gpu_policy_reports_no_motion_blur_and_refuses_a_second_render() {
+fn gpu_renders_keep_motion_blur_and_refuse_a_second_render() {
     let fixture = fixture(false);
     let settings = call(&fixture.core, Method::RenderGetSettings, json!({}));
     call(
@@ -632,7 +632,7 @@ fn gpu_policy_reports_no_motion_blur_and_refuses_a_second_render() {
     let output = fixture._temp.path().join("frames");
     std::fs::write(sidecar(&fixture.renderer, "block_on"), "0").unwrap();
     let first = start_sequence(&fixture, &output, "exr", Some((0, 3)));
-    assert_eq!(first["motion_blur"], false);
+    assert_eq!(first["motion_blur"], true);
     wait_calls(&fixture.renderer, 1);
     let other = fixture._temp.path().join("other");
     let busy = sequence_request(&fixture, &other, "exr", Some((0, 3)))
@@ -702,7 +702,7 @@ fn real_pbrt_r4_renders_a_cpu_sequence() {
 
 #[test]
 #[ignore = "requires pbrt-r4 with a GPU backend"]
-fn real_pbrt_r4_gpu_sequence_uses_static_frames() {
+fn real_pbrt_r4_gpu_sequence_renders_motion_blur() {
     let renderer = std::env::var_os("PBRT_R4")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -722,7 +722,7 @@ fn real_pbrt_r4_gpu_sequence_uses_static_frames() {
     );
     let output = fixture._temp.path().join("frames");
     let started = start_sequence(&fixture, &output, "exr", Some((0, 3)));
-    assert_eq!(started["motion_blur"], false);
+    assert_eq!(started["motion_blur"], true);
     let job = wait(&fixture.core, &started);
     assert_eq!(job["state"], "succeeded", "{job}");
     for index in 0..3 {
@@ -734,8 +734,8 @@ fn real_pbrt_r4_gpu_sequence_uses_static_frames() {
     assert_eq!(manifest["policy"], "gpu");
     let last = find_named(fixture._temp.path(), "frame_000002.pbrt").unwrap();
     let text = std::fs::read_to_string(last).unwrap();
-    assert!(!text.contains("StartTime"), "{text}");
-    assert!(!text.contains("EndTime"), "{text}");
+    assert!(text.contains("ActiveTransform StartTime"), "{text}");
+    assert!(text.contains("ActiveTransform EndTime"), "{text}");
 }
 
 fn export_request(fixture: &Fixture, destination: &str, extra: Value) -> protocol::Response {

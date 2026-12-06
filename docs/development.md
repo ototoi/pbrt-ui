@@ -102,6 +102,18 @@ cargo xtask dist --dev                                      # debug build into t
 
 - **Contents:** it installs `pbrt-ui`, `pbrt-ui-host`, `pbrt-ui-ctl`, `pbrt-ui-capture` and
   `pbrt-ui-mcp` together, with `.exe` on Windows. It also copies `README.md` and `LICENSE`.
+- **macOS app:** on macOS the programs go into `OUT/pbrt-ui.app/Contents/MacOS`, and
+  `README.md` and the licenses stay beside the app.
+  - The app gets an `Info.plist` with the workspace version and the identifier
+    `io.github.ototoi.pbrt-ui`, plus an icon built from `crates/desktop/assets/pbrt-ui.png`
+    (with `sips` and `iconutil`).
+  - The app is signed ad hoc (`codesign --sign -`): the helpers first, then the bundle. It has
+    no Developer ID signature or notarization yet; `sign` in `tools/xtask/src/macos.rs` is the
+    place to add them.
+  - `cargo xtask dmg OUT /path/to/name.dmg` packs `OUT` with an `/Applications` link into a
+    compressed disk image named `name`. The release workflow ships that instead of a tar.gz.
+  - To smoke-test it, pass the programs' folder:
+    `python3 scripts/distribution-smoke.py OUT/pbrt-ui.app/Contents/MacOS`.
 - **Discovery:** the host finds the capture adapter and pbrt-r4 beside its own executable.
   `--renderer-path` overrides that.
 - **Bundling pbrt-r4:** `--bundle-r4` builds it with
