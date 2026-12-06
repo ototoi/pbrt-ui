@@ -706,6 +706,7 @@ impl EditorPanel {
         // The length is edited here: keys and clips past the end need a longer timeline.
         let duration_control = if let Some(input) = self.timeline.duration_edit.clone() {
             div()
+                .flex_none()
                 .w(px(72.0))
                 .child(Input::new(&input).xsmall())
                 .into_any_element()
@@ -721,6 +722,7 @@ impl EditorPanel {
         };
         let fps_control = if let Some(input) = self.timeline.fps_edit.clone() {
             div()
+                .flex_none()
                 .w(px(52.0))
                 .child(Input::new(&input).xsmall())
                 .into_any_element()
@@ -736,6 +738,8 @@ impl EditorPanel {
         };
         let header = div()
             .flex()
+            // Wrap instead of squeezing the edit fields when the panel is narrow.
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_2()
