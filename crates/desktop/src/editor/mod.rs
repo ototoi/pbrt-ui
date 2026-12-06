@@ -74,6 +74,11 @@ actions!(
         NoTool,
         ToggleGizmoSpace,
         ToggleGizmoPivot,
+        PlaybackPlayPause,
+        PlaybackFrameBack,
+        PlaybackFrameForward,
+        PlaybackStart,
+        PlaybackEnd,
     ]
 );
 

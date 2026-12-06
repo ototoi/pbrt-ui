@@ -203,9 +203,26 @@ impl Render for EditorPanel {
             .size_full()
             .track_focus(&self.focus)
             .when(matches!(self.kind, PanelKind::Timeline), |panel| {
-                panel.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    this.timeline_key_down(event, cx);
-                }))
+                panel
+                    .key_context("Timeline")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.timeline_key_down(event, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackPlayPause, _, cx| {
+                        this.toggle_playback(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameBack, _, cx| {
+                        this.timeline_step_frame(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameForward, _, cx| {
+                        this.timeline_step_frame(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackStart, _, cx| {
+                        this.timeline_go_to_start(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackEnd, _, cx| {
+                        this.timeline_go_to_end(cx);
+                    }))
             })
             .when(matches!(self.kind, PanelKind::Scene), |panel| {
                 panel
@@ -257,6 +274,21 @@ impl Render for EditorPanel {
                         if this.fly_keys.gizmo_shortcuts_allowed() {
                             this.gizmo_toggle_pivot(cx);
                         }
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackPlayPause, _, cx| {
+                        this.toggle_playback(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameBack, _, cx| {
+                        this.timeline_step_frame(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameForward, _, cx| {
+                        this.timeline_step_frame(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackStart, _, cx| {
+                        this.timeline_go_to_start(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackEnd, _, cx| {
+                        this.timeline_go_to_end(cx);
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if !this.fly_keys.is_down() {

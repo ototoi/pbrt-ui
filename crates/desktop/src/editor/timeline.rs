@@ -958,7 +958,8 @@ impl EditorPanel {
             .child(div().w(px(HEADER_WIDTH)).h(px(RULER_HEIGHT)))
             .child(ticks.id("timeline-ruler").on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
                     this.timeline.scrub_held = true;
                     let bounds = down_bounds.get();
                     let x = f32::from(event.position.x - bounds.origin.x);
@@ -1220,6 +1221,12 @@ impl EditorPanel {
         let key_drop_placements = row_placements.clone();
         let drop_session = self.session.clone();
         let row = row
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                }),
+            )
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<PlacementDrag>, _, cx| {
                     let bounds = this.timeline.content_bounds.get();
@@ -1519,6 +1526,12 @@ impl EditorPanel {
             .flex()
             .h(px(ROW_HEIGHT * 2.0))
             .w(px(HEADER_WIDTH + available * zoom))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                }),
+            )
             .child(div().w(px(HEADER_WIDTH)))
             .child(
                 div()
