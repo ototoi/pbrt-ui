@@ -51,12 +51,30 @@ pub struct SequencePlan {
     pub renderer: RendererIdentity,
     pub input_sha256: String,
     pub components: SequenceInputComponents,
-    pub frames: Vec<SequenceFrameRequest>,
+    /// Poses are sampled per frame in the worker, so memory does not grow
+    /// with the frame count.
+    pub prepared: std::sync::Arc<project::PreparedAnimation>,
+    pub fps: u32,
+    pub duration: f64,
 }
 
 impl SequencePlan {
     pub(crate) fn policy(&self) -> &'static str {
         if self.settings.gpu { "gpu" } else { "cpu" }
+    }
+
+    pub(crate) fn frame(&self, index: u64) -> SequenceFrameRequest {
+        let start_time = index as f64 / f64::from(self.fps);
+        let end_time = ((index + 1) as f64 / f64::from(self.fps)).min(self.duration);
+        // The exposure endpoint is the left-hand limit: a STEP key or
+        // placement edge exactly on the next frame belongs to that frame.
+        let end = (self.motion_blur && end_time > start_time)
+            .then(|| self.prepared.sample_export(end_time.next_down()));
+        SequenceFrameRequest {
+            index,
+            start: self.prepared.sample_export(start_time),
+            end,
+        }
     }
 
     pub(crate) fn frame_count(&self) -> u64 {

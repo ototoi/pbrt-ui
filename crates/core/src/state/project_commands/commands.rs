@@ -726,25 +726,6 @@ impl CoreState {
                 let settings = self.settings.clone();
                 // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
                 let motion_blur = true;
-                let mut frames = Vec::new();
-                for index in start_frame..end_frame {
-                    let start_time = index as f64 / f64::from(fps);
-                    let end_time = ((index + 1) as f64 / f64::from(fps)).min(duration);
-                    let start_pose = prepared.sample_export(start_time);
-                    let end_pose = if motion_blur && end_time > start_time {
-                        // The exposure endpoint is the left-hand limit: a STEP
-                        // key or placement edge exactly on the next frame
-                        // belongs to that frame, not this one's motion blur.
-                        Some(prepared.sample_export(end_time.next_down()))
-                    } else {
-                        None
-                    };
-                    frames.push(crate::sequence::SequenceFrameRequest {
-                        index,
-                        start: start_pose,
-                        end: end_pose,
-                    });
-                }
                 let timeline_sha = snapshot
                     .document()
                     .assets
@@ -787,7 +768,9 @@ impl CoreState {
                     renderer,
                     input_sha256: String::new(),
                     components,
-                    frames,
+                    prepared: std::sync::Arc::new(prepared),
+                    fps,
+                    duration,
                 };
                 let components = plan.components.clone();
                 plan.input_sha256 = crate::sequence::input_sha256(&plan, &components);
