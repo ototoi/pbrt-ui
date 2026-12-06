@@ -13,6 +13,57 @@ pub struct SkinnedMesh {
     pub diagnostics: Vec<AnimationDiagnostic>,
 }
 
+/// A deformed mesh in the preview vertex-buffer layout: positions rebased by
+/// the mesh record's `origin_f64`, f32 normals, and object-space bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeformedVertices {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub bounds: protocol::Bounds,
+}
+
+/// Convert an already deformed mesh to the preview vertex-buffer form.
+/// Positions are rebased by `origin` so they can replace the existing vertex
+/// buffer in place; normals are empty when the source mesh has none.
+pub fn deformed_vertices(mesh: &mesh::Mesh, origin: [f64; 3]) -> DeformedVertices {
+    let mut positions = Vec::with_capacity(mesh.vertex_count());
+    let mut bounds = protocol::Bounds {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+    for vertex in 0..mesh.vertex_count() {
+        let source = match &mesh.positions {
+            mesh::Positions::F32(values) => values[vertex].map(f64::from),
+            mesh::Positions::F64(values) => values[vertex],
+        };
+        let rebased = [
+            source[0] - origin[0],
+            source[1] - origin[1],
+            source[2] - origin[2],
+        ];
+        let position = rebased.map(|value| value as f32);
+        for (axis, value) in position.iter().enumerate() {
+            bounds.min[axis] = bounds.min[axis].min(f64::from(*value));
+            bounds.max[axis] = bounds.max[axis].max(f64::from(*value));
+        }
+        positions.push(position);
+    }
+    if positions.is_empty() {
+        bounds = protocol::Bounds::empty();
+    }
+    let normals = mesh
+        .normals
+        .as_ref()
+        .filter(|normals| normals.len() == positions.len())
+        .cloned()
+        .unwrap_or_default();
+    DeformedVertices {
+        positions,
+        normals,
+        bounds,
+    }
+}
+
 /// Deform `mesh` with the skin's joint palette.
 ///
 /// For a vertex `v`, the result is

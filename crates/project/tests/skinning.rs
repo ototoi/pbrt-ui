@@ -126,6 +126,32 @@ fn a_missing_joint_reports_a_diagnostic_and_uses_the_bind_pose() {
 }
 
 #[test]
+fn deformed_vertices_are_rebased_and_carry_bounds_and_normals() {
+    let hip = NodeId::new();
+    let skin = Skin {
+        joints: vec![hip],
+        inverse_bind: vec![IDENTITY],
+    };
+    let source = mesh(
+        vec![[1., 0., 0.], [0., 1., 0.], [1., 0., 0.]],
+        vec![[0, 0, 0, 0]; 3],
+        vec![[1., 0., 0., 0.]; 3],
+    );
+    let joint_world = BTreeMap::from([(hip, Mat4::identity())]);
+
+    let deformed = linear_blend_skinning(&source, &skin, Mat4::identity(), &joint_world);
+    let vertices = deformed_vertices(&deformed.mesh, [1., 0., 0.]);
+
+    assert_eq!(
+        vertices.positions,
+        vec![[0., 0., 0.], [-1., 1., 0.], [0., 0., 0.]]
+    );
+    assert_eq!(vertices.normals, source.normals.clone().unwrap());
+    assert_eq!(vertices.bounds.min, [-1., 0., 0.]);
+    assert_eq!(vertices.bounds.max, [0., 1., 0.]);
+}
+
+#[test]
 fn normals_use_the_inverse_transpose_of_the_blend() {
     let hip = NodeId::new();
     let other = NodeId::new();

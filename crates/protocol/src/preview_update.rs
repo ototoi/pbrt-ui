@@ -43,6 +43,16 @@ pub struct PreviewResources {
     pub object_bounds: Arc<BTreeMap<u64, Bounds>>,
 }
 
+/// Deformed vertex data for one skinned mesh, in the same rebased
+/// object-space layout as the mesh's vertex buffer. Only skinned meshes
+/// whose pose can change carry an entry; static meshes send nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeformedMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub bounds: Bounds,
+}
+
 /// Pose + projection output for one frame, bound to a base + appearance
 /// generation + request. Absolute matrices; never previous-frame output.
 #[derive(Clone, Debug)]
@@ -62,6 +72,9 @@ pub struct PreviewFrame {
     pub changed_draws: Vec<u32>,
     /// Which lights changed since the previously applied frame.
     pub changed_lights: Vec<u32>,
+    /// Deformed vertex data keyed by `mesh_id`. Empty for static meshes and
+    /// for frames whose skinned meshes have not changed.
+    pub deformed_meshes: BTreeMap<u64, DeformedMesh>,
 }
 
 impl PreviewFrame {

@@ -539,7 +539,21 @@ fn execute(
                 )
                 .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
             };
-            Ok(IoOutput::PreviewGeometry(preview))
+            let skins = crate::preview_update::prepare_skinning(&snapshot, store, &preview);
+            let base_world = if skins.is_empty() {
+                Default::default()
+            } else {
+                snapshot
+                    .scene_view()
+                    .ok()
+                    .and_then(|view| project::world_matrices(&view).ok())
+                    .unwrap_or_default()
+            };
+            Ok(IoOutput::PreviewGeometry {
+                preview,
+                skins,
+                base_world,
+            })
         }
         Work::Preview {
             store_id,

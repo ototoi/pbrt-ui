@@ -55,6 +55,7 @@ fn rejected_appearance_update_leaves_the_committed_frame_and_can_be_retried() {
         time_index: 0,
         changed_draws: Vec::new(),
         changed_lights: Vec::new(),
+        deformed_meshes: Default::default(),
     };
     let install = PreviewUpdate::InstallBase {
         ids: base,

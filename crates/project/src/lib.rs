@@ -48,7 +48,9 @@ pub use animation::*;
 pub use animation_evaluation::*;
 pub use content_id::ContentId;
 pub use coordinate::{Axis, CoordinateSystem, Handedness};
-pub use evaluator::{EvaluatedScene, GraphicsState, evaluate};
+pub use evaluator::{
+    EvaluatedScene, GraphicsState, evaluate, world_matrices, world_matrices_from_evaluated,
+};
 pub use history::{History, HistoryEntry, OperationLabel};
 pub use light_from_transforms::fold_light_from_transforms;
 pub use model::*;
@@ -59,7 +61,7 @@ pub use session::{
     AreaLightContent, ChangeSet, Edit, LocalTransform, MediumInterface, ParameterTarget,
     ProjectSession, ProjectSnapshot, RelocatedPayloads,
 };
-pub use skinning::{SkinnedMesh, linear_blend_skinning};
+pub use skinning::{DeformedVertices, SkinnedMesh, deformed_vertices, linear_blend_skinning};
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
     AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,

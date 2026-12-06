@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod animation_preview;
 
-pub use animation_preview::{animation_delta, apply_pose_to_preview};
+pub use animation_preview::{
+    animation_delta, apply_bounds_to_preview, apply_frame_to_preview, apply_pose_to_preview,
+};
 
 const EPSILON: f64 = 1e-9;
 

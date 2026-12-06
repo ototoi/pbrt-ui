@@ -18,12 +18,18 @@ impl CoreState {
         } = pending
         {
             match result {
-                Ok(IoOutput::PreviewGeometry(preview)) => {
+                Ok(IoOutput::PreviewGeometry {
+                    preview,
+                    skins,
+                    base_world,
+                }) => {
                     let _ = reply.send(self.finish_preview_update(
                         &request,
                         preview,
                         previous_resources.as_deref(),
                         snapshot,
+                        skins,
+                        base_world,
                     ));
                 }
                 Ok(_) => {
@@ -69,7 +75,7 @@ impl CoreState {
                     Ok(IoOutput::CaptureReady) => resources.map(|r| (r, None)).ok_or_else(|| {
                         ErrorPayload::new(ErrorCode::OutputInvalid, "capture resources missing")
                     }),
-                    Ok(IoOutput::PreviewGeometry(preview)) => {
+                    Ok(IoOutput::PreviewGeometry { preview, .. }) => {
                         let resources = Arc::new(protocol::preview_update::PreviewResources {
                             base: 0,
                             diagnostic_lines: crate::preview_update::diagnostic_lines(

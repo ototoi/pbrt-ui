@@ -4,10 +4,122 @@
 //! Scrubbing a prepared revision only samples and projects the requested
 //! frame. The confirmed GPU resource IDs determine which update to send.
 use crate::state::CoreState;
-use protocol::preview_update::{AppliedIds, PreviewFrame, PreviewResources, PreviewUpdate};
+use protocol::preview_update::{
+    AppliedIds, DeformedMesh, PreviewFrame, PreviewResources, PreviewUpdate,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// CPU source for one skinned preview mesh. The `.mesh` asset is read once
+/// per prepared base; frames only run the shared LBS over it.
+pub(crate) struct PreparedSkin {
+    pub node: project::NodeId,
+    pub skin: project::Skin,
+    pub mesh: mesh::Mesh,
+    pub origin: [f64; 3],
+}
+
+/// Read the `.mesh` assets behind every active skinned shape and the base
+/// world matrices its joints resolve in. Mesh ids come from the same stable
+/// shape-node mapping the preview uses.
+pub(crate) fn prepare_skinning(
+    snapshot: &project::ProjectSnapshot,
+    store: &project::ProjectStore,
+    preview: &scene_parse::ResolvedPreview,
+) -> BTreeMap<u64, PreparedSkin> {
+    let document = snapshot.document();
+    let has_skin = document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values())
+        .any(|node| node.skin.is_some());
+    if !has_skin {
+        return BTreeMap::new();
+    }
+    let mut skins = BTreeMap::new();
+    let nodes = document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values());
+    for node in nodes {
+        if !node.active {
+            continue;
+        }
+        let Some(skin) = &node.skin else {
+            continue;
+        };
+        let Some(asset_id) = shape_mesh_asset(node) else {
+            continue;
+        };
+        let Some(asset) = document.assets.get(&asset_id) else {
+            continue;
+        };
+        if asset.media_type != mesh::MEDIA_TYPE {
+            continue;
+        }
+        let Some(mesh_id) =
+            preview.mesh_id_for_entity(&protocol::EntityId::new(node.id.to_string()))
+        else {
+            continue;
+        };
+        let Some(origin) = preview
+            .manifest
+            .meshes
+            .iter()
+            .find(|mesh| mesh.mesh_id == mesh_id)
+            .map(|mesh| mesh.origin_f64)
+        else {
+            continue;
+        };
+        let Ok(path) = snapshot.asset_path(store, asset_id) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if format!("{:x}", Sha256::digest(&bytes)) != asset.sha256 {
+            continue;
+        }
+        let Ok(source) = mesh::decode(&bytes) else {
+            continue;
+        };
+        if source.joints.is_none() || source.weights.is_none() {
+            continue;
+        }
+        skins.insert(
+            mesh_id,
+            PreparedSkin {
+                node: node.id,
+                skin: skin.clone(),
+                mesh: source,
+                origin,
+            },
+        );
+    }
+    skins
+}
+
+fn shape_mesh_asset(node: &project::Node) -> Option<project::AssetId> {
+    let project::NodeKind::Entity {
+        entity: project::EntityKind::Shape,
+        parameters,
+        ..
+    } = &node.data
+    else {
+        return None;
+    };
+    parameters
+        .iter()
+        .find_map(|parameter| match &parameter.values {
+            project::ParameterValues::Assets(ids) if parameter.name == "filename" => {
+                ids.first().copied()
+            }
+            _ => None,
+        })
+}
 
 /// A request for the current snapshot and pose. Timeline playback is read
 /// from the core session, not from the request.
@@ -25,6 +137,8 @@ pub(crate) struct PreparedPreview {
     mesh_keys: BTreeMap<u64, String>,
     appearance_key: String,
     structure_key: String,
+    skins: BTreeMap<u64, PreparedSkin>,
+    base_world: BTreeMap<project::NodeId, project::math::Mat4>,
 }
 
 pub(crate) struct CapturePreviewBase {
@@ -177,6 +291,8 @@ impl CoreState {
         preview: scene_parse::ResolvedPreview,
         previous_resources: Option<&PreviewResources>,
         snapshot: project::ProjectSnapshot,
+        skins: BTreeMap<u64, PreparedSkin>,
+        base_world: BTreeMap<project::NodeId, project::math::Mat4>,
     ) -> Result<PreviewUpdate, PreviewUpdateError> {
         if self.projects.reference().as_ref() != Some(&request.project) {
             return Err(PreviewUpdateError::StaleProject(
@@ -271,6 +387,8 @@ impl CoreState {
             mesh_keys,
             appearance_key,
             structure_key,
+            skins,
+            base_world,
         };
         let result = self.preview_update_from_resources(request, &prepared);
         self.projects.prepared_preview = Some(prepared);
@@ -284,13 +402,57 @@ impl CoreState {
     ) -> PreviewUpdate {
         let resources = &prepared.resources;
         let mut manifest = resources.manifest.as_ref().clone();
-        if let Some(animation) = &self.projects.animation.prepared {
-            project::apply_pose_to_preview(
-                animation,
-                &mut manifest,
-                self.projects.animation.time_seconds,
-                &resources.object_bounds,
+        let animation = self.projects.animation.prepared.as_ref();
+        let sampled =
+            animation.map(|animation| animation.sample(self.projects.animation.time_seconds));
+        let scene = prepared
+            .snapshot
+            .scene()
+            .and_then(|id| prepared.snapshot.document().scene(id));
+        let mut object_bounds = resources.object_bounds.as_ref().clone();
+        let mut deformed_meshes = BTreeMap::new();
+        for (mesh_id, source) in &prepared.skins {
+            let in_scene = scene.is_some_and(|scene| scene.nodes.contains_key(&source.node));
+            let posed = if in_scene {
+                sampled.as_ref().and_then(|frame| {
+                    frame
+                        .world_from_node
+                        .get(&source.node)
+                        .map(|shape| (shape, &frame.world_from_node))
+                })
+            } else {
+                None
+            };
+            let (shape_world, joint_world) = match posed {
+                Some(posed) => posed,
+                None => {
+                    let Some(shape_world) = prepared.base_world.get(&source.node) else {
+                        continue;
+                    };
+                    (shape_world, &prepared.base_world)
+                }
+            };
+            let deformed = project::linear_blend_skinning(
+                &source.mesh,
+                &source.skin,
+                *shape_world,
+                joint_world,
             );
+            let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
+            object_bounds.insert(*mesh_id, vertices.bounds.clone());
+            deformed_meshes.insert(
+                *mesh_id,
+                DeformedMesh {
+                    positions: vertices.positions,
+                    normals: vertices.normals,
+                    bounds: vertices.bounds,
+                },
+            );
+        }
+        if let (Some(animation), Some(frame)) = (animation, &sampled) {
+            project::apply_frame_to_preview(animation, frame, &mut manifest, &object_bounds);
+        } else if !deformed_meshes.is_empty() {
+            project::apply_bounds_to_preview(&mut manifest, &object_bounds);
         }
         let ids = AppliedIds {
             base: resources.base,
@@ -309,6 +471,7 @@ impl CoreState {
             supported_times: manifest.supported_times,
             changed_draws: Vec::new(),
             changed_lights: Vec::new(),
+            deformed_meshes,
         };
         if request.applied.base != ids.base {
             PreviewUpdate::InstallBase {
