@@ -2132,6 +2132,7 @@ impl ProjectSession {
                         .into_values()
                         .map(|mut node| {
                             node.id = remap[&node.id];
+                            remap_skin_joints(&mut node, &remap);
                             if let NodeKind::Scope {
                                 children,
                                 parent_camera,
@@ -3442,6 +3443,14 @@ impl ProjectSession {
                     }
                     let mut copies = Vec::new();
                     let mut copied_roots = Vec::new();
+                    // One id map for the whole definition body: a Skin on a
+                    // shape in one branch may name a joint in another.
+                    let mut fresh = BTreeMap::new();
+                    for child in &body {
+                        for id in subtree_ids_at(&document, NodeLocation::Definition, *child)? {
+                            fresh.entry(id).or_insert_with(NodeId::new);
+                        }
+                    }
                     for child in body {
                         // World cameras belong to Options: a definition camera stays behind.
                         if matches!(
@@ -3455,8 +3464,12 @@ impl ProjectSession {
                         }
                         let source_ids =
                             subtree_ids_at(&document, NodeLocation::Definition, child)?;
-                        let mut subtree =
-                            copy_subtree_at(&document, NodeLocation::Definition, child)?;
+                        let mut subtree = copy_subtree_with_map_at(
+                            &document,
+                            NodeLocation::Definition,
+                            child,
+                            &fresh,
+                        )?;
                         for (source_id, copy) in source_ids.iter().zip(&mut subtree) {
                             let operation = matches!(
                                 node(&document, NodeLocation::Definition, *source_id)
@@ -5893,6 +5906,18 @@ fn object_unit_at(
     Ok(object)
 }
 
+/// Remap the node ids a Skin points at through `ids`, leaving references
+/// outside the copied or moved set alone.
+fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
+    if let Some(skin) = &mut node.skin {
+        for joint in &mut skin.joints {
+            if let Some(mapped) = ids.get(joint) {
+                *joint = *mapped;
+            }
+        }
+    }
+}
+
 /// Ids in one scene subtree, root first.
 fn subtree_ids(document: &ProjectDocument, scene: SceneId, root: NodeId) -> Result<Vec<NodeId>> {
     let mut ids = Vec::new();
@@ -5934,12 +5959,26 @@ fn copy_subtree_at(
         .iter()
         .map(|id| (*id, NodeId::new()))
         .collect::<BTreeMap<_, _>>();
+    copy_subtree_with_map_at(document, location, root, &fresh)
+}
+
+/// A copy of one subtree using the caller's id map. The map may cover more
+/// than `root` (Unpack copies a whole definition body at once).
+fn copy_subtree_with_map_at(
+    document: &ProjectDocument,
+    location: NodeLocation,
+    root: NodeId,
+    fresh: &BTreeMap<NodeId, NodeId>,
+) -> Result<Vec<Node>> {
+    let ids = subtree_ids_at(document, location, root)?;
     ids.iter()
         .map(|id| {
             let mut copy = node(document, location, *id)
                 .ok_or_else(|| invalid("missing edited node"))?
                 .clone();
-            copy.id = fresh[id];
+            copy.id = *fresh
+                .get(id)
+                .ok_or_else(|| invalid("missing copied node id"))?;
             copy.edition = Revision::initial();
             if let NodeKind::Scope { children, .. } = &mut copy.data {
                 *children = children.iter().map(|child| fresh[child]).collect();
@@ -5951,6 +5990,7 @@ fn copy_subtree_at(
             {
                 *owner = fresh[owner];
             }
+            remap_skin_joints(&mut copy, fresh);
             Ok(copy)
         })
         .collect()
@@ -5998,6 +6038,7 @@ fn copy_scene_subtree(
             {
                 *owner = fresh[owner];
             }
+            remap_skin_joints(&mut copy, &fresh);
             Ok(copy)
         })
         .collect()

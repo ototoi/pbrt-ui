@@ -93,6 +93,8 @@ pub fn primitive_mesh(
         tangents: None,
         uvs,
         face_indices: None,
+        joints: None,
+        weights: None,
     };
     if mesh.validate().is_err() {
         return invalid(warn);
