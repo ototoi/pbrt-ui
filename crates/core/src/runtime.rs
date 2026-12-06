@@ -17,6 +17,8 @@ enum Command {
             >,
         >,
     ),
+    /// In-process typed bone-gizmo read (no public wire change).
+    PreviewBones(Sender<Vec<protocol::preview_update::BoneSegment>>),
     #[cfg(test)]
     TestPreview(Box<dyn FnOnce() -> Response + Send>, Sender<Response>),
     #[cfg(test)]
@@ -66,6 +68,16 @@ impl CoreHandle {
         self.submit_preview_update(request)?.recv().map_err(|_| {
             crate::preview_update::PreviewUpdateError::EvaluationFailed("core stopped".into())
         })?
+    }
+
+    /// Bone gizmo lines for the current pose, read in-process. Does not
+    /// change the public wire or require a preview package.
+    pub fn preview_bones(&self) -> Vec<protocol::preview_update::BoneSegment> {
+        let (sender, receiver) = mpsc::channel();
+        if self.sender.try_send(Command::PreviewBones(sender)).is_err() {
+            return Vec::new();
+        }
+        receiver.recv().unwrap_or_default()
     }
 
     /// Submit an internal preview preparation without blocking the display.

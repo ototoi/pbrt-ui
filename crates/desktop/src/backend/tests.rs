@@ -2311,6 +2311,8 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2429,6 +2431,8 @@ fn a_settled_save_logs_one_console_line() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2580,6 +2584,8 @@ fn a_refused_job_submission_settles_its_form() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2692,6 +2698,8 @@ fn parallel_imports_each_deliver_their_reports() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -2865,7 +2873,7 @@ fn import_failure_messages_name_the_file_and_keep_the_project() {
 }
 
 /// A Display with no renderer or jobs, for driving its state by hand.
-fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>) {
+pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>) {
     let (tx, rx) = mpsc::channel();
     let display = Display {
         applied_preview_ids: Default::default(),
@@ -2919,6 +2927,8 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,
@@ -4291,6 +4301,8 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
         animation_pose_generation: 0,
         animation_timeline: None,
         animation_time_seconds: 0.0,

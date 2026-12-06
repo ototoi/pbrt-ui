@@ -1,6 +1,7 @@
 use super::*;
 use project::{ProjectSession, ProjectSnapshot, SaveReceipt};
 use protocol::project as dto;
+use std::collections::BTreeMap;
 mod asset_preview;
 mod commands;
 mod completion;
@@ -140,8 +141,13 @@ pub(crate) enum IoCommand {
 }
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum IoOutput {
-    /// In-memory `PreviewGeometry` for `preview_update`.
-    PreviewGeometry(scene_parse::ResolvedPreview),
+    /// In-memory `PreviewGeometry` for `preview_update`, plus the CPU skinning
+    /// sources and base world pose read on the I/O thread.
+    PreviewGeometry {
+        preview: scene_parse::ResolvedPreview,
+        skins: BTreeMap<u64, crate::preview_update::PreparedSkin>,
+        base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+    },
     CaptureReady,
     ArrayPrepared {
         lease: Option<Arc<project::PayloadLease>>,
@@ -248,7 +254,7 @@ pub(crate) enum Pending {
         camera: Option<dto::RenderCamera>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
         destination: String,
-        resources: Option<Arc<protocol::preview_update::PreviewResources>>,
+        resources: Option<crate::preview_update::PreparedCapture>,
         snapshot: ProjectSnapshot,
     },
     Render {

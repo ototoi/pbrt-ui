@@ -19,6 +19,8 @@ pub struct SequenceFrameRequest {
     pub index: u64,
     pub start: project::ExportFrame,
     pub end: Option<project::ExportFrame>,
+    /// World matrix of every scene node at the frame's start sample.
+    pub world_from_node: BTreeMap<project::NodeId, project::math::Mat4>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,10 +72,12 @@ impl SequencePlan {
         // placement edge exactly on the next frame belongs to that frame.
         let end = (self.motion_blur && end_time > start_time)
             .then(|| self.prepared.sample_export(end_time.next_down()));
+        let (start, start_pose) = self.prepared.sample_export_with_pose(start_time);
         SequenceFrameRequest {
             index,
-            start: self.prepared.sample_export(start_time),
+            start,
             end,
+            world_from_node: start_pose.world_from_node,
         }
     }
 

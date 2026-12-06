@@ -1,22 +1,45 @@
 use project::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Nodes built for one imported scene (or for the whole document when the
+/// glTF has no scenes), plus the shape nodes each source node produced.
+pub struct BuiltNodes {
+    pub roots: Vec<NodeId>,
+    pub nodes: BTreeMap<NodeId, Node>,
+    pub node_map: BTreeMap<usize, NodeId>,
+    pub shapes: BTreeMap<usize, Vec<NodeId>>,
+}
+
 pub fn build_nodes(
     document: &gltf::Document,
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
-) -> (Vec<NodeId>, BTreeMap<NodeId, Node>, BTreeMap<usize, NodeId>) {
+) -> BuiltNodes {
     let roots = document
         .scenes()
         .next()
         .map(|scene| scene.nodes().map(|n| n.index()).collect::<Vec<_>>())
         .unwrap_or_else(|| root_nodes(document));
+    build_scene(document, roots, mesh_assets, material_ids, warn)
+}
+
+/// Builds `roots` and their descendants with one shared id map, so skin
+/// joints can name nodes from any root of the same scene.
+pub fn build_scene(
+    document: &gltf::Document,
+    roots: Vec<usize>,
+    mesh_assets: &BTreeMap<(usize, usize), AssetId>,
+    material_ids: &BTreeMap<usize, ResourceId>,
+    warn: &mut Vec<ImportDiagnostic>,
+) -> BuiltNodes {
     let mut nodes = BTreeMap::new();
     let mut node_map = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
     let mut state = NodeBuildState {
         nodes: &mut nodes,
         node_map: &mut node_map,
+        shapes: &mut shapes,
         ancestors: Vec::new(),
     };
     let root_ids = roots
@@ -26,7 +49,12 @@ pub fn build_nodes(
         })
         .collect();
     drop(state);
-    (root_ids, nodes, node_map)
+    BuiltNodes {
+        roots: root_ids,
+        nodes,
+        node_map,
+        shapes,
+    }
 }
 
 pub(crate) fn final_names(document: &gltf::Document) -> BTreeMap<usize, String> {
@@ -120,6 +148,7 @@ fn root_nodes(document: &gltf::Document) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn build_node(
     document: &gltf::Document,
     index: usize,
@@ -129,9 +158,11 @@ pub fn build_node(
     nodes: &mut BTreeMap<NodeId, Node>,
     node_map: &mut BTreeMap<usize, NodeId>,
 ) -> Option<NodeId> {
+    let mut shapes = BTreeMap::new();
     let mut state = NodeBuildState {
         nodes,
         node_map,
+        shapes: &mut shapes,
         ancestors: Vec::new(),
     };
     build_node_below(document, index, meshes, materials, warn, &mut state)
@@ -145,6 +176,7 @@ const MAX_NODE_DEPTH: usize = 240;
 struct NodeBuildState<'a> {
     nodes: &'a mut BTreeMap<NodeId, Node>,
     node_map: &'a mut BTreeMap<usize, NodeId>,
+    shapes: &'a mut BTreeMap<usize, Vec<NodeId>>,
     ancestors: Vec<usize>,
 }
 
@@ -173,7 +205,9 @@ fn build_node_below(
         return None;
     }
     let source = document.nodes().nth(index)?;
-    let mut children = own_children(&source, document, meshes, materials, warn, state.nodes);
+    let (mut children, shape_ids) =
+        own_children(&source, document, meshes, materials, warn, state.nodes);
+    state.shapes.insert(index, shape_ids);
     state.ancestors.push(index);
     for child in source.children() {
         if let Some(id) = build_node_below(document, child.index(), meshes, materials, warn, state)
@@ -211,8 +245,9 @@ fn own_children(
     materials: &BTreeMap<usize, ResourceId>,
     _warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
-) -> Vec<Node> {
+) -> (Vec<Node>, Vec<NodeId>) {
     let mut children = Vec::new();
+    let mut shape_ids = Vec::new();
     let transform = source.transform();
     let base_trs = match &transform {
         gltf::scene::Transform::Matrix { matrix: _ } => None,
@@ -386,7 +421,7 @@ fn own_children(
                 color_space: ColorSpaceBinding::Inherit,
                 values: ParameterValues::Assets(vec![asset]),
             }];
-            primitive_children.push(Node::new(
+            let shape = Node::new(
                 "Shape",
                 NodeKind::Entity {
                     entity: EntityKind::Shape,
@@ -394,7 +429,9 @@ fn own_children(
                     parameters,
                     pose: None,
                 },
-            ));
+            );
+            shape_ids.push(shape.id);
+            primitive_children.push(shape);
             children.push(Node::new(
                 "Primitive",
                 NodeKind::Scope {
@@ -409,7 +446,7 @@ fn own_children(
             }
         }
     }
-    children
+    (children, shape_ids)
 }
 
 #[inline(never)]

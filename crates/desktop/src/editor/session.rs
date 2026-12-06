@@ -1911,6 +1911,9 @@ impl Session {
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = None;
                                 }
+                                Update::BoneGizmos(segments) => {
+                                    this.bone_segments = segments;
+                                }
                                 Update::AnimationState {
                                     project,
                                     state,
@@ -2488,6 +2491,7 @@ impl Session {
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
             project_tree: serde_json::json!({"nodes":[]}),
+            bone_segments: Vec::new(),
             tree_scope: String::new(),
             project_search_query: String::new(),
             project_search: serde_json::Value::Null,

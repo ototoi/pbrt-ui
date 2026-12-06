@@ -43,6 +43,7 @@ pub(super) fn execute(
             &pbrt_io::FramePoses {
                 start: frame.start,
                 end: frame.end,
+                world_from_node: frame.world_from_node,
             },
         ) {
             Ok(path) => path,

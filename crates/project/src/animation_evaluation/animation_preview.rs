@@ -29,6 +29,17 @@ pub fn apply_pose_to_preview(
     object_bounds: &BTreeMap<u64, protocol::Bounds>,
 ) -> Vec<AnimationDiagnostic> {
     let frame = prepared.sample(time_seconds);
+    apply_frame_to_preview(prepared, &frame, manifest, object_bounds)
+}
+
+/// Apply an already sampled pose. Callers that also need the pose (for
+/// example to deform skinned meshes) sample once and share the frame.
+pub fn apply_frame_to_preview(
+    prepared: &PreparedAnimation,
+    frame: &FramePose,
+    manifest: &mut protocol::geometry::GeometryManifest,
+    object_bounds: &BTreeMap<u64, protocol::Bounds>,
+) -> Vec<AnimationDiagnostic> {
     let mut diagnostics = frame.diagnostics.clone();
     for draw in &mut manifest.draws {
         let Some(node) = draw_node(draw) else {
@@ -114,6 +125,22 @@ fn draw_matrix(draw: &protocol::geometry::DrawRecord) -> Mat4 {
             .copied()
             .unwrap_or(Mat4::identity().0),
     )
+}
+
+/// Recompute every draw's world bounds from its current matrix and the
+/// supplied object-space bounds. Used when a static base pose deforms a
+/// skinned mesh without an animation frame.
+pub fn apply_bounds_to_preview(
+    manifest: &mut protocol::geometry::GeometryManifest,
+    object_bounds: &BTreeMap<u64, protocol::Bounds>,
+) {
+    for draw in &mut manifest.draws {
+        if let Some(local) = object_bounds.get(&draw.mesh_id) {
+            let matrix = draw_matrix(draw);
+            draw.bounds = Some(placed_bounds(local, &matrix.0));
+        }
+    }
+    manifest.bounds = draws_world_bounds(&manifest.draws);
 }
 
 fn placed_bounds(bounds: &protocol::Bounds, matrix: &[f64; 16]) -> protocol::Bounds {

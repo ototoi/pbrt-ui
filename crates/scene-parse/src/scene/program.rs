@@ -401,6 +401,18 @@ pub struct ResolvedPreview {
 }
 
 impl ResolvedPreview {
+    /// The stable preview mesh id for a project node's shape directive, when
+    /// this preview actually contains that mesh. Mesh ids derive from the
+    /// shape node's entity id, so unrelated node edits keep them stable.
+    pub fn mesh_id_for_entity(&self, entity: &protocol::EntityId) -> Option<u64> {
+        let mesh_id = super::geometry::stable_mesh_id(entity);
+        self.manifest
+            .meshes
+            .iter()
+            .any(|mesh| mesh.mesh_id == mesh_id)
+            .then_some(mesh_id)
+    }
+
     pub fn into_preview_geometry(self) -> PreviewGeometry {
         PreviewGeometry {
             manifest: self.manifest,

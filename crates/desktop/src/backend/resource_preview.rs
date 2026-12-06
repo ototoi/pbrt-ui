@@ -151,6 +151,7 @@ impl Display {
         self.project_preview_key = Some(key.clone());
         self.applied_preview_ids = ids;
         if let Some(bounds) = bounds {
+            self.project_base_object_bounds = bounds.clone();
             self.project_object_bounds = bounds;
         }
         if let Some(resources) = &resources {
@@ -166,6 +167,18 @@ impl Display {
             if current {
                 self.set_preview_camera(&manifest);
                 self.update_preview_camera_medium(&manifest);
+                // A bind-pose frame omits its mesh from `deformed_meshes`;
+                // restore the base bounds before applying the current pose.
+                self.project_object_bounds
+                    .clone_from(&self.project_base_object_bounds);
+                // Deformed meshes keep their base object-space bounds key;
+                // selection framing reads the current shape's bounds.
+                for (mesh_id, deformed) in &frame.deformed_meshes {
+                    self.project_object_bounds
+                        .insert(*mesh_id, deformed.bounds.clone());
+                }
+                self.bone_segments = frame.bone_segments.clone();
+                let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
             }
             self.project_geometry = Some(manifest);
         }
@@ -266,5 +279,125 @@ impl Display {
             self.pose_needs_sync = self.last_state["animation_timeline_selected"] == true;
             self.start_preview_package(key, &reference);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::tests::bare_display;
+    use protocol::geometry::{Bounds, GeometryManifest};
+    use protocol::preview_update::{DeformedMesh, PreviewFrame};
+
+    fn frame(request_id: u64, deformed_meshes: BTreeMap<u64, DeformedMesh>) -> ResourceFrame {
+        PreviewFrame {
+            base: 1,
+            appearance_gen: 1,
+            request_id,
+            draws: Vec::new(),
+            lights: Vec::new(),
+            camera: None,
+            bounds: None,
+            supported_times: vec![0.],
+            time_index: 0,
+            changed_draws: Vec::new(),
+            changed_lights: Vec::new(),
+            deformed_meshes,
+            bone_segments: Vec::new(),
+        }
+    }
+
+    fn applying(key: String, ids: AppliedIds, frame: ResourceFrame) -> PreviewUpdateFlight {
+        PreviewUpdateFlight {
+            key,
+            request_id: ids.request_id,
+            pose_generation: 0,
+            animation_frame: 0,
+            retried: false,
+            stage: PreviewUpdateStage::Applying {
+                ids,
+                resources: None,
+                frame: Some(Box::new(frame)),
+            },
+        }
+    }
+
+    #[test]
+    fn bind_pose_frame_restores_base_object_bounds() {
+        let host = app_core::CoreHost::start(protocol::commands::Limits::default());
+        let (mut display, _updates) = bare_display(host.handle());
+        let project = json!({"project_id": "p", "revision": "r", "activation": "a"});
+        let active_scene = json!("scene");
+        display.last_project = json!({
+            "context": {"project": project.clone()},
+            "active_scene": active_scene.clone(),
+        });
+        let key = crate::backend::project_preview_key(&project, &active_scene);
+        display.project_preview_key = Some(key.clone());
+        display.project_geometry = Some(GeometryManifest::default());
+        let base = Bounds {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        let other = Bounds {
+            min: [-1.; 3],
+            max: [0.; 3],
+        };
+        display.project_object_bounds = BTreeMap::from([(1, base.clone()), (2, other.clone())]);
+
+        let deformed_bounds = Bounds {
+            min: [5.; 3],
+            max: [6.; 3],
+        };
+        let install_ids = AppliedIds {
+            base: 1,
+            appearance_gen: 1,
+            request_id: 1,
+        };
+        display.preview_update = Some(applying(
+            key.clone(),
+            install_ids,
+            frame(1, BTreeMap::new()),
+        ));
+        display.preview_update_applied(
+            key.clone(),
+            install_ids,
+            Some(BTreeMap::from([(1, base.clone()), (2, other.clone())])),
+        );
+        assert_eq!(display.project_object_bounds.get(&1), Some(&base));
+
+        let ids = AppliedIds {
+            request_id: 2,
+            ..install_ids
+        };
+        let deformed = DeformedMesh {
+            positions: vec![[5.; 3]; 3],
+            normals: Vec::new(),
+            bounds: deformed_bounds.clone(),
+        };
+        display.preview_update = Some(applying(
+            key.clone(),
+            ids,
+            frame(2, BTreeMap::from([(1, deformed)])),
+        ));
+        display.preview_update_applied(key.clone(), ids, None);
+        assert_eq!(
+            display.project_object_bounds.get(&1),
+            Some(&deformed_bounds)
+        );
+        assert_eq!(display.project_object_bounds.get(&2), Some(&other));
+
+        let ids = AppliedIds {
+            request_id: 3,
+            ..ids
+        };
+        display.preview_update = Some(applying(key.clone(), ids, frame(3, BTreeMap::new())));
+        display.preview_update_applied(key, ids, None);
+        assert_eq!(
+            display.project_object_bounds.get(&1),
+            Some(&base),
+            "returning to bind pose must restore the base object bounds"
+        );
+        assert_eq!(display.project_object_bounds.get(&2), Some(&other));
     }
 }

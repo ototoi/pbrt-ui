@@ -3,6 +3,7 @@ mod axis;
 mod materials;
 mod meshes;
 mod nodes;
+mod skins;
 mod source;
 
 use std::path::Path;
@@ -200,24 +201,15 @@ pub fn prepare(
         if cancelled() {
             return Err(GltfError::Cancelled);
         }
-        let (roots, mut nodes, node_map) = if let Some(scene) = scene {
-            let mut roots = Vec::new();
-            let mut nodes = std::collections::BTreeMap::new();
-            let mut node_map = std::collections::BTreeMap::new();
-            for root in scene.nodes() {
-                if let Some(id) = nodes::build_node(
-                    &gltf.document,
-                    root.index(),
-                    &mesh_assets,
-                    &material_ids,
-                    &mut diagnostics,
-                    &mut nodes,
-                    &mut node_map,
-                ) {
-                    roots.push(id);
-                }
-            }
-            (roots, nodes, node_map)
+        let mut built = if let Some(scene) = scene {
+            let roots = scene.nodes().map(|node| node.index()).collect();
+            nodes::build_scene(
+                &gltf.document,
+                roots,
+                &mesh_assets,
+                &material_ids,
+                &mut diagnostics,
+            )
         } else {
             nodes::build_nodes(
                 &gltf.document,
@@ -226,12 +218,13 @@ pub fn prepare(
                 &mut diagnostics,
             )
         };
-        imported_nodes.extend(node_map.keys().copied());
-        for (source, id) in &node_map {
-            if let (Some(node), Some(name)) = (nodes.get_mut(id), names.get(source)) {
+        imported_nodes.extend(built.node_map.keys().copied());
+        for (source, id) in &built.node_map {
+            if let (Some(node), Some(name)) = (built.nodes.get_mut(id), names.get(source)) {
                 node.label = name.clone();
             }
         }
+        skins::apply(&gltf.document, &buffers, &mut built, &mut diagnostics);
         let label = if scene_index == 0 {
             title.clone()
         } else {
@@ -239,12 +232,12 @@ pub fn prepare(
         };
         let axis = options.target.map(axis_conversion);
         let (mut resource, mut root) =
-            nodes::object_definition(label.clone(), roots, &mut nodes, axis);
+            nodes::object_definition(label.clone(), built.roots, &mut built.nodes, axis);
         root.animator = Some(project::Animator {
             binding: title.clone(),
         });
         resource.location = namer.take(&title, &label, "object");
-        document.definition_nodes.extend(nodes);
+        document.definition_nodes.extend(built.nodes);
         document.definition_nodes.insert(root.id, root.clone());
         document.resources.insert(resource.id, resource);
     }
@@ -405,7 +398,8 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
     })
 }
 
-/// Warnings for skins, morph targets and extensions that import ignores.
+/// Warnings for morph targets and extensions that import ignores. Skins are
+/// imported by `skins::apply`, which warns for the ones it cannot represent.
 fn skipped_features(
     document: &gltf::Document,
     supported: &[&str],
@@ -413,12 +407,6 @@ fn skipped_features(
 ) {
     let warning =
         |code: &str, message: String| project::ImportDiagnostic::warning(code, message, None);
-    if document.skins().len() > 0 || document.nodes().any(|node| node.skin().is_some()) {
-        warn.push(warning(
-            "gltf_skin_skipped",
-            "Skins were skipped; meshes keep their bind pose.".into(),
-        ));
-    }
     if document
         .meshes()
         .flat_map(|mesh| mesh.primitives())

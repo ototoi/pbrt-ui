@@ -125,6 +125,7 @@ impl Display {
         self.log_lit_notes(&lit_notes);
         self.log_preview_warnings(&diagnostics);
         self.install_pick_nodes(bindings);
+        self.project_base_object_bounds = bounds.clone();
         self.project_object_bounds = bounds;
         self.set_preview_camera(&manifest);
         let draws = manifest.draws.len();
@@ -158,8 +159,12 @@ impl Display {
                     slot,
                 });
         }
-        // The edited scene replaces a committed gizmo drag.
+        // The edited scene replaces a committed gizmo drag. Bone lines are
+        // read from the core's current base pose; animation frames replace
+        // them with the posed lines.
         self.gizmo_delta = None;
+        self.bone_segments = self.core.preview_bones();
+        let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
         self.preview_ready = true;
         self.dirty = true;
         let _ = self.tx.send(Update::ProjectPreview { key });

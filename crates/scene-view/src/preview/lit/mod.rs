@@ -23,7 +23,9 @@ mod named_metals;
 use protocol::geometry::{DrawRecord, GeometryManifest, TextureRecord};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-pub(crate) use emitters::{EmitterGeometry, emitter_geometry, frame_emitters};
+pub(crate) use emitters::{
+    EmitterGeometry, emitter_geometry, emitter_geometry_from_positions, frame_emitters,
+};
 use emitters::{FrameEmitters, surface_radiance};
 /// The residency query's control-map summary settings (gonio.rs owns
 /// the identity strings, fov included).

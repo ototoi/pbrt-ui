@@ -467,7 +467,7 @@ pub(super) fn build(
 
 /// Stable mesh key from the shape's originating node: SHA-256 of the entity
 /// id, upper 64 bits.
-fn stable_mesh_id(entity: &protocol::EntityId) -> u64 {
+pub(super) fn stable_mesh_id(entity: &protocol::EntityId) -> u64 {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(entity.0.as_bytes());
     u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"))

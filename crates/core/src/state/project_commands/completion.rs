@@ -18,12 +18,18 @@ impl CoreState {
         } = pending
         {
             match result {
-                Ok(IoOutput::PreviewGeometry(preview)) => {
+                Ok(IoOutput::PreviewGeometry {
+                    preview,
+                    skins,
+                    base_world,
+                }) => {
                     let _ = reply.send(self.finish_preview_update(
                         &request,
                         preview,
                         previous_resources.as_deref(),
                         snapshot,
+                        skins,
+                        base_world,
                     ));
                 }
                 Ok(_) => {
@@ -61,6 +67,10 @@ impl CoreState {
                 resources,
                 snapshot,
             } => {
+                let scene = snapshot
+                    .scene()
+                    .and_then(|id| snapshot.document().scene(id))
+                    .cloned();
                 let prepared = match result {
                     Ok(_) if cancelled => Err(ErrorPayload::new(
                         ErrorCode::Cancelled,
@@ -69,7 +79,11 @@ impl CoreState {
                     Ok(IoOutput::CaptureReady) => resources.map(|r| (r, None)).ok_or_else(|| {
                         ErrorPayload::new(ErrorCode::OutputInvalid, "capture resources missing")
                     }),
-                    Ok(IoOutput::PreviewGeometry(preview)) => {
+                    Ok(IoOutput::PreviewGeometry {
+                        preview,
+                        skins,
+                        base_world,
+                    }) => {
                         let resources = Arc::new(protocol::preview_update::PreviewResources {
                             base: 0,
                             diagnostic_lines: crate::preview_update::diagnostic_lines(
@@ -94,15 +108,22 @@ impl CoreState {
                             appearance_ids: preview.appearance_keys,
                             object_bounds: Arc::new(preview.object_bounds),
                         });
+                        let capture = crate::preview_update::PreparedCapture {
+                            resources,
+                            skinning: Arc::new(crate::preview_update::PreparedSkinning {
+                                skins,
+                                base_world,
+                            }),
+                        };
                         if self.projects.reference().as_ref() == Some(&reference) {
                             self.projects.capture_base =
                                 Some(crate::preview_update::CapturePreviewBase {
                                     reference: reference.clone(),
                                     snapshot,
-                                    resources: resources.clone(),
+                                    capture: capture.clone(),
                                 });
                         }
-                        Ok((resources, Some(destination)))
+                        Ok((capture, Some(destination)))
                     }
                     Ok(_) => Err(ErrorPayload::new(
                         ErrorCode::OutputInvalid,
@@ -111,7 +132,7 @@ impl CoreState {
                     Err(error) => Err(error),
                 };
                 match prepared {
-                    Ok((resources, destination)) => {
+                    Ok((capture, destination)) => {
                         let record = &mut self.jobs[self.job_indices[&id]];
                         record.job.phase = "capturing".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
@@ -126,7 +147,8 @@ impl CoreState {
                                 debug_ao,
                                 camera,
                                 animation,
-                                resources,
+                                capture,
+                                scene,
                             },
                             config,
                         });
