@@ -1,5 +1,6 @@
 use project::math::Mat4;
 use project::*;
+use sha2::Digest;
 use std::collections::BTreeMap;
 
 const IDENTITY: [f64; 16] = [
@@ -176,4 +177,189 @@ fn normals_use_the_inverse_transpose_of_the_blend() {
     for normal in normals {
         assert_normal(normal, [expected[0], expected[1], 0.]);
     }
+}
+
+fn state(label: &str, operation: StateOperation) -> Node {
+    Node::new(label, NodeKind::State { operation })
+}
+
+#[test]
+fn joint_scope_coordinate_reset_matches_the_evaluated_world_in_both_paths() {
+    let mut document = ProjectDocument::new("Joint coordinates");
+    let scene_id = document.default_scene.unwrap();
+    let world = document.scenes[&scene_id].world;
+    let setup = state(
+        "Rig origin",
+        StateOperation::Transform(TransformOperation::Translate([5., 0., 0.])),
+    );
+    let define = state(
+        "Define rig",
+        StateOperation::DefineCoordinates("rig".into()),
+    );
+    let ambient = state(
+        "Ambient offset",
+        StateOperation::Transform(TransformOperation::Translate([10., 0., 0.])),
+    );
+    let use_rig = state("Use rig", StateOperation::UseCoordinates("rig".into()));
+    let local = state(
+        "Joint local",
+        StateOperation::Transform(TransformOperation::Translate([1., 0., 0.])),
+    );
+    let marker = Node::new(
+        "Joint leaf",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let mut joint = Node::new(
+        "Joint",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![use_rig.id, local.id, marker.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    joint.bone = Some(Bone {});
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.extend([setup.id, define.id, ambient.id, joint.id]);
+    for node in [
+        setup,
+        define,
+        ambient,
+        use_rig,
+        local,
+        marker.clone(),
+        joint.clone(),
+    ] {
+        scene.nodes.insert(node.id, node);
+    }
+    document.validate().unwrap();
+
+    let view = document.default_scene_view().unwrap();
+    let evaluated = evaluate(&view).unwrap();
+    let expected = Mat4::translation(6., 0., 0.);
+    assert_eq!(evaluated.nodes[&marker.id].transform, expected);
+    assert_eq!(world_matrices(&view).unwrap()[&joint.id], expected);
+
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new());
+    assert_eq!(prepared.base_world()[&joint.id], expected);
+    assert_eq!(prepared.base_frame().world_from_node[&joint.id], expected);
+    assert_eq!(prepared.sample(0.0).world_from_node[&joint.id], expected);
+}
+
+#[test]
+fn a_non_target_parent_scope_keeps_its_leading_run_when_a_child_animates() {
+    let mut document = ProjectDocument::new("Animated child scope");
+    let scene_id = document.default_scene.unwrap();
+    let world = document.scenes[&scene_id].world;
+    let placement = state(
+        "Child placement",
+        StateOperation::Transform(TransformOperation::Translate([1., 0., 0.])),
+    );
+    let mut shape = Node::new(
+        "Animated shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    shape.animator = Some(Animator {
+        binding: "shape".into(),
+    });
+    let parent = Node::new(
+        "Parent scope",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![placement.id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.push(parent.id);
+    for node in [placement, shape, parent.clone()] {
+        scene.nodes.insert(node.id, node);
+    }
+    document.validate().unwrap();
+    let clip = AnimationClip {
+        default_binding: Some("shape".into()),
+        format: 1,
+        duration_seconds: 1.0,
+        channels: vec![AnimationChannel {
+            target_path: Vec::new(),
+            property: AnimationProperty::Translation,
+            interpolation: AnimationInterpolation::Linear,
+            keys: vec![
+                AnimationKey {
+                    time_seconds: 0.0,
+                    value: vec![1.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+                AnimationKey {
+                    time_seconds: 1.0,
+                    value: vec![1.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+            ],
+        }],
+    };
+    let clip_id = AssetId::new();
+    let clip_bytes = serde_json::to_vec(&clip).unwrap();
+    document.assets.insert(
+        clip_id,
+        Asset {
+            id: clip_id,
+            location: "Shape.animclip".into(),
+            media_type: CLIP_MEDIA_TYPE.into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&clip_bytes)),
+            size: clip_bytes.len() as u64,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let view = document.default_scene_view().unwrap();
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: None,
+            binding: "shape".into(),
+            placements: vec![AnimationPlacement {
+                id: Default::default(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    let expected = Mat4::translation(1., 0., 0.);
+    assert_eq!(prepared.base_frame().world_from_node[&parent.id], expected);
+    let frame = prepared.sample(0.5);
+    assert_eq!(
+        frame.world_from_node[&parent.id], expected,
+        "the parent scope keeps the leading run its animated child replaces"
+    );
 }

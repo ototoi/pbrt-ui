@@ -18,11 +18,17 @@ const CAPTURE_LONG_SIDE: u32 = 1280;
 struct StagedAnimationGeometry {
     path: PathBuf,
     manifest: protocol::geometry::GeometryManifest,
+    /// Deformed blobs written beside the staged manifest. They are
+    /// content-named and removed with the manifest after the capture.
+    blobs: Vec<PathBuf>,
 }
 
 impl Drop for StagedAnimationGeometry {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        for path in &self.blobs {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -144,8 +150,10 @@ pub(super) fn execute(
             debug_ao,
             camera,
             animation,
-            resources,
+            capture,
+            scene,
         } => {
+            let resources = &capture.resources;
             if work.config.capture.is_none() {
                 return Err(ErrorPayload::new(
                     ErrorCode::Unsupported,
@@ -173,12 +181,23 @@ pub(super) fn execute(
                 Some(&blob_store),
             )
             .map_err(fail)?;
-            let animated_geometry = if let Some((prepared, animation_time)) = animation {
+            let animation_frame = animation
+                .as_ref()
+                .map(|(prepared, time_seconds)| prepared.sample(*time_seconds));
+            let mut object_bounds = resources.object_bounds.as_ref().clone();
+            let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+                scene.as_ref(),
+                &capture.skinning,
+                animation_frame.as_ref(),
+                &mut object_bounds,
+            );
+            let animated_geometry = if animation.is_some() || !deformed_meshes.is_empty() {
                 Some(stage_animated_preview(
                     &preview,
-                    prepared,
-                    *animation_time,
-                    &resources.object_bounds,
+                    animation.as_ref().map(|(prepared, _)| prepared.as_ref()),
+                    animation_frame.as_ref(),
+                    &deformed_meshes,
+                    &object_bounds,
                     &package_root,
                 )?)
             } else {
@@ -273,21 +292,86 @@ pub(super) fn execute(
     }
 }
 
+fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::ArrayRef {
+    let offset = protocol::geometry::append_aligned_array(
+        blob,
+        &protocol::geometry::positions_bytes(values),
+    );
+    protocol::geometry::ArrayRef {
+        offset,
+        count: values.len() as u64,
+        stride: protocol::geometry::POSITION_STRIDE,
+    }
+}
+
 fn stage_animated_preview(
     preview: &scene_parse::PreviewGeometry,
-    prepared: &project::PreparedAnimation,
-    time_seconds: f64,
+    prepared: Option<&project::PreparedAnimation>,
+    frame: Option<&project::FramePose>,
+    deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
     object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
     root: &Path,
 ) -> Result<StagedAnimationGeometry, ErrorPayload> {
     let mut manifest = preview.manifest.clone();
-    project::apply_pose_to_preview(prepared, &mut manifest, time_seconds, object_bounds);
-    // Reuse the already-published base package. Write only an adjusted
-    // geometry manifest beside it; blobs are neither rebuilt nor copied.
+    if let (Some(prepared), Some(frame)) = (prepared, frame) {
+        project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
+    } else if !deformed_meshes.is_empty() {
+        project::apply_bounds_to_preview(&mut manifest, object_bounds);
+    }
+    let mut blobs = Vec::new();
+    for (mesh_id, deformed) in deformed_meshes {
+        let index = manifest
+            .meshes
+            .iter()
+            .position(|mesh| mesh.mesh_id == *mesh_id)
+            .ok_or_else(|| fail("deformed capture mesh is missing from the manifest"))?;
+        let mut record = manifest.meshes[index].clone();
+        if deformed.positions.len() != record.positions.count as usize {
+            return Err(fail(
+                "deformed capture vertex count does not match the mesh",
+            ));
+        }
+        if !deformed.normals.is_empty() && deformed.normals.len() != deformed.positions.len() {
+            return Err(fail(
+                "deformed capture normal count does not match positions",
+            ));
+        }
+        let source = preview
+            .blobs
+            .get(&record.blob)
+            .ok_or_else(|| fail("capture mesh blob is missing"))?;
+        let mut blob = source.clone();
+        record.positions = append_f32x3(&mut blob, &deformed.positions);
+        record.normals = if deformed.normals.is_empty() {
+            None
+        } else {
+            Some(append_f32x3(&mut blob, &deformed.normals))
+        };
+        let sha256 = format!("{:x}", Sha256::digest(&blob));
+        let name = format!("geometry/posed-{sha256}.bin");
+        let path = root.join(&name);
+        fs::write(&path, &blob).map_err(fail)?;
+        manifest.blobs.insert(
+            name.clone(),
+            protocol::package::PackageFile {
+                size: blob.len() as u64,
+                sha256,
+            },
+        );
+        record.blob = name;
+        manifest.meshes[index] = record;
+        blobs.push(path);
+    }
+    // Reuse the already-published base package for unchanged blobs. The
+    // staged manifest names the deformed blobs written beside it.
     let geometry = serde_json::to_vec(&manifest).map_err(fail)?;
     let path = root.join(format!(".animation-geometry-{}.json", uuid::Uuid::new_v4()));
     fs::write(&path, geometry).map_err(fail)?;
-    Ok(StagedAnimationGeometry { path, manifest })
+    Ok(StagedAnimationGeometry {
+        path,
+        manifest,
+        blobs,
+    })
 }
 
 #[cfg(test)]
@@ -321,6 +405,7 @@ mod tests {
             let _staged = StagedAnimationGeometry {
                 path: path.clone(),
                 manifest: empty_manifest(),
+                blobs: Vec::new(),
             };
             assert!(path.exists());
         }

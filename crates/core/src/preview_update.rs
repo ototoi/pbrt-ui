@@ -18,8 +18,23 @@ pub(crate) struct PreparedSkin {
     pub skin: project::Skin,
     pub mesh: mesh::Mesh,
     pub origin: [f64; 3],
-    /// The bind-pose vertex data already resident in the GPU buffer.
+    /// The bind-pose vertex data from the authored `.mesh` asset.
     pub base_vertices: project::DeformedVertices,
+}
+
+/// CPU skinning inputs and the base world pose they resolve in. Shared by
+/// preview frames and capture jobs so both deform the same source geometry.
+pub struct PreparedSkinning {
+    pub(crate) skins: BTreeMap<u64, PreparedSkin>,
+    pub(crate) base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+}
+
+/// Everything a capture job needs from a prepared preview: the package
+/// resources plus the skinning inputs that are not part of the wire format.
+#[derive(Clone)]
+pub struct PreparedCapture {
+    pub(crate) resources: Arc<PreviewResources>,
+    pub(crate) skinning: Arc<PreparedSkinning>,
 }
 
 /// Read the `.mesh` assets behind every active skinned shape and the base
@@ -67,15 +82,15 @@ pub(crate) fn prepare_skinning(
         else {
             continue;
         };
-        let Some(origin) = preview
+        let Some(record) = preview
             .manifest
             .meshes
             .iter()
             .find(|mesh| mesh.mesh_id == mesh_id)
-            .map(|mesh| mesh.origin_f64)
         else {
             continue;
         };
+        let origin = record.origin_f64;
         let Ok(path) = snapshot.asset_path(store, asset_id) else {
             continue;
         };
@@ -161,7 +176,7 @@ fn bone_segments(
     else {
         return Vec::new();
     };
-    bone_segments_for(scene, frame, &prepared.base_world)
+    bone_segments_for(scene, frame, &prepared.skinning.base_world)
 }
 
 fn shape_mesh_asset(node: &project::Node) -> Option<project::AssetId> {
@@ -199,14 +214,13 @@ pub(crate) struct PreparedPreview {
     mesh_keys: BTreeMap<u64, String>,
     appearance_key: String,
     structure_key: String,
-    skins: BTreeMap<u64, PreparedSkin>,
-    base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+    pub skinning: Arc<PreparedSkinning>,
 }
 
 pub(crate) struct CapturePreviewBase {
     pub reference: protocol::project::ProjectRef,
     pub snapshot: project::ProjectSnapshot,
-    pub resources: Arc<PreviewResources>,
+    pub capture: PreparedCapture,
 }
 
 pub(crate) fn diagnostic_lines(diagnostics: &[scene_parse::Diagnostic]) -> Arc<[String]> {
@@ -215,6 +229,74 @@ pub(crate) fn diagnostic_lines(diagnostics: &[scene_parse::Diagnostic]) -> Arc<[
         .filter(|d| d.is_warning() || d.is_info())
         .map(|d| format!("Preview: {}: {}", d.code, d.message))
         .collect()
+}
+
+fn same_vec3_slice(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.iter().zip(b).all(|(a, b)| {
+                let scale = a.abs().max(b.abs()).max(1.);
+                (a - b).abs() <= 1e-6 * scale
+            })
+        })
+}
+
+/// Deform every prepared skin for one frame. `frame` is the accepted
+/// animation sample, or `None` for the static base pose; `scene` decides
+/// whether a skin belongs to the active scene or falls back to `base_world`.
+/// Object bounds are updated for each mesh whose geometry actually changes.
+pub(crate) fn deform_skinned_meshes(
+    scene: Option<&project::SceneDocument>,
+    skinning: &PreparedSkinning,
+    frame: Option<&project::FramePose>,
+    object_bounds: &mut BTreeMap<u64, protocol::Bounds>,
+) -> BTreeMap<u64, DeformedMesh> {
+    let mut deformed_meshes = BTreeMap::new();
+    for (mesh_id, source) in &skinning.skins {
+        let in_scene = scene.is_some_and(|scene| scene.nodes.contains_key(&source.node));
+        let posed = if in_scene {
+            frame.and_then(|frame| {
+                frame
+                    .world_from_node
+                    .get(&source.node)
+                    .map(|shape| (shape, &frame.world_from_node))
+            })
+        } else {
+            None
+        };
+        let (shape_world, joint_world) = match posed {
+            Some(posed) => posed,
+            None => {
+                let Some(shape_world) = skinning.base_world.get(&source.node) else {
+                    continue;
+                };
+                (shape_world, &skinning.base_world)
+            }
+        };
+        let deformed =
+            project::linear_blend_skinning(&source.mesh, &source.skin, *shape_world, joint_world);
+        let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
+        // The GPU already holds the bind-pose buffer; send only a deformation
+        // that actually differs from the authored LBS source. Skipping the
+        // update is also what preserves the parser-generated resident normals:
+        // an identity transform must not switch to the .mesh's authored
+        // normals. A small tolerance absorbs inverse/compose roundoff.
+        if same_vec3_slice(&vertices.positions, &source.base_vertices.positions)
+            && same_vec3_slice(&vertices.normals, &source.base_vertices.normals)
+        {
+            continue;
+        }
+        object_bounds.insert(*mesh_id, vertices.bounds.clone());
+        deformed_meshes.insert(
+            *mesh_id,
+            DeformedMesh {
+                positions: vertices.positions,
+                normals: vertices.normals,
+                bounds: vertices.bounds,
+            },
+        );
+    }
+    deformed_meshes
 }
 
 fn key_of<T: serde::Serialize>(value: &T) -> String {
@@ -471,8 +553,7 @@ impl CoreState {
             mesh_keys,
             appearance_key,
             structure_key,
-            skins,
-            base_world,
+            skinning: Arc::new(PreparedSkinning { skins, base_world }),
         };
         let result = self.preview_update_from_resources(request, &prepared);
         self.projects.prepared_preview = Some(prepared);
@@ -494,52 +575,12 @@ impl CoreState {
             .scene()
             .and_then(|id| prepared.snapshot.document().scene(id));
         let mut object_bounds = resources.object_bounds.as_ref().clone();
-        let mut deformed_meshes = BTreeMap::new();
-        for (mesh_id, source) in &prepared.skins {
-            let in_scene = scene.is_some_and(|scene| scene.nodes.contains_key(&source.node));
-            let posed = if in_scene {
-                sampled.as_ref().and_then(|frame| {
-                    frame
-                        .world_from_node
-                        .get(&source.node)
-                        .map(|shape| (shape, &frame.world_from_node))
-                })
-            } else {
-                None
-            };
-            let (shape_world, joint_world) = match posed {
-                Some(posed) => posed,
-                None => {
-                    let Some(shape_world) = prepared.base_world.get(&source.node) else {
-                        continue;
-                    };
-                    (shape_world, &prepared.base_world)
-                }
-            };
-            let deformed = project::linear_blend_skinning(
-                &source.mesh,
-                &source.skin,
-                *shape_world,
-                joint_world,
-            );
-            let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
-            // The GPU already holds the bind-pose buffer; send only a
-            // deformation that actually differs from it.
-            if vertices.positions == source.base_vertices.positions
-                && vertices.normals == source.base_vertices.normals
-            {
-                continue;
-            }
-            object_bounds.insert(*mesh_id, vertices.bounds.clone());
-            deformed_meshes.insert(
-                *mesh_id,
-                DeformedMesh {
-                    positions: vertices.positions,
-                    normals: vertices.normals,
-                    bounds: vertices.bounds,
-                },
-            );
-        }
+        let deformed_meshes = deform_skinned_meshes(
+            scene,
+            &prepared.skinning,
+            sampled.as_ref(),
+            &mut object_bounds,
+        );
         if let (Some(animation), Some(frame)) = (animation, &sampled) {
             project::apply_frame_to_preview(animation, frame, &mut manifest, &object_bounds);
         } else if !deformed_meshes.is_empty() {
@@ -588,7 +629,7 @@ impl CoreState {
         &self,
         reference: &protocol::project::ProjectRef,
         snapshot: &project::ProjectSnapshot,
-    ) -> Option<Arc<PreviewResources>> {
+    ) -> Option<PreparedCapture> {
         let matches = |other: &project::ProjectSnapshot| {
             other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
         };
@@ -596,11 +637,133 @@ impl CoreState {
             .prepared_preview
             .as_ref()
             .filter(|p| p.reference == *reference && matches(&p.snapshot))
-            .map(|p| p.resources.clone())
+            .map(|p| PreparedCapture {
+                resources: p.resources.clone(),
+                skinning: p.skinning.clone(),
+            })
             .or_else(|| {
                 let base = self.projects.capture_base.as_ref()?;
                 (base.reference == *reference && matches(&base.snapshot))
-                    .then(|| base.resources.clone())
+                    .then(|| base.capture.clone())
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_pose_f64_mesh_does_not_switch_to_authored_normals() {
+        let joint = project::NodeId::new();
+        let source = mesh::Mesh {
+            positions: mesh::Positions::F64(vec![
+                [1000.01, 1000.02, 1000.03],
+                [1000.02, 1000.01, 1000.03],
+                [1000.01, 1000.01, 1000.04],
+            ]),
+            triangles: vec![[0, 1, 2]],
+            normals: Some(vec![[1., 0., 0.]; 3]),
+            joints: Some(vec![[0, 0, 0, 0]; 3]),
+            weights: Some(vec![[1., 0., 0., 0.]; 3]),
+            ..Default::default()
+        };
+        // The preview parser reads the derived PLY as absolute f32 positions,
+        // then rebases by the first f32 point.
+        let absolute_f32: Vec<[f32; 3]> = match &source.positions {
+            mesh::Positions::F64(points) => points
+                .iter()
+                .map(|point| point.map(|value| value as f32))
+                .collect(),
+            mesh::Positions::F32(_) => unreachable!(),
+        };
+        let origin = absolute_f32[0].map(f64::from);
+        let resident_positions: Vec<[f32; 3]> = absolute_f32
+            .iter()
+            .map(|point| {
+                [
+                    (f64::from(point[0]) - origin[0]) as f32,
+                    (f64::from(point[1]) - origin[1]) as f32,
+                    (f64::from(point[2]) - origin[2]) as f32,
+                ]
+            })
+            .collect();
+        let resident_points: Vec<[f64; 3]> = absolute_f32
+            .iter()
+            .map(|point| point.map(f64::from))
+            .collect();
+        let resident_normals =
+            scene_parse::mesh_build::vertex_normals(&resident_points, &[0, 1, 2]);
+        let base_vertices = project::deformed_vertices(&source, origin);
+        assert_ne!(base_vertices.positions, resident_positions);
+        assert_ne!(base_vertices.normals, resident_normals);
+        let shape_world = project::math::Mat4::identity();
+        let skinning = PreparedSkinning {
+            skins: BTreeMap::from([(
+                7,
+                PreparedSkin {
+                    node: joint,
+                    skin: project::Skin {
+                        joints: vec![joint],
+                        inverse_bind: vec![project::math::Mat4::identity().0],
+                    },
+                    mesh: source,
+                    origin,
+                    base_vertices,
+                },
+            )]),
+            base_world: BTreeMap::from([(joint, shape_world)]),
+        };
+        let mut object_bounds = BTreeMap::new();
+        let deformed = deform_skinned_meshes(None, &skinning, None, &mut object_bounds);
+        assert!(
+            deformed.is_empty(),
+            "identity must leave the resident base buffer untouched"
+        );
+    }
+
+    #[test]
+    fn identity_pose_keeps_the_resident_base_normals() {
+        let joint = project::NodeId::new();
+        let source = mesh::Mesh {
+            positions: mesh::Positions::F32(vec![[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+            triangles: vec![[0, 1, 2]],
+            normals: Some(vec![[1., 0., 0.]; 3]),
+            joints: Some(vec![[0, 0, 0, 0]; 3]),
+            weights: Some(vec![[1., 0., 0., 0.]; 3]),
+            ..Default::default()
+        };
+        let origin = [1., 0., 0.];
+        let mut resident = project::deformed_vertices(&source, origin);
+        let points = vec![[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let indices = vec![0, 1, 2];
+        resident.normals = scene_parse::mesh_build::vertex_normals(&points, &indices);
+        assert_ne!(resident.normals, source.normals.clone().unwrap());
+
+        let shape_world = project::math::Mat4::translation(3., -2., 5.)
+            .compose(project::math::Mat4::rotation(37., 1., 2., 3.))
+            .compose(project::math::Mat4::scale(2., 3., 4.));
+        let skinning = PreparedSkinning {
+            skins: BTreeMap::from([(
+                7,
+                PreparedSkin {
+                    node: joint,
+                    skin: project::Skin {
+                        joints: vec![joint],
+                        inverse_bind: vec![project::math::Mat4::identity().0],
+                    },
+                    mesh: source.clone(),
+                    origin,
+                    base_vertices: project::deformed_vertices(&source, origin),
+                },
+            )]),
+            base_world: BTreeMap::from([(joint, shape_world)]),
+        };
+        let mut object_bounds = BTreeMap::new();
+        let deformed = deform_skinned_meshes(None, &skinning, None, &mut object_bounds);
+        assert!(
+            deformed.is_empty(),
+            "identity must leave the resident base normals in place"
+        );
     }
 }

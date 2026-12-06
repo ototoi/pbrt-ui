@@ -96,6 +96,19 @@ pub struct EvaluatedScene {
     pub transform_before: BTreeMap<NodeId, GraphicsState>,
     /// State captured at each resource's declaration.
     pub resources: BTreeMap<ResourceId, GraphicsState>,
+    /// A scope's world transform after its own leading state run. Kept here so
+    /// callers do not replay only part of the evaluator's state semantics.
+    pub(crate) scope_world: BTreeMap<NodeId, Mat4>,
+}
+
+impl EvaluatedScene {
+    /// World transform of a node using the evaluator's own leading-run result.
+    pub(crate) fn world_from_node(&self, id: NodeId) -> Option<Mat4> {
+        self.scope_world
+            .get(&id)
+            .copied()
+            .or_else(|| self.nodes.get(&id).map(|state| state.transform))
+    }
 }
 
 pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
@@ -106,6 +119,7 @@ pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
             nodes: BTreeMap::new(),
             transform_before: BTreeMap::new(),
             resources: BTreeMap::new(),
+            scope_world: BTreeMap::new(),
         },
         coordinates: BTreeMap::new(),
     };
@@ -173,29 +187,8 @@ pub fn world_matrices_from_evaluated(
 }
 
 fn node_world(view: &SceneView, evaluated: &EvaluatedScene, id: NodeId) -> Option<Mat4> {
-    let node = view.node(id)?;
-    let state = evaluated.nodes.get(&id)?;
-    let NodeKind::Scope { children, .. } = &node.data else {
-        return Some(state.transform);
-    };
-    let mut world = state.transform;
-    for child in children {
-        match view.node(*child).map(|node| &node.data) {
-            Some(NodeKind::State {
-                operation: StateOperation::Transform(operation),
-            }) => {
-                let mut child_state = GraphicsState {
-                    transform: world,
-                    ..Default::default()
-                };
-                child_state.apply(operation).ok()?;
-                world = child_state.transform;
-            }
-            Some(NodeKind::State { .. }) => {}
-            _ => break,
-        }
-    }
-    Some(world)
+    view.node(id)?;
+    evaluated.world_from_node(id)
 }
 struct Evaluator<'a> {
     view: SceneView<'a>,
@@ -226,8 +219,20 @@ impl Evaluator<'_> {
                     state.transform = self.referenced_camera_to_world(*camera)?;
                 }
                 self.result.nodes.insert(id, state.clone());
+                let mut leading_state_run = true;
                 for child in children {
+                    let is_state = matches!(
+                        view.node(*child).map(|node| &node.data),
+                        Some(NodeKind::State { .. })
+                    );
+                    if leading_state_run && !is_state {
+                        self.result.scope_world.insert(id, state.transform);
+                        leading_state_run = false;
+                    }
                     self.node(*child, state)?;
+                }
+                if leading_state_run {
+                    self.result.scope_world.insert(id, state.transform);
                 }
                 match scope {
                     ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,

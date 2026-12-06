@@ -779,6 +779,17 @@ impl PreparedAnimation {
 struct PoseEval {
     nodes: BTreeMap<NodeId, GraphicsState>,
     coordinates: BTreeMap<String, Mat4>,
+    /// A scope's world after its own leading state run, matching EvaluatedScene.
+    scope_world: BTreeMap<NodeId, Mat4>,
+}
+
+impl PoseEval {
+    fn world_from_node(&self, id: NodeId) -> Option<Mat4> {
+        self.scope_world
+            .get(&id)
+            .copied()
+            .or_else(|| self.nodes.get(&id).map(|state| state.transform))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -887,7 +898,7 @@ fn apply_pose_node(
                     referenced_pose_camera(scene, document, *camera, eval, overrides)?;
             }
             eval.nodes.insert(id, state.clone());
-            let ordered = ordered_pose_children(
+            let ordered = ordered_pose_children_with_positions(
                 children,
                 &overrides.removed_transforms,
                 overrides
@@ -896,7 +907,20 @@ fn apply_pose_node(
                     .map(Vec::as_slice)
                     .unwrap_or(&[]),
             );
-            for child in ordered {
+            let leading_end = children
+                .iter()
+                .position(|child| {
+                    !matches!(
+                        scene.nodes.get(child).map(|node| &node.data),
+                        Some(NodeKind::State { .. })
+                    )
+                })
+                .unwrap_or(children.len());
+            let mut scope_world = None;
+            for (position, child) in ordered {
+                if scope_world.is_none() && position >= leading_end {
+                    scope_world = Some(state.transform);
+                }
                 match child {
                     PoseChild::Node(child) => {
                         apply_pose_node(scene, document, child, state, eval, overrides)?
@@ -912,6 +936,8 @@ fn apply_pose_node(
                     }
                 }
             }
+            eval.scope_world
+                .insert(id, scope_world.unwrap_or(state.transform));
             match scope {
                 ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,
                 ScopeKind::Transform => {
@@ -979,24 +1005,40 @@ fn apply_pose_node(
     Ok(())
 }
 
+#[cfg(test)]
 fn ordered_pose_children(
     children: &[NodeId],
     removed: &BTreeSet<NodeId>,
     injection_points: &[(usize, NodeId)],
 ) -> Vec<PoseChild> {
+    ordered_pose_children_with_positions(children, removed, injection_points)
+        .into_iter()
+        .map(|(_, child)| child)
+        .collect()
+}
+
+/// `ordered_pose_children` with each entry's position in the original
+/// `children` list. Scope-world recording needs the position to tell an
+/// injected target that replaces a leading transform run (inside the run) from
+/// one that carries an object's own local transform (at the boundary).
+fn ordered_pose_children_with_positions(
+    children: &[NodeId],
+    removed: &BTreeSet<NodeId>,
+    injection_points: &[(usize, NodeId)],
+) -> Vec<(usize, PoseChild)> {
     let mut injections = injection_points.to_vec();
     injections.sort_by_key(|(position, _)| *position);
     let mut injections = injections.into_iter().peekable();
     let mut ordered = Vec::with_capacity(children.len() + injection_points.len());
     for position in 0..=children.len() {
         while injections.peek().is_some_and(|(at, _)| *at <= position) {
-            let (_, target) = injections.next().unwrap();
-            ordered.push(PoseChild::Target(target));
+            let (at, target) = injections.next().unwrap();
+            ordered.push((at, PoseChild::Target(target)));
         }
         if let Some(child) = children.get(position)
             && !removed.contains(child)
         {
-            ordered.push(PoseChild::Node(*child));
+            ordered.push((position, PoseChild::Node(*child)));
         }
     }
     ordered
@@ -1168,7 +1210,7 @@ fn pose_node_world(
 ) -> Option<Mat4> {
     scene.nodes.get(&id)?;
     let state = evaluated.nodes.get(&id)?;
-    let Some(NodeKind::Scope { children, .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
+    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
         return Some(state.transform);
     };
     if let Some(target) = targets.iter().find(|t| t.node == id) {
@@ -1178,26 +1220,9 @@ fn pose_node_world(
             .unwrap_or(target.base_local);
         return Some(state.transform.compose(local));
     }
-    // A scope that is not an animation target still owns its leading
-    // transform run; `state.transform` is only its entry state.
-    let mut world = state.transform;
-    for child in children {
-        match scene.nodes.get(child).map(|node| &node.data) {
-            Some(NodeKind::State {
-                operation: StateOperation::Transform(operation),
-            }) => {
-                let mut child_state = GraphicsState {
-                    transform: world,
-                    ..Default::default()
-                };
-                child_state.apply(operation).ok()?;
-                world = child_state.transform;
-            }
-            Some(NodeKind::State { .. }) => {}
-            _ => break,
-        }
-    }
-    Some(world)
+    // The evaluator already replayed the leading state run, including any
+    // named coordinate-system resets.
+    evaluated.world_from_node(id)
 }
 
 fn prepared_local(target: &PreparedTarget, replacement: &Replacements) -> Mat4 {
@@ -1920,18 +1945,7 @@ fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> Fr
 
 fn base_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
     scene.nodes.get(&id)?;
-    node_world(evaluated, scene, id)
-}
-
-fn node_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
-    let state = evaluated.nodes.get(&id)?;
-    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
-        return Some(state.transform);
-    };
-    prepare_target(scene, evaluated, id, id, "", &[])
-        .ok()
-        .map(|target| state.transform.compose(target.base_local))
-        .or(Some(state.transform))
+    evaluated.world_from_node(id)
 }
 
 pub(crate) fn camera_fov(
