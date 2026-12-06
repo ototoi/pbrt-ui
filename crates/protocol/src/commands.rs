@@ -139,6 +139,10 @@ pub struct Job {
     /// Total units for jobs that report progress (render_sequence).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    /// Absolute path of the frame image a sequence job most recently
+    /// finished; clients read it directly, with no image transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame_file: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

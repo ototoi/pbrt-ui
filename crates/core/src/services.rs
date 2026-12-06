@@ -147,6 +147,9 @@ pub struct StatusUpdate {
     pub done: u64,
     pub total: u64,
     pub phase: String,
+    /// Absolute path of the frame image most recently finished, when the
+    /// job publishes files the desktop can read directly.
+    pub last_frame_file: Option<String>,
 }
 /// A temp directory only this user can enter: render jobs and previews hold
 /// the scene and hard links to project assets. Windows' `%TEMP%` is already

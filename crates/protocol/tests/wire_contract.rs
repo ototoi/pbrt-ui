@@ -272,6 +272,40 @@ fn test_ipr_requests_are_deduplicated_by_canonical_operation() {
 }
 
 #[test]
+fn test_job_last_frame_file_defaults_and_round_trips() {
+    use protocol::commands::Job;
+    let base = json!({
+        "job_id":"00000000-0000-0000-0000-000000000001",
+        "kind":"render_sequence",
+        "state":"running",
+        "phase":"frame 1 / 3",
+        "root_path":"",
+        "scene_id":null,
+        "error":null
+    });
+    let job: Job = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(job.last_frame_file, None);
+    assert!(
+        serde_json::to_value(&job)
+            .unwrap()
+            .get("last_frame_file")
+            .is_none()
+    );
+
+    let mut with_frame = base;
+    with_frame["last_frame_file"] = json!("/tmp/frames/frame_000000.exr");
+    let job: Job = serde_json::from_value(with_frame).unwrap();
+    assert_eq!(
+        job.last_frame_file.as_deref(),
+        Some("/tmp/frames/frame_000000.exr")
+    );
+    assert_eq!(
+        serde_json::to_value(&job).unwrap()["last_frame_file"],
+        "/tmp/frames/frame_000000.exr"
+    );
+}
+
+#[test]
 fn test_animation_render_sequence_params_round_trip() {
     use protocol::commands::AnimationRenderSequenceParams;
     let request: Request = serde_json::from_str(

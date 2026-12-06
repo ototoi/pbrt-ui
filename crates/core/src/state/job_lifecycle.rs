@@ -54,6 +54,7 @@ impl CoreState {
                 artifacts: Vec::new(),
                 done: None,
                 total: None,
+                last_frame_file: None,
             };
             self.job_indices.insert(id, self.jobs.len());
             self.jobs.push(JobRecord {
@@ -102,6 +103,9 @@ impl CoreState {
                         job.done = Some(frames);
                         job.total = Some(frames);
                     }
+                    if let Some(path) = value["last_frame_file"].as_str() {
+                        job.last_frame_file = Some(path.to_owned());
+                    }
                     job.result = Some(value);
                 }
                 Err(error) => {
@@ -127,6 +131,9 @@ impl CoreState {
         job.done = Some(update.done);
         job.total = Some(update.total);
         job.phase = update.phase;
+        if update.last_frame_file.is_some() {
+            job.last_frame_file = update.last_frame_file;
+        }
         self.emit_job(update.job_id);
     }
     pub(crate) fn service_started(&mut self, id: JobId) {
