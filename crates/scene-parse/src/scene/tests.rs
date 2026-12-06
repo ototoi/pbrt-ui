@@ -1,12 +1,15 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scene(source: &str) -> PreviewGeometry {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("pbrt-ui-scene-parse-{unique}"));
+    // Parallel tests can read the same clock tick (macOS); a counter keeps dirs apart.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "pbrt-ui-scene-parse-{}-{unique}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("scene.pbrt");
     fs::write(&path, source).unwrap();
@@ -97,14 +100,14 @@ fn media_note_is_reported_once_per_declared_medium() {
 }
 
 #[test]
-fn instances_and_animated_shapes_are_drawn_at_supported_times() {
+fn instances_and_animated_shapes_use_the_start_pose() {
     let result = scene(
         "ObjectBegin \"part\"\nShape \"sphere\"\nObjectEnd\nObjectInstance \"part\"\nActiveTransform StartTime\nTranslate 1 0 0\nShape \"sphere\"\nActiveTransform All\nIdentity\nShape \"sphere\"",
     );
     assert_eq!(result.manifest.draws.len(), 3);
     assert!(result.manifest.draws[0].instance_source.is_some());
-    assert_eq!(result.manifest.supported_times.len(), 61);
-    assert_eq!(result.manifest.draws[1].world_from_object.len(), 61);
+    assert_eq!(result.manifest.supported_times, vec![0.0]);
+    assert_eq!(result.manifest.draws[1].world_from_object.len(), 1);
     assert!(result.diagnostics.is_empty());
 }
 

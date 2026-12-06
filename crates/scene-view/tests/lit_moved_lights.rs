@@ -53,6 +53,16 @@ fn floor_peak(frame: &scene_view::PreviewFrame, floor: u32) -> (usize, u8) {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn a_moved_point_light_relights_through_update_scene() {
+    point_light_relights(false);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn point_light_placement_relights_and_restores_without_installing() {
+    point_light_relights(true);
+}
+
+fn point_light_relights(placement_only: bool) {
     let _guard = GPU.lock().unwrap_or_else(|error| error.into_inner());
     let scene = parsed(&format!(
         "{HEADER_96}{LOOK_DOWN}WorldBegin\n\
@@ -76,9 +86,15 @@ fn a_moved_point_light_relights_through_update_scene() {
     assert_eq!(moved.lights.len(), 1, "the fixture declares one light");
     let delta = translation(4., 0., 0.);
     moved.lights[0].world_from_light = product(delta, moved.lights[0].world_from_light);
-    renderer
-        .update_scene(&moved, &scene.blobs, &std::collections::BTreeMap::new())
-        .unwrap();
+    if placement_only {
+        renderer
+            .update_placements(&moved.draws, Some(&moved.lights))
+            .unwrap();
+    } else {
+        renderer
+            .update_scene(&moved, &scene.blobs, &std::collections::BTreeMap::new())
+            .unwrap();
+    }
     let after = renderer
         .render(camera, 96, 96, PreviewMode::Lit, 0.)
         .unwrap();
@@ -108,6 +124,16 @@ fn a_moved_point_light_relights_through_update_scene() {
         before_bright,
         after.rgba[before_index * 4]
     );
+    if placement_only {
+        renderer
+            .update_placements(&scene.manifest.draws, Some(&scene.manifest.lights))
+            .unwrap();
+        let restored = renderer
+            .render(camera, 96, 96, PreviewMode::Lit, 0.)
+            .unwrap();
+        assert_eq!(restored.rgba, before.rgba);
+        assert_eq!(renderer.stats().mesh_uploads, uploads);
+    }
 }
 
 /// A moved area-light SHAPE relights through `update_draws`: `lit::rebind`

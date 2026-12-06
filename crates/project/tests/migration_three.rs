@@ -10,6 +10,8 @@ fn asset(location: &str, bytes: &[u8]) -> Asset {
         sha256: format!("{:x}", Sha256::digest(bytes)),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     }
 }
 
@@ -179,6 +181,8 @@ fn a_migrated_sidecar_keeps_the_import_provenance_of_its_source() {
                 },
             }),
         }),
+
+        references: Vec::new(),
     };
     document.assets.insert(asset.id, asset.clone());
     document.folders.insert("Images".into());

@@ -68,7 +68,7 @@ fn worlds(session: &ProjectSession) -> std::collections::BTreeMap<NodeId, Mat4> 
         .unwrap()
         .nodes
         .into_iter()
-        .map(|(id, state)| (id, state.start))
+        .map(|(id, state)| (id, state.transform))
         .collect()
 }
 
@@ -283,8 +283,7 @@ fn an_identity_local_writes_no_identity() {
 #[test]
 fn refuses_what_has_no_single_local_transform() {
     let mut document = ProjectDocument::new("Refusals");
-    let (h, k) = (sphere("H"), sphere("K"));
-    let ids = (h.id, k.id);
+    let h = sphere("H");
     let uses = Node::new(
         "CoordSysTransform",
         NodeKind::State {
@@ -292,19 +291,12 @@ fn refuses_what_has_no_single_local_transform() {
         },
     );
     let h_group = group(&mut document, "HG", vec![uses, h]);
-    let active = Node::new(
-        "ActiveTransform",
-        NodeKind::State {
-            operation: StateOperation::ActiveTransform(ActiveSamples::End),
-        },
-    );
-    let k_group = group(&mut document, "KG", vec![active, k]);
+    let h_group_id = h_group.id;
     append_world(&mut document, h_group);
-    append_world(&mut document, k_group);
     let world = scene(&document).world;
     let mut session = ProjectSession::new(document).unwrap();
     let identity = LocalTransform::Matrix(Mat4::identity().0);
-    for node in [ids.0, ids.1, world] {
+    for node in [h_group_id, world] {
         assert!(set(&mut session, node, identity.clone()).is_err());
     }
     let Fixture { mut session, a, .. } = fixture();
@@ -313,34 +305,6 @@ fn refuses_what_has_no_single_local_transform() {
     assert!(set(&mut session, a, LocalTransform::Matrix(matrix)).is_err());
     let value = trs([0.; 3], [f64::INFINITY, 0., 0.], [1.; 3]);
     assert!(set(&mut session, a, LocalTransform::Trs(value)).is_err());
-}
-
-#[test]
-fn refuses_an_inherited_single_sample_selection() {
-    // `ActiveTransform EndTime` before the group: new states would set only
-    // the end sample and make the static sphere animated.
-    let mut document = ProjectDocument::new("Inherited active");
-    let s = sphere("S");
-    let s_id = s.id;
-    let g = group(&mut document, "G", vec![s]);
-    append_world(
-        &mut document,
-        Node::new(
-            "ActiveTransform",
-            NodeKind::State {
-                operation: StateOperation::ActiveTransform(ActiveSamples::End),
-            },
-        ),
-    );
-    append_world(&mut document, g);
-    let mut session = ProjectSession::new(document).unwrap();
-    let error = set(
-        &mut session,
-        s_id,
-        LocalTransform::Trs(trs([1., 0., 0.], [0.; 3], [1.; 3])),
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("animated"), "{error}");
 }
 
 #[test]
@@ -358,7 +322,7 @@ fn edits_objects_inside_an_object_definition() {
         evaluate(&session.snapshot().scene_view().unwrap())
             .unwrap()
             .nodes[&shape]
-            .start
+            .transform
     };
     assert!(approx_eq(&world(&session), &compose(&value)));
     // The dedicated group lives in the definition table too.

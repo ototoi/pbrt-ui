@@ -129,14 +129,13 @@ cargo xtask dist --dev                                      # debug build into t
 
 - **Mesh buffers:** the viewport caches object-space vertex and triangle/wireframe index
   buffers per mesh, and shares them across placements.
-  - Camera, mode and animation-time changes reuse those buffers and update only the view and
+  - Camera, mode and animation-pose changes reuse those buffers and update only the view and
     instance data.
   - A changed mesh invalidates only its own cache entries.
 - **Render targets:** they and the readback buffers are reused until the viewport size changes.
 - **Frames:** the desktop keeps only the latest completed viewport frame.
-- **Animation:** animated transforms use PBRT-style translation, quaternion rotation and scale
-  interpolation with 61 shutter samples. The Scene toolbar slider selects the viewport and
-  capture time.
+- **Animation:** the timeline playhead selects the preview pose; the viewport and
+  capture use that same evaluated pose. The legacy view time is always `0`.
 
 ### Preview limits
 

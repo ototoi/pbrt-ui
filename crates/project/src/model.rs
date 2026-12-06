@@ -1,4 +1,4 @@
-use crate::{CoordinateSystem, Result, Revision};
+use crate::{Animator, CoordinateSystem, Result, Revision};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -91,7 +91,7 @@ pub struct ImportRecord {
     pub occurrences: BTreeMap<OccurrenceId, SourceOccurrence>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportDialect {
     PbrtR4,
@@ -155,6 +155,10 @@ pub struct Asset {
     pub sha256: String,
     pub size: u64,
     pub origin: Option<AssetOrigin>,
+    /// Asset IDs referenced by structured payloads such as animation timelines.
+    /// Empty for ordinary binary payloads; persisted in metadata for reverse lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<AssetId>,
 }
 impl Asset {
     /// Content-addressed handle used by the store's object API.
@@ -306,14 +310,6 @@ pub enum ConfigurationKind {
     Accelerator,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActiveSamples {
-    All,
-    Start,
-    End,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -357,8 +353,6 @@ pub enum MaterialBinding {
 )]
 pub enum StateOperation {
     Transform(TransformOperation),
-    ActiveTransform(ActiveSamples),
-    TransformTimes([f64; 2]),
     Material(MaterialBinding),
     Medium {
         inside: Option<ResourceId>,
@@ -440,6 +434,14 @@ pub struct Node {
     pub origin: Option<Origin>,
     #[serde(default = "node_active_by_default", skip_serializing_if = "is_true")]
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animator: Option<Animator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_override: Option<String>,
+    /// Optional original local TRS hint (glTF quaternion order x,y,z,w).
+    /// Used only when it still composes to the current local matrix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_trs: Option<crate::BaseTrs>,
     pub data: NodeKind,
 }
 
@@ -459,6 +461,9 @@ impl Node {
             edition: Revision::initial(),
             origin: None,
             active: true,
+            animator: None,
+            binding_override: None,
+            base_trs: None,
             data,
         }
     }
@@ -473,14 +478,40 @@ pub struct DeclarationState {
     pub graphics: Option<CapturedGraphics>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapturedTransform {
-    /// Row-major f64, start/end samples of the declaration's CTM.
+    /// Row-major f64, the declaration's static CTM. Kept as `start`/`end`
+    /// for the on-disk shape; the static invariant is `start == end`.
     pub start: [f64; 16],
     pub end: [f64; 16],
-    pub active: ActiveSamples,
-    pub times: [f64; 2],
+}
+
+impl<'de> Deserialize<'de> for CapturedTransform {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Older projects wrote the retired shutter fields. Accept and ignore
+        // them so existing static projects keep opening; new writes contain
+        // only the two equal matrices.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Stored {
+            start: [f64; 16],
+            end: [f64; 16],
+            #[serde(default)]
+            active: Option<serde::de::IgnoredAny>,
+            #[serde(default)]
+            times: Option<serde::de::IgnoredAny>,
+        }
+        let stored = Stored::deserialize(deserializer)?;
+        Ok(Self {
+            start: stored.start,
+            end: stored.end,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

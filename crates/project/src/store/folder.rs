@@ -44,6 +44,8 @@ pub struct AssetMeta {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<AssetMetaOrigin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<AssetId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +78,68 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<NodeId>::deserialize(deserializer).map(Some)
+}
+
+/// The first node of a raw scene record that still uses the retired
+/// AnimatedTransform representation: an `active_transform` /
+/// `transform_times` state operation, or a camera pose whose two samples
+/// differ. Scene files are checked before deserialization so the error can
+/// name the scene and node instead of failing on the removed variants.
+pub(super) fn legacy_animated_node_fields(node: &serde_json::Value) -> Option<(NodeId, String)> {
+    let data = node.get("data")?;
+    let operation = data.get("operation");
+    let legacy_state = data.get("kind").and_then(serde_json::Value::as_str) == Some("state")
+        && matches!(
+            operation
+                .and_then(|operation| operation.get("kind"))
+                .and_then(serde_json::Value::as_str),
+            Some("active_transform" | "transform_times")
+        );
+    let legacy_pose = data.get("kind").and_then(serde_json::Value::as_str) == Some("entity")
+        && data.get("entity").and_then(serde_json::Value::as_str) == Some("camera")
+        && data
+            .get("pose")
+            .filter(|pose| !pose.is_null())
+            .is_some_and(|pose| {
+                let start = pose.get("start");
+                let end = pose.get("end");
+                start.is_some_and(serde_json::Value::is_array)
+                    && end.is_some_and(serde_json::Value::is_array)
+                    && start != end
+            });
+    if !(legacy_state || legacy_pose) {
+        return None;
+    }
+    let id = serde_json::from_value(node.get("id")?.clone()).ok()?;
+    let label = node
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    Some((id, label))
+}
+
+fn legacy_animated_node(raw: &serde_json::Value) -> Option<(NodeId, String)> {
+    raw.get("nodes")?
+        .as_array()?
+        .iter()
+        .find_map(legacy_animated_node_fields)
+}
+
+fn reject_legacy_animated_scene(raw: &serde_json::Value) -> Result<()> {
+    reject_legacy_animated_nodes(raw, "scene")
+}
+
+fn reject_legacy_animated_nodes(raw: &serde_json::Value, fallback: &str) -> Result<()> {
+    if let Some((node, label)) = legacy_animated_node(raw) {
+        let scene = raw
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(fallback)
+            .to_owned();
+        return Err(ProjectError::LegacyAnimatedTransform { scene, node, label });
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -371,6 +435,7 @@ impl FolderStore {
                 "scene" => {
                     let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    reject_legacy_animated_scene(&raw)?;
                     if !matches!(
                         raw["format"].as_str(),
                         Some(FOLDER_SCENE_FORMAT) | Some(LEGACY_SCENE_FORMAT)
@@ -456,6 +521,7 @@ impl FolderStore {
                 "resource" => {
                     let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    reject_legacy_animated_nodes(&raw, "resource")?;
                     if raw["format"].as_str() != Some(FOLDER_RESOURCE_FORMAT)
                         && contains_owned_object_field(&raw)
                     {
@@ -546,6 +612,10 @@ impl FolderStore {
                     // asset's content now, and the next save rewrites the sidecar.
                     let sha256 = format!("{:x}", hasher.finalize());
                     let id = AssetId(meta.id);
+                    let media_type = meta
+                        .media_type
+                        .unwrap_or_else(|| "application/octet-stream".into());
+                    validate_animation_references(&path, &media_type, &meta.references)?;
                     let origin = meta.origin.map(|origin| AssetOrigin {
                         logical_path: origin.logical_path,
                         origin: None,
@@ -555,12 +625,11 @@ impl FolderStore {
                         Asset {
                             id,
                             location: relative.to_string_lossy().replace('\\', "/"),
-                            media_type: meta
-                                .media_type
-                                .unwrap_or_else(|| "application/octet-stream".into()),
+                            media_type,
                             sha256,
                             size,
                             origin,
+                            references: meta.references,
                         },
                     );
                 }
@@ -596,6 +665,7 @@ impl FolderStore {
                         logical_path: origin.logical_path,
                         origin: None,
                     }),
+                    references: meta.references,
                 },
             );
         }
@@ -666,6 +736,7 @@ impl FolderStore {
                     sha256: format!("{:x}", Sha256::digest(b"")),
                     size,
                     origin: None,
+                    references: Vec::new(),
                 },
             );
         }
@@ -869,6 +940,7 @@ impl FolderStore {
             sha256: Some(asset.sha256.clone()),
             size: Some(asset.size),
             origin: origin.or_else(|| model_asset_origin(asset)),
+            references: asset.references.clone(),
         };
         // `write_json_atomic` publishes the sidecar before syncing its
         // directory: register it first (unless something else already sat
@@ -1091,6 +1163,7 @@ impl FolderStore {
                     sha256: Some(asset.sha256.clone()),
                     size: Some(asset.size),
                     origin,
+                    references: asset.references.clone(),
                 },
             )?;
         }
@@ -1442,6 +1515,7 @@ impl FolderStore {
                     sha256: None,
                     size: None,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1514,6 +1588,7 @@ impl FolderStore {
                     sha256: None,
                     size: None,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1575,6 +1650,7 @@ impl FolderStore {
                             sha256: Some(hash),
                             size: Some(asset.size),
                             origin: saved_origin.clone(),
+                            references: asset.references.clone(),
                         })?,
                     );
                     continue;
@@ -1596,6 +1672,7 @@ impl FolderStore {
                             sha256: Some(asset.sha256.clone()),
                             size: Some(asset.size),
                             origin: saved_origin.clone(),
+                            references: asset.references.clone(),
                         })?,
                     );
                     continue;
@@ -1603,6 +1680,40 @@ impl FolderStore {
                 // Body and sidecar are both gone and no bytes were pinned:
                 // the record stays missing, and the files stay absent.
                 continue;
+            }
+            if let Some(lease) = snapshot.payload_by(asset.id) {
+                if lease.sha256() != asset.sha256 || lease.size() != asset.size {
+                    return Err(invalid("staged asset bytes do not match the project model"));
+                }
+                let (existing_hash, existing_size) = hash_file(&source)?;
+                if existing_hash != asset.sha256 || existing_size != asset.size {
+                    // Mutable structured payloads can keep their asset
+                    // identity while replacing their bytes transactionally.
+                    // Only replace the exact body this store opened; an
+                    // external rewrite is never overwritten.
+                    if file_stamp(&source)? != self.baseline.get(&current).copied() {
+                        return Err(ProjectError::SourceChanged(project_path(&current)));
+                    }
+                    let bytes = read_bounded(lease.path(), MAX_OBJECT_BYTES)?;
+                    expected.insert(target.clone());
+                    writes.insert(target.clone(), bytes);
+                    let target_meta = meta_path(&target);
+                    expected.insert(target_meta.clone());
+                    writes.insert(
+                        target_meta,
+                        json_bytes(&AssetMeta {
+                            format: FOLDER_META_FORMAT.to_owned(),
+                            id: asset.id.0,
+                            kind: "asset".into(),
+                            media_type: Some(asset.media_type.clone()),
+                            sha256: Some(asset.sha256.clone()),
+                            size: Some(asset.size),
+                            origin: saved_origin.clone(),
+                            references: asset.references.clone(),
+                        })?,
+                    );
+                    continue;
+                }
             }
             let input = File::open(&source)?;
             let mut bytes = Vec::new();
@@ -1629,6 +1740,7 @@ impl FolderStore {
                     sha256: Some(hash),
                     size: Some(asset.size),
                     origin: saved_origin,
+                    references: asset.references.clone(),
                 })?,
             );
         }
@@ -1666,6 +1778,7 @@ impl FolderStore {
                     sha256,
                     size,
                     origin: None,
+                    references: Vec::new(),
                 })?,
             );
         }
@@ -1773,6 +1886,37 @@ impl FolderStore {
         }
         Ok(())
     }
+}
+
+fn validate_animation_references(
+    path: &Path,
+    media_type: &str,
+    recorded: &[AssetId],
+) -> Result<()> {
+    if media_type != crate::TIMELINE_MEDIA_TYPE {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&read_bounded(path, crate::MAX_ANIMATION_ASSET_BYTES)?)?;
+    if value.get("format").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Ok(());
+    }
+    let timeline: crate::AnimationTimeline = serde_json::from_value(value)?;
+    let actual = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
+        .collect::<std::collections::BTreeSet<_>>();
+    let recorded = recorded
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    if actual != recorded {
+        return Err(invalid(
+            "timeline payload references do not match its sidecar",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn asset_file_by_id(
@@ -2679,6 +2823,127 @@ mod tests {
         assert!(file.exists());
     }
 
+    fn only_scene_file(root: &Path) -> PathBuf {
+        fs::read_dir(root.join("Assets/Scenes"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("scene"))
+            .expect("one scene file")
+    }
+
+    #[test]
+    fn legacy_animated_state_nodes_are_refused_without_touching_the_file() {
+        for (kind, value) in [
+            ("active_transform", serde_json::json!("start")),
+            ("transform_times", serde_json::json!([0.0, 1.0])),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("Legacy");
+            let project_id = ProjectId::new();
+            let mut store =
+                FolderStore::create(&path, project_id, "Legacy", Revision::initial()).unwrap();
+            let mut document = ProjectDocument::new("Legacy");
+            document.id = project_id;
+            store
+                .save(&ProjectSession::new(document).unwrap().snapshot())
+                .unwrap();
+            drop(store);
+
+            let scene_path = only_scene_file(&path);
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+            let node_id = NodeId::new();
+            file["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": node_id,
+                    "label": "Legacy motion",
+                    "edition": "0",
+                    "origin": null,
+                    "data": {
+                        "kind": "state",
+                        "operation": {"kind": kind, "value": value},
+                    },
+                }));
+            fs::write(&scene_path, serde_json::to_vec(&file).unwrap()).unwrap();
+            let before = fs::read(&scene_path).unwrap();
+
+            let error = match FolderStore::open_project(&path) {
+                Ok(_) => panic!("legacy animated project unexpectedly opened"),
+                Err(error) => error,
+            };
+            match &error {
+                ProjectError::LegacyAnimatedTransform { scene, node, label } => {
+                    assert_eq!(scene, "Legacy");
+                    assert_eq!(*node, node_id);
+                    assert_eq!(label, "Legacy motion");
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+            assert!(error.to_string().contains("legacy_animated_transform"));
+            assert_eq!(fs::read(&scene_path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn legacy_animated_camera_pose_is_refused_without_touching_the_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Legacy camera");
+        let project_id = ProjectId::new();
+        let mut store =
+            FolderStore::create(&path, project_id, "Legacy camera", Revision::initial()).unwrap();
+        let mut document = ProjectDocument::new("Legacy camera");
+        document.id = project_id;
+        let scene_id = document.default_scene.unwrap();
+        let camera = Node::new(
+            "Camera",
+            NodeKind::Entity {
+                entity: EntityKind::Camera,
+                implementation: "perspective".into(),
+                parameters: Vec::new(),
+                pose: Some(CameraPose {
+                    start: crate::math::Mat4::identity().0,
+                    end: crate::math::Mat4::identity().0,
+                }),
+            },
+        );
+        let camera_id = camera.id;
+        let scene = Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+        scene.options.push(camera_id);
+        scene.nodes.insert(camera_id, camera);
+        store
+            .save(&ProjectSession::new(document).unwrap().snapshot())
+            .unwrap();
+        drop(store);
+
+        let scene_path = only_scene_file(&path);
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+        let node = file["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|node| node["id"] == serde_json::json!(camera_id))
+            .unwrap();
+        node["data"]["pose"]["end"][3] = serde_json::json!(4.0);
+        fs::write(&scene_path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let before = fs::read(&scene_path).unwrap();
+
+        let error = match FolderStore::open_project(&path) {
+            Ok(_) => panic!("legacy animated project unexpectedly opened"),
+            Err(error) => error,
+        };
+        match &error {
+            ProjectError::LegacyAnimatedTransform { node, label, .. } => {
+                assert_eq!(*node, camera_id);
+                assert_eq!(label, "Camera");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(fs::read(&scene_path).unwrap(), before);
+    }
+
     #[test]
     fn scene_format_distinguishes_missing_camera_from_explicit_null() {
         let base = serde_json::json!({
@@ -2977,6 +3242,7 @@ mod tests {
             sha256: Some("0".repeat(64)),
             size: Some(5),
             origin: None,
+            references: Vec::new(),
         };
         write_json_atomic(&PathBuf::from(format!("{}.meta", asset.display())), &meta).unwrap();
         let second = path.join("Assets/other.bin");
@@ -3062,6 +3328,8 @@ mod tests {
                 sha256: hash,
                 size: bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             },
         );
         let session = ProjectSession::new(document.clone()).unwrap();
@@ -3411,6 +3679,8 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(bytes)),
                 size: bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             },
         );
         let session = ProjectSession::new(document.clone()).unwrap();
@@ -3481,6 +3751,8 @@ mod tests {
                     sha256: format!("{:x}", Sha256::digest(bytes.as_bytes())),
                     size: bytes.len() as u64,
                     origin: None,
+
+                    references: Vec::new(),
                 },
             ));
         }
@@ -3542,6 +3814,8 @@ mod tests {
                 sha256: format!("{:x}", Sha256::digest(BATCH_PAYLOAD)),
                 size: BATCH_PAYLOAD.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             })
             .collect()
     }

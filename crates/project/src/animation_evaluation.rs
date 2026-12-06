@@ -1,0 +1,1955 @@
+//! Prepared scene-node animation evaluation.
+//!
+//! A prepared plan owns a static base snapshot. Every sample starts again from
+//! that base; interpolated matrices are never fed back into later samples.
+use crate::math::{Mat4, inverse};
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod animation_preview;
+
+pub use animation_preview::{animation_delta, apply_pose_to_preview};
+
+const EPSILON: f64 = 1e-9;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseTrs {
+    pub translation: [f64; 3],
+    /// glTF order: x, y, z, w.
+    pub rotation: [f64; 4],
+    pub scale: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationDiagnostic {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<AnimationProperty>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FramePose {
+    pub world_from_node: BTreeMap<NodeId, Mat4>,
+    pub world_from_light: BTreeMap<NodeId, Mat4>,
+    pub camera_to_world: BTreeMap<NodeId, Mat4>,
+    pub fov_degrees: BTreeMap<NodeId, f64>,
+    pub diagnostics: Vec<AnimationDiagnostic>,
+}
+
+/// One animated transform run as an export replacement: the scope holding the
+/// run, the transform nodes to replace, and the local matrix at the sample
+/// time. The first transform node receives the replacement; the remaining
+/// nodes are omitted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportTarget {
+    pub scope: NodeId,
+    pub transform_ids: Vec<NodeId>,
+    pub local: Mat4,
+    /// The animated node and its injection point in `scope`. They let the
+    /// writer handle targets that have no transform run to replace.
+    pub node: NodeId,
+    pub run_start: usize,
+}
+
+/// The exportable pose of one frame: every target's local replacement plus
+/// the render camera's world pose and vertical fov.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportFrame {
+    pub targets: Vec<ExportTarget>,
+    pub camera_to_world: Mat4,
+    pub fov_degrees: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+struct Components {
+    translation: bool,
+    rotation: bool,
+    scale: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PreparedTarget {
+    node: NodeId,
+    binding: String,
+    target_path: Vec<String>,
+    scope: NodeId,
+    run_start: usize,
+    transform_ids: Vec<NodeId>,
+    base_local: Mat4,
+    base_trs: Option<LocalTrs>,
+    invalid_rotation_scale: bool,
+    sources: Vec<PreparedSource>,
+}
+
+#[derive(Clone, Debug)]
+struct PreparedSource {
+    track_index: usize,
+    placement_index: usize,
+    channel: AnimationChannel,
+}
+
+#[derive(Clone, Debug)]
+struct PreparedPlacement {
+    #[allow(dead_code)]
+    id: uuid::Uuid,
+    clip: AnimationClip,
+    start_seconds: f64,
+    source_start_seconds: f64,
+    duration_seconds: f64,
+}
+
+#[derive(Clone, Debug)]
+struct PreparedTrack {
+    binding: String,
+    placements: Vec<PreparedPlacement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ConflictKey {
+    node: NodeId,
+    property: AnimationProperty,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalTrs {
+    translation: [f64; 3],
+    rotation: [f64; 4],
+    scale: [f64; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct PreparedAnimation {
+    document: ProjectDocument,
+    scene_id: SceneId,
+    base_world: BTreeMap<NodeId, Mat4>,
+    base_frame: FramePose,
+    targets: Vec<PreparedTarget>,
+    tracks: Vec<PreparedTrack>,
+    conflicts: BTreeMap<ConflictKey, Vec<(f64, f64)>>,
+    diagnostics: Vec<AnimationDiagnostic>,
+    timeline_duration: f64,
+    fps: u32,
+}
+
+impl PreparedAnimation {
+    pub fn prepare(
+        view: &SceneView<'_>,
+        timeline: &AnimationTimeline,
+        clips: &BTreeMap<AssetId, AnimationClip>,
+    ) -> Self {
+        let mut diagnostics = Vec::new();
+        let base_evaluated = match evaluate(view) {
+            Ok(evaluated) => evaluated,
+            Err(error) => {
+                diagnostics.push(diag(
+                    "animation_base_evaluation_failed",
+                    format!("base scene cannot be evaluated: {error}"),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                ));
+                return Self::empty(view, timeline, diagnostics);
+            }
+        };
+        let mut tracks = Vec::new();
+        let timeline_valid = timeline.format == 1
+            && timeline.fps > 0
+            && timeline.duration_seconds.is_finite()
+            && timeline.duration_seconds >= 0.0;
+        if !timeline_valid {
+            diagnostics.push(diag(
+                "animation_timeline_invalid",
+                "unsupported or invalid timeline payload".into(),
+                None,
+                None,
+                Vec::new(),
+                None,
+            ));
+        }
+        if let Err(error) = timeline.validate(clips) {
+            diagnostics.push(diag(
+                "animation_timeline_invalid",
+                error.to_string(),
+                None,
+                None,
+                Vec::new(),
+                None,
+            ));
+        }
+
+        for track in &timeline.tracks {
+            let matching: Vec<&Node> = view
+                .scene
+                .nodes
+                .values()
+                .filter(|node| {
+                    effective_binding(view.scene, view.document, node)
+                        .is_some_and(|binding| binding == track.binding)
+                        && animation_target_kind(&node.data)
+                })
+                .collect();
+            if matching.is_empty() {
+                diagnostics.push(diag(
+                    "animation_binding_unresolved",
+                    format!("no scene node has Animator binding {:?}", track.binding),
+                    None,
+                    Some(track.binding.clone()),
+                    Vec::new(),
+                    None,
+                ));
+            }
+            let mut placements = Vec::new();
+            for placement in &track.placements {
+                let Some(clip_asset) = view.document.assets.get(&placement.clip) else {
+                    diagnostics.push(diag(
+                        "animation_clip_missing",
+                        format!("timeline references missing clip {}", placement.clip),
+                        None,
+                        Some(track.binding.clone()),
+                        Vec::new(),
+                        None,
+                    ));
+                    continue;
+                };
+                if clip_asset.media_type != CLIP_MEDIA_TYPE {
+                    diagnostics.push(diag(
+                        "animation_clip_invalid",
+                        format!("{} is not an animation clip", placement.clip),
+                        None,
+                        Some(track.binding.clone()),
+                        Vec::new(),
+                        None,
+                    ));
+                    continue;
+                }
+                let Some(clip) = clips.get(&placement.clip) else {
+                    diagnostics.push(diag(
+                        "animation_clip_missing",
+                        format!("clip payload {} is unavailable", placement.clip),
+                        None,
+                        Some(track.binding.clone()),
+                        Vec::new(),
+                        None,
+                    ));
+                    continue;
+                };
+                if clip.validate().is_err() {
+                    diagnostics.push(diag(
+                        "animation_clip_invalid",
+                        format!("clip {} has invalid payload", placement.clip),
+                        None,
+                        Some(track.binding.clone()),
+                        Vec::new(),
+                        None,
+                    ));
+                    continue;
+                }
+                placements.push(PreparedPlacement {
+                    id: placement.id,
+                    clip: clip.clone(),
+                    start_seconds: placement.start_seconds,
+                    source_start_seconds: placement.source_start_seconds,
+                    duration_seconds: placement.duration_seconds,
+                });
+            }
+            tracks.push(PreparedTrack {
+                binding: track.binding.clone(),
+                placements,
+            });
+        }
+
+        let scene_nodes = &view.scene.nodes;
+        let mut targets: Vec<PreparedTarget> = Vec::new();
+        let mut target_keys = BTreeSet::new();
+        for (track_index, track) in tracks.iter().enumerate() {
+            let matching: Vec<NodeId> = scene_nodes
+                .values()
+                .filter(|node| {
+                    effective_binding(view.scene, view.document, node)
+                        .is_some_and(|binding| binding == track.binding)
+                        && animation_target_kind(&node.data)
+                })
+                .map(|node| node.id)
+                .collect();
+            for animator_node in matching {
+                for (placement_index, placement) in track.placements.iter().enumerate() {
+                    for channel in &placement.clip.channels {
+                        let Some(target) =
+                            resolve_target_path(view.scene, animator_node, &channel.target_path)
+                        else {
+                            diagnostics.push(diag(
+                                "animation_target_unresolved",
+                                format!(
+                                    "cannot resolve target path {:?} from Animator {:?} in binding {:?}",
+                                    channel.target_path,
+                                    scene_nodes.get(&animator_node).map(|n| n.label.as_str()),
+                                    track.binding
+                                ),
+                                Some(animator_node),
+                                Some(track.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(channel.property),
+                            ));
+                            continue;
+                        };
+                        if !target_keys.insert((
+                            target,
+                            track.binding.clone(),
+                            channel.target_path.clone(),
+                            channel.property,
+                        )) {
+                            // Same channel reached twice is checked by `conflicts`.
+                        }
+                        if channel.property == AnimationProperty::Fov {
+                            let camera_implementation =
+                                scene_nodes.get(&target).and_then(|node| match &node.data {
+                                    NodeKind::Entity {
+                                        entity: EntityKind::Camera,
+                                        implementation,
+                                        ..
+                                    } => Some(implementation.as_str()),
+                                    _ => None,
+                                });
+                            match camera_implementation {
+                                Some("perspective") => {}
+                                Some(_) => {
+                                    diagnostics.push(diag(
+                                        "animation_fov_non_perspective",
+                                        "fov channel targets a non-perspective camera; the channel is ignored"
+                                            .into(),
+                                        Some(target),
+                                        Some(track.binding.clone()),
+                                        channel.target_path.clone(),
+                                        Some(channel.property),
+                                    ));
+                                    continue;
+                                }
+                                None => {
+                                    diagnostics.push(diag(
+                                        "animation_fov_target_not_camera",
+                                        "fov channel target is not a camera; the channel is ignored"
+                                            .into(),
+                                        Some(target),
+                                        Some(track.binding.clone()),
+                                        channel.target_path.clone(),
+                                        Some(channel.property),
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                        let source = PreparedSource {
+                            track_index,
+                            placement_index,
+                            channel: channel.clone(),
+                        };
+                        if let Some(existing) = targets.iter_mut().find(|t| t.node == target) {
+                            existing.sources.push(source);
+                            continue;
+                        }
+                        match prepare_target(
+                            view.scene,
+                            &base_evaluated,
+                            animator_node,
+                            target,
+                            &track.binding,
+                            &channel.target_path,
+                        ) {
+                            Ok(mut target_data) => {
+                                target_data.sources.push(source);
+                                targets.push(target_data);
+                            }
+                            Err(message) => diagnostics.push(diag(
+                                "animation_target_invalid",
+                                message,
+                                Some(target),
+                                Some(track.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(channel.property),
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+
+        let conflicts = find_conflicts(view.scene, view.document, &tracks, &mut diagnostics);
+        let base_frame = frame_from_evaluated(view.scene, &base_evaluated);
+        let base_world = view
+            .scene
+            .nodes
+            .keys()
+            .filter_map(|id| base_world(&base_evaluated, view.scene, *id).map(|m| (*id, m)))
+            .collect();
+        Self {
+            document: view.document.clone(),
+            scene_id: view.scene.id,
+            base_world,
+            base_frame,
+            targets,
+            tracks,
+            conflicts,
+            diagnostics,
+            timeline_duration: timeline.duration_seconds,
+            fps: timeline.fps.max(1),
+        }
+        .with_target_diagnostics()
+    }
+
+    fn empty(
+        view: &SceneView<'_>,
+        timeline: &AnimationTimeline,
+        diagnostics: Vec<AnimationDiagnostic>,
+    ) -> Self {
+        Self {
+            document: view.document.clone(),
+            scene_id: view.scene.id,
+            base_world: BTreeMap::new(),
+            base_frame: FramePose::default(),
+            targets: Vec::new(),
+            tracks: Vec::new(),
+            conflicts: BTreeMap::new(),
+            diagnostics,
+            timeline_duration: timeline.duration_seconds,
+            fps: timeline.fps.max(1),
+        }
+    }
+
+    fn with_target_diagnostics(mut self) -> Self {
+        let mut extra = Vec::new();
+        for target in &self.targets {
+            if target.invalid_rotation_scale && self.target_needs_rotation_scale(target) {
+                extra.push(diag(
+                    "animation_base_trs_unavailable",
+                    format!(
+                        "base rotation/scale for {:?} cannot be restored; rotation/scale replacements are disabled",
+                        target.node
+                    ),
+                    Some(target.node),
+                    Some(target.binding.clone()),
+                    target.target_path.clone(),
+                    None,
+                ));
+            }
+        }
+        self.diagnostics.extend(extra);
+        self
+    }
+
+    fn target_needs_rotation_scale(&self, target: &PreparedTarget) -> bool {
+        let Some(scene) = self.document.scene(Some(self.scene_id)) else {
+            return false;
+        };
+        self.tracks.iter().any(|track| {
+            track.placements.iter().any(|placement| {
+                placement.clip.channels.iter().any(|channel| {
+                    matches!(
+                        channel.property,
+                        AnimationProperty::Rotation | AnimationProperty::Scale
+                    )
+                })
+            }) && matching_animators_from_scene(scene, &self.document, &track.binding)
+                .into_iter()
+                .any(|animator| {
+                    resolve_target_path(scene, animator, &target.target_path)
+                        .is_some_and(|resolved| resolved == target.node)
+                })
+        })
+    }
+
+    pub fn diagnostics(&self) -> &[AnimationDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn base_frame(&self) -> &FramePose {
+        &self.base_frame
+    }
+
+    /// Track bindings and the scene nodes each one resolves to. Used by the
+    /// Timeline panel to tell a camera track from the other tracks.
+    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String)>)> {
+        let Some(scene) = self.document.scene(Some(self.scene_id)) else {
+            return Vec::new();
+        };
+        self.tracks
+            .iter()
+            .map(|track| {
+                let nodes = matching_animators_from_scene(scene, &self.document, &track.binding)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let node = scene.nodes.get(&id)?;
+                        let kind = match &node.data {
+                            NodeKind::Scope {
+                                scope: ScopeKind::Attribute | ScopeKind::Transform,
+                                ..
+                            } => "group",
+                            NodeKind::Entity { entity, .. } => match entity {
+                                EntityKind::Shape => "shape",
+                                EntityKind::Light => "light",
+                                EntityKind::AreaLight => "area_light",
+                                EntityKind::Camera => "camera",
+                            },
+                            NodeKind::Instance { .. } => "instance",
+                            _ => return None,
+                        };
+                        Some((id, kind.to_owned()))
+                    })
+                    .collect();
+                (track.binding.clone(), nodes)
+            })
+            .collect()
+    }
+
+    pub fn is_preview_target(&self, id: NodeId) -> bool {
+        self.document
+            .scene(Some(self.scene_id))
+            .and_then(|scene| scene.nodes.get(&id))
+            .is_some_and(|node| {
+                matches!(
+                    node.data,
+                    NodeKind::Instance { .. }
+                        | NodeKind::Entity {
+                            entity: EntityKind::Shape | EntityKind::Light,
+                            ..
+                        }
+                )
+            })
+    }
+
+    pub fn is_preview_light_target(&self, id: NodeId) -> bool {
+        self.document
+            .scene(Some(self.scene_id))
+            .and_then(|scene| scene.nodes.get(&id))
+            .is_some_and(|node| {
+                matches!(
+                    node.data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Light,
+                        ..
+                    }
+                ) || (matches!(
+                    node.data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        ..
+                    }
+                ) && self.base_frame.world_from_light.contains_key(&id))
+            })
+    }
+
+    pub fn base_world(&self) -> &BTreeMap<NodeId, Mat4> {
+        &self.base_world
+    }
+
+    pub fn timeline_duration(&self) -> f64 {
+        self.timeline_duration
+    }
+
+    pub fn render_camera(&self) -> Option<NodeId> {
+        self.document
+            .scene(Some(self.scene_id))
+            .and_then(|scene| scene.render_camera)
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    pub fn sample(&self, time_seconds: f64) -> FramePose {
+        self.evaluate_sample(time_seconds).0
+    }
+
+    /// The same evaluation as [`Self::sample`], arranged for PBRT export:
+    /// per-target local replacements plus the render camera pose and fov.
+    pub fn sample_export(&self, time_seconds: f64) -> ExportFrame {
+        let (frame, replacements) = self.evaluate_sample(time_seconds);
+        let scene = self.document.scene(Some(self.scene_id));
+        // A run shared by several targets is written once: by the target
+        // replaced at this sample, else by the first one at its base pose.
+        let mut covered: BTreeSet<NodeId> = self
+            .targets
+            .iter()
+            .filter(|target| replacements.contains_key(&target.node))
+            .filter_map(|target| target.transform_ids.first().copied())
+            .collect();
+        let targets = self
+            .targets
+            .iter()
+            .filter(|target| {
+                replacements.contains_key(&target.node)
+                    || target
+                        .transform_ids
+                        .first()
+                        .is_none_or(|first| covered.insert(*first))
+            })
+            .filter(|target| {
+                // The render camera is exported from the camera fields below,
+                // not as an object transform replacement.
+                !target.transform_ids.is_empty()
+                    || !scene
+                        .and_then(|scene| scene.nodes.get(&target.node))
+                        .is_some_and(|node| {
+                            matches!(
+                                node.data,
+                                NodeKind::Entity {
+                                    entity: EntityKind::Camera,
+                                    ..
+                                }
+                            )
+                        })
+            })
+            .map(|target| ExportTarget {
+                scope: target.scope,
+                transform_ids: target.transform_ids.clone(),
+                local: replacements
+                    .get(&target.node)
+                    .map(|replacement| prepared_local(target, replacement))
+                    .unwrap_or(target.base_local),
+                node: target.node,
+                run_start: target.run_start,
+            })
+            .collect();
+        let camera = self.render_camera();
+        ExportFrame {
+            targets,
+            camera_to_world: camera
+                .and_then(|id| frame.camera_to_world.get(&id).copied())
+                .unwrap_or_else(Mat4::identity),
+            fov_degrees: camera
+                .and_then(|id| frame.fov_degrees.get(&id).copied())
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
+        let mut diagnostics = Vec::new();
+        let mut replacements: BTreeMap<NodeId, Replacements> = BTreeMap::new();
+        if !time_seconds.is_finite() || time_seconds < 0.0 {
+            diagnostics.push(diag(
+                "animation_time_invalid",
+                "animation time must be finite and nonnegative".into(),
+                None,
+                None,
+                Vec::new(),
+                None,
+            ));
+            return (
+                FramePose {
+                    diagnostics,
+                    ..self.base_frame.clone()
+                },
+                replacements,
+            );
+        }
+
+        // Targets, channels and animator paths were resolved in `prepare`.
+        // Sampling only reads prepared source rows and changes pose.
+        for target in &self.targets {
+            for source in &target.sources {
+                let placement = &self.tracks[source.track_index].placements[source.placement_index];
+                let end = placement.start_seconds + placement.duration_seconds;
+                if time_seconds < placement.start_seconds || time_seconds >= end {
+                    continue;
+                }
+                let local_time =
+                    placement.source_start_seconds + (time_seconds - placement.start_seconds);
+                let channel = &source.channel;
+                let property = channel.property;
+                let key = ConflictKey {
+                    node: target.node,
+                    property,
+                };
+                let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
+                    ranges
+                        .iter()
+                        .any(|(start, end)| time_seconds >= *start && time_seconds < *end)
+                });
+                if conflicted {
+                    continue;
+                }
+                if target.invalid_rotation_scale
+                    && matches!(
+                        property,
+                        AnimationProperty::Rotation | AnimationProperty::Scale
+                    )
+                {
+                    continue;
+                }
+                let component = match sample_channel(channel, local_time) {
+                    Some(v) if v.iter().all(|x| x.is_finite()) => v,
+                    _ => {
+                        diagnostics.push(diag(
+                            "animation_sample_invalid",
+                            format!("sampled {property:?} value cannot be normalized"),
+                            Some(target.node),
+                            None,
+                            channel.target_path.clone(),
+                            Some(property),
+                        ));
+                        continue;
+                    }
+                };
+                let replacement = replacements.entry(target.node).or_default();
+                match property {
+                    AnimationProperty::Translation => {
+                        replacement.translation = Some([component[0], component[1], component[2]])
+                    }
+                    AnimationProperty::Rotation => {
+                        if let Some(q) = normalize_quaternion([
+                            component[0],
+                            component[1],
+                            component[2],
+                            component[3],
+                        ]) {
+                            replacement.rotation = Some(q);
+                        } else {
+                            diagnostics.push(diag(
+                                "animation_quaternion_invalid",
+                                "sampled quaternion cannot be normalized; base rotation is used"
+                                    .into(),
+                                Some(target.node),
+                                None,
+                                channel.target_path.clone(),
+                                Some(property),
+                            ));
+                        }
+                    }
+                    AnimationProperty::Scale => {
+                        replacement.scale = Some([component[0], component[1], component[2]])
+                    }
+                    AnimationProperty::Fov => replacement.fov = Some(component[0]),
+                }
+            }
+        }
+
+        let frame = match evaluate_pose(
+            self.document
+                .scene(Some(self.scene_id))
+                .expect("prepared scene"),
+            &self.document,
+            &self.targets,
+            &replacements,
+        ) {
+            Ok(mut frame) => {
+                frame.diagnostics = diagnostics;
+                frame
+            }
+            Err(error) => FramePose {
+                diagnostics: {
+                    let mut d = diagnostics;
+                    d.push(diag(
+                        "animation_sample_evaluation_failed",
+                        error.to_string(),
+                        None,
+                        None,
+                        Vec::new(),
+                        None,
+                    ));
+                    d
+                },
+                ..self.base_frame.clone()
+            },
+        };
+        (frame, replacements)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct PoseEval {
+    nodes: BTreeMap<NodeId, GraphicsState>,
+    coordinates: BTreeMap<String, Mat4>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoseChild {
+    Node(NodeId),
+    Target(NodeId),
+}
+
+struct PoseOverrides<'a> {
+    replacements: &'a BTreeMap<NodeId, Replacements>,
+    targets: &'a [PreparedTarget],
+    removed_transforms: BTreeSet<NodeId>,
+    injections: BTreeMap<NodeId, Vec<(usize, NodeId)>>,
+}
+
+fn evaluate_pose(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    targets: &[PreparedTarget],
+    replacements: &BTreeMap<NodeId, Replacements>,
+) -> crate::Result<FramePose> {
+    let mut removed_transforms = BTreeSet::new();
+    let mut injections: BTreeMap<NodeId, Vec<(usize, NodeId)>> = BTreeMap::new();
+    for target in targets {
+        if !replacements.contains_key(&target.node) {
+            continue;
+        }
+        // Cameras have no shared transform run; their pose is replaced directly.
+        if matches!(
+            scene.nodes.get(&target.node).map(|n| &n.data),
+            Some(NodeKind::Entity {
+                entity: EntityKind::Camera,
+                ..
+            })
+        ) {
+            continue;
+        }
+        removed_transforms.extend(target.transform_ids.iter().copied());
+        injections
+            .entry(target.scope)
+            .or_default()
+            .push((target.run_start, target.node));
+    }
+    let overrides = PoseOverrides {
+        replacements,
+        targets,
+        removed_transforms,
+        injections,
+    };
+    let mut eval = PoseEval::default();
+    let mut state = GraphicsState::default();
+    for id in &scene.options {
+        apply_pose_node(scene, document, *id, &mut state, &mut eval, &overrides)?;
+    }
+    if let Some(camera) = scene.render_camera {
+        let state = eval
+            .nodes
+            .get(&camera)
+            .ok_or_else(|| invalid("render camera is missing from scene options"))?;
+        let transform = pose_camera_to_world(scene, document, camera, state, &overrides, &eval)?;
+        eval.coordinates.insert("camera".into(), transform);
+    } else {
+        eval.coordinates.remove("camera");
+    }
+    state.transform = Mat4::identity();
+    eval.coordinates.insert("world".into(), state.transform);
+    apply_pose_node(
+        scene,
+        document,
+        scene.world,
+        &mut state,
+        &mut eval,
+        &overrides,
+    )?;
+    Ok(frame_from_pose(
+        scene,
+        document,
+        &eval,
+        targets,
+        replacements,
+    ))
+}
+
+fn apply_pose_node(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    id: NodeId,
+    state: &mut GraphicsState,
+    eval: &mut PoseEval,
+    overrides: &PoseOverrides<'_>,
+) -> crate::Result<()> {
+    let node = scene
+        .nodes
+        .get(&id)
+        .ok_or_else(|| invalid("missing node"))?;
+    match &node.data {
+        NodeKind::Scope {
+            scope,
+            children,
+            parent_camera,
+            ..
+        } => {
+            let previous = state.clone();
+            if let Some(camera) = parent_camera {
+                state.transform =
+                    referenced_pose_camera(scene, document, *camera, eval, overrides)?;
+            }
+            eval.nodes.insert(id, state.clone());
+            let ordered = ordered_pose_children(
+                children,
+                &overrides.removed_transforms,
+                overrides
+                    .injections
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            );
+            for child in ordered {
+                match child {
+                    PoseChild::Node(child) => {
+                        apply_pose_node(scene, document, child, state, eval, overrides)?
+                    }
+                    PoseChild::Target(target) => {
+                        if let Some(prepared) = overrides.targets.iter().find(|t| t.node == target)
+                            && let Some(replacement) = overrides.replacements.get(&target)
+                        {
+                            state.apply(&crate::TransformOperation::Concat(
+                                prepared_local(prepared, replacement).0,
+                            ))?;
+                        }
+                    }
+                }
+            }
+            match scope {
+                ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,
+                ScopeKind::Transform => {
+                    state.transform = previous.transform;
+                }
+                ScopeKind::World => {}
+            }
+            return Ok(());
+        }
+        NodeKind::State { operation } => match operation {
+            StateOperation::Transform(op) => {
+                if !overrides.removed_transforms.contains(&id) {
+                    state.apply(op)?;
+                }
+                if let Some(target) = overrides
+                    .targets
+                    .iter()
+                    .find(|t| t.node == id && overrides.replacements.contains_key(&id))
+                {
+                    // A transform node is never itself an animated target; this is a no-op guard.
+                    let _ = target;
+                }
+            }
+            StateOperation::Material(binding) => {
+                state.material = binding.clone();
+                state.material_node = Some(id);
+            }
+            StateOperation::Medium { inside, outside } => {
+                state.inside_medium = *inside;
+                state.outside_medium = *outside;
+                state.medium_node = Some(id);
+            }
+            StateOperation::ReverseOrientation => {
+                state.reverse_orientation = !state.reverse_orientation
+            }
+            StateOperation::ColorSpace(name) => state.color_space = name.clone(),
+            StateOperation::DefineCoordinates(name) => {
+                eval.coordinates.insert(name.clone(), state.transform);
+            }
+            StateOperation::UseCoordinates(name) => {
+                let transform = *eval
+                    .coordinates
+                    .get(name)
+                    .ok_or_else(|| invalid("unknown coordinate system"))?;
+                state.set(transform, true)?;
+            }
+        },
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation,
+            ..
+        } => {
+            state.area_light = (!implementation.is_empty()).then_some(id);
+        }
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            ..
+        } => {
+            let transform = pose_camera_to_world(scene, document, id, state, overrides, eval)?;
+            eval.coordinates.insert("camera".into(), transform);
+        }
+        _ => {}
+    }
+    eval.nodes.insert(id, state.clone());
+    Ok(())
+}
+
+fn ordered_pose_children(
+    children: &[NodeId],
+    removed: &BTreeSet<NodeId>,
+    injection_points: &[(usize, NodeId)],
+) -> Vec<PoseChild> {
+    let mut injections = injection_points.to_vec();
+    injections.sort_by_key(|(position, _)| *position);
+    let mut injections = injections.into_iter().peekable();
+    let mut ordered = Vec::with_capacity(children.len() + injection_points.len());
+    for position in 0..=children.len() {
+        while injections.peek().is_some_and(|(at, _)| *at <= position) {
+            let (_, target) = injections.next().unwrap();
+            ordered.push(PoseChild::Target(target));
+        }
+        if let Some(child) = children.get(position)
+            && !removed.contains(child)
+        {
+            ordered.push(PoseChild::Node(*child));
+        }
+    }
+    ordered
+}
+
+fn pose_camera_to_world(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    id: NodeId,
+    state: &GraphicsState,
+    overrides: &PoseOverrides<'_>,
+    eval: &PoseEval,
+) -> crate::Result<Mat4> {
+    if let Some(target) = overrides
+        .targets
+        .iter()
+        .find(|t| t.node == id && overrides.replacements.contains_key(&id))
+    {
+        let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
+        return Ok(camera_world_from_local(scene, &eval.nodes, id, local));
+    }
+    if let Some(pose) = pose_camera(scene, id) {
+        return Ok(camera_world_from_local(
+            scene,
+            &eval.nodes,
+            id,
+            Mat4(pose.start),
+        ));
+    }
+    let _ = document;
+    inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
+}
+
+fn referenced_pose_camera(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    id: NodeId,
+    eval: &PoseEval,
+    overrides: &PoseOverrides<'_>,
+) -> crate::Result<Mat4> {
+    if let Some(target) = overrides
+        .targets
+        .iter()
+        .find(|t| t.node == id && overrides.replacements.contains_key(&id))
+    {
+        let local = prepared_local(target, overrides.replacements.get(&id).expect("checked"));
+        return Ok(camera_world_from_local(scene, &eval.nodes, id, local));
+    }
+    if let Some(pose) = pose_camera(scene, id) {
+        return Ok(camera_world_from_local(
+            scene,
+            &eval.nodes,
+            id,
+            Mat4(pose.start),
+        ));
+    }
+    let state = eval
+        .nodes
+        .get(&id)
+        .ok_or_else(|| invalid("camera is missing from scene options"))?;
+    let _ = document;
+    inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
+}
+
+fn pose_camera(scene: &SceneDocument, id: NodeId) -> Option<CameraPose> {
+    scene.nodes.get(&id).and_then(|node| match &node.data {
+        NodeKind::Entity {
+            pose: Some(pose), ..
+        } => Some(*pose),
+        _ => None,
+    })
+}
+
+fn frame_from_pose(
+    scene: &SceneDocument,
+    _document: &ProjectDocument,
+    evaluated: &PoseEval,
+    targets: &[PreparedTarget],
+    replacements: &BTreeMap<NodeId, Replacements>,
+) -> FramePose {
+    let mut world_from_node = BTreeMap::new();
+    let mut world_from_light = BTreeMap::new();
+    let mut camera_to_world = BTreeMap::new();
+    let mut fov_degrees = BTreeMap::new();
+    for id in scene.nodes.keys() {
+        if let Some(matrix) = pose_node_world(evaluated, scene, *id, targets, replacements) {
+            world_from_node.insert(*id, matrix);
+        }
+    }
+    for (id, node) in &scene.nodes {
+        match &node.data {
+            NodeKind::Entity {
+                entity: EntityKind::Light | EntityKind::AreaLight,
+                ..
+            } => {
+                if let Some(matrix) = pose_node_world(evaluated, scene, *id, targets, replacements)
+                {
+                    world_from_light.insert(*id, matrix);
+                }
+            }
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            } if evaluated
+                .nodes
+                .get(id)
+                .and_then(|s| s.area_light)
+                .is_some_and(|light| light == *id) =>
+            {
+                if let Some(matrix) = pose_node_world(evaluated, scene, *id, targets, replacements)
+                {
+                    world_from_light.insert(*id, matrix);
+                }
+            }
+            NodeKind::Entity {
+                entity: EntityKind::Camera,
+                implementation,
+                parameters,
+                ..
+            } => {
+                let local = if let Some(target) = targets
+                    .iter()
+                    .find(|t| t.node == *id && replacements.contains_key(id))
+                {
+                    prepared_local(target, replacements.get(id).expect("checked"))
+                } else if let Some(pose) = pose_camera(scene, *id) {
+                    Mat4(pose.start)
+                } else {
+                    let state = evaluated
+                        .nodes
+                        .get(id)
+                        .map(|s| s.transform)
+                        .unwrap_or(Mat4::identity());
+                    let parent = camera_parent_entry_state(scene, &evaluated.nodes, *id);
+                    inverse(state)
+                        .map(|inverse_state| inverse_state.compose(parent))
+                        .unwrap_or(Mat4::identity())
+                };
+                let matrix = camera_world_from_local(scene, &evaluated.nodes, *id, local);
+                camera_to_world.insert(*id, matrix);
+                fov_degrees.insert(
+                    *id,
+                    replacements
+                        .get(id)
+                        .and_then(|replacement| replacement.fov)
+                        .unwrap_or_else(|| {
+                            camera_fov(implementation, parameters, evaluated.nodes.get(id))
+                        }),
+                );
+            }
+            _ => {}
+        }
+    }
+    FramePose {
+        world_from_node,
+        world_from_light,
+        camera_to_world,
+        fov_degrees,
+        diagnostics: Vec::new(),
+    }
+}
+
+fn pose_node_world(
+    evaluated: &PoseEval,
+    scene: &SceneDocument,
+    id: NodeId,
+    targets: &[PreparedTarget],
+    replacements: &BTreeMap<NodeId, Replacements>,
+) -> Option<Mat4> {
+    scene.nodes.get(&id)?;
+    let state = evaluated.nodes.get(&id)?;
+    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
+        return Some(state.transform);
+    };
+    targets
+        .iter()
+        .find(|t| t.node == id)
+        .map(|target| {
+            let local = replacements
+                .get(&id)
+                .map(|r| prepared_local(target, r))
+                .unwrap_or(target.base_local);
+            state.transform.compose(local)
+        })
+        .or(Some(state.transform))
+}
+
+fn prepared_local(target: &PreparedTarget, replacement: &Replacements) -> Mat4 {
+    let mut local = target.base_local;
+    if let Some(t) = replacement.translation {
+        local.0[3] = t[0];
+        local.0[7] = t[1];
+        local.0[11] = t[2];
+    }
+    if (replacement.rotation.is_some() || replacement.scale.is_some())
+        && let Some(mut trs) = target.base_trs
+    {
+        if let Some(t) = replacement.translation {
+            trs.translation = t;
+        }
+        if let Some(r) = replacement.rotation {
+            trs.rotation = r;
+        }
+        if let Some(s) = replacement.scale {
+            trs.scale = s;
+        }
+        local = compose_local_trs(&trs);
+    }
+    local
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Replacements {
+    translation: Option<[f64; 3]>,
+    rotation: Option<[f64; 4]>,
+    scale: Option<[f64; 3]>,
+    fov: Option<f64>,
+}
+
+fn animation_target_kind(kind: &NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute | ScopeKind::Transform,
+            ..
+        } | NodeKind::Entity {
+            entity: EntityKind::Shape
+                | EntityKind::Light
+                | EntityKind::AreaLight
+                | EntityKind::Camera,
+            ..
+        } | NodeKind::Instance { .. }
+    )
+}
+
+fn effective_binding(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    node: &Node,
+) -> Option<String> {
+    if let Some(animator) = &node.animator {
+        return Some(animator.binding.clone());
+    }
+    let NodeKind::Instance { definition } = &node.data else {
+        return None;
+    };
+    let resource = document.resources.get(definition)?;
+    let root = document.definition_nodes.get(&resource.definition_scope?)?;
+    let inherited = root.animator.as_ref().map(|a| a.binding.clone())?;
+    let _ = scene;
+    match &node.binding_override {
+        Some(override_name) if !override_name.is_empty() => Some(override_name.clone()),
+        _ => Some(inherited),
+    }
+}
+
+pub(crate) fn matching_animators_from_scene(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    binding: &str,
+) -> Vec<NodeId> {
+    scene
+        .nodes
+        .values()
+        .filter(|node| {
+            effective_binding(scene, document, node).is_some_and(|b| b == binding)
+                && animation_target_kind(&node.data)
+        })
+        .map(|node| node.id)
+        .collect()
+}
+
+fn resolve_target_path(scene: &SceneDocument, animator: NodeId, path: &[String]) -> Option<NodeId> {
+    let mut current = animator;
+    if !scene.nodes.contains_key(&current) {
+        return None;
+    }
+    for segment in path {
+        let children = match &scene.nodes.get(&current)?.data {
+            NodeKind::Scope { children, .. } => children,
+            _ => return None,
+        };
+        let mut matches = children
+            .iter()
+            .filter(|id| scene.nodes.get(id).is_some_and(|n| n.label == *segment));
+        current = *matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+    }
+    Some(current)
+}
+
+fn camera_parent_entry_state(
+    scene: &SceneDocument,
+    nodes: &BTreeMap<NodeId, GraphicsState>,
+    id: NodeId,
+) -> Mat4 {
+    if scene.options.contains(&id) {
+        return Mat4::identity();
+    }
+    scene
+        .nodes
+        .iter()
+        .find_map(|(parent, node)| match &node.data {
+            NodeKind::Scope { children, .. } if children.contains(&id) => Some(*parent),
+            _ => None,
+        })
+        .and_then(|parent| nodes.get(&parent))
+        .map(|state| state.transform)
+        .unwrap_or(Mat4::identity())
+}
+
+/// The camera's pose in its parent's space. A stored `pose` is already this
+/// value; a pose-less camera's local transform is the inverse of its
+/// world-to-camera run relative to the parent's entry state.
+pub(crate) fn camera_local_matrix(
+    scene: &SceneDocument,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+) -> Option<Mat4> {
+    if let Some(pose) = pose_camera(scene, id) {
+        return Some(Mat4(pose.start));
+    }
+    let state = evaluated.nodes.get(&id)?.transform;
+    let parent = camera_parent_entry_state(scene, &evaluated.nodes, id);
+    Some(inverse(state)?.compose(parent))
+}
+
+fn camera_world_from_local(
+    scene: &SceneDocument,
+    nodes: &BTreeMap<NodeId, GraphicsState>,
+    id: NodeId,
+    local: Mat4,
+) -> Mat4 {
+    let parent = camera_parent_entry_state(scene, nodes, id);
+    inverse(parent)
+        .map(|parent_to_world| local.compose(parent_to_world))
+        .unwrap_or(local)
+}
+
+fn camera_world_from_evaluated(
+    scene: &SceneDocument,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+) -> Mat4 {
+    if let Some(pose) = pose_camera(scene, id) {
+        return camera_world_from_local(scene, &evaluated.nodes, id, Mat4(pose.start));
+    }
+    evaluated
+        .nodes
+        .get(&id)
+        .and_then(|state| inverse(state.transform))
+        .unwrap_or(Mat4::identity())
+}
+
+fn prepare_target(
+    scene: &SceneDocument,
+    evaluated: &EvaluatedScene,
+    _animator: NodeId,
+    target: NodeId,
+    binding: &str,
+    target_path: &[String],
+) -> std::result::Result<PreparedTarget, String> {
+    let node = scene
+        .nodes
+        .get(&target)
+        .ok_or("target is not a scene node")?;
+    let group = matches!(node.data, NodeKind::Scope { .. });
+    let camera = matches!(
+        node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            ..
+        }
+    );
+    let (scope, run_start, transform_ids, entry, local, base_hint) = if camera {
+        // The camera's pose is its local value in the current project model.
+        let base = camera_local_matrix(scene, evaluated, target).unwrap_or(Mat4::identity());
+        (
+            scene.world,
+            0,
+            Vec::new(),
+            base,
+            base,
+            base_hint(scene, target, &[]),
+        )
+    } else if group {
+        let scope = target;
+        let children = scope_children(scene, scope);
+        let end = children
+            .iter()
+            .position(|id| scene.nodes.get(id).is_some_and(is_object_node))
+            .unwrap_or(children.len());
+        let run = &children[..end];
+        let mut transform_ids = Vec::new();
+        let mut state_ops = Vec::new();
+        for id in run {
+            match scene.nodes.get(id).map(|n| &n.data) {
+                Some(NodeKind::State {
+                    operation: StateOperation::Transform(op),
+                }) => {
+                    transform_ids.push(*id);
+                    state_ops.push(op.clone());
+                }
+                Some(NodeKind::State {
+                    operation:
+                        StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
+                }) => {
+                    return Err(
+                        "named coordinate system reset cannot be isolated for timeline evaluation"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let entry = evaluated
+            .nodes
+            .get(&target)
+            .map(|s| s.transform)
+            .unwrap_or(Mat4::identity());
+        let local = apply_ops(entry, &state_ops)
+            .map_err(|e| e.to_string())?
+            .transform;
+        let local = inverse(entry)
+            .ok_or("singular parent transform")?
+            .compose(local);
+        (
+            scope,
+            0,
+            transform_ids.clone(),
+            entry,
+            local,
+            base_hint(scene, target, &transform_ids),
+        )
+    } else {
+        let (parent, index) =
+            find_parent(scene, target).ok_or("object has no local transform scope")?;
+        let children = scope_children(scene, parent);
+        let run_end = index;
+        let mut transform_ids = Vec::new();
+        let mut state_ops = Vec::new();
+        for id in &children[..run_end] {
+            match scene.nodes.get(id).map(|n| &n.data) {
+                Some(NodeKind::State {
+                    operation: StateOperation::Transform(op),
+                }) => {
+                    transform_ids.push(*id);
+                    state_ops.push(op.clone());
+                }
+                Some(NodeKind::State {
+                    operation:
+                        StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
+                }) => {
+                    return Err(
+                        "named coordinate system reset cannot be isolated for timeline evaluation"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        // Only transforms in the contiguous placement run may be replaced.
+        let contiguous = contiguous_transform_run(scene, parent, run_end);
+        transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
+        let first_transform = transform_ids.first().copied();
+        let entry = first_transform
+            .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
+            .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
+            .unwrap_or(Mat4::identity());
+        let exit = evaluated
+            .nodes
+            .get(&target)
+            .map(|s| s.transform)
+            .unwrap_or(entry);
+        let local = inverse(entry)
+            .ok_or("singular parent transform")?
+            .compose(exit);
+        (
+            parent,
+            scope_children(scene, parent)[..run_end]
+                .iter()
+                .position(|id| transform_ids.contains(id))
+                .unwrap_or(run_end.saturating_sub(transform_ids.len())),
+            transform_ids.clone(),
+            entry,
+            local,
+            base_hint(scene, target, &transform_ids),
+        )
+    };
+    let _ = entry;
+    let base_trs = base_trs_from_local(local, base_hint);
+    let invalid_rotation_scale = base_trs.is_none();
+    Ok(PreparedTarget {
+        node: target,
+        binding: binding.into(),
+        target_path: target_path.to_vec(),
+        scope,
+        run_start,
+        transform_ids,
+        base_local: local,
+        base_trs,
+        invalid_rotation_scale,
+        sources: Vec::new(),
+    })
+}
+
+fn contiguous_transform_run(
+    scene: &SceneDocument,
+    parent: NodeId,
+    object_index: usize,
+) -> Vec<(NodeId, TransformOperation)> {
+    let children = scope_children(scene, parent);
+    let mut result = Vec::new();
+    let mut index = object_index;
+    while index > 0 {
+        index -= 1;
+        match scene.nodes.get(&children[index]).map(|n| &n.data) {
+            Some(NodeKind::State {
+                operation: StateOperation::Transform(op),
+            }) => result.push((children[index], op.clone())),
+            Some(NodeKind::State {
+                operation:
+                    StateOperation::Material(_)
+                    | StateOperation::Medium { .. }
+                    | StateOperation::ReverseOrientation
+                    | StateOperation::ColorSpace(_),
+            }) => continue,
+            _ => break,
+        }
+    }
+    result.reverse();
+    result
+}
+
+fn apply_ops(entry: Mat4, ops: &[TransformOperation]) -> crate::Result<GraphicsState> {
+    let mut state = GraphicsState {
+        transform: entry,
+        ..Default::default()
+    };
+    for op in ops {
+        state.apply(op)?;
+    }
+    Ok(state)
+}
+
+fn scope_children(scene: &SceneDocument, id: NodeId) -> &[NodeId] {
+    match scene.nodes.get(&id).map(|n| &n.data) {
+        Some(NodeKind::Scope { children, .. }) => children,
+        _ => &[],
+    }
+}
+
+fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)> {
+    for (id, node) in &scene.nodes {
+        if let NodeKind::Scope { children, .. } = &node.data
+            && let Some(index) = children.iter().position(|child| *child == target)
+        {
+            return Some((*id, index));
+        }
+    }
+    None
+}
+
+fn is_object_node(node: &Node) -> bool {
+    matches!(
+        &node.data,
+        NodeKind::Entity {
+            entity: EntityKind::Shape
+                | EntityKind::Light
+                | EntityKind::AreaLight
+                | EntityKind::Camera,
+            ..
+        } | NodeKind::Instance { .. }
+            | NodeKind::Scope {
+                scope: ScopeKind::Attribute | ScopeKind::Transform,
+                ..
+            }
+    )
+}
+
+fn base_hint(scene: &SceneDocument, target: NodeId, transforms: &[NodeId]) -> Option<BaseTrs> {
+    scene
+        .nodes
+        .get(&target)
+        .and_then(|node| node.base_trs.clone())
+        .or_else(|| {
+            transforms
+                .iter()
+                .find_map(|id| scene.nodes.get(id).and_then(|node| node.base_trs.clone()))
+        })
+}
+
+fn base_trs_from_local(local: Mat4, hint: Option<BaseTrs>) -> Option<LocalTrs> {
+    if let Some(hint) = hint {
+        let candidate = LocalTrs {
+            translation: hint.translation,
+            rotation: normalize_quaternion(hint.rotation)?,
+            scale: hint.scale,
+        };
+        if candidate
+            .translation
+            .iter()
+            .chain(candidate.scale.iter())
+            .all(|v| v.is_finite())
+            && transform_trs::approx_eq(&compose_local_trs(&candidate), &local)
+        {
+            return Some(candidate);
+        }
+    }
+    // A camera's pose is the authoritative local matrix; imported glTF
+    // nodes carry a hint. For a pose without one, the same TRS
+    // decomposition the camera key editor records is the fallback.
+    let trs = transform_trs::decompose(&local).ok()?;
+    Some(LocalTrs {
+        translation: trs.translation,
+        rotation: normalize_quaternion(quaternion_from_euler_degrees(trs.rotation_euler_degrees))?,
+        scale: trs.scale,
+    })
+}
+
+fn compose_local_trs(trs: &LocalTrs) -> Mat4 {
+    Mat4::translation(trs.translation[0], trs.translation[1], trs.translation[2])
+        .compose(quaternion_matrix(trs.rotation))
+        .compose(Mat4::scale(trs.scale[0], trs.scale[1], trs.scale[2]))
+}
+
+fn normalize_quaternion(q: [f64; 4]) -> Option<[f64; 4]> {
+    let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm <= EPSILON {
+        return None;
+    }
+    let q = q.map(|v| v / norm);
+    q.iter().all(|v| v.is_finite()).then_some(q)
+}
+
+fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
+    let [x, y, z, w] = normalize_quaternion(q).unwrap_or([0., 0., 0., 1.]);
+    Mat4([
+        1. - 2. * (y * y + z * z),
+        2. * (x * y - z * w),
+        2. * (x * z + y * w),
+        0.,
+        2. * (x * y + z * w),
+        1. - 2. * (x * x + z * z),
+        2. * (y * z - x * w),
+        0.,
+        2. * (x * z - y * w),
+        2. * (y * z + x * w),
+        1. - 2. * (x * x + y * y),
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+    ])
+}
+
+fn sample_channel(channel: &AnimationChannel, time: f64) -> Option<Vec<f64>> {
+    let keys = &channel.keys;
+    if keys.is_empty() {
+        return None;
+    }
+    let time = time.clamp(keys[0].time_seconds, keys[keys.len() - 1].time_seconds);
+    if time <= keys[0].time_seconds {
+        return Some(keys[0].value.clone());
+    }
+    if time >= keys[keys.len() - 1].time_seconds {
+        return Some(keys[keys.len() - 1].value.clone());
+    }
+
+    match channel.interpolation {
+        AnimationInterpolation::Step => {
+            let index = keys
+                .partition_point(|key| key.time_seconds <= time)
+                .saturating_sub(1);
+            Some(keys[index].value.clone())
+        }
+        AnimationInterpolation::Linear => {
+            let (left, right, u, _) = interval(keys, time)?;
+            if channel.property == AnimationProperty::Rotation {
+                Some(
+                    slerp(
+                        &normalize_quaternion(copy4(&left.value))?,
+                        &normalize_quaternion(copy4(&right.value))?,
+                        u,
+                    )
+                    .to_vec(),
+                )
+            } else {
+                Some(lerp_vec(&left.value, &right.value, u))
+            }
+        }
+        AnimationInterpolation::CubicSpline => {
+            let (left, right, u, dt) = interval(keys, time)?;
+            let p0 = &left.value;
+            let p1 = &right.value;
+            let m0 = left.out_tangent.as_ref()?;
+            let m1 = right.in_tangent.as_ref()?;
+            let h00 = 2. * u * u * u - 3. * u * u + 1.;
+            let h10 = u * u * u - 2. * u * u + u;
+            let h01 = -2. * u * u * u + 3. * u * u;
+            let h11 = u * u * u - u * u;
+            let mut value = Vec::with_capacity(p0.len());
+            for i in 0..p0.len() {
+                value.push(h00 * p0[i] + h10 * dt * m0[i] + h01 * p1[i] + h11 * dt * m1[i]);
+            }
+            if channel.property == AnimationProperty::Rotation {
+                let q = normalize_quaternion(copy4(&value))?;
+                Some(q.to_vec())
+            } else {
+                Some(value)
+            }
+        }
+    }
+}
+
+fn interval(keys: &[AnimationKey], time: f64) -> Option<(&AnimationKey, &AnimationKey, f64, f64)> {
+    let right = keys.partition_point(|key| key.time_seconds < time);
+    let left = right.checked_sub(1)?.min(keys.len() - 1);
+    let right = right.min(keys.len() - 1);
+    if left == right {
+        return None;
+    }
+    let dt = keys[right].time_seconds - keys[left].time_seconds;
+    let u = if dt > 0. {
+        (time - keys[left].time_seconds) / dt
+    } else {
+        0.
+    };
+    Some((&keys[left], &keys[right], u.clamp(0., 1.), dt))
+}
+
+fn copy4(v: &[f64]) -> [f64; 4] {
+    [v[0], v[1], v[2], v[3]]
+}
+
+fn lerp_vec(a: &[f64], b: &[f64], u: f64) -> Vec<f64> {
+    a.iter().zip(b).map(|(a, b)| a + (b - a) * u).collect()
+}
+
+fn slerp(a: &[f64; 4], b: &[f64; 4], u: f64) -> [f64; 4] {
+    let mut b = *b;
+    let mut dot = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    if dot < 0. {
+        b = b.map(|v| -v);
+        dot = -dot;
+    }
+    if dot > 0.9995 {
+        return normalize_quaternion(
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| a + u * (b - a))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    let theta = dot.clamp(-1., 1.).acos();
+    let sin_theta = theta.sin();
+    let wa = ((1. - u) * theta).sin() / sin_theta;
+    let wb = (u * theta).sin() / sin_theta;
+    normalize_quaternion(
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| wa * a + wb * b)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn find_conflicts(
+    scene: &SceneDocument,
+    document: &ProjectDocument,
+    tracks: &[PreparedTrack],
+    diagnostics: &mut Vec<AnimationDiagnostic>,
+) -> BTreeMap<ConflictKey, Vec<(f64, f64)>> {
+    let mut writes: BTreeMap<ConflictKey, Vec<(usize, f64, f64)>> = BTreeMap::new();
+    for (track_index, track) in tracks.iter().enumerate() {
+        let matching = matching_animators_from_scene(scene, document, &track.binding);
+        for placement in &track.placements {
+            for animator in &matching {
+                for channel in &placement.clip.channels {
+                    let Some(target) = resolve_target_path(scene, *animator, &channel.target_path)
+                    else {
+                        continue;
+                    };
+                    writes
+                        .entry(ConflictKey {
+                            node: target,
+                            property: channel.property,
+                        })
+                        .or_default()
+                        .push((
+                            track_index,
+                            placement.start_seconds,
+                            placement.start_seconds + placement.duration_seconds,
+                        ));
+                }
+            }
+        }
+    }
+    let mut result: BTreeMap<ConflictKey, Vec<(f64, f64)>> = BTreeMap::new();
+    for (key, intervals) in &writes {
+        let mut conflict_ranges = Vec::new();
+        for i in 0..intervals.len() {
+            for j in i + 1..intervals.len() {
+                let a = intervals[i];
+                let b = intervals[j];
+                if a.0 != b.0 && a.1 < b.2 && b.1 < a.2 {
+                    let start = a.1.max(b.1);
+                    let end = a.2.min(b.2);
+                    conflict_ranges.push((start, end));
+                    diagnostics.push(diag(
+                        "animation_component_conflict",
+                        format!(
+                            "multiple writes for {:?} on node {:?} overlap",
+                            key.property, key.node
+                        ),
+                        Some(key.node),
+                        None,
+                        Vec::new(),
+                        Some(key.property),
+                    ));
+                }
+            }
+        }
+        // Duplicate writes from two Animators on the same track are also a conflict.
+        let mut sorted = intervals.clone();
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for window in sorted.windows(2) {
+            if window[0].0 == window[1].0 && window[0].1 < window[1].2 && window[1].1 < window[0].2
+            {
+                conflict_ranges.push((window[1].1.max(window[0].1), window[1].2.min(window[0].2)));
+            }
+        }
+        if !conflict_ranges.is_empty() {
+            result.insert(key.clone(), conflict_ranges);
+        }
+    }
+    result
+}
+
+fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> FramePose {
+    let mut world_from_node = BTreeMap::new();
+    let mut world_from_light = BTreeMap::new();
+    let mut camera_to_world = BTreeMap::new();
+    let mut fov_degrees = BTreeMap::new();
+    for id in scene.nodes.keys() {
+        if let Some(matrix) = base_world(evaluated, scene, *id) {
+            world_from_node.insert(*id, matrix);
+        }
+    }
+    for (id, node) in &scene.nodes {
+        match &node.data {
+            NodeKind::Entity {
+                entity: EntityKind::Light | EntityKind::AreaLight,
+                ..
+            } => {
+                if let Some(matrix) = base_world(evaluated, scene, *id) {
+                    world_from_light.insert(*id, matrix);
+                }
+            }
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            } if evaluated
+                .nodes
+                .get(id)
+                .and_then(|s| s.area_light)
+                .is_some_and(|light| light == *id) =>
+            {
+                if let Some(matrix) = base_world(evaluated, scene, *id) {
+                    world_from_light.insert(*id, matrix);
+                }
+            }
+            NodeKind::Entity {
+                entity: EntityKind::Camera,
+                implementation,
+                parameters,
+                ..
+            } => {
+                let matrix = camera_world_from_evaluated(scene, evaluated, *id);
+                camera_to_world.insert(*id, matrix);
+                fov_degrees.insert(
+                    *id,
+                    camera_fov(implementation, parameters, evaluated.nodes.get(id)),
+                );
+            }
+            _ => {}
+        }
+    }
+    FramePose {
+        world_from_node,
+        world_from_light,
+        camera_to_world,
+        fov_degrees,
+        diagnostics: Vec::new(),
+    }
+}
+
+fn base_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
+    scene.nodes.get(&id)?;
+    node_world(evaluated, scene, id)
+}
+
+fn node_world(evaluated: &EvaluatedScene, scene: &SceneDocument, id: NodeId) -> Option<Mat4> {
+    let state = evaluated.nodes.get(&id)?;
+    let Some(NodeKind::Scope { .. }) = scene.nodes.get(&id).map(|n| &n.data) else {
+        return Some(state.transform);
+    };
+    prepare_target(scene, evaluated, id, id, "", &[])
+        .ok()
+        .map(|target| state.transform.compose(target.base_local))
+        .or(Some(state.transform))
+}
+
+pub(crate) fn camera_fov(
+    implementation: &str,
+    parameters: &[Parameter],
+    _state: Option<&GraphicsState>,
+) -> f64 {
+    if implementation != "perspective" {
+        return 0.0;
+    }
+    let declared = |name: &str| {
+        parameters
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| match &p.values {
+                ParameterValues::Floats(values) => values.first().and_then(|v| match v {
+                    FloatValue::Finite(v) => Some(*v),
+                    _ => None,
+                }),
+                _ => None,
+            })
+    };
+    declared("halffov")
+        .filter(|half| *half > 0.0)
+        .map(|half| half * 2.0)
+        .or_else(|| declared("fov"))
+        .unwrap_or(45.0)
+}
+
+fn diag(
+    code: &str,
+    message: String,
+    node: Option<NodeId>,
+    binding: Option<String>,
+    target_path: Vec<String>,
+    property: Option<AnimationProperty>,
+) -> AnimationDiagnostic {
+    AnimationDiagnostic {
+        code: code.into(),
+        message,
+        node,
+        binding,
+        target_path,
+        property,
+    }
+}

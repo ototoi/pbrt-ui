@@ -53,8 +53,14 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
     let (render_tx, render_rx) = mpsc::sync_channel::<ServiceWork>(state.limits.command_queue);
     let (done_tx, done_rx) = mpsc::channel();
     let (progress_tx, progress_rx) = mpsc::channel();
-    let service_thread = spawn_service(service_rx, done_tx.clone(), progress_tx.clone());
-    let render_thread = spawn_service(render_rx, done_tx, progress_tx);
+    let (status_tx, status_rx) = mpsc::channel();
+    let service_thread = spawn_service(
+        service_rx,
+        done_tx.clone(),
+        progress_tx.clone(),
+        status_tx.clone(),
+    );
+    let render_thread = spawn_service(render_rx, done_tx, progress_tx, status_tx);
     let (project_tx, project_rx) = mpsc::sync_channel(state.limits.command_queue);
     let (project_done_tx, project_done) = mpsc::channel();
     let project_thread = thread::spawn(move || crate::project_io::run(project_rx, project_done_tx));
@@ -113,6 +119,9 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
         while let Ok((id, artifact)) = progress_rx.try_recv() {
             state.service_progress(id, artifact);
         }
+        while let Ok(update) = status_rx.try_recv() {
+            state.service_status(update);
+        }
         while let Ok((id, result)) = done_rx.try_recv() {
             if let Some(result) = result {
                 state.service_finished(id, result);
@@ -125,7 +134,11 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
         let services: Vec<_> = state.take_services().collect();
         for work in services {
             let id = work.task.job_id;
-            let sender = if matches!(work.work, crate::services::Work::ProjectRender { .. }) {
+            let sender = if matches!(
+                work.work,
+                crate::services::Work::ProjectRender { .. }
+                    | crate::services::Work::ProjectSequence { .. }
+            ) {
                 &render_tx
             } else {
                 &service_tx
@@ -197,6 +210,9 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
                 preview_stopping.store(true, Ordering::Release);
                 let _ = acknowledge.send(());
                 break;
+            }
+            Ok(Command::PreviewUpdate(request, reply)) => {
+                state.start_preview_update(request, reply);
             }
             Ok(Command::Request(request, reply)) => {
                 if matches!(

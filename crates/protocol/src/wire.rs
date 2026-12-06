@@ -142,6 +142,22 @@ pub enum Method {
     ArtifactExport,
     #[serde(rename = "workspace.reset_layout")]
     WorkspaceResetLayout,
+    #[serde(rename = "animation.state")]
+    AnimationState,
+    #[serde(rename = "animation.camera")]
+    AnimationCamera,
+    #[serde(rename = "animation.select_timeline")]
+    AnimationSelectTimeline,
+    #[serde(rename = "animation.seek")]
+    AnimationSeek,
+    #[serde(rename = "animation.play")]
+    AnimationPlay,
+    #[serde(rename = "animation.pause")]
+    AnimationPause,
+    #[serde(rename = "animation.advance")]
+    AnimationAdvance,
+    #[serde(rename = "animation.render_sequence")]
+    AnimationRenderSequence,
 }
 
 /// A client request. `params` is method-specific and validated by core.

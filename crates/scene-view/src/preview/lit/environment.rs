@@ -2,22 +2,57 @@
 //! map for the background and specular, and one set of spherical harmonics for
 //! the diffuse irradiance, so that the shader has one environment to read.
 use super::{LitNote, texture_vm};
-use protocol::geometry::{GeometryManifest, LightRecord, PreviewParameter, TextureRecord};
+#[cfg(test)]
+use protocol::geometry::GeometryManifest;
+use protocol::geometry::{LightRecord, PreviewParameter, TextureRecord};
+use protocol::package::PackageFile;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// Equal-area maps need no solid-angle weights, so box filtering keeps the energy.
 const MAX_IMAGE_SIZE: u32 = 1024;
 const MAX_HARMONICS_SIZE: u32 = 256;
 const HARMONICS_GRID: u32 = 256;
 
-pub(crate) struct EnvironmentImage {
+pub(crate) struct EnvironmentSource {
     pub width: u32,
     pub height: u32,
     pub texels: Vec<[f32; 4]>,
+    diffuse: Option<(u32, u32, Vec<[f32; 4]>)>,
+}
+
+pub(crate) struct EnvironmentImage {
+    pub source: Arc<EnvironmentSource>,
     /// Row-major, for the cube bake's direction lookup.
     pub light_from_world: [f64; 16],
     pub scale: f32,
+}
+
+impl EnvironmentSource {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Arc<Self>, String> {
+        let (width, height, texels) = decode(bytes)?;
+        Ok(Arc::new(Self::new(width, height, texels)))
+    }
+
+    fn new(width: u32, height: u32, texels: Vec<[f32; 4]>) -> Self {
+        let diffuse = (width.max(height) > MAX_HARMONICS_SIZE)
+            .then(|| shrink(width, height, texels.clone(), MAX_HARMONICS_SIZE));
+        Self {
+            width,
+            height,
+            texels,
+            diffuse,
+        }
+    }
+
+    fn diffuse(&self) -> (u32, u32, &[[f32; 4]]) {
+        match &self.diffuse {
+            Some((width, height, texels)) => (*width, *height, texels),
+            None => (self.width, self.height, &self.texels),
+        }
+    }
 }
 
 pub(crate) struct Environment {
@@ -29,7 +64,7 @@ pub(crate) struct Environment {
 }
 
 /// The blob name of the light at `index` in the manifest.
-fn blob_name(index: usize) -> String {
+pub(crate) fn blob_name(index: usize) -> String {
     format!("light/{index}")
 }
 
@@ -58,34 +93,79 @@ pub(crate) fn image_name(record: &LightRecord) -> Option<&str> {
     })
 }
 
-/// Everything `from_manifest` reads, one entry per image-based light: its
-/// index, blob sha256 (None when absent), transform and parameters. Equal
-/// inputs give an equal environment, so the renderer skips decode and bake.
-pub(crate) fn inputs(manifest: &GeometryManifest) -> Vec<(usize, Option<String>, String)> {
-    manifest
-        .lights
+#[derive(Clone, PartialEq)]
+pub(crate) struct EnvironmentInput {
+    pub index: usize,
+    pub sha256: Option<String>,
+    transform: [f64; 16],
+    parameters: Vec<PreviewParameter>,
+    name: String,
+}
+
+/// A direction-only light ignores translation in affine transforms.
+fn direction_transform(mut transform: [f64; 16]) -> [f64; 16] {
+    if transform[12..] == [0., 0., 0., 1.] {
+        transform[3] = 0.;
+        transform[7] = 0.;
+        transform[11] = 0.;
+    }
+    transform
+}
+
+pub(crate) fn inputs(
+    lights: &[LightRecord],
+    files: &BTreeMap<String, PackageFile>,
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> Vec<EnvironmentInput> {
+    lights
         .iter()
         .enumerate()
-        .filter(|(_, record)| {
-            record.implementation.eq_ignore_ascii_case("infinite") && image_name(record).is_some()
-        })
-        .map(|(index, record)| {
-            let sha256 = manifest
-                .blobs
-                .get(&blob_name(index))
-                .map(|file| file.sha256.clone());
-            let settings = format!("{:?}{:?}", record.world_from_light, record.parameters);
-            (index, sha256, settings)
+        .filter_map(|(index, record)| {
+            if !record.implementation.eq_ignore_ascii_case("infinite") {
+                return None;
+            }
+            let name = image_name(record)?.to_owned();
+            let key = blob_name(index);
+            let sha256 = files.get(&key).map(|file| file.sha256.clone()).or_else(|| {
+                blobs
+                    .get(&key)
+                    .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+            });
+            Some(EnvironmentInput {
+                index,
+                sha256,
+                transform: direction_transform(record.world_from_light),
+                parameters: record.parameters.clone(),
+                name,
+            })
         })
         .collect()
 }
 
-/// The lights whose images were read, and the environment they make. Lights
-/// left out stay uniform, with a note.
+#[cfg(test)]
 pub(crate) fn from_manifest(
     manifest: &GeometryManifest,
     blobs: &BTreeMap<String, Vec<u8>>,
     notes: &mut Vec<LitNote>,
+) -> (Vec<usize>, Option<Environment>) {
+    evaluate(
+        &inputs(&manifest.lights, &manifest.blobs, blobs),
+        notes,
+        |input| {
+            let bytes = blobs
+                .get(&blob_name(input.index))
+                .ok_or_else(|| "its file was not found".to_string())?;
+            EnvironmentSource::decode(bytes)
+        },
+    )
+}
+
+/// Evaluate the same lighting and fallback rules for initial rendering and
+/// placement updates, using the already prepared image data when available.
+pub(crate) fn evaluate(
+    inputs: &[EnvironmentInput],
+    notes: &mut Vec<LitNote>,
+    mut resolve: impl FnMut(&EnvironmentInput) -> Result<Arc<EnvironmentSource>, String>,
 ) -> (Vec<usize>, Option<Environment>) {
     let mut used = Vec::new();
     let mut images = Vec::new();
@@ -96,46 +176,35 @@ pub(crate) fn from_manifest(
             draws: 0,
         });
     };
-    for (index, record) in manifest.lights.iter().enumerate() {
-        if !record.implementation.eq_ignore_ascii_case("infinite") {
-            continue;
-        }
-        let Some(name) = image_name(record) else {
-            continue;
-        };
-        let image = blobs
-            .get(&blob_name(index))
-            .ok_or_else(|| "its file was not found".to_string())
-            .and_then(|bytes| decode(bytes))
-            .and_then(|(width, height, texels)| {
-                let light_from_world = texture_vm::invert(&record.world_from_light)
-                    .ok_or_else(|| "its transform is singular".to_string())?;
-                let illuminance = float(&record.parameters, "illuminance", -1.);
-                let scale = float(&record.parameters, "scale", 1.)
-                    * if illuminance > 0. {
-                        illuminance / PI
-                    } else {
-                        1.
-                    };
-                Ok(EnvironmentImage {
-                    width,
-                    height,
-                    texels,
-                    light_from_world,
-                    scale: scale as f32,
-                })
-            });
+    for input in inputs {
+        let image = resolve(input).and_then(|source| {
+            let light_from_world = texture_vm::invert(&input.transform)
+                .ok_or_else(|| "its transform is singular".to_string())?;
+            let illuminance = float(&input.parameters, "illuminance", -1.);
+            let scale = float(&input.parameters, "scale", 1.)
+                * if illuminance > 0. {
+                    illuminance / PI
+                } else {
+                    1.
+                };
+            Ok(EnvironmentImage {
+                source,
+                light_from_world,
+                scale: scale as f32,
+            })
+        });
         match image {
             Ok(image) => {
-                used.push(index);
+                used.push(input.index);
                 images.push(image);
-                if record.parameters.iter().any(|p| p.matches("portal")) {
+                if input.parameters.iter().any(|p| p.matches("portal")) {
                     note("infinite light portal: ignored, the whole map lights the scene".into());
                 }
             }
             Err(error) => {
                 note(format!(
-                    "infinite light map {name}: {error}; using uniform L"
+                    "infinite light map {}: {error}; using uniform L",
+                    input.name
                 ));
             }
         }
@@ -271,15 +340,10 @@ fn harmonics(images: &[EnvironmentImage]) -> ([[f32; 4]; 9], [f32; 3]) {
     let mut coefficients = [[0f64; 3]; 9];
     let mut average = [0f64; 3];
     for image in images {
-        let (width, height, texels) = shrink(
-            image.width,
-            image.height,
-            image.texels.clone(),
-            MAX_HARMONICS_SIZE,
-        );
+        let (width, height, texels) = image.source.diffuse();
         let world_from_light = texture_vm::invert(&image.light_from_world).unwrap_or(IDENTITY);
         let count = (width * height) as f64;
-        for texel in &texels {
+        for texel in texels {
             for c in 0..3 {
                 average[c] += texel[c] as f64 * image.scale as f64 / count;
             }
@@ -358,9 +422,7 @@ mod tests {
             })
             .collect();
         EnvironmentImage {
-            width: size,
-            height: size,
-            texels,
+            source: Arc::new(EnvironmentSource::new(size, size, texels)),
             light_from_world,
             scale: 1.,
         }
@@ -432,9 +494,7 @@ mod tests {
         for size in [1, 2, 3] {
             let texels = vec![[1f32, 1., 1., 1.]; size * size];
             let single = EnvironmentImage {
-                width: size as u32,
-                height: size as u32,
-                texels,
+                source: Arc::new(EnvironmentSource::new(size as u32, size as u32, texels)),
                 light_from_world: IDENTITY,
                 scale: 1.,
             };

@@ -133,6 +133,12 @@ pub struct Job {
     pub error: Option<ErrorPayload>,
     #[serde(default)]
     pub artifacts: Vec<crate::ArtifactId>,
+    /// Completed units for jobs that report progress (render_sequence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u64>,
+    /// Total units for jobs that report progress (render_sequence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -144,7 +150,164 @@ pub struct AppState {
     pub event_sequence: Revision,
     pub layout_revision: Revision,
     pub ipr: crate::jobs::IprStatus,
+    /// Current session pose generation, sampled with the project context.
+    #[serde(default)]
+    pub animation_pose_generation: u64,
+    #[serde(default)]
+    pub animation_timeline_selected: bool,
     /// `app.quit` was accepted; the host is shutting down.
     #[serde(default)]
     pub quit_requested: bool,
+}
+
+/// Session-only animation state. No project revision or edit-history state is changed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationState {
+    pub project: crate::project::ProjectRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<crate::SceneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<uuid::Uuid>,
+    pub time_seconds: f64,
+    pub frame: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    pub pose_generation: u64,
+    pub playing: bool,
+    pub diagnostics: Vec<AnimationDiagnostic>,
+    /// Resolution of every track binding in the selected timeline.
+    #[serde(default)]
+    pub bindings: Vec<AnimationBinding>,
+    /// Why a playback request was a no-op (`stale_frame` / `not_playing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<AnimationStateDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationBinding {
+    pub binding: String,
+    pub nodes: Vec<AnimationBindingNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationBindingNode {
+    pub id: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationStateDetails {
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationDiagnostic {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSelectTimelineParams {
+    pub project: crate::project::ProjectRef,
+    pub timeline: Option<uuid::Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationCameraParams {
+    pub project: crate::project::ProjectRef,
+    pub node: uuid::Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationCamera {
+    pub camera_to_world: [f64; 16],
+    pub fov_degrees: f64,
+    pub time_seconds: f64,
+    pub pose_generation: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSeekParams {
+    pub project: crate::project::ProjectRef,
+    pub time_seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationStateParams {
+    pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationPlayParams {
+    pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationPauseParams {
+    pub project: crate::project::ProjectRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationAdvanceParams {
+    pub project: crate::project::ProjectRef,
+    pub from_frame: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SequenceFormat {
+    Exr,
+    Png,
+}
+
+/// Alternate names kept for callers that include the operation in the type.
+pub type RenderSequenceFormat = SequenceFormat;
+pub type AnimationRenderSequenceFormat = SequenceFormat;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationRenderSequenceParams {
+    pub project: crate::project::ProjectRef,
+    #[serde(default)]
+    pub scene: Option<crate::SceneId>,
+    pub timeline: uuid::Uuid,
+    pub output_dir: String,
+    pub format: SequenceFormat,
+    #[serde(default)]
+    pub start_frame: Option<u64>,
+    /// Exclusive end frame; defaults to the timeline's last frame + 1.
+    #[serde(default)]
+    pub end_frame: Option<u64>,
+    pub expected_settings_revision: Revision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationRenderSequence {
+    pub job_id: JobId,
+    pub frames: u64,
+    pub motion_blur: bool,
 }

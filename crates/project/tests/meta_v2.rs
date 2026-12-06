@@ -24,6 +24,15 @@ fn an_image_sidecar_roundtrips_as_an_asset() {
 }
 
 #[test]
+fn animation_timeline_sidecar_persists_asset_references() {
+    let mut fixture = image();
+    fixture["media_type"] = json!(project::TIMELINE_MEDIA_TYPE);
+    fixture["references"] = json!(["30000000-0000-0000-0000-000000000003"]);
+    let decoded = decode(&fixture).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), fixture);
+}
+
+#[test]
 fn rejects_unknown_versions_kinds_and_fields() {
     for (pointer, value) in [
         ("/format", json!("pbrt-ui.meta/3")),

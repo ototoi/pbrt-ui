@@ -111,6 +111,7 @@ fn export_writes_one_spd_per_resource_and_quotes_the_bundle_path() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -153,6 +154,7 @@ fn exported_bundles_reimport_with_the_same_samples() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -208,6 +210,7 @@ fn colliding_spectrum_names_number_like_other_dependencies() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -252,6 +255,7 @@ fn spectrum_file_names_number_case_insensitively() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

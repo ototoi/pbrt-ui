@@ -11,14 +11,16 @@ use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
     ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset,
-    CreateResource, DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode,
+    ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
+    DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
-    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
-    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
+    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
+    OpenTimeline, QuitApp, RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera,
+    RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem,
+    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
+    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
+    UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -751,18 +753,22 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let mut state = {
+        let (mut state, timeline_selected) = {
             let session = self.session.read(cx);
-            MenuState::from_parts(
-                &session.document(),
-                session.project.can_undo,
-                session.project.can_redo,
-                session.settings["settings"]["gpu"] == true,
-                session.render_start.active(),
-                &session.jobs,
-                session.preview_mode,
+            (
+                MenuState::from_parts(
+                    &session.document(),
+                    session.project.can_undo,
+                    session.project.can_redo,
+                    session.settings["settings"]["gpu"] == true,
+                    session.render_start.active(),
+                    &session.jobs,
+                    session.preview_mode,
+                ),
+                session.animation_timeline_id.is_some(),
             )
         };
+        state.animation_timeline_selected = timeline_selected;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -831,6 +837,7 @@ impl Workspace {
                 });
             state.render_camera_available =
                 super::project_actions::align_camera_target(&session.project_tree, None).is_some();
+            state.follow_camera = session.follow_camera.is_some();
             state.node_selected = state.selected_project_node
                 && session
                     .selected_project_node
@@ -873,6 +880,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel = self.panel(kind).clone();
+        if kind == PanelKind::Timeline {
+            panel.update(cx, |panel, cx| panel.refresh_timeline(cx));
+        }
         let id = PanelId::from(panel.entity_id());
         let ids: Vec<PanelId> = PanelKind::ALL
             .iter()
@@ -986,9 +996,12 @@ impl Workspace {
                 tabs.panel_view(panel_handle(panels[index].clone()), cx)
             })
         };
-        let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::h_split()
+        let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
+        let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
+            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+        let center = DockLayout::h_split()
+            .child(left, None)
             .child(tabs(render, cx), None);
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
@@ -1506,8 +1519,96 @@ impl Workspace {
         .detach();
     }
 
+    fn render_sequence_picker(
+        &mut self,
+        format: &'static str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = {
+            let session = self.session.read(cx);
+            match session.animation_timeline_id.clone() {
+                None => Err("Select a timeline before rendering a sequence"),
+                Some(timeline) => {
+                    let project = session.project_value();
+                    if project.is_null() {
+                        Err("Open a project to render a sequence")
+                    } else if session.project.active_scene.is_none() {
+                        Err("Open a scene to render a sequence")
+                    } else {
+                        let scene = session.project.active_scene.map(|id| id.to_string());
+                        let project_path = match session.document() {
+                            DocumentState::Project { path, .. } => Some(path),
+                            _ => None,
+                        };
+                        Ok((project, timeline, scene, project_path))
+                    }
+                }
+            }
+        };
+        let (project, timeline, scene, project_path) = match selection {
+            Ok(selection) => selection,
+            Err(message) => {
+                self.set_status(message.into(), cx);
+                return;
+            }
+        };
+        let directory = super::path_picker::preferred_directory(
+            project_path.as_deref(),
+            &self.recent,
+            &home_directory(),
+        );
+        let picker = super::path_picker::pick_paths(
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(if format == "png" {
+                    "Render Sequence (PNG)".into()
+                } else {
+                    "Render Sequence (EXR)".into()
+                }),
+            },
+            directory,
+            cx,
+        );
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(paths)) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let Some(output_dir) = path.to_str().map(str::to_owned) else {
+                    return;
+                };
+                session.update(cx, |session, cx| {
+                    session.send(
+                        Command::RenderSequence {
+                            project: project.clone(),
+                            scene: scene.clone(),
+                            timeline: timeline.clone(),
+                            output_dir,
+                            format: format.to_owned(),
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     fn export_picker(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let project = self.session.read(cx).project_value();
+        let (project, timeline) = {
+            let session = self.session.read(cx);
+            let timeline = session.animation_timeline_id.clone().map(|id| {
+                let time = session
+                    .animation_state
+                    .as_ref()
+                    .map_or(0.0, |state| state.time_seconds);
+                (id, time)
+            });
+            (session.project_value(), timeline)
+        };
         if project.is_null() {
             return;
         }
@@ -1528,10 +1629,7 @@ impl Workspace {
                     session.send(
                         Command::Project(
                             Method::ProjectExport,
-                            serde_json::json!({
-                                "project":project,
-                                "destination":destination,
-                            }),
+                            project_export_params(project, destination, timeline),
                         ),
                         cx,
                     );
@@ -1906,6 +2004,64 @@ impl Render for Workspace {
                     session.send(Command::ViewSelectedCamera { project, node_id }, cx)
                 });
             }))
+            .on_action(cx.listener(|this, _: &FollowSelectedCamera, _, cx| {
+                let (following, selected) = {
+                    let session = this.session.read(cx);
+                    (
+                        session.follow_camera.is_some(),
+                        session.selected_project_node.clone(),
+                    )
+                };
+                if following {
+                    this.session
+                        .update(cx, |session, cx| session.stop_follow_camera(cx));
+                    return;
+                }
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &FollowCameraNode, _, cx| {
+                let selected = {
+                    let session = this.session.read(cx);
+                    session.selected_project_node.clone()
+                };
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
+                });
+            }))
             .on_action(cx.listener(|this, _: &RenderSceneCamera, _, cx| {
                 if this.session.read(cx).project.active_scene.is_none() {
                     return;
@@ -1923,6 +2079,12 @@ impl Render for Workspace {
                 this.session
                     .update(cx, |session, cx| session.start_render(true, cx));
             }))
+            .on_action(cx.listener(|this, _: &RenderSequenceExr, window, cx| {
+                this.render_sequence_picker("exr", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenderSequencePng, window, cx| {
+                this.render_sequence_picker("png", window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
                 this.session
@@ -1934,6 +2096,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, action: &TogglePanel, window, cx| {
                 this.toggle_window_item(&action.item, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &OpenTimeline, window, cx| {
+                this.session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Animation {
+                            method: Method::AnimationSelectTimeline,
+                            params: json!({"project":project,"timeline":action.id}),
+                        },
+                        cx,
+                    );
+                });
+                if !this.panel_open(PanelKind::Timeline, cx) {
+                    this.show_fixed_panel(PanelKind::Timeline, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowInspector, window, cx| {
                 if !this.panel_open(PanelKind::Inspector, cx) {
@@ -1964,6 +2141,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ContentsNewFolder, _, cx| this.contents_new_folder(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ContentsNewTimeline, _, cx| this.contents_new_timeline(cx)),
             )
             .on_action(cx.listener(|this, _: &ContentsImportResource, window, cx| {
                 this.import_resource_picker(window, cx)
@@ -2172,6 +2352,22 @@ fn home_directory() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+fn project_export_params(
+    project: serde_json::Value,
+    destination: &str,
+    timeline: Option<(String, f64)>,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({
+        "project": project,
+        "destination": destination,
+    });
+    if let Some((timeline, time_seconds)) = timeline {
+        params["timeline"] = serde_json::json!(timeline);
+        params["time_seconds"] = serde_json::json!(time_seconds);
+    }
+    params
+}
+
 fn is_resource_import_path(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -2194,6 +2390,38 @@ fn about_description(endpoint: &str) -> String {
         env!("CARGO_PKG_VERSION"),
         protocol::PROTOCOL_VERSION
     )
+}
+
+#[cfg(test)]
+mod export_params_tests {
+    use super::project_export_params;
+    use serde_json::json;
+
+    #[test]
+    fn export_without_a_selected_timeline_omits_animation_fields() {
+        let params = project_export_params(json!({"project_id":"p"}), "/tmp/out", None);
+        assert_eq!(params["destination"], "/tmp/out");
+        assert!(params.get("timeline").is_none(), "{params}");
+        assert!(params.get("time_seconds").is_none(), "{params}");
+    }
+
+    #[test]
+    fn export_with_a_selected_timeline_carries_id_and_playhead() {
+        let params = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 1.25)),
+        );
+        assert_eq!(params["timeline"], "timeline-id");
+        assert_eq!(params["time_seconds"], 1.25);
+
+        let zero = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 0.0)),
+        );
+        assert_eq!(zero["time_seconds"], 0.0);
+    }
 }
 
 #[cfg(test)]

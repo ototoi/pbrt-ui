@@ -32,7 +32,7 @@ pub struct LoadTask {
     pub scene_revision: Revision,
     pub job_id: JobId,
     pub absolute_path: String,
-    cancelled: Arc<AtomicBool>,
+    pub(crate) cancelled: Arc<AtomicBool>,
 }
 impl LoadTask {
     pub fn is_cancelled(&self) -> bool {
@@ -45,9 +45,12 @@ impl LoadTask {
 struct JobRecord {
     job: Job,
     task: LoadTask,
+    /// Output-directory lock held until a sequence job reaches a terminal
+    /// state; `None` for every other job.
+    sequence_lock: Option<crate::sequence::SequenceLock>,
 }
 pub struct CoreState {
-    projects: project_commands::Projects,
+    pub(crate) projects: project_commands::Projects,
     layout_revision: u64,
     pub(crate) service_config: Option<ServiceConfig>,
     service_tasks: VecDeque<ServiceTask>,
@@ -93,6 +96,7 @@ fn changing(method: &Method) -> bool {
             | Method::ProjectExport
             | Method::ProjectPreview
             | Method::ProjectRender
+            | Method::AnimationRenderSequence
             | Method::ProjectCapture
             | Method::ProjectPick
             | Method::ProjectOpenScene
@@ -177,6 +181,8 @@ impl CoreState {
             event_sequence: Revision::from_u64(self.sequence),
             layout_revision: Revision::from_u64(self.layout_revision),
             ipr: self.ipr_status(),
+            animation_pose_generation: self.projects.animation.pose_generation,
+            animation_timeline_selected: self.projects.animation.timeline.is_some(),
             quit_requested: self.quit_requested,
         }
     }
@@ -287,7 +293,15 @@ impl CoreState {
             | Method::ProjectPreviewAsset
             | Method::ProjectApply
             | Method::ProjectUndo
-            | Method::ProjectRedo => self.handle_project(request),
+            | Method::ProjectRedo
+            | Method::AnimationState
+            | Method::AnimationCamera
+            | Method::AnimationSelectTimeline
+            | Method::AnimationSeek
+            | Method::AnimationPlay
+            | Method::AnimationPause
+            | Method::AnimationAdvance
+            | Method::AnimationRenderSequence => self.handle_project(request),
             // Static information: the parameter
             // table does not depend on an open project.
             Method::ProjectGetParameterSchema => self.handle_parameter_schema(request),

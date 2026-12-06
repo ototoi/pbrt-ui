@@ -1,14 +1,6 @@
 use super::*;
 use std::io::{Seek, SeekFrom};
 
-pub(super) fn read_ply_asset(
-    path: &Path,
-    max_bytes: usize,
-) -> Result<crate::ply::PlyMesh, SceneParseError> {
-    let bytes = read_ply_bytes(path, max_bytes)?;
-    crate::ply::read_ply(&path.display().to_string(), &bytes)
-}
-
 /// Read (and gunzip when needed) a PLY asset within the preview byte budget.
 pub(super) fn read_ply_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, SceneParseError> {
     let name = path.display().to_string();

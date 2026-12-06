@@ -34,8 +34,14 @@ fn round_trip(source: &Path, home: &Path) -> (serde_json::Value, serde_json::Val
     )
     .unwrap_or_else(|error| panic!("import {}: {error}", source.display()));
     let original = signature(session.document(), &store);
-    let exported = export_project(&session.snapshot(), &store, &home.join("bundle"), || false)
-        .unwrap_or_else(|error| panic!("export {}: {error}", source.display()));
+    let exported = export_project(
+        &session.snapshot(),
+        &store,
+        &home.join("bundle"),
+        None,
+        || false,
+    )
+    .unwrap_or_else(|error| panic!("export {}: {error}", source.display()));
     let (store, session) = import_project(
         &exported,
         &home.join("reimported"),

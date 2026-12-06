@@ -38,22 +38,25 @@ fn emitter_shape(
     }
 }
 
-/// A built geometry package: its manifest, the binary blobs by name, and
-/// the scene bounds.
-type GeometryPackage = (GeometryManifest, BTreeMap<String, Vec<u8>>, Option<Bounds>);
+pub(super) struct GeometryOutput {
+    pub manifest: GeometryManifest,
+    pub blobs: BTreeMap<String, Vec<u8>>,
+    pub scene_bounds: Option<Bounds>,
+    pub mesh_keys: BTreeMap<u64, String>,
+    pub object_bounds: BTreeMap<u64, Bounds>,
+}
 
 // The geometry build threads the parse context (options, cache, diagnostics, ids) through one call.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     shapes: Vec<Shape>,
     instances: &[InstanceUse],
-    camera: &Option<CameraRecord>,
     root_dir: &Path,
     options: &ParseOptions,
     cache: &mut GeometryCache,
     diagnostics: &mut Vec<Diagnostic>,
     entity_of: Option<&BTreeMap<u32, protocol::EntityId>>,
-) -> Result<GeometryPackage, SceneParseError> {
+) -> Result<GeometryOutput, SceneParseError> {
     let mut instance_uses = BTreeMap::<&str, Vec<&InstanceUse>>::new();
     for instance in instances {
         instance_uses
@@ -63,23 +66,8 @@ pub(super) fn build(
     }
     let mut manifest = GeometryManifest::new();
     let mut blobs = BTreeMap::new();
-    let shutter = camera.as_ref().map_or([0.0, 1.0], |record| record.shutter);
-    let has_animation = shapes
-        .iter()
-        .any(|shape| shape.start_transform != shape.end_transform)
-        || instances
-            .iter()
-            .any(|instance| instance.start_transform != instance.end_transform);
-    manifest.supported_times = if has_animation && shutter[0].is_finite() && shutter[1] > shutter[0]
-    {
-        (0..=60)
-            .map(|index| shutter[0] + (shutter[1] - shutter[0]) * index as f64 / 60.0)
-            .collect()
-    } else if has_animation && shutter[0].is_finite() {
-        vec![shutter[0]]
-    } else {
-        vec![0.0]
-    };
+    let mut mesh_keys = BTreeMap::new();
+    let mut object_bounds = BTreeMap::new();
     let mut scene_bounds: Option<Bounds> = None;
     let mut geometry_bytes = 0usize;
     for shape in shapes {
@@ -118,12 +106,8 @@ pub(super) fn build(
         } else {
             PlyAsset::NotPly
         };
-        let key = cache_key(
-            &shape.d,
-            &kind,
-            ply.sha(),
-            matches!(ply, PlyAsset::Model(_)),
-        );
+        let input = shape_geometry::MeshInput::new(&shape.d, &kind, options.angular_segments);
+        let key = input.key(ply.sha());
         let cached = cache.get(&key, &options.stored_blobs);
         let placements = match &shape.definition {
             None => placement_transforms(&shape, None, &manifest.supported_times)
@@ -200,14 +184,9 @@ pub(super) fn build(
                         }
                     }
                 };
-                let Some(result) = shape_geometry::build(
-                    &shape,
-                    &kind,
-                    root_dir,
-                    options,
-                    ply_bytes.as_deref(),
-                    &mut shape_uvs,
-                ) else {
+                let Some(result) =
+                    shape_geometry::build(&input, ply_bytes.as_deref(), &mut shape_uvs)
+                else {
                     diagnostics.push(
                         Diagnostic::warning(
                             "unsupported_shape",
@@ -394,6 +373,17 @@ pub(super) fn build(
                 local.max[a] = local.max[a].max(p[a]);
             }
         }
+        mesh_keys.insert(
+            mesh_id,
+            format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(key)),
+        );
+        object_bounds.insert(
+            mesh_id,
+            Bounds {
+                min: std::array::from_fn(|axis| (local.min[axis] - origin[axis]) as f32 as f64),
+                max: std::array::from_fn(|axis| (local.max[axis] - origin[axis]) as f32 as f64),
+            },
+        );
         let mut mesh_bounds: Option<Bounds> = None;
         for (transforms, instance_source) in placements {
             let mut world_bounds: Option<Bounds> = None;
@@ -466,7 +456,13 @@ pub(super) fn build(
             blobs.insert(filename, blob);
         }
     }
-    Ok((manifest, blobs, scene_bounds))
+    Ok(GeometryOutput {
+        manifest,
+        blobs,
+        scene_bounds,
+        mesh_keys,
+        object_bounds,
+    })
 }
 
 /// Stable mesh key from the shape's originating node: SHA-256 of the entity
@@ -475,50 +471,6 @@ fn stable_mesh_id(entity: &protocol::EntityId) -> u64 {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(entity.0.as_bytes());
     u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"))
-}
-
-/// Content key of one shape's tessellation input: the directive's parsed
-/// tokens plus the SHA-256 of a referenced PLY asset. Placement transforms are
-/// deliberately excluded so transform edits reuse meshes. A model-asserted
-/// PLY is content-addressed by the model's sha256 alone:
-/// the filename path does not feed the tessellation and legitimately
-/// changes between staging flavors and payload leases, so it must not
-/// change the key. Files read the historical way keep hashing it.
-fn cache_key(
-    directive: &crate::params::Directive,
-    kind: &str,
-    asset: Option<&str>,
-    asset_from_model: bool,
-) -> [u8; 32] {
-    use sha2::Digest;
-    let mut hash = sha2::Sha256::new();
-    // Bump when a tessellation's output changes: this one added analytic UVs
-    // for paraboloid, hyperboloid, bilinearmesh, heightfield and nurbs.
-    hash.update(b"geometry-3\0");
-    hash.update(kind.as_bytes());
-    hash.update([0]);
-    for positional in &directive.positional {
-        hash.update(format!("{positional:?}").as_bytes());
-        hash.update([0]);
-    }
-    for parameter in &directive.parameters {
-        if asset_from_model && kind == "plymesh" && parameter.matches("filename") {
-            continue;
-        }
-        hash.update(parameter.value_type.as_bytes());
-        hash.update([0]);
-        hash.update(parameter.name.as_bytes());
-        hash.update([0]);
-        for token in &parameter.value_tokens {
-            hash.update(token.as_bytes());
-            hash.update([0x1f]);
-        }
-        hash.update([0x1e]);
-    }
-    if let Some(asset) = asset {
-        hash.update(asset.as_bytes());
-    }
-    hash.finalize().into()
 }
 
 /// A plymesh's asset, split into model-asserted and file-read cases: the model's asserted

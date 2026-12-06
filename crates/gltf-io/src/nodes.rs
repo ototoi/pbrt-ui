@@ -6,20 +6,106 @@ pub fn build_nodes(
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
-) -> (Vec<NodeId>, BTreeMap<NodeId, Node>) {
+) -> (Vec<NodeId>, BTreeMap<NodeId, Node>, BTreeMap<usize, NodeId>) {
     let roots = document
         .scenes()
         .next()
         .map(|scene| scene.nodes().map(|n| n.index()).collect::<Vec<_>>())
         .unwrap_or_else(|| root_nodes(document));
     let mut nodes = BTreeMap::new();
+    let mut node_map = BTreeMap::new();
+    let mut state = NodeBuildState {
+        nodes: &mut nodes,
+        node_map: &mut node_map,
+        ancestors: Vec::new(),
+    };
     let root_ids = roots
         .into_iter()
         .filter_map(|index| {
-            build_node(document, index, mesh_assets, material_ids, warn, &mut nodes)
+            build_node_below(document, index, mesh_assets, material_ids, warn, &mut state)
         })
         .collect();
-    (root_ids, nodes)
+    drop(state);
+    (root_ids, nodes, node_map)
+}
+
+pub(crate) fn final_names(document: &gltf::Document) -> BTreeMap<usize, String> {
+    let source_names = document
+        .nodes()
+        .map(|node| {
+            (
+                node.index(),
+                node.name()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut roots = document
+        .scenes()
+        .flat_map(|s| s.nodes().map(|n| n.index()))
+        .collect::<Vec<_>>();
+    let mut seen_roots = BTreeSet::new();
+    roots.retain(|index| seen_roots.insert(*index));
+    if roots.is_empty() {
+        let child_nodes = document
+            .nodes()
+            .flat_map(|node| node.children().map(|child| child.index()))
+            .collect::<std::collections::BTreeSet<_>>();
+        roots = document
+            .nodes()
+            .map(|node| node.index())
+            .filter(|index| !child_nodes.contains(index))
+            .collect();
+    }
+    let mut sibling_groups = vec![roots];
+    for node in document.nodes() {
+        let mut seen = BTreeSet::new();
+        sibling_groups.push(
+            node.children()
+                .map(|child| child.index())
+                .filter(|index| seen.insert(*index))
+                .collect(),
+        );
+    }
+    let mut result = BTreeMap::new();
+    for siblings in sibling_groups {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for &index in &siblings {
+            let unnamed = format!("Node_{index}");
+            let base = source_names
+                .get(&index)
+                .and_then(Option::as_deref)
+                .unwrap_or(&unnamed);
+            *counts.entry(base.to_owned()).or_default() += 1;
+        }
+        let mut used = counts
+            .iter()
+            .filter(|(_, count)| **count == 1)
+            .map(|(name, _)| name.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        for index in siblings {
+            let unnamed = format!("Node_{index}");
+            let base = source_names
+                .get(&index)
+                .and_then(Option::as_deref)
+                .unwrap_or(&unnamed);
+            let name = if counts.get(base).copied().unwrap_or(0) > 1 {
+                let mut candidate = format!("{base}_{index}");
+                let mut collision = 1;
+                while used.contains(&candidate) {
+                    candidate = format!("{base}_{index}_{collision}");
+                    collision += 1;
+                }
+                used.insert(candidate.clone());
+                candidate
+            } else {
+                base.to_owned()
+            };
+            result.insert(index, name);
+        }
+    }
+    result
 }
 
 fn root_nodes(document: &gltf::Document) -> Vec<usize> {
@@ -41,22 +127,26 @@ pub fn build_node(
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
+    node_map: &mut BTreeMap<usize, NodeId>,
 ) -> Option<NodeId> {
-    build_node_below(
-        document,
-        index,
-        meshes,
-        materials,
-        warn,
+    let mut state = NodeBuildState {
         nodes,
-        &mut Vec::new(),
-    )
+        node_map,
+        ancestors: Vec::new(),
+    };
+    build_node_below(document, index, meshes, materials, warn, &mut state)
 }
 
 /// glTF node depth that still fits the project's scope depth (256) together
 /// with the definition root and each primitive's scope; it also bounds the
 /// recursion.
 const MAX_NODE_DEPTH: usize = 240;
+
+struct NodeBuildState<'a> {
+    nodes: &'a mut BTreeMap<NodeId, Node>,
+    node_map: &'a mut BTreeMap<usize, NodeId>,
+    ancestors: Vec<usize>,
+}
 
 /// `ancestors` holds the glTF node indices above `index`; a node that is its
 /// own ancestor (a cycle, which validation does not catch) is cut.
@@ -66,17 +156,16 @@ fn build_node_below(
     meshes: &BTreeMap<(usize, usize), AssetId>,
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
-    nodes: &mut BTreeMap<NodeId, Node>,
-    ancestors: &mut Vec<usize>,
+    state: &mut NodeBuildState<'_>,
 ) -> Option<NodeId> {
-    if ancestors.len() >= MAX_NODE_DEPTH {
+    if state.ancestors.len() >= MAX_NODE_DEPTH {
         warn.push(warning(
             "gltf_node_too_deep",
             "Nodes nested deeper than the project allows were cut.",
         ));
         return None;
     }
-    if ancestors.contains(&index) {
+    if state.ancestors.contains(&index) {
         warn.push(warning(
             "gltf_node_cycle",
             "A node that contains itself was cut from the hierarchy.",
@@ -84,23 +173,31 @@ fn build_node_below(
         return None;
     }
     let source = document.nodes().nth(index)?;
-    let mut children = own_children(&source, document, meshes, materials, warn, nodes);
-    ancestors.push(index);
+    let mut children = own_children(&source, document, meshes, materials, warn, state.nodes);
+    state.ancestors.push(index);
     for child in source.children() {
-        if let Some(id) = build_node_below(
-            document,
-            child.index(),
-            meshes,
-            materials,
-            warn,
-            nodes,
-            ancestors,
-        ) {
-            children.push(nodes.remove(&id).unwrap());
+        if let Some(id) = build_node_below(document, child.index(), meshes, materials, warn, state)
+        {
+            children.push(state.nodes.remove(&id).unwrap());
         }
     }
-    ancestors.pop();
-    Some(finish_node(&source, children, nodes))
+    state.ancestors.pop();
+    let id = finish_node(&source, children, state.nodes);
+    if let gltf::scene::Transform::Decomposed {
+        translation,
+        rotation,
+        scale,
+    } = source.transform()
+        && let Some(node) = state.nodes.get_mut(&id)
+    {
+        node.base_trs = Some(project::BaseTrs {
+            translation: translation.map(|v| v as f64),
+            rotation: rotation.map(|v| v as f64),
+            scale: scale.map(|v| v as f64),
+        });
+    }
+    state.node_map.insert(index, id);
+    Some(id)
 }
 
 /// The node's transform, light and primitives: everything but its child
@@ -116,7 +213,20 @@ fn own_children(
     nodes: &mut BTreeMap<NodeId, Node>,
 ) -> Vec<Node> {
     let mut children = Vec::new();
-    let transform = source.transform().matrix();
+    let transform = source.transform();
+    let base_trs = match &transform {
+        gltf::scene::Transform::Matrix { matrix: _ } => None,
+        gltf::scene::Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => Some(project::BaseTrs {
+            translation: translation.map(|v| v as f64),
+            rotation: rotation.map(|v| v as f64),
+            scale: scale.map(|v| v as f64),
+        }),
+    };
+    let transform = transform.matrix();
     let matrix = [
         transform[0][0] as f64,
         transform[1][0] as f64,
@@ -136,12 +246,14 @@ fn own_children(
         transform[3][3] as f64,
     ];
     if matrix != identity() {
-        children.push(Node::new(
+        let mut transform = Node::new(
             "Transform",
             NodeKind::State {
                 operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
             },
-        ));
+        );
+        transform.base_trs = base_trs;
+        children.push(transform);
     }
     if let Some(camera) = source.camera() {
         let (implementation, parameters) = match camera.projection() {
@@ -398,4 +510,38 @@ pub fn object_definition(
         origin: None,
     };
     (resource, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_trs_hint_survives_without_an_emitted_transform_node() {
+        let gltf =
+            gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"nodes":[{"name":"Animated"}]}"#)
+                .unwrap();
+        let mut nodes = BTreeMap::new();
+        let id = build_node(
+            &gltf.document,
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut Vec::new(),
+            &mut nodes,
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            nodes[&id].base_trs,
+            Some(project::BaseTrs {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            })
+        );
+        assert!(
+            matches!(nodes[&id].data, NodeKind::Scope { ref children, .. } if children.is_empty())
+        );
+    }
 }

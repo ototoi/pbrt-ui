@@ -7,7 +7,6 @@ impl Display {
         let key = (
             self.selected_project_node.clone(),
             self.project_preview_key.clone(),
-            self.project_time,
         );
         if self.highlight_key.as_ref() == Some(&key) {
             return;
@@ -28,7 +27,6 @@ impl Display {
                 geometry,
                 &self.project_pick_nodes,
                 &self.project_object_bounds,
-                self.project_time,
                 &nodes,
             )
         });
@@ -67,7 +65,18 @@ impl Display {
                 gpu::GpuResult::Installed(data) => {
                     self.install_in_flight = false;
                     if data.key == self.project_preview_key.clone().unwrap_or_default() {
+                        self.applied_preview_ids = Default::default();
                         self.apply_installed(*data);
+                        if self.pose_needs_sync {
+                            let reference = self.last_project["context"]["project"].clone();
+                            let key =
+                                project_preview_key(&reference, &self.last_project["active_scene"]);
+                            // Keep the request when the install still has a
+                            // queued successor; its completion retries.
+                            if self.try_transform_fast_path(&key, &reference, false, false) {
+                                self.pose_needs_sync = false;
+                            }
+                        }
                     }
                     self.flush_queued_install();
                 }
@@ -89,6 +98,23 @@ impl Display {
                     }
                     self.flush_queued_install();
                 }
+                gpu::GpuResult::PreviewApplied { key, ids, bounds } => {
+                    self.preview_update_applied(key, ids, bounds);
+                }
+                gpu::GpuResult::PreviewUpdateFailed {
+                    key,
+                    request_id,
+                    message,
+                    confirmed,
+                } => {
+                    self.preview_update_failed(&key, request_id, message, confirmed);
+                }
+                gpu::GpuResult::PlacementFailed { message } => {
+                    self.last_frame = None;
+                    let _ = self
+                        .tx
+                        .send(Update::Status(format!("Preview placement: {message}")));
+                }
                 gpu::GpuResult::RenderedOk {
                     id,
                     key,
@@ -96,8 +122,21 @@ impl Display {
                     camera,
                 } => {
                     self.render_in_flight = false;
-                    if Some(&key) != self.project_preview_key.as_ref() {
+                    let shows_frame = self.render_animation_frame.take();
+                    if Some(&key) != self.project_preview_key.as_ref()
+                        || self.preview_update.is_some()
+                        || self.render_pose_generation != self.animation_pose_generation
+                    {
                         continue;
+                    }
+                    if let Some(shown) = shows_frame
+                        && self.animation_timeline.is_some()
+                    {
+                        // Playback's frame period starts when the frame is
+                        // on screen, not when its pose reached the GPU.
+                        self.animation_shown_frame = Some(shown);
+                        self.animation_awaiting_frame = None;
+                        self.animation_frame_shown_at = Some(Instant::now());
                     }
                     self.frame_id = id;
                     // One pick buffer is retained; RGBA is sent once to GPUI.
@@ -119,8 +158,26 @@ impl Display {
                 }
                 gpu::GpuResult::RenderFailed { message } => {
                     self.render_in_flight = false;
+                    // A failed render still releases playback rather than
+                    // stalling it on a frame that will never appear.
+                    if let Some(shown) = self.render_animation_frame.take()
+                        && self.animation_timeline.is_some()
+                    {
+                        self.animation_shown_frame = Some(shown);
+                        self.animation_awaiting_frame = None;
+                        self.animation_frame_shown_at = Some(Instant::now());
+                    }
                     self.last_frame = None;
                     let _ = self.tx.send(Update::Status(format!("Preview: {message}")));
+                }
+                gpu::GpuResult::RenderSkipped { key } => {
+                    self.render_in_flight = false;
+                    if self.preview_ready
+                        && self.preview_update.is_none()
+                        && self.project_preview_key.as_ref() == Some(&key)
+                    {
+                        self.fallback_preview_package();
+                    }
                 }
                 gpu::GpuResult::LitTextures { key, notes } => {
                     // The render that ran the deferred lit texture
@@ -128,7 +185,9 @@ impl Display {
                     // own, the scene's current list. Log them through the
                     // install notes' dedup; a skipped key is a scene the
                     // display has already moved on from.
-                    if Some(&key) == self.project_preview_key.as_ref() {
+                    if Some(&key) == self.project_preview_key.as_ref()
+                        && self.preview_update.is_none()
+                    {
                         self.log_lit_notes(&notes);
                     }
                 }
@@ -142,7 +201,11 @@ impl Display {
     /// preview work runs.
     pub(super) fn issue_gpu(&mut self) {
         self.sync_highlight();
-        if !self.dirty || self.render_in_flight || !self.preview_ready {
+        if !self.dirty
+            || self.render_in_flight
+            || !self.preview_ready
+            || self.preview_update.is_some()
+        {
             return;
         }
         let Some(key) = self.project_preview_key.clone() else {
@@ -158,12 +221,13 @@ impl Display {
                 camera: self.camera,
                 size: self.size,
                 mode: self.mode,
-                time: self.project_time,
                 highlight: highlight_for_overlays(self.overlays_visible, &self.highlight),
             })
             .is_ok()
         {
             self.render_in_flight = true;
+            self.render_pose_generation = self.animation_pose_generation;
+            self.render_animation_frame = self.animation_applied_frame.take();
             self.dirty = false;
         }
     }

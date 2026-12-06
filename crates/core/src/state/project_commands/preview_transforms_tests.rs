@@ -4,6 +4,7 @@ use project::{
     EntityKind, Node, NodeKind, Parameter, ProjectDocument, Resource, ResourceKind,
     Revision as ModelRevision, ScopeKind, StateOperation, TransformOperation,
 };
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 fn request(method: Method, params: Value) -> Request {
@@ -456,51 +457,6 @@ fn a_shape_with_an_area_light_answers_the_draw_delta() {
     assert_eq!(answer, moved(&shape), "{answer}");
 }
 
-/// a light with an animated transform keeps
-/// rebuilding — the light record carries only the start sample, which an
-/// endpoint pair cannot retarget (the same `animated` rule as a shape's).
-#[test]
-fn an_animated_moved_light_falls_back() {
-    let start = state(
-        "Start",
-        StateOperation::ActiveTransform(project::ActiveSamples::Start),
-    );
-    let first = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([1., 2., 3.])),
-    );
-    let end = state(
-        "End",
-        StateOperation::ActiveTransform(project::ActiveSamples::End),
-    );
-    let last = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([4., 5., 6.])),
-    );
-    let all = state(
-        "All",
-        StateOperation::ActiveTransform(project::ActiveSamples::All),
-    );
-    let light = entity("Point", EntityKind::Light, "point");
-    let mut core = load(document(&[&start, &first, &end, &last, &all, &light], &[]));
-    record_preview_base(&mut core);
-    apply(
-        &mut core,
-        json!([{"kind":"set_transform","node_id":last.id,
-                "value":{"kind":"translate","value":[7.,8.,9.]}}]),
-    );
-    let answer = ask(&mut core, "0");
-    assert_eq!(
-        answer,
-        json!({"fast": false, "reason": "animated"}),
-        "{answer}"
-    );
-}
-
-/// A light's parameters are not its transform: a light parameter edit
-/// mixed with a move is a document change the probe rejects before any
-/// entity answers a delta (`non_transform_change`, the same rule as a
-/// shape).
 #[test]
 fn a_light_parameter_edit_mixed_with_a_move_falls_back() {
     let translate = state(
@@ -685,111 +641,6 @@ fn without_a_preview_base_the_answer_falls_back() {
     );
 }
 
-/// The caller must name the base revision it displays.
-#[test]
-fn a_wrong_base_revision_falls_back() {
-    let translate = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([1., 2., 3.])),
-    );
-    let shape = shape("Sphere");
-    let mut core = load(document(&[&translate, &shape], &[]));
-    record_preview_base(&mut core);
-    apply(
-        &mut core,
-        json!([{"kind":"set_transform","node_id":translate.id,
-                "value":{"kind":"translate","value":[4.,5.,6.]}}]),
-    );
-    let answer = ask(&mut core, "42");
-    assert_eq!(
-        answer,
-        json!({"fast": false, "reason": "base_revision_mismatch"}),
-        "{answer}"
-    );
-}
-
-/// A move that flips a static draw to animate (or back) changes the draw's
-/// matrix per supported time, which plain deltas cannot express; so does a
-/// move of an already animated draw (see the next test).
-#[test]
-fn a_static_animated_flip_falls_back() {
-    let start = state(
-        "Start",
-        StateOperation::ActiveTransform(project::ActiveSamples::Start),
-    );
-    let first = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([1., 2., 3.])),
-    );
-    let end = state(
-        "End",
-        StateOperation::ActiveTransform(project::ActiveSamples::End),
-    );
-    let last = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([4., 5., 6.])),
-    );
-    let all = state(
-        "All",
-        StateOperation::ActiveTransform(project::ActiveSamples::All),
-    );
-    let shape = shape("Sphere");
-    let mut core = load(document(&[&start, &first, &end, &last, &all, &shape], &[]));
-    record_preview_base(&mut core);
-    apply(
-        &mut core,
-        json!([{"kind":"set_transform","node_id":first.id,
-                "value":{"kind":"translate","value":[4.,5.,6.]}}]),
-    );
-    let answer = ask(&mut core, "0");
-    assert_eq!(
-        answer,
-        json!({"fast": false, "reason": "animated"}),
-        "{answer}"
-    );
-}
-
-/// An animated draw is sampled at shutter times between the transform
-/// times; endpoint deltas cannot retarget those samples, so it rebuilds.
-#[test]
-fn a_move_of_an_animated_shape_falls_back() {
-    let start = state(
-        "Start",
-        StateOperation::ActiveTransform(project::ActiveSamples::Start),
-    );
-    let first = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([1., 2., 3.])),
-    );
-    let end = state(
-        "End",
-        StateOperation::ActiveTransform(project::ActiveSamples::End),
-    );
-    let last = state(
-        "Translate",
-        StateOperation::Transform(TransformOperation::Translate([4., 5., 6.])),
-    );
-    let all = state(
-        "All",
-        StateOperation::ActiveTransform(project::ActiveSamples::All),
-    );
-    let shape = shape("Sphere");
-    let mut core = load(document(&[&start, &first, &end, &last, &all, &shape], &[]));
-    record_preview_base(&mut core);
-    apply(
-        &mut core,
-        json!([{"kind":"set_transform","node_id":last.id,
-                "value":{"kind":"translate","value":[7.,8.,9.]}}]),
-    );
-    let answer = ask(&mut core, "0");
-    assert_eq!(
-        answer,
-        json!({"fast": false, "reason": "animated"}),
-        "{answer}"
-    );
-}
-
-/// A base matrix that cannot be inverted leaves no delta to multiply in.
 #[test]
 fn a_singular_base_matrix_falls_back() {
     let singular = state(
@@ -809,5 +660,128 @@ fn a_singular_base_matrix_falls_back() {
         answer,
         json!({"fast": false, "reason": "singular_base_matrix"}),
         "{answer}"
+    );
+}
+
+#[test]
+fn non_transform_edits_are_not_compatible_with_an_animation_preview_base() {
+    let sphere = shape("Sphere");
+    let base = document(&[&sphere], &[]);
+    let mut changed = base.clone();
+    let scene_id = changed.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(changed.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Entity { parameters, .. } = &mut scene.nodes.get_mut(&sphere.id).unwrap().data
+    else {
+        unreachable!()
+    };
+    parameters[0] = Parameter::floats("radius", [2.]);
+
+    assert!(super::preview_transforms::transform_only(&base, &base));
+    assert!(!super::preview_transforms::transform_only(&base, &changed));
+}
+
+#[test]
+fn animation_deltas_include_transform_edits_since_the_installed_base() {
+    let sphere = shape("Sphere");
+    let mut core = load(document(&[&sphere], &[]));
+    record_preview_base(&mut core);
+    let base_revision = core
+        .projects
+        .preview_base
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .revision()
+        .clone();
+
+    let mut current = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .document()
+        .clone();
+    let scene_id = current.default_scene.unwrap();
+    let translation = state(
+        "Translate",
+        StateOperation::Transform(TransformOperation::Translate([2., 0., 0.])),
+    );
+    let scene = std::sync::Arc::make_mut(current.scenes.get_mut(&scene_id).unwrap());
+    let world = scene.world;
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.insert(0, translation.id);
+    scene.nodes.insert(translation.id, translation);
+    let view = current.scene_view(Some(scene_id)).unwrap();
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    let prepared = project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new());
+    core.projects.active.as_mut().unwrap().session = ProjectSession::new(current).unwrap();
+    core.projects.animation.timeline = Some(project::AssetId::new());
+    core.projects.animation.prepared = Some(prepared);
+    core.projects.animation.scene = Some(scene_id);
+    core.projects.animation.time_seconds = 0.5;
+
+    let answer = ask(&mut core, &base_revision.0);
+    let expected = project::math::Mat4::translation(2., 0., 0.).0;
+    assert_eq!(answer["fast"], true, "{answer}");
+    assert_eq!(answer["deltas"][sphere.id.to_string()][0], json!(expected));
+}
+
+#[test]
+fn viewless_animated_capture_defers_camera_fallback_until_manifest_is_available() {
+    let mut core = load(document(&[], &[]));
+    let scene_id = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .active_scene()
+        .unwrap();
+    let snapshot = core.projects.active.as_ref().unwrap().session.snapshot();
+    let view = snapshot.scene_view().unwrap();
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: Vec::new(),
+    };
+    core.projects.animation.timeline = Some(project::AssetId::new());
+    core.projects.animation.prepared = Some(project::PreparedAnimation::prepare(
+        &view,
+        &timeline,
+        &BTreeMap::new(),
+    ));
+    core.projects.animation.scene = Some(scene_id);
+    core.projects.animation.duration_seconds = Some(1.0);
+    core.projects.animation.fps = Some(24);
+    core.configure_services(crate::services::ServiceConfig {
+        gui: false,
+        capture: Some("/unused-capture".into()),
+        renderer: None,
+        directory: std::sync::Arc::new(project::jobs_tempdir_in(&std::env::temp_dir()).unwrap()),
+        geometry_cache: Default::default(),
+        capture_daemon: Default::default(),
+        project_directories: Default::default(),
+    });
+
+    let project = core.projects.reference().unwrap();
+    let result = core
+        .start_capture(project, None, None, None, false, false, None)
+        .unwrap();
+    let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
+    let Pending::Capture { view, .. } = core.projects.pending.get(&id).unwrap() else {
+        panic!("capture should be queued");
+    };
+    assert!(
+        view.is_none(),
+        "capture should choose from its posed manifest"
     );
 }

@@ -224,6 +224,8 @@ fn every_covered_implementation_exports_from_its_defaults() {
                         sha256: "0".repeat(64),
                         size: 1,
                         origin: None,
+
+                        references: Vec::new(),
                     };
                     assets.push(asset.id);
                     document.assets.insert(asset.id, asset);

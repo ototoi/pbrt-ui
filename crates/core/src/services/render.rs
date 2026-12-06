@@ -152,7 +152,10 @@ pub(super) fn execute(
     }
 }
 
-fn render_arguments(settings: &protocol::jobs::RenderSettings, ipr: bool) -> Vec<String> {
+pub(super) fn render_arguments(
+    settings: &protocol::jobs::RenderSettings,
+    ipr: bool,
+) -> Vec<String> {
     let mut arguments = Vec::new();
     if let Some(samples) = settings.samples_per_pixel {
         arguments.extend(["--spp".to_owned(), samples.to_string()]);

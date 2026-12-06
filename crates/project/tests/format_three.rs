@@ -36,6 +36,8 @@ fn image_document() -> (ProjectDocument, AssetId, ResourceId) {
         sha256: format!("{:x}", Sha256::digest(b"image bytes")),
         size: 11,
         origin: None,
+
+        references: Vec::new(),
     };
     let resource = imagemap("wood", asset.id, 2.0);
     let ids = (asset.id, resource.id);

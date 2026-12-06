@@ -216,8 +216,7 @@ fn editing_one_camera_pose_leaves_the_other_pose_alone() {
         )
         .unwrap();
     let after_edit = evaluate(&session.document().scene_view(scene).unwrap()).unwrap();
-    assert_eq!(after_edit.nodes[&second].start, second_before.start);
-    assert_eq!(after_edit.nodes[&second].end, second_before.end);
+    assert_eq!(after_edit.nodes[&second].transform, second_before.transform);
     let scene_document = session.document().scene(scene).unwrap();
     assert_eq!(
         scene_document.options.len(),
@@ -236,8 +235,7 @@ fn editing_one_camera_pose_leaves_the_other_pose_alone() {
     let edited_revision = session.revision();
     session.undo(&edited_revision).unwrap();
     let undone = evaluate(&session.document().scene_view(scene).unwrap()).unwrap();
-    assert_eq!(undone.nodes[&second].start, second_before.start);
-    assert_eq!(undone.nodes[&second].end, second_before.end);
+    assert_eq!(undone.nodes[&second].transform, second_before.transform);
     let NodeKind::Entity {
         pose: Some(first_pose),
         ..
@@ -249,8 +247,7 @@ fn editing_one_camera_pose_leaves_the_other_pose_alone() {
     let undo_revision = session.revision();
     session.redo(&undo_revision).unwrap();
     let redone = evaluate(&session.document().scene_view(scene).unwrap()).unwrap();
-    assert_eq!(redone.nodes[&second].start, second_before.start);
-    assert_eq!(redone.nodes[&second].end, second_before.end);
+    assert_eq!(redone.nodes[&second].transform, second_before.transform);
 }
 
 #[test]

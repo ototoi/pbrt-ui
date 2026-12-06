@@ -11,6 +11,8 @@ struct LegacyMeta {
     sha256: Option<String>,
     size: Option<u64>,
     origin: Option<AssetMetaOrigin>,
+    #[serde(default)]
+    references: Vec<AssetId>,
 }
 
 impl<'de> Deserialize<'de> for AssetMeta {
@@ -29,6 +31,7 @@ impl<'de> Deserialize<'de> for AssetMeta {
                 sha256: raw.sha256,
                 size: raw.size,
                 origin: raw.origin,
+                references: raw.references,
             });
         }
         let meta: MetaV2 = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
@@ -41,6 +44,7 @@ impl<'de> Deserialize<'de> for AssetMeta {
             sha256: None,
             size: None,
             origin: None,
+            references: Vec::new(),
         };
         match meta {
             MetaV2::Scene { id, .. } => {
@@ -57,6 +61,7 @@ impl<'de> Deserialize<'de> for AssetMeta {
                 sha256,
                 size,
                 origin,
+                references,
                 ..
             } => {
                 result.id = id.0;
@@ -65,6 +70,7 @@ impl<'de> Deserialize<'de> for AssetMeta {
                 result.sha256 = Some(sha256);
                 result.size = Some(size);
                 result.origin = origin.map(legacy_origin);
+                result.references = references;
             }
         }
         Ok(result)
@@ -102,6 +108,7 @@ impl AssetMeta {
                     import: origin.import,
                     logical_path: origin.logical_path,
                 }),
+                references: self.references,
             },
             _ => return Err(invalid("unknown sidecar kind")),
         };

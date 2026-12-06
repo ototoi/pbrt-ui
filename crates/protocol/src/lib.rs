@@ -25,3 +25,5 @@ pub use geometry::{
 pub use ids::{ArtifactId, EntityId, JobId, Revision, SceneId, SceneRef, SessionId};
 pub use package::SourceLocation;
 pub use wire::{Event, MAX_LINE_BYTES, Method, PROTOCOL_VERSION, Request, Response};
+
+pub mod preview_update;

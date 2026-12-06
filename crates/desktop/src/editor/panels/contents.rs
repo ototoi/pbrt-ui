@@ -4,10 +4,12 @@ use crate::editor::EditorPanel;
 use crate::editor::contents_tree::{self, BUILTIN, PAGE_LIMIT, Row};
 use crate::editor::menu::{
     ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
-    ContentsNewFolder, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreatePreset,
-    CreateResource, NewScene, OpenInEditor,
+    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    CreatePreset, CreateResource, NewScene, OpenInEditor, OpenTimeline,
 };
 use crate::editor::resource_menu;
+
+const TIMELINE_MEDIA_TYPE: &str = "application/vnd.pbrt-ui.timeline+json";
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{Icon, Sizable, button::Button, spinner::Spinner};
@@ -323,8 +325,8 @@ impl EditorPanel {
                             Button::new("contents-new-resource")
                                 .icon(assets::IconName::Plus)
                                 .small()
-                                .tooltip("New resource")
-                                .accessibility_label("Create a resource")
+                                .tooltip("Create")
+                                .accessibility_label("Create a Contents item")
                                 .dropdown_menu(move |menu, window, cx| {
                                     resource_kind_menus(menu, window, cx, &resource_schema)
                                 }),
@@ -493,14 +495,19 @@ impl EditorPanel {
         }
         let accepts = folder.to_owned();
         let target = folder.to_owned();
+        let hierarchy_target = folder.to_owned();
         let external_target = folder.to_owned();
         row.can_drop(move |value, _, _| {
             value.is::<ExternalPaths>()
+                || value.is::<super::super::hierarchy::HierarchyDrag>()
                 || value
                     .downcast_ref::<ContentsDrag>()
                     .is_some_and(|drag| contents_tree::drop_edit(&drag.entry, &accepts).is_some())
         })
         .drag_over::<ContentsDrag>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
+        .drag_over::<super::super::hierarchy::HierarchyDrag>(|style, _, _, _| {
+            style.bg(rgb(0x2f4a3a))
+        })
         .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(0x2f4a3a)))
         .on_drop(move |paths: &ExternalPaths, window, cx| {
             window.dispatch_action(
@@ -529,6 +536,30 @@ impl EditorPanel {
                 );
             });
         }))
+        .on_drop(cx.listener(
+            move |this, drag: &super::super::hierarchy::HierarchyDrag, _, cx| {
+                if !drag.movable {
+                    return;
+                }
+                let edit = serde_json::json!({
+                    "kind": "copy_object_definition",
+                    "node_id": drag.node,
+                    "folder": hierarchy_target,
+                });
+                this.session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Apply {
+                            project,
+                            edits: vec![edit],
+                            follow: Follow::Nothing,
+                            form: None,
+                        },
+                        cx,
+                    );
+                });
+            },
+        ))
     }
 
     fn contents_grid_row(
@@ -998,6 +1029,13 @@ impl EditorPanel {
                                         cx,
                                     );
                                 }
+                            } else if entry["media_type"] == TIMELINE_MEDIA_TYPE
+                                && let Some(id) = entry["id"].as_str()
+                            {
+                                window.dispatch_action(
+                                    Box::new(OpenTimeline { id: id.to_owned() }),
+                                    cx,
+                                );
                             } else if let Some(id) = entry["id"].as_str().filter(|_| {
                                 crate::editor::editor_panels::editor_for(&entry).is_some()
                             }) {
@@ -1373,7 +1411,7 @@ fn implementation_rows(
     menu
 }
 
-/// The New ▸ rows: Material ▸ implementations,
+/// The Create ▸ rows: Material ▸ implementations,
 /// Texture ▸ Float | Spectrum ▸ implementations, Medium ▸ implementations,
 /// one Object Definition entry, and one Spectrum Data entry. The
 /// core fills the flat 400–700 nm unit curve the kind starts as). The
@@ -1425,9 +1463,12 @@ fn resource_kind_menus(
             texture_value_type: None,
         }),
     )
+    .submenu("Animation", window, cx, |menu, _, _| {
+        menu.menu("Timeline", Box::new(ContentsNewTimeline))
+    })
 }
 
-/// The folder-row right-click menu opens the kinds under a `New` submenu;
+/// The folder-row right-click menu opens the kinds under a `Create` submenu;
 /// the toolbar's + button shows them one level up. New Folder and New Scene
 /// sit in the same submenu.
 fn new_resource_menu(
@@ -1437,7 +1478,7 @@ fn new_resource_menu(
     schema: &Value,
 ) -> PopupMenu {
     let schema = schema.clone();
-    menu.submenu("New", window, cx, move |menu, window, cx| {
+    menu.submenu("Create", window, cx, move |menu, window, cx| {
         resource_kind_menus(menu, window, cx, &schema)
             .separator()
             .menu("Folder", Box::new(ContentsNewFolder))

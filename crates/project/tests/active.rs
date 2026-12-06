@@ -114,6 +114,7 @@ fn structural_conversions_keep_an_off_object_off() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )

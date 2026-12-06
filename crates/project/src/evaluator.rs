@@ -7,10 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphicsState {
-    pub start: Mat4,
-    pub end: Mat4,
-    pub active: ActiveSamples,
-    pub times: [f64; 2],
+    pub transform: Mat4,
     pub material: MaterialBinding,
     pub inside_medium: Option<ResourceId>,
     pub outside_medium: Option<ResourceId>,
@@ -24,10 +21,7 @@ pub struct GraphicsState {
 impl Default for GraphicsState {
     fn default() -> Self {
         Self {
-            start: Mat4::identity(),
-            end: Mat4::identity(),
-            active: ActiveSamples::All,
-            times: [0., 1.],
+            transform: Mat4::identity(),
             material: MaterialBinding::Default,
             inside_medium: None,
             outside_medium: None,
@@ -57,27 +51,16 @@ impl GraphicsState {
             operation,
             TransformOperation::Identity | TransformOperation::Replace(_)
         );
-        self.set(matrix, matrix, replace)?;
+        self.set(matrix, replace)?;
         Ok(())
     }
-    pub fn set(&mut self, start: Mat4, end: Mat4, replace: bool) -> Result<()> {
-        if self.active != ActiveSamples::End {
-            self.start = if replace {
-                start
-            } else {
-                self.start.compose(start)
-            };
-        }
-        if self.active != ActiveSamples::Start {
-            self.end = if replace { end } else { self.end.compose(end) };
-        }
-        if self
-            .start
-            .0
-            .iter()
-            .chain(&self.end.0)
-            .any(|v| !v.is_finite())
-        {
+    pub fn set(&mut self, matrix: Mat4, replace: bool) -> Result<()> {
+        self.transform = if replace {
+            matrix
+        } else {
+            self.transform.compose(matrix)
+        };
+        if self.transform.0.iter().any(|v| !v.is_finite()) {
             return Err(invalid("evaluated transform overflow"));
         }
         Ok(())
@@ -92,10 +75,7 @@ impl GraphicsState {
             return state;
         };
         if let Some(transform) = &declared.transform {
-            state.start = Mat4(transform.start);
-            state.end = Mat4(transform.end);
-            state.active = transform.active;
-            state.times = transform.times;
+            state.transform = Mat4(transform.start);
         }
         if let Some(graphics) = &declared.graphics {
             state.material = graphics.material.clone();
@@ -131,14 +111,6 @@ pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
     };
     let mut state = GraphicsState::default();
     for id in &view.scene.options {
-        if let NodeKind::State {
-            operation: StateOperation::TransformTimes(times),
-        } = evaluator.node_kind(*id)?
-        {
-            state.times = *times;
-        }
-    }
-    for id in &view.scene.options {
         evaluator.node(*id, &mut state)?;
     }
     if let Some(camera) = view.scene.render_camera {
@@ -149,23 +121,18 @@ pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
             .ok_or_else(|| invalid("render camera is missing from scene options"))?;
         // a camera with a pose decides the coordinate system itself;
         // without one (saved projects) the Options state's inverse applies.
-        let (start, end) = match camera_pose(view, camera) {
-            Some(pose) => (Mat4(pose.start), Mat4(pose.end)),
-            None => (
-                inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?,
-                inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?,
-            ),
+        let transform = match camera_pose(view, camera) {
+            Some(pose) => Mat4(pose.start),
+            None => inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))?,
         };
-        evaluator.coordinates.insert("camera".into(), (start, end));
+        evaluator.coordinates.insert("camera".into(), transform);
     } else {
         evaluator.coordinates.remove("camera");
     }
-    state.start = Mat4::identity();
-    state.end = Mat4::identity();
-    state.active = ActiveSamples::All;
+    state.transform = Mat4::identity();
     evaluator
         .coordinates
-        .insert("world".into(), (state.start, state.end));
+        .insert("world".into(), state.transform);
     evaluator.node(view.scene.world, &mut state)?;
     // Object definitions are not part of the world tree any more: evaluate
     // each body from the state captured at its declaration so resource
@@ -186,16 +153,9 @@ pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
 struct Evaluator<'a> {
     view: SceneView<'a>,
     result: EvaluatedScene,
-    coordinates: BTreeMap<String, (Mat4, Mat4)>,
+    coordinates: BTreeMap<String, Mat4>,
 }
 impl Evaluator<'_> {
-    fn node_kind(&self, id: NodeId) -> Result<&NodeKind> {
-        self.view
-            .node(id)
-            .map(|node| &node.data)
-            .ok_or_else(|| invalid("missing node"))
-    }
-
     fn node(&mut self, id: NodeId, state: &mut GraphicsState) -> Result<()> {
         let view = self.view;
         match view
@@ -216,9 +176,7 @@ impl Evaluator<'_> {
                 // group references it instead of parenting.
                 let previous = state.clone();
                 if let Some(camera) = parent_camera {
-                    let (start, end) = self.referenced_camera_to_world(*camera)?;
-                    state.start = start;
-                    state.end = end;
+                    state.transform = self.referenced_camera_to_world(*camera)?;
                 }
                 self.result.nodes.insert(id, state.clone());
                 for child in children {
@@ -227,9 +185,7 @@ impl Evaluator<'_> {
                 match scope {
                     ScopeKind::Attribute | ScopeKind::ObjectDefinition => *state = previous,
                     ScopeKind::Transform => {
-                        state.start = previous.start;
-                        state.end = previous.end;
-                        state.active = previous.active;
+                        state.transform = previous.transform;
                     }
                     ScopeKind::World => {}
                 }
@@ -240,8 +196,6 @@ impl Evaluator<'_> {
                     self.result.transform_before.insert(id, state.clone());
                     state.apply(op)?;
                 }
-                StateOperation::ActiveTransform(active) => state.active = *active,
-                StateOperation::TransformTimes(_) => {}
                 StateOperation::Material(binding) => {
                     state.material = binding.clone();
                     state.material_node = Some(id);
@@ -256,16 +210,15 @@ impl Evaluator<'_> {
                 }
                 StateOperation::ColorSpace(name) => state.color_space = name.clone(),
                 StateOperation::DefineCoordinates(name) => {
-                    self.coordinates
-                        .insert(name.clone(), (state.start, state.end));
+                    self.coordinates.insert(name.clone(), state.transform);
                 }
                 StateOperation::UseCoordinates(name) => {
                     self.result.transform_before.insert(id, state.clone());
-                    let (start, end) = self
+                    let transform = *self
                         .coordinates
                         .get(name)
                         .ok_or_else(|| invalid("unknown coordinate system"))?;
-                    state.set(*start, *end, true)?;
+                    state.set(transform, true)?;
                 }
             },
             NodeKind::Entity {
@@ -279,8 +232,8 @@ impl Evaluator<'_> {
                 entity: EntityKind::Camera,
                 ..
             } => {
-                let (start, end) = self.camera_to_world(id, state)?;
-                self.coordinates.insert("camera".into(), (start, end));
+                let transform = self.camera_to_world(id, state)?;
+                self.coordinates.insert("camera".into(), transform);
             }
             _ => {}
         }
@@ -288,32 +241,28 @@ impl Evaluator<'_> {
         Ok(())
     }
 
-    /// The camera's camera-to-world matrices at the two samples: a pose if
-    /// the camera carries one, otherwise the inverse of the transform
-    /// current at its declaration.
-    fn camera_to_world(&self, camera: NodeId, state: &GraphicsState) -> Result<(Mat4, Mat4)> {
+    /// The camera's camera-to-world matrix: a pose if the camera carries
+    /// one, otherwise the inverse of the transform current at its
+    /// declaration.
+    fn camera_to_world(&self, camera: NodeId, state: &GraphicsState) -> Result<Mat4> {
         if let Some(pose) = camera_pose(&self.view, camera) {
-            return Ok((Mat4(pose.start), Mat4(pose.end)));
+            return Ok(Mat4(pose.start));
         }
-        let start = inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?;
-        let end = inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?;
-        Ok((start, end))
+        inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
     }
 
-    /// A referenced camera's camera-to-world matrices: its pose, or the
+    /// A referenced camera's camera-to-world matrix: its pose, or the
     /// inverse of its evaluated Options state when it carries no pose.
-    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<(Mat4, Mat4)> {
+    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<Mat4> {
         if let Some(pose) = camera_pose(&self.view, camera) {
-            return Ok((Mat4(pose.start), Mat4(pose.end)));
+            return Ok(Mat4(pose.start));
         }
         let state = self
             .result
             .nodes
             .get(&camera)
             .ok_or_else(|| invalid("camera is missing from scene options"))?;
-        let start = inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?;
-        let end = inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?;
-        Ok((start, end))
+        inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))
     }
 }
 
@@ -451,20 +400,19 @@ mod tests {
         let evaluated = evaluate(&view).unwrap();
         let state = &evaluated.nodes[&use_id];
         assert_eq!(
-            state.start.0, FLAT,
+            state.transform.0, FLAT,
             "the pose defines the coordinate system"
         );
-        assert_eq!(state.end.0, FLAT);
     }
 
     #[test]
-    fn a_parent_camera_group_enters_at_the_camera_pose_on_both_samples() {
+    fn a_parent_camera_group_enters_at_the_camera_pose() {
         let pose = CameraPose {
             start: [
                 1., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 5., 0., 0., 0., 1.,
             ],
             end: [
-                1., 0., 0., 2., 0., 1., 0., 0., 0., 0., 1., 7., 0., 0., 0., 1.,
+                1., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 5., 0., 0., 0., 1.,
             ],
         };
         let camera = camera(Some(pose));
@@ -476,10 +424,8 @@ mod tests {
         let evaluated = evaluate(&view).unwrap();
         let group_id = world_group_of(&document);
         let state = &evaluated.nodes[&group_id];
-        assert_eq!(state.start.0, pose.start);
-        assert_eq!(state.end.0, pose.end);
-        assert_eq!(evaluated.nodes[&group_child_id].start.0, pose.start);
-        assert_eq!(evaluated.nodes[&group_child_id].end.0, pose.end);
+        assert_eq!(state.transform.0, pose.start);
+        assert_eq!(evaluated.nodes[&group_child_id].transform.0, pose.start);
     }
 
     #[test]
@@ -492,7 +438,7 @@ mod tests {
                 1., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 5., 0., 0., 0., 1.,
             ],
             end: [
-                1., 0., 0., 2., 0., 1., 0., 0., 0., 0., 1., 7., 0., 0., 0., 1.,
+                1., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 5., 0., 0., 0., 1.,
             ],
         };
         let camera = camera(Some(pose));
@@ -516,10 +462,9 @@ mod tests {
         let evaluated = evaluate(&view).unwrap();
         let identity = Mat4::identity().0;
         assert_eq!(
-            evaluated.nodes[&shape_id].start.0, identity,
+            evaluated.nodes[&shape_id].transform.0, identity,
             "the world sibling after the group keeps the ambient"
         );
-        assert_eq!(evaluated.nodes[&shape_id].end.0, identity);
     }
 
     #[test]
@@ -552,7 +497,6 @@ mod tests {
         let group_id = world_group_of(&document);
         let state = &evaluated.nodes[&group_id];
         let camera_state = &evaluated.nodes[&camera_id];
-        assert_eq!(state.start, inverse(camera_state.start).unwrap());
-        assert_eq!(state.end, inverse(camera_state.end).unwrap());
+        assert_eq!(state.transform, inverse(camera_state.transform).unwrap());
     }
 }

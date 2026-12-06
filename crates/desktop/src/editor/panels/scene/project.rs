@@ -5,7 +5,6 @@ use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
 use crate::editor::menu::{LitMode, NormalMode, SolidMode, WireframeMode};
-use gpui_kit::component::slider::Slider;
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
@@ -99,6 +98,8 @@ impl EditorPanel {
     ) {
         self.navigation_drag = Some(drag);
         self.last_mouse = Some(position);
+        self.session
+            .update(cx, |session, cx| session.stop_follow_camera(cx));
         if start_fly {
             self.fly_keys.right_down();
             self.fly_clock.start_if_idle(Instant::now());
@@ -310,11 +311,6 @@ impl EditorPanel {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
         );
-        if model.supported_times.len() > 1 {
-            toolbar = toolbar
-                .child(div().text_xs().child(format!("t={:.3}", model.view_time)))
-                .child(Slider::new(&model.time_slider).w_48());
-        }
         let bounds = self.viewport.clone();
         let drop_bounds = bounds.clone();
         let drop_session = self.session.clone();
@@ -368,14 +364,14 @@ impl EditorPanel {
                         return;
                     };
                     let view = crate::editor::instance_drop::drop_view(camera, point);
-                    let edit =
-                        crate::editor::instance_drop::instance_edit(&definition, scene_root, view);
+                    let edits =
+                        crate::editor::instance_drop::unpack_edits(&definition, scene_root, view);
                     drop_session.update(cx, |session, cx| {
                         let project = session.project_value();
                         session.send(
                             Command::Apply {
                                 project,
-                                edits: vec![edit],
+                                edits,
                                 follow: crate::backend::Follow::Reveal {
                                     parent: scene_root.to_owned(),
                                 },

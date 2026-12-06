@@ -118,6 +118,7 @@ fn grid_media_roundtrip_from_import_to_export() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -289,6 +290,7 @@ fn include_continues_the_last_directive_of_the_included_file() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -421,6 +423,7 @@ fn preview_programs_emit_media_names_without_their_bulk_arrays() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -471,6 +474,7 @@ fn a_one_argument_medium_interface_binds_inside_and_outside() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -556,6 +560,7 @@ fn continued_parameters_resolve_files_from_the_parent_file() {
         &session.snapshot(),
         &store,
         &temp.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

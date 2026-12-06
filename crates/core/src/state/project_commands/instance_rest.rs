@@ -34,6 +34,7 @@ pub(super) fn rest_dropped_instance(
         after,
         definition: Some(definition),
         view: Some(view),
+        ..
     } = edit
     else {
         return None;
@@ -59,7 +60,7 @@ pub(super) fn rest_dropped_instance(
         .map(project::NodeId)
         .or(children.last().copied())
         .unwrap_or(parent);
-    let inherited = evaluated.nodes.get(&at)?.start;
+    let inherited = evaluated.nodes.get(&at)?.transform;
     let up = scene.scene.coordinate_system.up_vector();
     let lowest = lowest_in(
         scene.document,
@@ -144,7 +145,7 @@ fn lowest_in(
                     snapshot,
                     implementation,
                     parameters,
-                    state.start,
+                    state.transform,
                     direction,
                     cache,
                 ) {
@@ -580,6 +581,8 @@ mod tests {
                 sha256,
                 size: mesh_bytes.len() as u64,
                 origin: None,
+
+                references: Vec::new(),
             };
             document.assets.insert(asset_id, asset.clone());
             shape_parameters = vec![Parameter {

@@ -49,12 +49,15 @@ mod session;
 mod spectrum_editor;
 mod start_screen;
 mod status;
+mod timeline;
+#[cfg(test)]
+mod timeline_tests;
 mod toolbar;
 mod transform_form;
 mod workspace;
 use crate::backend::Backend;
+use gpui_kit::component::dock::DockArea;
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::{dock::DockArea, slider::SliderState};
 use gpui_kit::*;
 use protocol::project::ProjectState;
 use scene_view::PreviewMode;
@@ -124,9 +127,6 @@ struct Session {
     /// an uncommitted move never stays on screen.
     gizmo_reset: bool,
     preview_mode: PreviewMode,
-    time_slider: Entity<SliderState>,
-    supported_times: Vec<f64>,
-    view_time: f64,
     project: ProjectState,
     project_tree: serde_json::Value,
     /// project_id / activation that `project_tree` was loaded for.
@@ -149,6 +149,24 @@ struct Session {
     thumbnail_slot_active: bool,
     thumbnail_done_pending: Option<String>,
     thumbnail_visible_at: Option<std::time::Instant>,
+    /// Session-only animation state, timeline list and the selected payload
+    /// the Timeline panel draws.
+    pub(super) animation_state: Option<protocol::commands::AnimationState>,
+    pub(super) animation_timelines: Vec<serde_json::Value>,
+    /// Clip id → file name for the selected timeline's bands.
+    pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,
+    pub(super) animation_timeline: Option<project::AnimationTimeline>,
+    pub(super) animation_timeline_id: Option<String>,
+    pub(super) animation_timeline_error: Option<String>,
+    pub(super) animation_timeline_revision: Option<protocol::Revision>,
+    /// Clip payloads for the selected timeline's camera key markers.
+    pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
+    /// Viewport-only camera follow state (never saved or sent on the wire).
+    pub(super) follow_camera: Option<project::NodeId>,
+    pub(super) follow_camera_label: Option<String>,
+    /// Latest-only ruler scrub: at most one seek is in flight.
+    pub(super) animation_scrub_pending: Option<f64>,
+    pub(super) animation_scrub_in_flight: bool,
     /// `project.list_scenes` for the current revision.
     project_scenes: serde_json::Value,
     /// `project.list_presets` for the current activation.
@@ -250,10 +268,11 @@ pub(super) enum PanelKind {
     Console,
     Render,
     Jobs,
+    Timeline,
 }
 impl PanelKind {
     /// Every panel, in the order `Workspace.panels` holds them.
-    const ALL: [PanelKind; 7] = [
+    const ALL: [PanelKind; 8] = [
         Self::Hierarchy,
         Self::Scene,
         Self::Render,
@@ -261,6 +280,7 @@ impl PanelKind {
         Self::Contents,
         Self::Console,
         Self::Jobs,
+        Self::Timeline,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -271,6 +291,7 @@ impl PanelKind {
             Self::Console => "Console",
             Self::Render => "Render",
             Self::Jobs => "Jobs",
+            Self::Timeline => "Timeline",
         }
     }
 }
@@ -279,9 +300,10 @@ struct EditorPanel {
     /// The inspected node's local-transform form.
     transform_forms: Vec<(String, String, Entity<transform_form::TransformForm>)>,
     /// Read-only side-by-side endpoint fields for the selected AnimatedTransform.
-    animated_transform_form: Option<(String, Entity<transform_form::AnimatedTransformForm>)>,
     ///.
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
+    /// The Animator component's binding field, keyed by node and binding.
+    animator_input: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     /// The Inspector header's label field.
     label_input: Option<(
         String,
@@ -334,6 +356,7 @@ struct EditorPanel {
     overlays_path: Option<std::path::PathBuf>,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
+    timeline: timeline::TimelinePanel,
 }
 struct Workspace {
     layout_revision: u64,

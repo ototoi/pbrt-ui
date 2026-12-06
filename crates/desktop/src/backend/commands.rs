@@ -43,14 +43,33 @@ impl Display {
                     }
                     let view = view.then(|| json!({
                         "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-                        "size":self.render_size(),"mode":"solid","time":self.project_time,
+                        "size":self.render_size(),"mode":"solid","time":0.0,
                     }));
                     // Render Scene: the scene's own camera and Film.
                     let camera = if view.is_some() { "view" } else { "scene" };
                     request(&self.core, Method::ProjectRender, json!({"project":project,"expected_settings_revision":state["settings_revision"],"view":view,"camera":camera}))
                 }).map(|_|()),
+                Command::RenderSequence { project, scene, timeline, output_dir, format } => {
+                    request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
+                        let mut params = json!({
+                            "project": project,
+                            "timeline": timeline,
+                            "output_dir": output_dir,
+                            "format": format,
+                            "expected_settings_revision": state["settings_revision"],
+                        });
+                        if let Some(scene) = scene {
+                            params["scene"] = json!(scene);
+                        }
+                        let result = request(&self.core, Method::AnimationRenderSequence, params)?;
+                        let frames = result["frames"].as_u64().unwrap_or(0);
+                        let message = format!("Sequence render started: {frames} frames");
+                        let _ = self.tx.send(Update::Status(message));
+                        Ok(())
+                    })
+                }
                 Command::CancelRender=>request(&self.core,Method::JobList,json!({"limit":1000})).and_then(|jobs|{
-                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|job["kind"]=="render" && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
+                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|["render","render_sequence"].contains(&job["kind"].as_str().unwrap_or("")) && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
                         request(&self.core,Method::JobCancel,json!({"job_id":job["job_id"]}))?;
                     } Ok(())
                 }),
@@ -69,13 +88,6 @@ impl Display {
                         self.overlays_visible = visible;
                         self.dirty = true;
                     }
-                    Ok(())
-                }
-                Command::Time(value) => {
-                    self.project_time = value;
-                    self.dirty = true;
-                    self.view_due = Some(Instant::now() + Duration::from_millis(300));
-                    let _ = self.tx.send(Update::Time(value));
                     Ok(())
                 }
                 Command::Resize(size) => {
@@ -97,7 +109,7 @@ impl Display {
                         if let Ok(pick) = frame.pick_at(xy) {
                             if let Some(node) = self.project_pick_nodes.get(&pick) {
                                 let ids = BTreeSet::from([node.clone()]);
-                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, self.project_time, &ids)) {
+                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, &ids)) {
                                     let centre = bounds.center();
                                     self.camera.retarget_depth(centre).map(|()| { self.dirty = true; self.arm_ipr_submit(); })
                                 } else {
@@ -172,7 +184,7 @@ impl Display {
                         Ok(descendants) => {
                             let mut ids = BTreeSet::from([id]);
                             ids.extend(descendants);
-                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,self.project_time,&ids)) {
+                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,&ids)) {
                                 self.camera = ViewerCamera::frame_up(Some(&bounds),self.size[0] as f64 / self.size[1].max(1) as f64, self.scene_up()); self.camera.mirror = self.scene_mirror();
                                 self.dirty = true;
                                 self.arm_ipr_submit();
@@ -291,6 +303,161 @@ impl Display {
                         }
                         Err(error) => Err(error.message),
                     }
+                }
+                Command::Animation { method, params } => {
+                    let project = params["project"].clone();
+                    match request_error(&self.core, method, params) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, false);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationSeek {
+                    project,
+                    time_seconds,
+                } => {
+                    match request_error(
+                        &self.core,
+                        Method::AnimationSeek,
+                        json!({"project":project,"time_seconds":time_seconds}),
+                    ) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, true);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            let _ = self.tx.send(Update::AnimationState {
+                                project,
+                                state: self.animation_state_cache.clone(),
+                                seek: true,
+                            });
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationTimelines { project } => {
+                    match super::animation::animation_timeline_entries(&self.core, &project) {
+                        Ok(timelines) => {
+                            let _ = self.tx.send(Update::AnimationTimelines { project, timelines });
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.clone()));
+                            Err(error)
+                        }
+                    }
+                }
+                Command::AnimationTimeline { project, timeline } => {
+                    let payload = super::animation::animation_timeline_payload(
+                        &self.core, &project, &timeline,
+                    )
+                    .map(|payload| {
+                        let names =
+                            super::animation::animation_clip_names(&self.core, &project, &payload);
+                        let clips = super::animation::animation_clip_payloads(
+                            &self.core, &project, &payload,
+                        );
+                        (payload, names, clips)
+                    });
+                    let _ = self.tx.send(Update::AnimationTimeline {
+                        project,
+                        timeline,
+                        payload,
+                    });
+                    Ok(())
+                }
+                Command::FollowCamera { project, node_id } => {
+                    let result = (|| -> Result<(), String> {
+                        let value = request_error(
+                            &self.core,
+                            Method::AnimationCamera,
+                            json!({"project":project,"node":node_id}),
+                        )
+                        .map_err(|error| error.message)?;
+                        let matrix: [f64; 16] = serde_json::from_value(
+                            value["camera_to_world"].clone(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                        let fov = value["fov_degrees"]
+                            .as_f64()
+                            .ok_or_else(|| "camera fov is unavailable".to_owned())?;
+                        // Non-perspective cameras report 0, which the viewport cannot draw.
+                        if !(fov > 0.0 && fov < 180.0) {
+                            return Err("Only perspective cameras can be followed".to_owned());
+                        }
+                        let scene_id =
+                            self.last_project["active_scene"].as_str().unwrap_or_default();
+                        let aspect = film_aspect(&self.core, &project, scene_id)
+                            .unwrap_or(self.size[0] as f64 / self.size[1].max(1) as f64);
+                        let distance = ((0..3)
+                            .map(|i| (self.camera.eye[i] - self.camera.target[i]).powi(2))
+                            .sum::<f64>())
+                        .sqrt()
+                        .max(1e-3);
+                        let (eye, target, up, _) =
+                            crate::editor::view_from_camera(&matrix, fov, aspect, distance)
+                                .ok_or_else(|| "The followed camera's transform is degenerate".to_owned())?;
+                        let camera_parameters =
+                            camera_parameter_page(&self.core, &project, &node_id)
+                                .unwrap_or_else(|_| json!({"parameters":[]}));
+                        let parameter = |name: &str| {
+                            camera_parameters["parameters"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|p| p["name"] == name)
+                                .and_then(|p| first_preview_number(&p["values"]))
+                        };
+                        let screenwindow = camera_parameters["parameters"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|p| p["name"] == "screenwindow")
+                            .and_then(|p| preview_numbers(&p["values"]))
+                            .and_then(|values| <[f64; 4]>::try_from(values).ok());
+                        let vertical = protocol::view::camera_fov_y(
+                            Some(fov),
+                            screenwindow,
+                            parameter("frameaspectratio"),
+                            Some(aspect),
+                        );
+                        self.camera.eye = eye;
+                        self.camera.target = target;
+                        self.camera.up = up;
+                        self.camera.fov_y_degrees = vertical;
+                        let bounds = self
+                            .project_geometry
+                            .as_ref()
+                            .and_then(|geometry| geometry.bounds.as_ref());
+                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.camera.mirror = self.scene_mirror();
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                        Ok(())
+                    })();
+                    if let Err(error) = &result {
+                        let _ = self.tx.send(Update::Status(error.clone()));
+                        let _ = self.tx.send(Update::FollowCameraLost {
+                            node: node_id.clone(),
+                        });
+                    }
+                    result
                 }
                 Command::ReloadViewer(source) => {
                     let source_owner =
@@ -936,10 +1103,10 @@ impl Display {
                 let _ = self.tx.send(Update::EditorCreateFailed(ask));
             }
         };
-        let Some(resource) = created
-            .iter()
-            .find(|item| item["kind"] == "resource" && item["id"].is_string())
-        else {
+        let Some(resource) = created.iter().find(|item| {
+            item["id"].is_string()
+                && (item["kind"] == "resource" || (editor_ask.is_none() && item["kind"] == "asset"))
+        }) else {
             failed();
             return;
         };

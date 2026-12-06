@@ -64,6 +64,14 @@ const METHODS: &[&str] = &[
     "artifact.get",
     "artifact.export",
     "workspace.reset_layout",
+    "animation.state",
+    "animation.camera",
+    "animation.select_timeline",
+    "animation.seek",
+    "animation.play",
+    "animation.pause",
+    "animation.advance",
+    "animation.render_sequence",
 ];
 /// Read-only methods never change project, scene or view state.
 fn is_read_only(method: &str) -> bool {
@@ -72,6 +80,8 @@ fn is_read_only(method: &str) -> bool {
         || name.starts_with("list")
         || name.starts_with("search")
         || name == "spectrum_color"
+        || method == "animation.state"
+        || method == "animation.camera"
         || matches!(name, "get" | "read" | "pick")
 }
 /// Per-tool guidance so a client can choose tools without reading the schema first.
@@ -114,13 +124,13 @@ fn describe(method: &str) -> String {
             "Saves a Project in place. For a Viewer, destination is required to create a Project folder; for a Project, destination optionally saves a copy and switches the active project. PBRT files must be created with project.export."
         }
         "project.export" => {
-            "Exports a pinned project snapshot as PBRT files to destination. Runs as a job; poll job_get."
+            "Exports a pinned project snapshot as PBRT files to destination. Optional timeline (a timeline asset id) and time_seconds write that single animation frame with the same start/end pose overrides as a sequence export; supply both or neither. The time must be finite and inside the timeline (0 <= time < duration, or 0 for an empty timeline). Omitting both writes the static base pose. Runs as a job; poll job_get."
         }
         "project.render" => {
-            "Renders a pinned project snapshot with pbrt-r4. Camera \"scene\" requires the scene's explicitly selected Render Settings camera (otherwise refused with reason no_render_camera); an explicit view overrides camera, size and shutter time, and camera \"view\" without one uses the shared project view (refused with reason no_shared_view when there is none). samples_per_pixel optionally overrides the scene Sampler for this render; null uses the scene Sampler. max_depth comes from the scene Integrator. Threads is shared, where null lets the renderer choose. Runs as a job; poll job_get, then artifact_get."
+            "Renders a pinned project snapshot with pbrt-r4. Camera \"scene\" requires the scene's explicitly selected Render Settings camera (otherwise refused with reason no_render_camera); an explicit view overrides camera, size and display mode, and camera \"view\" without one uses the shared project view (refused with reason no_shared_view when there is none). samples_per_pixel optionally overrides the scene Sampler for this render; null uses the scene Sampler. max_depth comes from the scene Integrator. Threads is shared, where null lets the renderer choose. Runs as a job; poll job_get, then artifact_get."
         }
         "project.capture" => {
-            "Fast approximate raster preview (PNG) of a pinned project snapshot, no ray tracing. Optional view sets camera, size, mode (solid, normal, wireframe, lit) and time; omitted uses the scene camera. Optional camera \"scene\" frames the scene's own camera at the film's aspect ratio (long side 1280 pixels), keeping only the shared view's mode and time; camera \"view\" or an omitted camera keeps the shared view behavior, and an explicit view cannot be combined with camera. Set debug_albedo true to capture linear diffuse reflectance without lighting or film exposure for texture comparisons, or debug_ao true to capture the environment light's screen-space AO (white = unoccluded). Lit captures include lit_notes describing approximations. Use it to check an edit visually; runs as a job, then artifact_get."
+            "Fast approximate raster preview (PNG) of a pinned project snapshot, no ray tracing. Optional view sets camera, size and mode (solid, normal, wireframe, lit); omitted uses the scene camera. Optional camera \"scene\" frames the scene's own camera at the film's aspect ratio (long side 1280 pixels), keeping only the shared view's mode; camera \"view\" or an omitted camera keeps the shared view behavior, and an explicit view cannot be combined with camera. Set debug_albedo true to capture linear diffuse reflectance without lighting or film exposure for texture comparisons, or debug_ao true to capture the environment light's screen-space AO (white = unoccluded). Lit captures include lit_notes describing approximations. Use it to check an edit visually; runs as a job, then artifact_get."
         }
         "project.pick" => {
             "Finds which project node (shape or instance placement) appears at normalized_xy ([0,1] x [0,1], origin top-left) in a project_capture-style view. Result node_id is null for background or unmapped pixels; result.node summarizes it (kind, label, entity/implementation, current=false if the project changed since); pass node_id to project_get_node. Runs as a job; read result from job_get."
@@ -147,13 +157,13 @@ fn describe(method: &str) -> String {
             "Answers where one project item is used (the where-used list, G6). Each row names its source - a scene node (scene + node), an object definition's inner node (through the definition's resource), or a resource - plus what the reference is through: \"material\", \"medium inside\", \"medium outside\", \"instance\", or \"parameter:NAME\". Page with offset/limit; the delete refusal's details use the same rows. Read-only."
         }
         "project.get_view" => {
-            "Reads the project's shared native view (camera, size, mode, time) with its view revision. View is null until established; captures then frame the scene camera."
+            "Reads the project's shared native view (camera, size, mode; time is always 0) with its view revision. View is null until established; captures then frame the scene camera."
         }
         "project.set_camera" => {
             "Sets the shared native view's camera under expected_view_revision; stale requests fail with revision_conflict. Later captures, renders and IPR without an explicit view reuse it."
         }
         "project.configure_view" => {
-            "Adjusts size, display mode or time of the shared native view under expected_view_revision. None fields keep their value."
+            "Adjusts size or display mode of the shared native view under expected_view_revision. None fields keep their value. time is accepted only when omitted or 0; non-zero values are refused with reason view_time_removed, and animation.seek moves the playhead instead."
         }
         "project.search_nodes" => {
             "Searches project nodes by label substring (case-insensitive) across the whole tree. Each hit reports its ancestor path; page with offset/limit. view \"scene_graph\" matches only objects, omits the World scope from paths, and ends paths at the Scene root. Read-only."
@@ -228,6 +238,30 @@ fn describe(method: &str) -> String {
             "Copies an artifact to absolute_path; set overwrite to replace an existing file."
         }
         "workspace.reset_layout" => "Resets the desktop dock layout to default.",
+        "animation.state" => {
+            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing flag, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
+        }
+        "animation.camera" => {
+            "Returns one camera node's current camera-to-world matrix and fov in degrees at the session playhead, with the pose generation and time. Static when no timeline is selected. Read-only."
+        }
+        "animation.select_timeline" => {
+            "Selects a PR1 .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
+        }
+        "animation.seek" => {
+            "Moves the selected timeline playhead to finite seconds 0 <= time_seconds < duration (only 0 when duration=0). No timeline selection is an error. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
+        }
+        "animation.play" => {
+            "Starts sequential playback on the active scene's selected timeline; from the last frame it restarts at 0. Refuses an unselected or zero-length timeline. Session-only; no project revision, Undo/Redo or dirty changes."
+        }
+        "animation.pause" => {
+            "Stops playback, keeping the current playhead. Session-only; no project revision, Undo/Redo or dirty changes."
+        }
+        "animation.advance" => {
+            "Advances exactly one frame when playing and from_frame is the current frame. Returns details.reason=stale_frame or not_playing without changing state; stops at the last frame without looping. Session-only; no project revision, Undo/Redo or dirty changes."
+        }
+        "animation.render_sequence" => {
+            "Renders the timeline frame range as a sequence job. format is exr or png; start_frame defaults to 0 and end_frame is exclusive, defaulting to the last timeline frame + 1. output_dir is absolute. The response is {job_id, frames, motion_blur}; poll job_get for done/total and phase 'frame N / M'. Resumes when called again with the same input and output directory; refuses a changed input, existing untracked images, or a live output lock. Mutating: supply current revisions from app_get_state."
+        }
         _ => "pbrt-ui control method.",
     };
     let suffix = if is_read_only(method) {

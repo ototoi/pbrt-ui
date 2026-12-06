@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// Saved layouts from version 4 or earlier reset to the default arrangement.
-pub const LAYOUT_VERSION: usize = 5;
+pub const LAYOUT_VERSION: usize = 6;
 
 pub fn accepts_saved_layout(version: Option<usize>) -> bool {
     version == Some(LAYOUT_VERSION)
@@ -45,17 +45,24 @@ pub fn save_overlays(path: &Path, viewport: &str, visible: bool) -> std::io::Res
 ///
 /// ```text
 /// left dock 235px   center: h_split            right dock 330px
-/// tabs[Hierarchy]   ├─ tabs[Scene]             tabs[Inspector]
+/// tabs[Hierarchy]   ├─ v_split                 tabs[Inspector]
+///                   │  ├─ tabs[Scene]
+///                   │  └─ tabs[Timeline]
 ///                   └─ tabs[Render]
 ///                   bottom dock 260px: tabs[Contents, Console, Jobs]
 /// ```
-pub const DEFAULT_GROUPS: [&[PanelKind]; 5] = [
+pub const DEFAULT_GROUPS: [&[PanelKind]; 6] = [
     &[PanelKind::Hierarchy],
     &[PanelKind::Scene],
+    // Below Scene so clips can be dragged in from Contents.
+    &[PanelKind::Timeline],
     &[PanelKind::Render],
     &[PanelKind::Contents, PanelKind::Console, PanelKind::Jobs],
     &[PanelKind::Inspector],
 ];
+
+/// The Timeline's default height under Scene.
+pub const TIMELINE_HEIGHT: f32 = 200.;
 
 /// Panels sharing `kind`'s default tab group, in group order.
 pub fn default_siblings(kind: PanelKind) -> Vec<PanelKind> {
@@ -78,7 +85,7 @@ pub fn home(kind: PanelKind) -> DockPlacement {
         PanelKind::Hierarchy => DockPlacement::Left,
         PanelKind::Inspector => DockPlacement::Right,
         PanelKind::Contents | PanelKind::Console | PanelKind::Jobs => DockPlacement::Bottom,
-        PanelKind::Scene | PanelKind::Render => DockPlacement::Center,
+        PanelKind::Scene | PanelKind::Render | PanelKind::Timeline => DockPlacement::Center,
     }
 }
 
@@ -116,6 +123,7 @@ pub fn reopen(kind: PanelKind, location: impl Fn(PanelKind) -> Option<DockPlacem
         DockPlacement::Center => {
             let (other, placement) = match kind {
                 PanelKind::Scene => (PanelKind::Render, Placement::Left),
+                PanelKind::Timeline => (PanelKind::Scene, Placement::Bottom),
                 _ => (PanelKind::Scene, Placement::Right),
             };
             if location(other) == Some(DockPlacement::Center) {
@@ -163,6 +171,11 @@ mod tests {
         // Scene moved into a side dock: Render still opens in the center.
         let scene_docked = |kind| (kind == PanelKind::Scene).then_some(Left);
         assert_eq!(reopen(PanelKind::Render, scene_docked), Reopen::Center);
+        // Timeline comes back under Scene.
+        assert_eq!(
+            reopen(PanelKind::Timeline, scene_open),
+            Reopen::Beside(PanelKind::Scene, Placement::Bottom)
+        );
     }
 
     #[test]
@@ -174,10 +187,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_v4_resets_to_the_default_arrangement() {
-        assert!(!accepts_saved_layout(Some(4)));
+    fn layout_v5_resets_to_the_default_arrangement() {
+        assert!(!accepts_saved_layout(Some(5)));
         assert!(!accepts_saved_layout(None));
-        assert!(accepts_saved_layout(Some(5)));
+        assert!(accepts_saved_layout(Some(6)));
     }
 
     #[test]
@@ -224,6 +237,7 @@ mod tests {
             default_siblings(PanelKind::Jobs),
             [PanelKind::Contents, PanelKind::Console]
         );
+        assert!(default_siblings(PanelKind::Timeline).is_empty());
         assert!(default_siblings(PanelKind::Inspector).is_empty());
     }
 }

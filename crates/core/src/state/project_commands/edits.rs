@@ -380,6 +380,8 @@ pub(crate) fn data_asset_edits(
         sha256: lease.sha256().to_owned(),
         size: lease.size(),
         origin: None,
+
+        references: Vec::new(),
     };
     let folder = std::path::Path::new(&asset.location)
         .parent()
@@ -472,6 +474,70 @@ fn encode_window(encoding: project::ArrayEncoding, values: &V) -> Result<Vec<u8>
     }
     Ok(bytes)
 }
+fn animation_timeline_operation(
+    operation: dto::AnimationTimelineOperation,
+) -> project::AnimationTimelineOperation {
+    use project::AnimationTimelineOperation as To;
+    match operation {
+        dto::AnimationTimelineOperation::AddTrack { binding, name } => {
+            To::AddTrack { binding, name }
+        }
+        dto::AnimationTimelineOperation::RenameTrack { binding, name } => {
+            To::RenameTrack { binding, name }
+        }
+        dto::AnimationTimelineOperation::SetTrackBinding { binding, to } => {
+            To::SetTrackBinding { binding, to }
+        }
+        dto::AnimationTimelineOperation::RemoveTrack { binding } => To::RemoveTrack { binding },
+        dto::AnimationTimelineOperation::PlaceClip {
+            binding,
+            clip,
+            start_seconds,
+        } => To::PlaceClip {
+            binding,
+            clip: project::AssetId(clip),
+            start_seconds,
+        },
+        dto::AnimationTimelineOperation::MovePlacement {
+            placement,
+            binding,
+            start_seconds,
+        } => To::MovePlacement {
+            placement,
+            binding,
+            start_seconds,
+        },
+        dto::AnimationTimelineOperation::RemovePlacement { placement } => {
+            To::RemovePlacement { placement }
+        }
+        dto::AnimationTimelineOperation::SetTiming {
+            fps,
+            duration_seconds,
+        } => To::SetTiming {
+            fps,
+            duration_seconds,
+        },
+    }
+}
+
+fn camera_key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperation {
+    match operation {
+        dto::CameraKeyOperation::Record { time_seconds } => {
+            project::CameraKeyOperation::Record { time_seconds }
+        }
+        dto::CameraKeyOperation::Delete { time_seconds } => {
+            project::CameraKeyOperation::Delete { time_seconds }
+        }
+        dto::CameraKeyOperation::Move {
+            from_seconds,
+            to_seconds,
+        } => project::CameraKeyOperation::Move {
+            from_seconds,
+            to_seconds,
+        },
+    }
+}
+
 pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
     Ok(match edit {
         dto::ProjectEdit::CreateCamera { scene } => Edit::CreateCamera {
@@ -534,6 +600,25 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             asset: project::AssetId(asset),
         },
         dto::ProjectEdit::CreateFolder { path } => Edit::CreateFolder { path },
+        dto::ProjectEdit::CreateAnimationTimeline { location } => {
+            Edit::CreateAnimationTimeline { location }
+        }
+        dto::ProjectEdit::EditAnimationTimeline {
+            timeline,
+            operation,
+        } => Edit::EditAnimationTimeline {
+            timeline: project::AssetId(timeline),
+            operation: animation_timeline_operation(operation),
+        },
+        dto::ProjectEdit::EditCameraKeys {
+            timeline,
+            binding,
+            operation,
+        } => Edit::EditCameraKeys {
+            timeline: project::AssetId(timeline),
+            binding,
+            operation: camera_key_operation(operation),
+        },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {
@@ -541,6 +626,19 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             Edit::RenameNode {
                 node: project::NodeId(node_id),
                 label,
+            }
+        }
+        dto::ProjectEdit::SetAnimator { node_id, binding } => {
+            if let Some(binding) = &binding {
+                label_limit(binding)?;
+                if binding.is_empty() {
+                    return Err(invalid("animator bindings must not be empty"));
+                }
+            }
+            Edit::SetAnimator {
+                node: project::NodeId(node_id),
+                animator: binding.map(|binding| project::Animator { binding }),
+                binding_override: None,
             }
         }
         dto::ProjectEdit::SetNodeActive { node_id, active } => Edit::SetNodeActive {
@@ -623,6 +721,20 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
                 label,
             }
         }
+        dto::ProjectEdit::CopyObjectDefinition {
+            node_id,
+            folder,
+            label,
+        } => {
+            if folder.len() > 4096 {
+                return Err(invalid("object definition folder is invalid"));
+            }
+            Edit::CopyObjectDefinition {
+                node: project::NodeId(node_id),
+                folder,
+                label,
+            }
+        }
         dto::ProjectEdit::UnpackObjectInstance { node_id } => Edit::UnpackObjectInstance {
             node: project::NodeId(node_id),
         },
@@ -676,11 +788,13 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             after,
             definition,
             view,
+            node_id,
         } => Edit::CreatePreset {
             preset: project::ResourceId(preset),
             parent: project::NodeId(parent),
             after: after.map(project::NodeId),
             definition: definition.map(project::ResourceId),
+            node_id: node_id.map(project::NodeId),
             view: view.map(|view| project::presets::PresetView {
                 position: view.position,
                 look_at: view.look_at,

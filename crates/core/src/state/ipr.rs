@@ -115,14 +115,16 @@ impl CoreState {
                 if let Some(reference) = &p.project {
                     self.projects.check(reference)?;
                 }
-                if let Some(view) = &p.view
-                    && (view.size[0] == 0
+                if let Some(view) = &p.view {
+                    crate::view::validate_time(view.time)?;
+                    if view.size[0] == 0
                         || view.size[1] == 0
                         || view.size[0] > 8192
                         || view.size[1] > 8192
-                        || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216)
-                {
-                    return Err(invalid("ipr view size exceeds limits"));
+                        || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
+                    {
+                        return Err(invalid("ipr view size exceeds limits"));
+                    }
                 }
                 let project = if self.projects.is_active() {
                     Some(self.projects.reference().unwrap())
@@ -275,9 +277,10 @@ impl CoreState {
     }
 
     fn final_render_active(&self) -> bool {
-        self.jobs
-            .iter()
-            .any(|record| record.job.kind == "render" && !record.job.state.is_terminal())
+        self.jobs.iter().any(|record| {
+            matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                && !record.job.state.is_terminal()
+        })
     }
 
     pub(crate) fn ipr_render_settings(&self) -> RenderSettings {

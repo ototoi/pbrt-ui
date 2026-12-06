@@ -1,0 +1,351 @@
+//! Prepare reusable preview resources and evaluate frames on a pinned base.
+//!
+//! Document changes prepare resources in memory on the project I/O thread.
+//! Scrubbing a prepared revision only samples and projects the requested
+//! frame. The confirmed GPU resource IDs determine which update to send.
+use crate::state::CoreState;
+use protocol::preview_update::{AppliedIds, PreviewFrame, PreviewResources, PreviewUpdate};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// A request for the current snapshot and pose. Timeline playback is read
+/// from the core session, not from the request.
+#[derive(Clone, Debug)]
+pub struct PreviewUpdateRequest {
+    pub project: protocol::project::ProjectRef,
+    pub request_id: u64,
+    pub applied: AppliedIds,
+}
+
+pub(crate) struct PreparedPreview {
+    pub reference: protocol::project::ProjectRef,
+    snapshot: project::ProjectSnapshot,
+    pub resources: Arc<PreviewResources>,
+    mesh_keys: BTreeMap<u64, String>,
+    appearance_key: String,
+    structure_key: String,
+}
+
+pub(crate) struct CapturePreviewBase {
+    pub reference: protocol::project::ProjectRef,
+    pub snapshot: project::ProjectSnapshot,
+    pub resources: Arc<PreviewResources>,
+}
+
+pub(crate) fn diagnostic_lines(diagnostics: &[scene_parse::Diagnostic]) -> Arc<[String]> {
+    diagnostics
+        .iter()
+        .filter(|d| d.is_warning() || d.is_info())
+        .map(|d| format!("Preview: {}: {}", d.code, d.message))
+        .collect()
+}
+
+fn key_of<T: serde::Serialize>(value: &T) -> String {
+    let bytes = serde_json::to_vec(value).expect("preview records are serializable");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Failure preparing/evaluating; caller keeps last applied frame.
+#[derive(Debug)]
+pub enum PreviewUpdateError {
+    NoActiveScene,
+    StaleProject(String),
+    EvaluationFailed(String),
+}
+
+pub type PreviewUpdateReceiver =
+    std::sync::mpsc::Receiver<Result<PreviewUpdate, PreviewUpdateError>>;
+type PreviewUpdateReply = std::sync::mpsc::Sender<Result<PreviewUpdate, PreviewUpdateError>>;
+
+impl CoreState {
+    /// Reuse the prepared snapshot or dispatch preparation to its store owner.
+    pub(crate) fn start_preview_update(
+        &mut self,
+        request: PreviewUpdateRequest,
+        reply: PreviewUpdateReply,
+    ) {
+        let result = self.enqueue_preview_update(request, reply);
+        if let Err((reply, err)) = result {
+            let _ = reply.send(Err(err));
+        }
+    }
+
+    fn enqueue_preview_update(
+        &mut self,
+        request: PreviewUpdateRequest,
+        reply: PreviewUpdateReply,
+    ) -> Result<(), (PreviewUpdateReply, PreviewUpdateError)> {
+        let active = match self.projects.active.as_mut() {
+            Some(a) => a,
+            None => return Err((reply, PreviewUpdateError::NoActiveScene)),
+        };
+        let reference = request.project.clone();
+        if reference.project_id != active.session.document().id.0 {
+            return Err((reply, PreviewUpdateError::StaleProject("project id".into())));
+        }
+        if reference.revision != active.session.revision() {
+            return Err((reply, PreviewUpdateError::StaleProject("revision".into())));
+        }
+        if reference.activation != protocol::Revision::from_u64(self.projects.activation) {
+            return Err((reply, PreviewUpdateError::StaleProject("activation".into())));
+        }
+        if active.session.active_scene().is_none() {
+            return Err((reply, PreviewUpdateError::NoActiveScene));
+        }
+        if let Some(prepared) = self.projects.prepared_preview.as_ref()
+            && prepared.reference == reference
+            && std::ptr::eq(prepared.snapshot.document(), active.session.document())
+        {
+            let update = self.preview_update_from_resources(&request, prepared);
+            let _ = reply.send(Ok(update));
+            return Ok(());
+        }
+        if self.projects.pending.len() >= self.limits.command_queue {
+            return Err((
+                reply,
+                PreviewUpdateError::EvaluationFailed("project I/O queue is full".into()),
+            ));
+        }
+        let snapshot = match active.session.snapshot_for_io() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return Err((
+                    reply,
+                    PreviewUpdateError::EvaluationFailed(error.to_string()),
+                ));
+            }
+        };
+        let store_id = active.store_id;
+        let stored_blobs = self
+            .projects
+            .prepared_preview
+            .as_ref()
+            .map(|p| {
+                p.resources
+                    .manifest
+                    .blobs
+                    .iter()
+                    .filter(|(name, _)| p.resources.blobs.contains_key(*name))
+                    .map(|(_, file)| (file.sha256.clone(), file.size))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let job_id = uuid::Uuid::new_v4();
+        let geometry_cache = self
+            .service_config
+            .as_ref()
+            .map(|c| c.geometry_cache.clone());
+        self.projects.pending.insert(
+            job_id,
+            crate::state::project_commands::Pending::PreviewUpdate {
+                snapshot: snapshot.clone(),
+                previous_resources: self
+                    .projects
+                    .prepared_preview
+                    .as_ref()
+                    .map(|p| p.resources.clone()),
+                request,
+                reply,
+            },
+        );
+        self.projects
+            .queue
+            .push_back(crate::state::project_commands::IoCommand::Run(
+                crate::state::project_commands::IoTask {
+                    control: crate::LoadTask {
+                        scene_id: uuid::Uuid::nil(),
+                        scene_revision: protocol::Revision::initial(),
+                        job_id,
+                        absolute_path: String::new(),
+                        cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    },
+                    work: crate::state::project_commands::Work::PreviewUpdate {
+                        store_id,
+                        snapshot,
+                        geometry_cache,
+                        stored_blobs,
+                    },
+                },
+            ));
+        Ok(())
+    }
+
+    pub(crate) fn finish_preview_update(
+        &mut self,
+        request: &PreviewUpdateRequest,
+        preview: scene_parse::ResolvedPreview,
+        previous_resources: Option<&PreviewResources>,
+        snapshot: project::ProjectSnapshot,
+    ) -> Result<PreviewUpdate, PreviewUpdateError> {
+        if self.projects.reference().as_ref() != Some(&request.project) {
+            return Err(PreviewUpdateError::StaleProject(
+                "preparation superseded".into(),
+            ));
+        }
+        if !self
+            .projects
+            .active
+            .as_ref()
+            .is_some_and(|active| std::ptr::eq(active.session.document(), snapshot.document()))
+        {
+            return Err(PreviewUpdateError::StaleProject(
+                "asset snapshot superseded".into(),
+            ));
+        }
+        let manifest = preview.manifest;
+        let structure_key = key_of(&(
+            &preview.structure_key,
+            manifest.draws.iter().map(|d| d.pick_id).collect::<Vec<_>>(),
+            &manifest.supported_times,
+        ));
+        let warning_count = preview
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.is_warning())
+            .count();
+        let appearance_key = key_of(&(&preview.appearance_keys, &manifest.camera));
+        let mesh_keys = preview.mesh_keys;
+        let prior = self.projects.prepared_preview.as_ref();
+        let same_geometry =
+            prior.is_some_and(|p| p.structure_key == structure_key && p.mesh_keys == mesh_keys);
+        let same_appearance = prior.is_some_and(|p| p.appearance_key == appearance_key);
+        self.projects.preview_resource_generation += 1;
+        let generation = self.projects.preview_resource_generation;
+        let base = prior
+            .filter(|_| same_geometry)
+            .map_or(generation, |p| p.resources.base);
+        let appearance_gen = prior
+            .filter(|_| same_appearance)
+            .map_or(generation, |p| p.resources.appearance_gen);
+        let editions = mesh_keys
+            .iter()
+            .map(|(id, key)| {
+                let edition = prior
+                    .filter(|p| p.mesh_keys.get(id) == Some(key))
+                    .and_then(|p| p.resources.editions.get(id).copied())
+                    .unwrap_or(generation);
+                (*id, edition)
+            })
+            .collect();
+        let retained_blobs: BTreeMap<_, _> = previous_resources
+            .into_iter()
+            .flat_map(|resources| {
+                resources.manifest.blobs.iter().filter_map(|(name, file)| {
+                    resources.blobs.get(name).map(|bytes| (&file.sha256, bytes))
+                })
+            })
+            .collect();
+        let mut fresh = preview.blobs;
+        let blobs: Result<BTreeMap<_, _>, _> = manifest
+            .blobs
+            .iter()
+            .map(|(name, file)| {
+                let bytes = retained_blobs
+                    .get(&file.sha256)
+                    .map(|bytes| (*bytes).clone())
+                    .or_else(|| fresh.remove(name).map(Arc::from))
+                    .ok_or_else(|| {
+                        PreviewUpdateError::EvaluationFailed(format!("missing preview blob {name}"))
+                    })?;
+                Ok((name.clone(), bytes))
+            })
+            .collect();
+        let blobs = blobs?;
+        let resources = Arc::new(PreviewResources {
+            base,
+            manifest: Arc::new(manifest),
+            blobs: Arc::new(blobs),
+            editions,
+            appearance_gen,
+            geometry_ids: mesh_keys.keys().map(|id| (*id, *id)).collect(),
+            appearance_ids: preview.appearance_keys,
+            warning_count,
+            diagnostic_lines: diagnostic_lines(&preview.diagnostics),
+            object_bounds: Arc::new(preview.object_bounds),
+        });
+        let prepared = PreparedPreview {
+            reference: request.project.clone(),
+            snapshot,
+            resources,
+            mesh_keys,
+            appearance_key,
+            structure_key,
+        };
+        let result = self.preview_update_from_resources(request, &prepared);
+        self.projects.prepared_preview = Some(prepared);
+        Ok(result)
+    }
+
+    fn preview_update_from_resources(
+        &self,
+        request: &PreviewUpdateRequest,
+        prepared: &PreparedPreview,
+    ) -> PreviewUpdate {
+        let resources = &prepared.resources;
+        let mut manifest = resources.manifest.as_ref().clone();
+        if let Some(animation) = &self.projects.animation.prepared {
+            project::apply_pose_to_preview(
+                animation,
+                &mut manifest,
+                self.projects.animation.time_seconds,
+                &resources.object_bounds,
+            );
+        }
+        let ids = AppliedIds {
+            base: resources.base,
+            appearance_gen: resources.appearance_gen,
+            request_id: request.request_id,
+        };
+        let frame = PreviewFrame {
+            base: ids.base,
+            appearance_gen: ids.appearance_gen,
+            request_id: ids.request_id,
+            time_index: 0,
+            draws: manifest.draws,
+            lights: manifest.lights,
+            camera: manifest.camera,
+            bounds: manifest.bounds,
+            supported_times: manifest.supported_times,
+            changed_draws: Vec::new(),
+            changed_lights: Vec::new(),
+        };
+        if request.applied.base != ids.base {
+            PreviewUpdate::InstallBase {
+                ids,
+                base_ids: request.applied,
+                resources: resources.clone(),
+                frame,
+            }
+        } else if request.applied.appearance_gen != ids.appearance_gen {
+            PreviewUpdate::UpdateAppearance {
+                ids,
+                base_ids: request.applied,
+                resources: resources.clone(),
+                frame,
+            }
+        } else {
+            PreviewUpdate::ApplyFrame { ids, frame }
+        }
+    }
+
+    pub(crate) fn capture_preview_resources(
+        &self,
+        reference: &protocol::project::ProjectRef,
+        snapshot: &project::ProjectSnapshot,
+    ) -> Option<Arc<PreviewResources>> {
+        let matches = |other: &project::ProjectSnapshot| {
+            other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
+        };
+        self.projects
+            .prepared_preview
+            .as_ref()
+            .filter(|p| p.reference == *reference && matches(&p.snapshot))
+            .map(|p| p.resources.clone())
+            .or_else(|| {
+                let base = self.projects.capture_base.as_ref()?;
+                (base.reference == *reference && matches(&base.snapshot))
+                    .then(|| base.resources.clone())
+            })
+    }
+}

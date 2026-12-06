@@ -280,3 +280,32 @@ fn a_snapshot_builds_its_reference_index_once() {
     ));
     assert_eq!(*first, snapshot.document().reference_index());
 }
+
+#[test]
+fn animation_clip_reference_reports_its_timeline_asset() {
+    let mut document = ProjectDocument::new("Animation references");
+    let clip_id = project::AssetId::new();
+    let timeline_id = project::AssetId::new();
+    let clip = |id, location: &str| project::Asset {
+        id,
+        location: location.into(),
+        media_type: project::CLIP_MEDIA_TYPE.into(),
+        sha256: "0".repeat(64),
+        size: 0,
+        origin: None,
+        references: Vec::new(),
+    };
+    document
+        .assets
+        .insert(clip_id, clip(clip_id, "Animations/Walk.animclip"));
+    let mut timeline = clip(timeline_id, "Animations/Shot.timeline");
+    timeline.media_type = project::TIMELINE_MEDIA_TYPE.into();
+    timeline.references = vec![clip_id];
+    document.assets.insert(timeline_id, timeline);
+    document.folders.insert("Animations".into());
+    let index = document.reference_index();
+    let refs = index.references(ItemId::Asset(clip_id));
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].asset, Some(timeline_id));
+    assert_eq!(refs[0].via.wire(), "animation_clip");
+}

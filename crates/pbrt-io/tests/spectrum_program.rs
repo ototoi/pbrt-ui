@@ -86,6 +86,7 @@ fn the_program_expands_spectrum_references_into_interleaved_pairs() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();
@@ -182,6 +183,7 @@ fn long_curves_decimate_onto_the_visible_grid_within_the_transfer_limit() {
         &session.snapshot(),
         &store,
         &home.path().join("bundle"),
+        None,
         || false,
     )
     .unwrap();

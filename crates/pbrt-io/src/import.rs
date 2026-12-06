@@ -178,7 +178,7 @@ fn parse_document<'a, F: Fn() -> bool>(
         spectra: BTreeMap::new(),
         added_spectra: Vec::new(),
         coordinates: BTreeMap::new(),
-        state: GraphicsState::default(),
+        state: ImportState::default(),
         state_stack: Vec::new(),
         layout,
         skipped: None,
@@ -405,9 +405,10 @@ struct Builder<'a, 'b, F> {
     added_spectra: Vec<ResourceId>,
     /// Coordinate systems defined so far, with their transforms.
     coordinates: BTreeMap<String, (project::math::Mat4, project::math::Mat4)>,
-    /// Graphics state at the current declaration. Mirrors the evaluator.
-    state: GraphicsState,
-    state_stack: Vec<GraphicsState>,
+    /// PBRT graphics state at the current declaration, including both
+    /// shutter samples. Only equal samples reach the static model.
+    state: ImportState,
+    state_stack: Vec<ImportState>,
     layout: project::layout::LocationNamer,
     /// A skipped scope whose contents are being discarded until it closes.
     skipped: Option<SkippedScope>,
@@ -473,6 +474,98 @@ struct SkippedScope {
     depth: usize,
     directives: usize,
     diagnostic: ImportDiagnostic,
+}
+
+/// PBRT's two shutter samples while importing. The project model is static,
+/// so this stays local to the importer: equal samples are folded into static
+/// transform nodes, and differing samples fail the import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleSelection {
+    All,
+    Start,
+    End,
+}
+
+#[derive(Clone, Debug)]
+struct ImportState {
+    start: project::math::Mat4,
+    end: project::math::Mat4,
+    active: SampleSelection,
+    times: [f64; 2],
+    material: MaterialBinding,
+    inside_medium: Option<ResourceId>,
+    outside_medium: Option<ResourceId>,
+    reverse_orientation: bool,
+    color_space: String,
+}
+
+impl Default for ImportState {
+    fn default() -> Self {
+        Self {
+            start: project::math::Mat4::identity(),
+            end: project::math::Mat4::identity(),
+            active: SampleSelection::All,
+            times: [0., 1.],
+            material: MaterialBinding::Default,
+            inside_medium: None,
+            outside_medium: None,
+            reverse_orientation: false,
+            color_space: "srgb".into(),
+        }
+    }
+}
+
+impl ImportState {
+    fn apply(&mut self, operation: &TransformOperation) -> project::Result<()> {
+        let matrix = match operation {
+            TransformOperation::Identity => project::math::Mat4::identity(),
+            TransformOperation::Translate(v) => project::math::Mat4::translation(v[0], v[1], v[2]),
+            TransformOperation::Scale(v) => project::math::Mat4::scale(v[0], v[1], v[2]),
+            TransformOperation::LookAt(v) => project::math::look_at(v)
+                .ok_or_else(|| project::ProjectError::Invalid("degenerate LookAt".into()))?,
+            TransformOperation::Rotate { degrees, axis } => {
+                project::math::Mat4::rotation(*degrees, axis[0], axis[1], axis[2])
+            }
+            TransformOperation::Replace(m) | TransformOperation::Concat(m) => {
+                project::math::Mat4(*m)
+            }
+        };
+        let replace = matches!(
+            operation,
+            TransformOperation::Identity | TransformOperation::Replace(_)
+        );
+        self.set(matrix, matrix, replace)
+    }
+
+    fn set(
+        &mut self,
+        start: project::math::Mat4,
+        end: project::math::Mat4,
+        replace: bool,
+    ) -> project::Result<()> {
+        if self.active != SampleSelection::End {
+            self.start = if replace {
+                start
+            } else {
+                self.start.compose(start)
+            };
+        }
+        if self.active != SampleSelection::Start {
+            self.end = if replace { end } else { self.end.compose(end) };
+        }
+        if self
+            .start
+            .0
+            .iter()
+            .chain(&self.end.0)
+            .any(|v| !v.is_finite())
+        {
+            return Err(project::ProjectError::Invalid(
+                "evaluated transform overflow".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 /// Names recordable for a still-unnamed group: the first of each
 /// kind set directly inside one scope, kept while that scope is the
@@ -882,15 +975,21 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
         CapturedTransform {
             start: self.state.start.0,
             end: self.state.end.0,
-            active: self.state.active,
-            times: self.state.times,
         }
+    }
+    fn ensure_static(&self, directive: &Directive, item: &str) -> Result<()> {
+        if self.state.start != self.state.end {
+            return Err(Error::AnimatedTransformUnsupported {
+                path: directive.path.clone(),
+                line: directive.line,
+                item: item.to_owned(),
+            });
+        }
+        Ok(())
     }
     fn apply_state(&mut self, operation: &StateOperation) -> Result<()> {
         match operation {
             StateOperation::Transform(transform) => self.state.apply(transform)?,
-            StateOperation::ActiveTransform(active) => self.state.active = *active,
-            StateOperation::TransformTimes(times) => self.state.times = *times,
             StateOperation::Material(binding) => self.state.material = binding.clone(),
             StateOperation::Medium { inside, outside } => {
                 self.state.inside_medium = *inside;
@@ -996,7 +1095,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 self.in_world = true;
                 self.state.start = project::math::Mat4::identity();
                 self.state.end = project::math::Mat4::identity();
-                self.state.active = ActiveSamples::All;
+                self.state.active = SampleSelection::All;
                 self.coordinates
                     .insert("world".into(), (self.state.start, self.state.end));
                 let world = self.document.scenes[&self.scene].world;
@@ -1052,6 +1151,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 node.origin = Some(origin.clone());
                 let id = node.id;
                 if scope == ScopeKind::ObjectDefinition {
+                    self.ensure_static(&d, "object definition")?;
                     if text.is_empty() || self.names.contains_key(&(3, text.clone())) {
                         // r4 keeps the first definition of a name.
                         return Err(invalid("missing or duplicate object name"));
@@ -1138,19 +1238,28 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 }
                 state(StateOperation::Transform(TransformOperation::LookAt(n)))
             }
-            "ActiveTransform" => state(StateOperation::ActiveTransform(match text.as_str() {
-                "StartTime" => ActiveSamples::Start,
-                "EndTime" => ActiveSamples::End,
-                "All" => ActiveSamples::All,
-                _ => return Err(invalid("unknown ActiveTransform selector")),
-            })),
+            "ActiveTransform" => {
+                self.state.active = match text.as_str() {
+                    "StartTime" => SampleSelection::Start,
+                    "EndTime" => SampleSelection::End,
+                    "All" => SampleSelection::All,
+                    _ => return Err(invalid("unknown ActiveTransform selector")),
+                };
+                return Ok(());
+            }
             "TransformTimes" => {
-                let n = numbers()?;
-                state(StateOperation::TransformTimes([n[0], n[1]]))
+                let n: [f64; 2] = numbers()?
+                    .try_into()
+                    .map_err(|_| invalid("TransformTimes arity"))?;
+                self.state.times = n;
+                return Ok(());
             }
             "ReverseOrientation" => state(StateOperation::ReverseOrientation),
             "ColorSpace" => state(StateOperation::ColorSpace(text)),
-            "CoordinateSystem" => state(StateOperation::DefineCoordinates(text)),
+            "CoordinateSystem" => {
+                self.ensure_static(&d, "coordinate system")?;
+                state(StateOperation::DefineCoordinates(text))
+            }
             "CoordSysTransform" => {
                 if !self.coordinates.contains_key(&text) {
                     return Err(invalid(format!("unknown coordinate system {text}")));
@@ -1280,6 +1389,11 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                         }
                     },
                 );
+                // Textures and media capture the declaration transform, so their
+                // samples must agree too; materials capture only color space.
+                if kind != ResourceKind::Material {
+                    self.ensure_static(&d, &d.name)?;
+                }
                 // r4 parses material parameters in the color space current at
                 // the declaration, so a material keeps that color space (and
                 // nothing else) for export and evaluation.
@@ -1312,10 +1426,14 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 );
                 return Ok(());
             }
-            "ObjectInstance" => NodeKind::Instance {
-                definition: self.lookup(ResourceKind::ObjectDefinition, &text)?,
-            },
+            "ObjectInstance" => {
+                self.ensure_static(&d, "object instance")?;
+                NodeKind::Instance {
+                    definition: self.lookup(ResourceKind::ObjectDefinition, &text)?,
+                }
+            }
             "Camera" | "Shape" | "LightSource" | "AreaLightSource" => {
+                self.ensure_static(&d, &d.name)?;
                 let (implementation, parameters) = if d.name == "Shape" && text == "trianglemesh" {
                     match triangle_mesh(&d) {
                         Ok(Some((mesh, consumed))) => {
@@ -1440,8 +1558,20 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 .ok_or_else(|| invalid("singular camera transform"))?;
             self.coordinates.insert("camera".into(), (start, end));
         }
+        let suppress = self.state.active == SampleSelection::End
+            && matches!(
+                &node.data,
+                NodeKind::State {
+                    operation: StateOperation::Transform(_) | StateOperation::UseCoordinates(_)
+                }
+            );
         if let NodeKind::State { operation } = &node.data {
             self.apply_state(operation)?;
+        }
+        if suppress {
+            // The static model follows the start sample; an End-only
+            // transform has no place in it.
+            return Ok(());
         }
         self.append(node);
         Ok(())

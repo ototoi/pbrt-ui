@@ -679,12 +679,29 @@ fn out_of_range_indices_are_an_error_not_a_panic() {
 #[test]
 fn node_cycles_are_cut_with_a_warning() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut root, bytes) = base_model(json!([]));
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        bytes.extend(value.to_le_bytes());
+    }
     root["meshes"][0]["primitives"][0]
         .as_object_mut()
         .unwrap()
         .remove("material");
     root["nodes"] = json!([{"name":"A","mesh":0,"children":[1]},{"name":"B","children":[0]}]);
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":24}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}),
+    ]);
+    root["animations"] = json!([{"name":"Cycle animation","samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]);
     let path = write_gltf(dir.path(), "Cycle.gltf", root, Some(bytes));
     let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
     assert!(
@@ -692,6 +709,20 @@ fn node_cycles_are_cut_with_a_warning() {
             .diagnostics
             .iter()
             .any(|d| d.code == "gltf_node_cycle")
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf_animation_target_cycle")
+    );
+    assert!(
+        !result
+            .prepared
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
     );
 }
 
@@ -731,7 +762,7 @@ fn draco_files_are_refused_for_the_required_extension() {
 }
 
 #[test]
-fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
+fn pointer_channels_skins_and_morph_targets_are_skipped_with_warnings() {
     let dir = tempfile::tempdir().unwrap();
     let (mut root, bytes) = base_model(json!([]));
     // An animation-pointer channel has no target node, which the gltf crate cannot parse.
@@ -744,7 +775,7 @@ fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
     let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
     let codes = codes(&result);
     for code in [
-        "gltf_animation_skipped",
+        "gltf_animation_pointer_skipped",
         "gltf_skin_skipped",
         "gltf_morph_skipped",
     ] {
@@ -755,6 +786,120 @@ fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
         );
     }
     assert!(!codes.contains(&"gltf_extension_ignored"), "{codes:?}");
+}
+
+#[test]
+fn imports_translation_animation_as_a_clip_asset_and_animator_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    for value in [0.0f32, 0.0, 0.0, 1.0, 2.0, 3.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let rotation_offset = bytes.len();
+    for value in [0.0f32; 8] {
+        bytes.extend(value.to_le_bytes());
+    }
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":24}),
+        json!({"buffer":0,"byteOffset":rotation_offset,"byteLength":32}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}),
+        json!({"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"}),
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+    ]);
+    root["animations"] = json!([{"name":"Move","samplers":[{"input":1,"output":2,"interpolation":"LINEAR"},{"input":1,"output":3,"interpolation":"LINEAR"},{"input":1,"output":4,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"rotation"}},{"sampler":2,"target":{"node":0,"path":"scale"}}]}]);
+    root["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"sampler":99,"target":{"node":0,"path":"translation"}}));
+    root["animations"][0]["samplers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"input":1,"output":2,"interpolation":17}));
+    root["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"sampler":3,"target":{"node":0,"path":"unknown"}}));
+    let path = write_gltf(dir.path(), "Animated.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, dir.path(), ImportOptions::default());
+    let doc = result.prepared.document();
+    let object = doc
+        .resources
+        .values()
+        .find(|r| r.kind == project::ResourceKind::ObjectDefinition)
+        .unwrap();
+    let root = doc
+        .definition_nodes
+        .get(&object.definition_scope.unwrap())
+        .unwrap();
+    assert_eq!(root.animator.as_ref().unwrap().binding, "Animated");
+    let clip = doc
+        .assets
+        .values()
+        .find(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
+        .unwrap();
+    let payload = result.prepared.payload(clip.id).unwrap();
+    let clip: project::AnimationClip =
+        serde_json::from_slice(&fs::read(payload.path()).unwrap()).unwrap();
+    assert_eq!(
+        clip.channels.len(),
+        1,
+        "the invalid rotation must not discard its valid sibling channel"
+    );
+    assert_eq!(clip.channels[0].target_path, ["Root"]);
+    assert_eq!(clip.channels[0].keys[1].value, [1.0, 2.0, 3.0]);
+    // A dropped clip lands on the track of the Animator the import made.
+    assert_eq!(clip.default_binding.as_deref(), Some("Animated"));
+    assert!(codes(&result).contains(&"gltf_animation_value_invalid"));
+    assert!(codes(&result).contains(&"gltf_animation_accessor_invalid"));
+    assert!(codes(&result).contains(&"gltf_animation_channel_invalid"));
+}
+
+#[test]
+fn imports_normalized_integer_rotation_animation_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    bytes.extend([128u8, 128, 128, 255, 128, 128, 128, 255]);
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":8}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5121,"normalized":true,"count":2,"type":"VEC4"}),
+    ]);
+    root["animations"] = json!([{"samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}]}]);
+    let path = write_gltf(dir.path(), "NormalizedRotation.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, dir.path(), ImportOptions::default());
+    let clip_asset = result
+        .prepared
+        .document()
+        .assets
+        .values()
+        .find(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
+        .unwrap();
+    let clip: project::AnimationClip = serde_json::from_slice(
+        &fs::read(result.prepared.payload(clip_asset.id).unwrap().path()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(clip.channels.len(), 1);
+    assert_eq!(
+        clip.channels[0].property,
+        project::AnimationProperty::Rotation
+    );
 }
 
 #[test]

@@ -462,17 +462,84 @@ fn execute(
             store_id,
             snapshot,
             destination,
+            frame,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
-            let path =
-                pbrt_io::export_project(&snapshot, store, Path::new(&destination), cancelled)
-                    .map_err(interchange_error)?;
+            let path = pbrt_io::export_project(
+                &snapshot,
+                store,
+                Path::new(&destination),
+                frame.as_ref(),
+                cancelled,
+            )
+            .map_err(interchange_error)?;
             Ok(IoOutput::Exported {
                 path: path.to_string_lossy().into_owned(),
                 warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
             })
+        }
+        Work::SequenceExport {
+            store_id,
+            snapshot,
+            plan,
+        } => {
+            let store = stores.get(&store_id).ok_or_else(|| {
+                ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
+            })?;
+            let control = task.control.clone();
+            let sequence =
+                pbrt_io::SequenceExport::prepare(&snapshot, store, &plan.job_dir, move || {
+                    control.is_cancelled()
+                })
+                .map_err(interchange_error)?;
+            Ok(IoOutput::SequencePrepared(sequence))
+        }
+        Work::PreviewUpdate {
+            store_id,
+            snapshot,
+            geometry_cache,
+            stored_blobs,
+        } => {
+            let store = stores.get(&store_id).ok_or_else(|| {
+                ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
+            })?;
+            let assets = pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?;
+            let asset_sha256 =
+                pbrt_io::program_asset_sha256(&snapshot, store, &assets).unwrap_or_default();
+            let root_dir = store.directory().to_path_buf();
+            let cancelled = || task.control.is_cancelled();
+            let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
+                .map_err(interchange_error)?;
+            let origins = program.origins.clone();
+            let options = scene_parse::ParseOptions {
+                asset_sha256,
+                stored_blobs,
+                ..scene_parse::ParseOptions::default()
+            };
+            let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
+                let mut cache = cache_mutex.lock().unwrap_or_else(|p| p.into_inner());
+                scene_parse::resolve_preview(
+                    program,
+                    Some(&origins),
+                    &root_dir,
+                    options,
+                    &mut cache,
+                )
+                .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
+            } else {
+                let mut cache = scene_parse::GeometryCache::default();
+                scene_parse::resolve_preview(
+                    program,
+                    Some(&origins),
+                    &root_dir,
+                    options,
+                    &mut cache,
+                )
+                .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
+            };
+            Ok(IoOutput::PreviewGeometry(preview))
         }
         Work::Preview {
             store_id,
@@ -686,11 +753,20 @@ pub(crate) fn project_error(error: project::ProjectError) -> ErrorPayload {
         E::SourceChanged(_) => ErrorCode::SourceChanged,
         E::ResourceLimit(_) => ErrorCode::ResourceExhausted,
         E::Invalid(_) | E::ResourceCycle => ErrorCode::InvalidRequest,
+        E::LegacyAnimatedTransform { .. } => ErrorCode::InvalidRequest,
         E::Io(_) | E::Json(_) | E::Durability { .. } | E::AssetFileMissing(_) => ErrorCode::IoError,
     };
     let mut result = ErrorPayload::new(code, error.to_string());
     if matches!(&error, E::Invalid(message) if message == "no active scene") {
         result.details = Some(Box::new(serde_json::json!({"reason":"no_active_scene"})));
+    }
+    if let E::LegacyAnimatedTransform { scene, node, label } = &error {
+        result.details = Some(Box::new(serde_json::json!({
+            "reason":"legacy_animated_transform",
+            "scene":scene,
+            "node_id":node,
+            "label":label,
+        })));
     }
     if let E::Durability { revision, .. } = &error {
         result.details = Some(Box::new(
@@ -722,6 +798,20 @@ fn interchange_error(error: pbrt_io::Error) -> ErrorPayload {
     match error {
         pbrt_io::Error::Project(error) => project_error(error),
         pbrt_io::Error::Unsupported(message) => ErrorPayload::new(ErrorCode::Unsupported, message),
+        pbrt_io::Error::AnimatedTransformUnsupported { path, line, item } => {
+            ErrorPayload::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "animated_transform_unsupported: {path}:{line}: {item} has different start/end transforms"
+                ),
+            )
+            .with_details(serde_json::json!({
+                "reason":"animated_transform_unsupported",
+                "path":path,
+                "line":line,
+                "item":item,
+            }))
+        }
         pbrt_io::Error::Invalid(message) => ErrorPayload::new(ErrorCode::ParseFailed, message),
         pbrt_io::Error::MissingRequired { message, missing } => {
             ErrorPayload::new(ErrorCode::InvalidRequest, message)

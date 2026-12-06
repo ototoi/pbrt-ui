@@ -309,6 +309,7 @@ fn texture_color_and_rgb_value_types_import_as_spectrum() {
         &imported.session.snapshot(),
         &store,
         &imported._home.path().join("export"),
+        None,
         || false,
     )
     .unwrap();

@@ -55,7 +55,7 @@ fn both_paths(
     store: &ProjectStore,
     temp: &Path,
 ) -> (Vec<Directive>, PreviewProgram, BTreeMap<AssetId, String>) {
-    let text = export_project(snapshot, store, &temp.join("text"), || false).unwrap();
+    let text = export_project(snapshot, store, &temp.join("text"), None, || false).unwrap();
     let text_document = read_document_with_options(
         &text,
         ReadOptions {
@@ -164,6 +164,8 @@ fn asset_names_are_the_staged_asset_relative_paths() {
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let asset = document.assets[&asset_id].clone();
@@ -232,6 +234,8 @@ fn large_arrays_preserve_every_element_and_token() {
             sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let asset = document.assets[&asset_id].clone();
@@ -389,7 +393,7 @@ fn an_imagemap_without_an_image_is_skipped_until_this_scene_uses_it() {
     let (snapshot, store) = finish(store("used-project"), document);
     for error in [
         export_warnings(&snapshot).unwrap_err(),
-        export_project(&snapshot, &store, &temp.path().join("used"), || false).unwrap_err(),
+        export_project(&snapshot, &store, &temp.path().join("used"), None, || false).unwrap_err(),
         program_from_project(&snapshot, &store, &BTreeMap::new(), || false).unwrap_err(),
     ] {
         let message = error.to_string();

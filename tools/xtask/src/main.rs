@@ -20,7 +20,7 @@ use std::{
 };
 
 /// Version of the bundled pbrt-r4 renderer.
-const R4_VERSION: &str = "4.5.5";
+const R4_VERSION: &str = "4.6.0";
 const BINARIES: [&str; 5] = [
     "pbrt-ui",
     "pbrt-ui-host",

@@ -14,9 +14,9 @@
 
 use crate::math::{Mat4, inverse};
 use crate::{
-    ActiveSamples, CameraPose, EntityKind, EvaluatedScene, GraphicsState, ImportDiagnostic,
-    ImportSeverity, MaterialBinding, Node, NodeId, NodeKind, ProjectDocument, ResourceKind, Result,
-    SceneId, ScopeKind, StateOperation, TransformOperation, invalid,
+    CameraPose, EntityKind, EvaluatedScene, GraphicsState, ImportDiagnostic, ImportSeverity,
+    MaterialBinding, Node, NodeId, NodeKind, ProjectDocument, ResourceKind, Result, SceneId,
+    ScopeKind, StateOperation, TransformOperation, invalid,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -280,10 +280,7 @@ fn transform_scope_end_state(
             .expect("the deepest scope's entry state is evaluated"),
     };
     GraphicsState {
-        start: entry.start,
-        end: entry.end,
-        active: entry.active,
-        times: entry.times,
+        transform: entry.transform,
         material: leaked.material,
         material_node: leaked.material_node,
         inside_medium: leaked.inside_medium,
@@ -442,8 +439,8 @@ enum ResolvedKind {
     Replace,
     Coordinate {
         mode: CoordinateMode,
-        /// The coordinate's value per sample.
-        value: Box<(Mat4, Mat4)>,
+        /// The coordinate's static value.
+        value: Box<Mat4>,
         diagnostic: Option<String>,
     },
 }
@@ -482,24 +479,14 @@ impl ResolvedKind {
         }
     }
 
-    /// The samples the reset does not replace keep their captured value; the
-    /// replaced ones start from an identity base (the reset behaves as a
-    /// concat from there) or from the baked coordinate value.
-    fn targets(&self, before: &GraphicsState) -> (Mat4, Mat4) {
-        let identity = Mat4::identity();
-        let (start_affected, end_affected) = affected_samples(before.active);
-        let value = match self {
+    /// The reset replaces the whole static transform: an identity base
+    /// (the reset behaves as a concat from there) or the baked coordinate
+    /// value.
+    fn target(&self) -> Mat4 {
+        match self {
             ResolvedKind::Coordinate { value, .. } => **value,
-            _ => (identity, identity),
-        };
-        (
-            if start_affected {
-                value.0
-            } else {
-                before.start
-            },
-            if end_affected { value.1 } else { before.end },
-        )
+            _ => Mat4::identity(),
+        }
     }
 }
 
@@ -528,7 +515,7 @@ fn is_reset_kind(kind: &NodeKind) -> Option<ResolvedKind> {
             operation: StateOperation::UseCoordinates(_),
         } => Some(ResolvedKind::Coordinate {
             mode: CoordinateMode::Bake,
-            value: Box::new((Mat4::identity(), Mat4::identity())),
+            value: Box::new(Mat4::identity()),
             diagnostic: None,
         }),
         _ => None,
@@ -666,8 +653,8 @@ impl<'a> Pass<'a> {
                 .get(&id)
                 .cloned()
                 .expect("the camera state is evaluated");
-            let start = inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?;
-            let end = inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?;
+            let transform =
+                inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))?;
             let Some(slot) = node_mut(self.document, self.scene, id) else {
                 continue;
             };
@@ -675,8 +662,8 @@ impl<'a> Pass<'a> {
                 continue;
             };
             *pose = Some(CameraPose {
-                start: start.0,
-                end: end.0,
+                start: transform.0,
+                end: transform.0,
             });
         }
         Ok(())
@@ -702,7 +689,6 @@ impl<'a> Pass<'a> {
                 Some(NodeKind::State {
                     operation:
                         StateOperation::Transform(_)
-                        | StateOperation::ActiveTransform(_)
                         | StateOperation::DefineCoordinates(_)
                         | StateOperation::UseCoordinates(_),
                 }) => true,
@@ -788,9 +774,7 @@ impl<'a> Pass<'a> {
         let kind = match kind {
             Some(kind @ (ResolvedKind::Identity | ResolvedKind::Replace)) => {
                 let identity = Mat4::identity();
-                let (start_affected, end_affected) = affected_samples(before.active);
-                let in_place = (!start_affected || before.start == identity)
-                    && (!end_affected || before.end == identity);
+                let in_place = before.transform == identity;
                 if in_place {
                     // the reset's parent is already the identity in
                     // every affected sample, so the rewrite changes nothing.
@@ -842,7 +826,7 @@ impl<'a> Pass<'a> {
                 .get(&define)
                 .cloned()
                 .expect("the coordinate definition state is evaluated");
-            let value = Box::new((defined.start, defined.end));
+            let value = Box::new(defined.transform);
             // Where the definition's group can live: an Options definition
             // becomes a group directly under the World, which a use
             // inside an object definition cannot reach; a tree definition's
@@ -897,7 +881,7 @@ impl<'a> Pass<'a> {
             // exactly like `Identity`.
             return Ok(ResolvedKind::Coordinate {
                 mode: CoordinateMode::Bake,
-                value: Box::new((Mat4::identity(), Mat4::identity())),
+                value: Box::new(Mat4::identity()),
                 diagnostic: None,
             });
         }
@@ -909,10 +893,9 @@ impl<'a> Pass<'a> {
                 .get(&camera)
                 .cloned()
                 .expect("the camera state is evaluated");
-            let value = Box::new((
-                inverse(state.start).ok_or_else(|| invalid("singular camera transform"))?,
-                inverse(state.end).ok_or_else(|| invalid("singular camera transform"))?,
-            ));
+            let value = Box::new(
+                inverse(state.transform).ok_or_else(|| invalid("singular camera transform"))?,
+            );
             // the camera attachment needs a World-direct group, which
             // an object definition cannot have; inside a definition the
             // pose is baked into a matrix instead.
@@ -1017,16 +1000,7 @@ impl<'a> Pass<'a> {
                 .get(&self.world)
                 .cloned()
                 .unwrap_or_default();
-            let head = bridge_nodes(
-                &GraphicsState {
-                    start: Mat4::identity(),
-                    end: Mat4::identity(),
-                    active: ActiveSamples::All,
-                    ..world_entry.clone()
-                },
-                (defined.start, defined.end),
-                ActiveSamples::All,
-            )?;
+            let head = bridge_nodes(Mat4::identity(), defined.transform)?;
             let mut slots = Vec::new();
             for op in head {
                 let op_id = self.register_child(op, group_id);
@@ -1041,10 +1015,7 @@ impl<'a> Pass<'a> {
                 group_slots.extend(slots);
             }
             GraphicsState {
-                start: defined.start,
-                end: defined.end,
-                active: ActiveSamples::All,
-                times: world_entry.times,
+                transform: defined.transform,
                 ..world_entry
             }
         } else {
@@ -1147,8 +1118,7 @@ impl<'a> Pass<'a> {
                     // root's tail becomes one at the reset's own position.
                     let state = self.state_before_child(scope, index);
                     let bridge_base = GraphicsState {
-                        start: value.0,
-                        end: value.1,
+                        transform: **value,
                         ..state.clone()
                     };
                     (
@@ -1160,8 +1130,7 @@ impl<'a> Pass<'a> {
                     let anchor = self.top_level_ancestor(scope);
                     let gap = self.gap_state(anchor);
                     let bridge_base = GraphicsState {
-                        start: value.0,
-                        end: value.1,
+                        transform: **value,
                         ..gap.clone()
                     };
                     (Placement::AfterAnchor { anchor }, gap, bridge_base)
@@ -1184,8 +1153,7 @@ impl<'a> Pass<'a> {
                     _ => unreachable!(),
                 };
                 let bridge_base = GraphicsState {
-                    start: value.0,
-                    end: value.1,
+                    transform: value,
                     ..children_start.clone()
                 };
                 (placement, children_start, bridge_base)
@@ -1264,12 +1232,7 @@ impl<'a> Pass<'a> {
         // the tail inherits beyond the transform writes.
         let head_state = self.simulate_head(&head, base.clone());
         let writes = materialize(self.document, self.scene, before, &head_state)?;
-        // The kept head may have switched the selector; the bridge starts there.
-        let bridge_from = GraphicsState {
-            active: head_state.active,
-            ..bridge_base.clone()
-        };
-        let bridge = self.transform_bridge(&bridge_from, before, kind)?;
+        let bridge = self.transform_bridge(&bridge_base, kind)?;
         let mut merged = head;
         for write in writes {
             let id = self.register_child(write, scope);
@@ -1332,7 +1295,7 @@ impl<'a> Pass<'a> {
         // an owned object inside the tail moves with it.
         let owned_moves = owned.is_some_and(|id| tail.contains(&id));
         let writes = materialize(self.document, self.scene, before, &base)?;
-        let bridge = self.transform_bridge(&bridge_base, before, kind)?;
+        let bridge = self.transform_bridge(&bridge_base, kind)?;
         let write_ids = writes
             .into_iter()
             .map(|node| self.register_child(node, scope))
@@ -1442,23 +1405,15 @@ impl<'a> Pass<'a> {
                     state.reverse_orientation = !state.reverse_orientation;
                 }
                 StateOperation::ColorSpace(name) => state.color_space = name.clone(),
-                StateOperation::ActiveTransform(active) => state.active = *active,
                 _ => {}
             }
         }
         state
     }
 
-    ///,: write the samples the reset does not replace, with
-    /// explicit `ActiveTransform` selectors, and leave the selector at the
-    /// reset's own value.
-    fn transform_bridge(
-        &self,
-        base: &GraphicsState,
-        before: &GraphicsState,
-        kind: &ResolvedKind,
-    ) -> Result<Vec<Node>> {
-        bridge_nodes(base, kind.targets(before), before.active)
+    /// Write the transform that takes `base` to the reset's target.
+    fn transform_bridge(&self, base: &GraphicsState, kind: &ResolvedKind) -> Result<Vec<Node>> {
+        bridge_nodes(base.transform, kind.target())
     }
 
     /// An in-place replacement for a `Transform [m]` keeps the node and
@@ -1608,51 +1563,19 @@ impl ResolvedKind {
     }
 }
 
-/// Write the samples a reset does not replace, using explicit
-/// `ActiveTransform` selectors, and leave the selector at the reset's own
-/// value.,
-fn bridge_nodes(
-    base: &GraphicsState,
-    targets: (Mat4, Mat4),
-    target_active: ActiveSamples,
-) -> Result<Vec<Node>> {
-    let op = |base: Mat4, target: Mat4| -> Result<Option<Mat4>> {
-        if target == base {
-            return Ok(None);
-        }
-        if base == Mat4::identity() {
-            return Ok(Some(target));
-        }
+/// Write the transform that takes the base state to the reset's target.
+fn bridge_nodes(base: Mat4, target: Mat4) -> Result<Vec<Node>> {
+    if target == base {
+        return Ok(Vec::new());
+    }
+    let matrix = if base == Mat4::identity() {
+        target
+    } else {
         let inverted =
             inverse(base).ok_or_else(|| invalid("a singular transform cannot be rebased"))?;
-        Ok(Some(inverted.compose(target)))
+        inverted.compose(target)
     };
-    let start_op = op(base.start, targets.0)?;
-    let end_op = op(base.end, targets.1)?;
-    let mut nodes = Vec::new();
-    let mut current = base.active;
-    match (start_op, end_op) {
-        (Some(start), Some(end)) if start == end && current == ActiveSamples::All => {
-            // One shared write covers both samples.
-            nodes.push(concat(start));
-        }
-        _ => {
-            for (sample, matrix) in [
-                (ActiveSamples::Start, start_op),
-                (ActiveSamples::End, end_op),
-            ] {
-                if let Some(matrix) = matrix {
-                    nodes.push(active_transform(sample));
-                    nodes.push(concat(matrix));
-                    current = sample;
-                }
-            }
-        }
-    }
-    if current != target_active {
-        nodes.push(active_transform(target_active));
-    }
-    Ok(nodes)
+    Ok(vec![concat(matrix)])
 }
 
 fn collect_used_coordinate_name(kind: &NodeKind, names: &mut BTreeSet<String>) {
@@ -1713,14 +1636,6 @@ fn head_blocks(pass: &Pass, scope: NodeId, reset_index: usize) -> bool {
         )
 }
 
-fn affected_samples(active: ActiveSamples) -> (bool, bool) {
-    match active {
-        ActiveSamples::All => (true, true),
-        ActiveSamples::Start => (true, false),
-        ActiveSamples::End => (false, true),
-    }
-}
-
 fn is_owned_visible_object(kind: &NodeKind) -> bool {
     matches!(
         kind,
@@ -1733,15 +1648,6 @@ fn is_owned_visible_object(kind: &NodeKind) -> bool {
                 owned_object: None,
                 ..
             }
-    )
-}
-
-fn active_transform(sample: ActiveSamples) -> Node {
-    Node::new(
-        "ActiveTransform",
-        NodeKind::State {
-            operation: StateOperation::ActiveTransform(sample),
-        },
     )
 }
 

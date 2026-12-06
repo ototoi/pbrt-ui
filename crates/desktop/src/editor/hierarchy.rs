@@ -30,6 +30,7 @@ pub(super) enum NodeMenuAction {
     FrameSelection,
     AlignViewToSelected,
     AlignCameraToView,
+    FollowCamera,
 }
 
 impl NodeMenuAction {
@@ -44,6 +45,7 @@ impl NodeMenuAction {
             Self::FrameSelection => Box::new(super::FrameSelected),
             Self::AlignViewToSelected => Box::new(super::menu::AlignViewToSelected),
             Self::AlignCameraToView => Box::new(super::menu::AlignCameraToView),
+            Self::FollowCamera => Box::new(super::menu::FollowCameraNode),
         }
     }
 }
@@ -71,6 +73,10 @@ pub(super) fn node_menu_items(
                 label: "Align View to Selected",
                 action: AlignViewToSelected,
             });
+            items.push(NodeMenuItem {
+                label: "Follow Camera",
+                action: FollowCamera,
+            });
         }
         return items;
     }
@@ -93,6 +99,10 @@ pub(super) fn node_menu_items(
             items.push(NodeMenuItem {
                 label: "Align View to Selected",
                 action: AlignViewToSelected,
+            });
+            items.push(NodeMenuItem {
+                label: "Follow Camera",
+                action: FollowCamera,
             });
             items.push(NodeMenuItem {
                 label: "Align Camera to View",
@@ -324,7 +334,6 @@ pub struct Hierarchy {
     project_selected: Option<String>,
     rename: Option<HierarchyRename>,
     items: HashMap<String, TreeItem>,
-    definition_entries: HashMap<String, serde_json::Value>,
     /// Project node ids the user opened; drives lazy fetches and survives
     /// rebuilds, cleared when another project or activation becomes current.
     expansion: HashSet<String>,
@@ -363,6 +372,8 @@ struct TreeIcon {
     icon: IconName,
     object: String,
     dimmed: bool,
+    /// What a Timeline drop binds to: the Animator's binding, else the label.
+    binding: Option<(String, bool)>,
 }
 
 struct HierarchyRename {
@@ -519,18 +530,12 @@ impl Hierarchy {
                 .selected_item()
                 .map(|item| item.id.to_string());
             if let Some(id) = id.filter(|id| this.items.contains_key(id)) {
-                if let Some(resource_id) = id.strip_prefix("d:") {
+                if id.starts_with("d:") {
                     // A definition row is selected in the Contents view; do
                     // not let the previously selected scene node win the
                     // hierarchy reconciliation below.
                     this.session
                         .update(cx, |session, _| session.selected_project_node = None);
-                    if let Some(entry) = this.definition_entries.get(resource_id).cloned() {
-                        let project = this.session.read(cx).project_value();
-                        this.session.update(cx, |session, cx| {
-                            session.select_contents(entry, project, cx);
-                        });
-                    }
                     return;
                 }
                 if let Some(node_id) = id.strip_prefix("p:") {
@@ -642,7 +647,6 @@ impl Hierarchy {
             project_selected: None,
             rename: None,
             items: HashMap::new(),
-            definition_entries: HashMap::new(),
             expansion: HashSet::new(),
             project_scope: String::new(),
             search_generation: 0,
@@ -1048,21 +1052,9 @@ impl Hierarchy {
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .filter(|root| root["kind"] != "definition_section")
                     .map(|root| project_items(root, &mut items, &mut icons, &self.expansion, false))
                     .collect::<Vec<_>>();
-                self.definition_entries = project_tree["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|root| root["kind"] == "definition_section")
-                    .flat_map(|root| root["children"].as_array().into_iter().flatten())
-                    .filter_map(|definition| {
-                        Some((
-                            definition["resource_id"].as_str()?.to_owned(),
-                            definition["entry"].clone(),
-                        ))
-                    })
-                    .collect();
                 self.items = items;
                 *self.icons.borrow_mut() = icons;
                 self.tree.update(cx, |state, cx| state.set_items(roots, cx));
@@ -1279,12 +1271,17 @@ impl Render for Hierarchy {
                     .min_h_0()
                     .child(
                         tree(&self.tree, move |index, entry, _, window, _| {
-                            let (icon, object, dimmed) = icons
+                            let (icon, object, dimmed, drag_binding) = icons
                                 .borrow()
                                 .get(entry.item().id.as_ref())
                                 .cloned()
-                                .map_or((None, String::new(), false), |record| {
-                                    (Some(record.icon), record.object.clone(), record.dimmed)
+                                .map_or((None, String::new(), false, None), |record| {
+                                    (
+                                        Some(record.icon),
+                                        record.object.clone(),
+                                        record.dimmed,
+                                        record.binding.clone(),
+                                    )
                                 });
                             let tree_id = entry.item().id.to_string();
                             let node_id = tree_id.strip_prefix("p:").map(str::to_owned);
@@ -1403,12 +1400,14 @@ impl Render for Hierarchy {
                             // Objects drag onto groups and the Scene root (the
                             // virtual parent of World content) to move there.
                             let item = if let Some(node_id) = source_id.as_ref()
-                                && super::node_edits::movable(&object)
+                                && (super::node_edits::movable(&object) || object == "camera")
                             {
                                 let label = entry.item().label.to_string();
                                 item.on_drag(
                                     HierarchyDrag {
                                         node: node_id.clone(),
+                                        binding: drag_binding.clone(),
+                                        movable: super::node_edits::movable(&object),
                                     },
                                     move |_, _, _, cx| cx.new(|_| DragRow(label.clone())),
                                 )
@@ -1448,11 +1447,11 @@ impl Render for Hierarchy {
                                 .on_drop(move |drag: &super::panels::contents::ContentsDrag, _, cx| {
                                     let Some(definition) = super::instance_drop::definition_of(&drag.entry) else { return; };
                                     let Some(parent) = contents_parent.as_deref() else { return; };
-                                    let edit = super::instance_drop::instance_edit(&definition, parent, None);
+                                    let edits = super::instance_drop::unpack_edits(&definition, parent, None);
                                     contents_session.update(cx, |session, cx| {
                                         let project = session.project_value();
                                         session.send(Command::Apply {
-                                            project, edits: vec![edit],
+                                            project, edits,
                                             follow: crate::backend::Follow::Reveal { parent: parent.to_owned() },
                                             form: None,
                                         }, cx);
@@ -1473,6 +1472,9 @@ impl Render for Hierarchy {
                             })
                             .on_drop(
                                 move |drag: &HierarchyDrag, _, cx| {
+                                    if !drag.movable {
+                                        return;
+                                    }
                                     if target_object == "definition_root"
                                         && !definition_root_drop_allowed(&tree, &drag.node, &parent)
                                     {
@@ -1600,8 +1602,13 @@ impl Render for Hierarchy {
 }
 
 /// What a Hierarchy row carries while it is dragged.
-struct HierarchyDrag {
-    node: String,
+pub(super) struct HierarchyDrag {
+    pub(super) node: String,
+    /// The binding a Timeline drop uses, and whether the node already has
+    /// an Animator with it (otherwise it is the node's label).
+    pub(super) binding: Option<(String, bool)>,
+    /// Cameras drag only to the Timeline: they cannot move into World.
+    pub(super) movable: bool,
 }
 
 /// The label that follows the pointer during a drag.
@@ -1661,6 +1668,12 @@ fn project_items(
             icon: object_icon(node),
             object: node["object"].as_str().unwrap_or_default().to_owned(),
             dimmed: inactive,
+            binding: match node["animator"].as_str() {
+                Some(binding) => Some((binding.to_owned(), true)),
+                None => node["label"]
+                    .as_str()
+                    .map(|label| (label.to_owned(), false)),
+            },
         },
     );
     let mut item = TreeItem::new(tree_id.clone(), label.clone());
@@ -1691,6 +1704,7 @@ fn project_items(
                     icon: IconName::Ellipsis,
                     object: String::new(),
                     dimmed: true,
+                    binding: None,
                 },
             );
         }
@@ -1727,6 +1741,7 @@ fn definition_item(
             icon: IconName::Boxes,
             object: "definition_root".into(),
             dimmed: inactive,
+            binding: None,
         },
     );
     let mut item = TreeItem::new(tree_id.clone(), label.clone());
@@ -1757,6 +1772,7 @@ fn definition_item(
                     icon: IconName::Ellipsis,
                     object: String::new(),
                     dimmed: true,
+                    binding: None,
                 },
             );
         }
@@ -1997,6 +2013,7 @@ fn mark_tree_subtree_dimmed(item: &TreeItem, icons: &mut HashMap<String, TreeIco
             icon: IconName::Ellipsis,
             object: String::new(),
             dimmed: true,
+            binding: None,
         },
     );
     for child in &item.children {
@@ -2276,7 +2293,11 @@ mod contents_drop_tests {
     fn row_drop_keeps_hierarchy_moves_and_filters_contents_rows() {
         use super::{HierarchyDrag, row_accepts_drop};
         use crate::editor::panels::contents::ContentsDrag;
-        let move_drag = HierarchyDrag { node: "N".into() };
+        let move_drag = HierarchyDrag {
+            node: "N".into(),
+            binding: None,
+            movable: true,
+        };
         assert!(row_accepts_drop(&move_drag, false));
         assert!(row_accepts_drop(&move_drag, true));
         let object = ContentsDrag {
@@ -2539,6 +2560,7 @@ mod icon_tests {
                 "Duplicate",
                 "Delete",
                 "Align View to Selected",
+                "Follow Camera",
                 "Align Camera to View",
                 "Frame Selection"
             ]
@@ -2584,6 +2606,7 @@ mod icon_tests {
             NodeMenuAction::MakeObjectDefinition,
             NodeMenuAction::UnpackInstance,
             NodeMenuAction::FrameSelection,
+            NodeMenuAction::FollowCamera,
         ] {
             let _workspace_action = action.workspace_action();
         }
@@ -2600,6 +2623,10 @@ mod icon_tests {
                 expected.push(NodeMenuItem {
                     label: "Align View to Selected",
                     action: NodeMenuAction::AlignViewToSelected,
+                });
+                expected.push(NodeMenuItem {
+                    label: "Follow Camera",
+                    action: NodeMenuAction::FollowCamera,
                 });
             }
             assert_eq!(node_menu_items(kind, true, false), expected, "{kind}");

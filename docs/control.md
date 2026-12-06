@@ -81,17 +81,19 @@ them.
 
 - **`project render`** needs the current project reference and settings revision.
   - By default (`camera: "scene"`) the scene's own camera and Film render.
-  - An optional `view` supplies the camera, size and shutter time.
+  - An optional `view` supplies the camera, size and display mode.
   - `--camera view` with no view uses the shared project view. It is refused with
     `no_shared_view` when there is none.
   - Rendering does not need the original PBRT files.
 - **`project view`** reads and sets the shared view (`project.get_view`, `set_camera`,
   `configure_view`).
   Setting its camera also moves the open desktop window's viewport.
-  - Its options are `[JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]`.
+  - Its options are `[JSON] [--mode solid|normal|wireframe|lit] [--size WxH]`.
   - With no JSON and no flags it prints the view.
   - The JSON may be a camera, a view state, or a previous `project view` result. The flags
     override its fields.
+  - View `time` is always `0`; non-zero time is refused with `view_time_removed`. Use
+    `animation seek` to move the timeline playhead.
 - **`project capture`** (MCP `project_capture`) returns a fast approximate PNG without ray
   tracing.
   - It uses the optional `view` if one is given.

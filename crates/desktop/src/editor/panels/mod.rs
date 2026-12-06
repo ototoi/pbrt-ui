@@ -88,9 +88,9 @@ impl EditorPanel {
                 cx.new(|cx| render_settings::SettingsForm::new(session.clone(), window, cx))
             }),
             transform_forms: Vec::new(),
-            animated_transform_form: None,
             parameter_forms: Vec::new(),
             label_input: None,
+            animator_input: None,
             value_edit: None,
             hierarchy: matches!(kind, PanelKind::Hierarchy)
                 .then(|| cx.new(|cx| hierarchy::Hierarchy::new(session.clone(), window, cx))),
@@ -124,6 +124,7 @@ impl EditorPanel {
                 .then_some(overlays_path)
                 .flatten(),
             job_times: Default::default(),
+            timeline: super::timeline::TimelinePanel::new(),
         }
     }
 }
@@ -181,6 +182,7 @@ impl Render for EditorPanel {
             PanelKind::Inspector => self.inspector(cx),
             PanelKind::Contents => self.contents(cx),
             PanelKind::Jobs => self.jobs_panel(cx),
+            PanelKind::Timeline => self.timeline_panel(cx),
             PanelKind::Console => div()
                 .id("console-body")
                 .size_full()
@@ -200,6 +202,11 @@ impl Render for EditorPanel {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .when(matches!(self.kind, PanelKind::Timeline), |panel| {
+                panel.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    this.timeline_key_down(event, cx);
+                }))
+            })
             .when(matches!(self.kind, PanelKind::Scene), |panel| {
                 panel
                     .key_context("SceneViewport")
