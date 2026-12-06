@@ -18,6 +18,21 @@ use scene_view::preview::gizmo::{Projector, Tool};
 use scene_view::preview::light_gizmo::LightKind;
 use std::time::Instant;
 
+/// `PBRT_UI_DEBUG=1` is the only value that enables debug-only viewport UI.
+fn debug_flag_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+fn debug_preview_progress() -> bool {
+    debug_flag_enabled(std::env::var_os("PBRT_UI_DEBUG").as_deref())
+}
+
+/// The top-right "Updating preview…" badge is debug-only; errors and stale
+/// frame warnings are not progress and stay visible.
+fn preview_progress_visible(debug: bool, pending: bool) -> bool {
+    debug && pending
+}
+
 #[derive(Default)]
 pub(in crate::editor) struct FlyClock {
     tick: Option<Instant>,
@@ -144,7 +159,10 @@ impl EditorPanel {
         }
         let image = model.image.clone();
         let updating = model.preview_update.pending();
-        let show_progress = model.preview_update.show_progress();
+        let show_progress = preview_progress_visible(
+            debug_preview_progress(),
+            model.preview_update.show_progress(),
+        );
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
@@ -822,9 +840,28 @@ fn paint_drop_marker(
 
 #[cfg(test)]
 mod tests {
-    use super::{FlyClock, FlyKeys, LightKind, gizmo_space_face, light_drag_hint};
+    use super::{
+        FlyClock, FlyKeys, LightKind, debug_flag_enabled, gizmo_space_face, light_drag_hint,
+        preview_progress_visible,
+    };
     use gpui_kit::assets;
+    use std::ffi::OsStr;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn preview_progress_requires_debug_env_exactly_one() {
+        assert!(debug_flag_enabled(Some(OsStr::new("1"))));
+        for value in [None, Some(""), Some("0"), Some("true"), Some("01")] {
+            assert!(
+                !debug_flag_enabled(value.map(OsStr::new)),
+                "{value:?} must not enable debug"
+            );
+        }
+        assert!(preview_progress_visible(true, true));
+        assert!(!preview_progress_visible(false, true));
+        assert!(!preview_progress_visible(true, false));
+        assert!(!preview_progress_visible(false, false));
+    }
 
     /// The icon and tooltip follow the space the toggle switches
     /// from — Local shows a box, World the globe — and each names the
