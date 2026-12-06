@@ -14,6 +14,8 @@ pub struct MeshInfo {
     pub uvs: bool,
     pub face_indices: bool,
     pub double_positions: bool,
+    pub joints: bool,
+    pub weights: bool,
 }
 
 fn array<const N: usize>(reader: &mut impl Read) -> Result<[u8; N], MeshError> {
@@ -36,7 +38,8 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
         return Err(MeshError::NotAMesh);
     }
     let version = u32::from_le_bytes(array(&mut reader)?);
-    if version != VERSION {
+    // A version-1 file is a version-2 file without the skin chunks.
+    if !(1..=VERSION).contains(&version) {
         return Err(MeshError::UnsupportedVersion(version));
     }
     let count = u32::from_le_bytes(array(&mut reader)?);
@@ -49,6 +52,8 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
         uvs: false,
         face_indices: false,
         double_positions: false,
+        joints: false,
+        weights: false,
     };
     let mut seen: Vec<[u8; 4]> = Vec::new();
     for _ in 0..count {
@@ -87,6 +92,8 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
             b"TANG" => info.tangents = true,
             b"UV00" => info.uvs = true,
             b"FIDX" => info.face_indices = true,
+            b"JOIN" => info.joints = true,
+            b"WGHT" => info.weights = true,
             _ if flags & REQUIRED != 0 => return Err(MeshError::UnknownRequiredChunk(kind)),
             _ => {}
         }

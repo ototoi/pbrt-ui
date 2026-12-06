@@ -1157,6 +1157,36 @@ fn a_declared_alpha_mask_is_its_own_component() {
     );
 }
 
+#[test]
+fn skin_and_bone_components_are_read_only_wire_values() {
+    let mut hip = group("Hip", &[]);
+    hip.bone = Some(project::Bone {});
+    let mut shape = entity("Skinned", EntityKind::Shape, "sphere");
+    shape.skin = Some(project::Skin {
+        joints: vec![hip.id],
+        inverse_bind: vec![project::math::Mat4::identity().0],
+    });
+    let document = document(&[], &[&hip, &shape], vec![hip.clone(), shape.clone()]);
+    let mut core = loaded(document);
+
+    let node = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":shape.id}),
+    );
+    let skin = component(&node, "skin");
+    assert_eq!(skin["joint_count"], 1);
+    assert_eq!(skin["joints"], json!([hip.id]));
+    assert_eq!(skin["joint_labels"], json!(["Hip"]));
+    assert_eq!(
+        skin["inverse_bind"],
+        json!([project::math::Mat4::identity().0])
+    );
+
+    let node = ok(&mut core, Method::ProjectGetNode, json!({"node_id":hip.id}));
+    assert_eq!(component(&node, "bone"), &json!({"kind":"bone"}));
+}
+
 /// G10 /: the transform component's local matrix and TRS. Each case
 /// checks `ParentWorld × Local = World` against the evaluated world, and the
 /// reasons reported where a local matrix or a TRS does not exist.

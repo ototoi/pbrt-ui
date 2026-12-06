@@ -481,6 +481,8 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                 animator: None,
                 binding_override: None,
                 base_trs: None,
+                skin: None,
+                bone: None,
                 data,
             },
         );
@@ -522,6 +524,8 @@ fn convert(legacy: LegacyDocument) -> Result<ProjectDocument> {
                     animator: None,
                     binding_override: None,
                     base_trs: None,
+                    skin: None,
+                    bone: None,
                     data,
                 },
             );

@@ -158,6 +158,11 @@ pub(crate) fn partition(mesh: &mesh::Mesh, mirrored: bool) -> mesh::Mesh {
             .map(|values| select(values, &vertices)),
         uvs: mesh.uvs.as_ref().map(|values| select(values, &vertices)),
         face_indices,
+        joints: mesh.joints.as_ref().map(|values| select(values, &vertices)),
+        weights: mesh
+            .weights
+            .as_ref()
+            .map(|values| select(values, &vertices)),
     }
 }
 

@@ -36,6 +36,8 @@ pub fn title(kind: &str) -> (&'static str, IconName) {
         "mapping" => ("Mapping", IconName::Grid2x2),
         "object_definition" => ("Object Definition", IconName::Boxes),
         "animator" => ("Animator", IconName::Clapperboard),
+        "skin" => ("Skin", IconName::Scan),
+        "bone" => ("Bone", IconName::Bone),
         _ => ("Component", IconName::Box),
     }
 }
@@ -720,6 +722,8 @@ mod tests {
             "color_space",
             "options",
             "animator",
+            "skin",
+            "bone",
         ] {
             assert_ne!(title(kind).0, "Component", "{kind}");
         }

@@ -339,6 +339,41 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     if node.binding_override.is_some() && !matches!(node.data, NodeKind::Instance { .. }) {
         return Err(invalid("binding override belongs to a non-instance node"));
     }
+    if let Some(skin) = &node.skin {
+        if !matches!(
+            node.data,
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            }
+        ) {
+            return Err(invalid("Skin is only supported on shape nodes"));
+        }
+        if skin.joints.len() != skin.inverse_bind.len() {
+            return Err(invalid(
+                "Skin joint count does not match the inverse bind matrix count",
+            ));
+        }
+        if skin
+            .inverse_bind
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite())
+        {
+            return Err(invalid("Skin inverse bind matrix is not finite"));
+        }
+        if let Some(missing) = skin.joints.iter().find(|id| {
+            !doc.definition_nodes.contains_key(id)
+                && !doc
+                    .scenes
+                    .values()
+                    .any(|scene| scene.nodes.contains_key(id))
+        }) {
+            return Err(invalid(format!(
+                "Skin references missing joint node {missing}"
+            )));
+        }
+    }
     match &node.data {
         NodeKind::State { operation } => state(doc, operation)?,
         NodeKind::Entity {

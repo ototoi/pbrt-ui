@@ -1175,6 +1175,47 @@ impl EditorPanel {
                 };
                 body.push(row("Binding", value).into_any_element());
             }
+            "skin" => {
+                let count = component["joint_count"].as_u64().unwrap_or(0);
+                body.push(
+                    row(
+                        "Joints",
+                        div().child(format!(
+                            "{count} joint{}",
+                            if count == 1 { "" } else { "s" }
+                        )),
+                    )
+                    .into_any_element(),
+                );
+                for (index, label) in component["joint_labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    body.push(
+                        row(
+                            format!("Joint {index}"),
+                            div().child(
+                                label
+                                    .as_str()
+                                    .filter(|label| !label.is_empty())
+                                    .unwrap_or("<missing>")
+                                    .to_owned(),
+                            ),
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            "bone" => {
+                body.push(
+                    div()
+                        .text_color(muted())
+                        .child("Skeleton joint")
+                        .into_any_element(),
+                );
+            }
             "object_instance" => {
                 if let Some(id) = component["definition"].as_str() {
                     body.push(
