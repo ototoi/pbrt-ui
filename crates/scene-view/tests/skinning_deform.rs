@@ -310,3 +310,149 @@ fn deforming_and_restoring_a_mesh_rerenders_lit_shadow_maps() {
         "restoring bind pose must invalidate the Lit shadow maps"
     );
 }
+
+fn mean_red_on(frame: &scene_view::PreviewFrame, pick_id: u32) -> f64 {
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for (index, id) in frame.pick_ids.iter().enumerate() {
+        if *id == pick_id {
+            sum += u64::from(frame.rgba[index * 4]);
+            count += 1;
+        }
+    }
+    assert!(count > 0, "the measured surface is visible");
+    sum as f64 / count as f64
+}
+
+fn bounds_of(positions: &[[f32; 3]]) -> Bounds {
+    let mut bounds = Bounds {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+    for point in positions {
+        for (axis, value) in point.iter().enumerate() {
+            bounds.min[axis] = bounds.min[axis].min(f64::from(*value));
+            bounds.max[axis] = bounds.max[axis].max(f64::from(*value));
+        }
+    }
+    bounds
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn deforming_an_area_light_mesh_relights_and_restores() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skinned-emitter.pbrt");
+    std::fs::write(
+        &path,
+        "Film \"rgb\" \"integer xresolution\" 64 \"integer yresolution\" 64\n\
+         LookAt 0 -6 5  0 0 0  0 0 1\n\
+         Camera \"perspective\" \"float fov\" 45\n\
+         WorldBegin\n\
+         AttributeBegin\n\
+         AreaLightSource \"diffuse\" \"rgb L\" [50 50 50] \"bool twosided\" true\n\
+         Shape \"trianglemesh\" \"point3 P\" [-1 -9 2 1 -9 2 1 -7 2 -1 -7 2] \"integer indices\" [0 1 2 0 2 3]\n\
+         AttributeEnd\n\
+         Material \"diffuse\" \"rgb reflectance\" [0.5 0.5 0.5]\n\
+         Shape \"trianglemesh\" \"point3 P\" [-4 -4 0 4 -4 0 4 4 0 -4 4 0] \"integer indices\" [0 1 2 0 2 3]\n\
+         WorldEnd\n",
+    )
+    .unwrap();
+    let preview = scene_parse::parse_scene(&path, Default::default()).unwrap();
+    let manifest = preview.manifest;
+    let blobs = preview.blobs;
+    let emitter_mesh = manifest
+        .draws
+        .iter()
+        .find(|draw| draw.area_light.is_some())
+        .unwrap()
+        .mesh_id;
+    let floor_pick = manifest
+        .draws
+        .iter()
+        .find(|draw| draw.area_light.is_none())
+        .unwrap()
+        .pick_id;
+    let mesh = manifest
+        .meshes
+        .iter()
+        .find(|mesh| mesh.mesh_id == emitter_mesh)
+        .unwrap();
+    let positions =
+        protocol::geometry::read_f32x3_array(blobs.get(&mesh.blob).unwrap(), &mesh.positions)
+            .unwrap();
+
+    let mut renderer = PreviewRenderer::new().unwrap();
+    let ids = AppliedIds {
+        base: 1,
+        appearance_gen: 1,
+        request_id: 1,
+    };
+    let install = PreviewUpdate::InstallBase {
+        ids,
+        base_ids: AppliedIds::default(),
+        resources: resources(&manifest, &blobs),
+        frame: frame(&manifest, 1, BTreeMap::new()),
+    };
+    assert_eq!(
+        renderer.apply_update(&install),
+        ApplyResult::Applied { ids }
+    );
+    let camera = ViewerCamera::from_manifest(&manifest, 1.0);
+    let base_frame = renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    let base_light = mean_red_on(&base_frame, floor_pick);
+
+    let moved_positions = positions
+        .iter()
+        .map(|point| [point[0], point[1], point[2] + 1.])
+        .collect::<Vec<_>>();
+    let deformed = DeformedMesh {
+        bounds: bounds_of(&moved_positions),
+        positions: moved_positions,
+        normals: Vec::new(),
+    };
+    let moved_ids = AppliedIds {
+        request_id: 2,
+        ..ids
+    };
+    let moved = PreviewUpdate::ApplyFrame {
+        ids: moved_ids,
+        frame: frame(&manifest, 2, BTreeMap::from([(emitter_mesh, deformed)])),
+    };
+    assert_eq!(
+        renderer.apply_update(&moved),
+        ApplyResult::Applied { ids: moved_ids }
+    );
+    let moved_frame = renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    let moved_light = mean_red_on(&moved_frame, floor_pick);
+    assert!(
+        moved_light > base_light + 1.,
+        "moving the emitter closer must relight the floor: base={base_light}, moved={moved_light}"
+    );
+
+    let bind_ids = AppliedIds {
+        request_id: 3,
+        ..ids
+    };
+    let bind = PreviewUpdate::ApplyFrame {
+        ids: bind_ids,
+        frame: frame(&manifest, 3, BTreeMap::new()),
+    };
+    assert_eq!(
+        renderer.apply_update(&bind),
+        ApplyResult::Applied { ids: bind_ids }
+    );
+    let restored_frame = renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    let restored_light = mean_red_on(&restored_frame, floor_pick);
+    assert!(
+        (restored_light - base_light).abs() <= 1.,
+        "restoring the emitter must restore the floor lighting: base={base_light}, restored={restored_light}"
+    );
+}

@@ -1630,16 +1630,50 @@ impl PreviewRenderer {
                 .ok_or_else(|| format!("deformed mesh {id} is not in the preview"))?;
             mesh.validate_deformed(data)?;
         }
+        let emitter_ids: BTreeSet<u64> = scene.lit.emitter_geometry.keys().copied().collect();
         let queue = &self.queue;
         let scene = self.scene.as_mut().expect("checked above");
         let mut geometry_changed = false;
+        let mut changed_emitters = Vec::new();
         for (id, mesh) in &mut scene.meshes {
             if let Some(data) = deformed.get(id) {
                 mesh.apply_deformed(queue, data);
                 geometry_changed = true;
-            } else {
-                geometry_changed |= mesh.restore_bind_pose(queue);
+                if emitter_ids.contains(id) {
+                    changed_emitters.push(*id);
+                }
+            } else if mesh.restore_bind_pose(queue) {
+                geometry_changed = true;
+                if emitter_ids.contains(id) {
+                    changed_emitters.push(*id);
+                }
             }
+        }
+        let relight = !changed_emitters.is_empty();
+        for id in changed_emitters {
+            let Some(template) = scene.lit.emitter_geometry.get(&id).cloned() else {
+                continue;
+            };
+            let Some(mesh) = scene.meshes.get(&id) else {
+                continue;
+            };
+            let base_positions;
+            let positions = if let Some(data) = deformed.get(&id) {
+                &data.positions
+            } else {
+                base_positions = mesh.base_positions();
+                &base_positions
+            };
+            let geometry = lit::emitter_geometry_from_positions(
+                positions,
+                mesh.triangle_indices(),
+                template.shape.as_ref(),
+                template.origin,
+            );
+            scene.lit.emitter_geometry.insert(id, geometry);
+        }
+        if relight {
+            lit::rebind(&scene.draws, &mut scene.lit);
         }
         if geometry_changed {
             scene.shadow_dirty = true;

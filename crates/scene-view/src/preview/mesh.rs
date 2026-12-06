@@ -92,6 +92,17 @@ impl Mesh {
         self.deformed = false;
         true
     }
+
+    pub(super) fn base_positions(&self) -> Vec<[f32; 3]> {
+        self.base_vertices
+            .iter()
+            .map(|vertex| vertex.position)
+            .collect()
+    }
+
+    pub(super) fn triangle_indices(&self) -> &[u32] {
+        &self.triangle_indices
+    }
 }
 
 fn extent_center(positions: &[[f32; 3]]) -> ([f64; 3], [f64; 3]) {

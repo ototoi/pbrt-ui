@@ -52,17 +52,34 @@ pub(crate) fn emitter_geometry(
     let blob = blobs.get(&mesh.blob)?;
     let positions = protocol::geometry::read_f32x3_array(blob, &mesh.positions).ok()?;
     let indices = protocol::geometry::read_indices(blob, &mesh.indices).ok()?;
+    Some(emitter_geometry_from_positions(
+        &positions,
+        &indices,
+        shape,
+        mesh.origin_f64,
+    ))
+}
+
+/// The same object-space emitter triangles for a caller-supplied vertex
+/// layout. Skinned frames use this to replace the bind-pose cache entry
+/// without re-reading the mesh blob.
+pub(crate) fn emitter_geometry_from_positions(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    shape: Option<&EmitterShape>,
+    origin: [f64; 3],
+) -> EmitterGeometry {
     let triangles = indices
         .as_chunks::<3>()
         .0
         .iter()
         .map(|tri| [tri[0], tri[1], tri[2]].map(|index| positions[index as usize].map(f64::from)))
         .collect();
-    Some(EmitterGeometry {
+    EmitterGeometry {
         triangles,
         shape: shape.cloned(),
-        origin: mesh.origin_f64,
-    })
+        origin,
+    }
 }
 
 pub(crate) fn world_emitter(
