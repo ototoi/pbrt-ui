@@ -212,3 +212,101 @@ fn a_deformed_frame_rewrites_the_vertex_buffer_and_pick_follows_it() {
         "the bind-pose position is empty"
     );
 }
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn deforming_and_restoring_a_mesh_rerenders_lit_shadow_maps() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skinned-shadow.pbrt");
+    std::fs::write(
+        &path,
+        "WorldBegin\n\
+         LightSource \"point\" \"point from\" [0 0 3] \"rgb I\" [20 20 20]\n\
+         Shape \"trianglemesh\" \"point3 P\" [-1 -1 0 1 -1 0 0 1 0] \"integer indices\" [0 1 2]\n\
+         WorldEnd\n",
+    )
+    .unwrap();
+    let preview = scene_parse::parse_scene(&path, Default::default()).unwrap();
+    let manifest = preview.manifest;
+    let blobs = preview.blobs;
+    let mut renderer = PreviewRenderer::new().unwrap();
+    let ids = AppliedIds {
+        base: 1,
+        appearance_gen: 1,
+        request_id: 1,
+    };
+    let install = PreviewUpdate::InstallBase {
+        ids,
+        base_ids: AppliedIds::default(),
+        resources: resources(&manifest, &blobs),
+        frame: frame(&manifest, 1, BTreeMap::new()),
+    };
+    assert_eq!(
+        renderer.apply_update(&install),
+        ApplyResult::Applied { ids }
+    );
+    let camera = ViewerCamera {
+        eye: [0., 0., 5.],
+        target: [0.; 3],
+        up: [0., 1., 0.],
+        fov_y_degrees: 45.,
+        near: 0.1,
+        far: 100.,
+        mirror: false,
+    };
+    renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    assert_eq!(renderer.stats().shadow_renders, 1);
+
+    let deformed = DeformedMesh {
+        positions: vec![[-0.5, -1., 0.], [1.5, -1., 0.], [1., 1., 0.]],
+        normals: Vec::new(),
+        bounds: Bounds {
+            min: [-0.5, -1., 0.],
+            max: [1.5, 1., 0.],
+        },
+    };
+    let deformed_ids = AppliedIds {
+        request_id: 2,
+        ..ids
+    };
+    let deformed_frame = PreviewUpdate::ApplyFrame {
+        ids: deformed_ids,
+        frame: frame(&manifest, 2, BTreeMap::from([(0, deformed)])),
+    };
+    assert_eq!(
+        renderer.apply_update(&deformed_frame),
+        ApplyResult::Applied { ids: deformed_ids }
+    );
+    renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    assert_eq!(
+        renderer.stats().shadow_renders,
+        2,
+        "a deformed pose must invalidate the Lit shadow maps"
+    );
+
+    let bind_ids = AppliedIds {
+        request_id: 3,
+        ..ids
+    };
+    let bind_frame = PreviewUpdate::ApplyFrame {
+        ids: bind_ids,
+        frame: frame(&manifest, 3, BTreeMap::new()),
+    };
+    assert_eq!(
+        renderer.apply_update(&bind_frame),
+        ApplyResult::Applied { ids: bind_ids }
+    );
+    renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    assert_eq!(
+        renderer.stats().shadow_renders,
+        3,
+        "restoring bind pose must invalidate the Lit shadow maps"
+    );
+}

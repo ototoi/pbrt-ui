@@ -1632,12 +1632,17 @@ impl PreviewRenderer {
         }
         let queue = &self.queue;
         let scene = self.scene.as_mut().expect("checked above");
+        let mut geometry_changed = false;
         for (id, mesh) in &mut scene.meshes {
             if let Some(data) = deformed.get(id) {
                 mesh.apply_deformed(queue, data);
+                geometry_changed = true;
             } else {
-                mesh.restore_bind_pose(queue);
+                geometry_changed |= mesh.restore_bind_pose(queue);
             }
+        }
+        if geometry_changed {
+            scene.shadow_dirty = true;
         }
         Ok(())
     }

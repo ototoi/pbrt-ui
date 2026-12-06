@@ -82,14 +82,15 @@ impl Mesh {
         self.deformed = true;
     }
 
-    pub(super) fn restore_bind_pose(&mut self, queue: &wgpu::Queue) {
+    pub(super) fn restore_bind_pose(&mut self, queue: &wgpu::Queue) -> bool {
         if !self.deformed {
-            return;
+            return false;
         }
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&self.base_vertices));
         self.extent = self.base_extent;
         self.center = self.base_center;
         self.deformed = false;
+        true
     }
 }
 
