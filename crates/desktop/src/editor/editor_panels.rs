@@ -6,7 +6,7 @@
 //! These editor tabs are never saved in the layout.
 use serde_json::Value;
 
-use super::image_display;
+use crate::image_display;
 
 /// The Dock `panel_name` every editor tab uses; layout saves drop it.
 pub const PANEL_NAME: &str = "ResourceEditor";

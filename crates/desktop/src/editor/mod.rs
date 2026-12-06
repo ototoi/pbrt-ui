@@ -18,7 +18,6 @@ mod editor_panels;
 mod graph_layout;
 mod graph_selection;
 mod hierarchy;
-mod image_display;
 mod implementation_menu;
 mod instance_drop;
 mod jobs;
