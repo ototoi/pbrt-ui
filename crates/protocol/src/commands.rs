@@ -300,6 +300,10 @@ pub struct AnimationRenderSequenceParams {
     pub timeline: uuid::Uuid,
     pub output_dir: String,
     pub format: SequenceFormat,
+    /// Per-sequence sample override; None uses the current render settings
+    /// (the scene Sampler when those are unset).
+    #[serde(default)]
+    pub samples_per_pixel: Option<u32>,
     #[serde(default)]
     pub start_frame: Option<u64>,
     /// Exclusive end frame; defaults to the timeline's last frame + 1.

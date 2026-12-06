@@ -503,6 +503,53 @@ fn pending_resume_handles_completed_file_temp_file_and_missing_files() {
 }
 
 #[test]
+fn sequence_samples_override_is_validated_and_recorded() {
+    let fixture = fixture(false);
+    let output = fixture._temp.path().join("frames");
+    let state = call(&fixture.core, Method::AppGetState, json!({}));
+    let response = fixture.core.request(request(
+        Method::AnimationRenderSequence,
+        json!({
+            "project": fixture.project,
+            "timeline": fixture.timeline,
+            "output_dir": output,
+            "format": "exr",
+            "start_frame": 0,
+            "end_frame": 3,
+            "samples_per_pixel": 5,
+            "expected_settings_revision": state["settings_revision"],
+        }),
+    ));
+    if let Some(error) = response.error {
+        panic!("{error:?}");
+    }
+    let started = response.result.unwrap();
+    let job = wait(&fixture.core, &started);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(manifest(&output)["settings"]["samples_per_pixel"], 5);
+
+    for bad in [0, 1_048_577] {
+        let state = call(&fixture.core, Method::AppGetState, json!({}));
+        let response = fixture.core.request(request(
+            Method::AnimationRenderSequence,
+            json!({
+                "project": fixture.project,
+                "timeline": fixture.timeline,
+                "output_dir": fixture._temp.path().join(format!("bad-{bad}")),
+                "format": "exr",
+                "samples_per_pixel": bad,
+                "expected_settings_revision": state["settings_revision"],
+            }),
+        ));
+        let error = response.error.unwrap();
+        assert_eq!(
+            error.details.unwrap()["reason"],
+            "invalid_samples_per_pixel"
+        );
+    }
+}
+
+#[test]
 fn running_sequence_reports_progress_and_the_last_finished_frame_file() {
     let fixture = fixture(false);
     let output = fixture._temp.path().join("frames");

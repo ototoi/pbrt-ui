@@ -49,7 +49,7 @@ impl Display {
                     let camera = if view.is_some() { "view" } else { "scene" };
                     request(&self.core, Method::ProjectRender, json!({"project":project,"expected_settings_revision":state["settings_revision"],"view":view,"camera":camera}))
                 }).map(|_|()),
-                Command::RenderSequence { project, scene, timeline, output_dir, format } => {
+                Command::RenderSequence { project, scene, timeline, output_dir, format, start_frame, end_frame, samples_per_pixel } => {
                     request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
                         let mut params = json!({
                             "project": project,
@@ -60,6 +60,15 @@ impl Display {
                         });
                         if let Some(scene) = scene {
                             params["scene"] = json!(scene);
+                        }
+                        if let Some(start_frame) = start_frame {
+                            params["start_frame"] = json!(start_frame);
+                        }
+                        if let Some(end_frame) = end_frame {
+                            params["end_frame"] = json!(end_frame);
+                        }
+                        if let Some(samples_per_pixel) = samples_per_pixel {
+                            params["samples_per_pixel"] = json!(samples_per_pixel);
                         }
                         let result = request(&self.core, Method::AnimationRenderSequence, params)?;
                         let frames = result["frames"].as_u64().unwrap_or(0);

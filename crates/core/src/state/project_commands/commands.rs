@@ -628,6 +628,12 @@ impl CoreState {
                     self.settings_revision,
                     "settings",
                 )?;
+                if p.samples_per_pixel
+                    .is_some_and(|samples| samples == 0 || samples > 1_048_576)
+                {
+                    return Err(invalid("sequence samples_per_pixel exceeds limits")
+                        .with_details(json!({"reason":"invalid_samples_per_pixel"})));
+                }
                 let (snapshot, asset_root, scene_id, store_id, job_path) = {
                     let active = self.projects.active.as_mut().unwrap();
                     let scene_id = p
@@ -725,7 +731,10 @@ impl CoreState {
                     .with_details(json!({"reason":"png_unavailable"})));
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
-                let settings = self.settings.clone();
+                let mut settings = self.settings.clone();
+                if let Some(samples) = p.samples_per_pixel {
+                    settings.samples_per_pixel = Some(samples);
+                }
                 // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
                 let motion_blur = true;
                 let timeline_sha = snapshot

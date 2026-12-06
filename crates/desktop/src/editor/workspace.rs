@@ -1522,7 +1522,7 @@ impl Workspace {
     fn render_sequence_picker(
         &mut self,
         format: &'static str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let selection = {
@@ -1537,64 +1537,68 @@ impl Workspace {
                         Err("Open a scene to render a sequence")
                     } else {
                         let scene = session.project.active_scene.map(|id| id.to_string());
-                        let project_path = match session.document() {
-                            DocumentState::Project { path, .. } => Some(path),
-                            _ => None,
-                        };
-                        Ok((project, timeline, scene, project_path))
+                        Ok((project, timeline, scene))
                     }
                 }
             }
         };
-        let (project, timeline, scene, project_path) = match selection {
+        let (project, timeline, scene) = match selection {
             Ok(selection) => selection,
             Err(message) => {
                 self.set_status(message.into(), cx);
                 return;
             }
         };
-        let directory = super::path_picker::preferred_directory(
-            project_path.as_deref(),
-            &self.recent,
-            &home_directory(),
-        );
-        let picker = super::path_picker::pick_paths(
-            PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some(if format == "png" {
-                    "Render Sequence (PNG)".into()
-                } else {
-                    "Render Sequence (EXR)".into()
-                }),
-            },
-            directory,
-            cx,
-        );
+        let (fps, duration) = {
+            let session = self.session.read(cx);
+            let fps = session
+                .animation_state
+                .as_ref()
+                .and_then(|state| state.fps)
+                .or_else(|| {
+                    session
+                        .animation_timeline
+                        .as_ref()
+                        .map(|timeline| timeline.fps)
+                })
+                .unwrap_or(24);
+            let duration = session
+                .animation_state
+                .as_ref()
+                .and_then(|state| state.duration_seconds)
+                .or_else(|| {
+                    session
+                        .animation_timeline
+                        .as_ref()
+                        .map(|timeline| timeline.duration_seconds)
+                })
+                .unwrap_or(0.0);
+            (fps, duration)
+        };
+        let frame_count = prompt::sequence_frame_count(duration, fps);
+        let title = if format == "png" {
+            "Render Sequence (PNG)"
+        } else {
+            "Render Sequence (EXR)"
+        };
         let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Some(paths)) = picker.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let Some(output_dir) = path.to_str().map(str::to_owned) else {
-                    return;
-                };
-                session.update(cx, |session, cx| {
-                    session.send(
-                        Command::RenderSequence {
-                            project: project.clone(),
-                            scene: scene.clone(),
-                            timeline: timeline.clone(),
-                            output_dir,
-                            format: format.to_owned(),
-                        },
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        prompt::sequence_render(window, cx, title, frame_count, move |options, _, cx| {
+            session.update(cx, |session, cx| {
+                session.send(
+                    Command::RenderSequence {
+                        project: project.clone(),
+                        scene: scene.clone(),
+                        timeline: timeline.clone(),
+                        output_dir: options.output_dir,
+                        format: format.to_owned(),
+                        start_frame: Some(options.start_frame),
+                        end_frame: Some(options.end_frame),
+                        samples_per_pixel: options.samples_per_pixel,
+                    },
+                    cx,
+                );
+            });
+        });
     }
 
     fn export_picker(&mut self, _: &mut Window, cx: &mut Context<Self>) {

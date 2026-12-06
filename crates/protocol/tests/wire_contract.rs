@@ -321,6 +321,17 @@ fn test_animation_render_sequence_params_round_trip() {
     assert_eq!(params.output_dir, "/tmp/frames");
     assert_eq!(params.format, protocol::commands::SequenceFormat::Png);
     assert_eq!((params.start_frame, params.end_frame), (Some(2), Some(5)));
+    assert_eq!(params.samples_per_pixel, None);
+    let with_samples: AnimationRenderSequenceParams = serde_json::from_value(json!({
+        "project":{"project_id":"00000000-0000-0000-0000-000000000000","activation":"1","revision":"1"},
+        "timeline":"00000000-0000-0000-0000-000000000002",
+        "output_dir":"/tmp/frames",
+        "format":"exr",
+        "samples_per_pixel":16,
+        "expected_settings_revision":"3"
+    }))
+    .unwrap();
+    assert_eq!(with_samples.samples_per_pixel, Some(16));
     assert!(
         serde_json::from_value::<AnimationRenderSequenceParams>(serde_json::json!({
             "project":{"project_id":"00000000-0000-0000-0000-000000000000","activation":"1","revision":"1"},
