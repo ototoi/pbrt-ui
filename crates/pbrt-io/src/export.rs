@@ -241,8 +241,7 @@ fn write_deformed_meshes(
     prefix: &str,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<NodeId, String>> {
-    let base_scene = base_world_matrices(&view.scene.nodes, evaluated);
-    let base_definitions = base_world_matrices(&view.document.definition_nodes, evaluated);
+    let base_world = project::world_matrices_from_evaluated(view, evaluated);
     let frame_world = frame_world.filter(|world| !world.is_empty());
     let output = DeformOutput {
         view,
@@ -259,7 +258,7 @@ fn write_deformed_meshes(
         };
         let Some((shape_world, joint_world)) = frame_world
             .and_then(|world| world.get(id).map(|shape| (shape, world)))
-            .or_else(|| base_scene.get(id).map(|shape| (shape, &base_scene)))
+            .or_else(|| base_world.get(id).map(|shape| (shape, &base_world)))
         else {
             continue;
         };
@@ -285,7 +284,7 @@ fn write_deformed_meshes(
         let Some(skin) = &node.skin else {
             continue;
         };
-        let Some(shape_world) = base_definitions.get(id) else {
+        let Some(shape_world) = base_world.get(id) else {
             continue;
         };
         if let Some(name) = write_deformed_mesh(
@@ -295,7 +294,7 @@ fn write_deformed_meshes(
             skin,
             SkinPose {
                 shape_world: *shape_world,
-                joint_world: &base_definitions,
+                joint_world: &base_world,
             },
             &source_path,
             cancelled,
@@ -338,49 +337,6 @@ fn write_deformed_mesh(
     writer.flush()?;
     writer.get_ref().sync_all()?;
     Ok(Some(name))
-}
-
-/// World matrices for scene or definition nodes in their own coordinate
-/// system. A scope's own transform run is part of its world matrix, matching
-/// `FramePose`'s node convention.
-fn base_world_matrices(
-    nodes: &BTreeMap<NodeId, Node>,
-    evaluated: &EvaluatedScene,
-) -> BTreeMap<NodeId, project::math::Mat4> {
-    nodes
-        .keys()
-        .filter_map(|id| base_world(nodes, evaluated, *id).map(|matrix| (*id, matrix)))
-        .collect()
-}
-
-fn base_world(
-    nodes: &BTreeMap<NodeId, Node>,
-    evaluated: &EvaluatedScene,
-    id: NodeId,
-) -> Option<project::math::Mat4> {
-    let node = nodes.get(&id)?;
-    let state = evaluated.nodes.get(&id)?;
-    let NodeKind::Scope { children, .. } = &node.data else {
-        return Some(state.transform);
-    };
-    let mut world = state.transform;
-    for child in children {
-        match nodes.get(child).map(|node| &node.data) {
-            Some(NodeKind::State {
-                operation: StateOperation::Transform(operation),
-            }) => {
-                let mut child_state = GraphicsState {
-                    transform: world,
-                    ..Default::default()
-                };
-                child_state.apply(operation).ok()?;
-                world = child_state.transform;
-            }
-            Some(NodeKind::State { .. }) => {}
-            _ => break,
-        }
-    }
-    Some(world)
 }
 
 /// Whether the target's output scope contains an area light, directly or

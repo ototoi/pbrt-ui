@@ -3,6 +3,7 @@ use super::{cross, norm, sub};
 use protocol::geometry::{
     DrawRecord, MeshRecord, check_blob_header, read_f32x2_array, read_f32x3_array, read_indices,
 };
+use protocol::preview_update::DeformedMesh;
 use std::collections::{BTreeMap, BTreeSet};
 use wgpu::util::DeviceExt;
 
@@ -29,6 +30,117 @@ pub(super) struct Mesh {
     /// Center of the mesh-local bounding box, for sorting glass by depth.
     pub(super) center: [f64; 3],
     pub(super) bytes: u64,
+    /// Bind-pose vertices and bounds, kept so a frame can rewrite the
+    /// existing buffer for skinning and restore it when the pose goes back.
+    base_vertices: Vec<Vertex>,
+    base_extent: [f64; 3],
+    base_center: [f64; 3],
+    triangle_indices: Vec<u32>,
+    deformed: bool,
+}
+
+impl Mesh {
+    pub(super) fn validate_deformed(&self, data: &DeformedMesh) -> Result<(), String> {
+        if data.positions.len() != self.base_vertices.len() {
+            return Err("deformed vertex count does not match the mesh".into());
+        }
+        if !data.normals.is_empty() && data.normals.len() != data.positions.len() {
+            return Err("deformed normal count does not match the mesh".into());
+        }
+        if data
+            .positions
+            .iter()
+            .chain(&data.normals)
+            .flatten()
+            .any(|value| !value.is_finite())
+        {
+            return Err("deformed mesh contains nonfinite values".into());
+        }
+        Ok(())
+    }
+
+    /// Rewrite the existing vertex buffer in place: positions and normals
+    /// change, UVs, index buffers and pick ids stay exactly as they were.
+    pub(super) fn apply_deformed(&mut self, queue: &wgpu::Queue, data: &DeformedMesh) {
+        debug_assert!(self.validate_deformed(data).is_ok());
+        let generated;
+        let normals = if data.normals.is_empty() {
+            generated = generated_normals(&data.positions, &self.triangle_indices);
+            &generated
+        } else {
+            &data.normals
+        };
+        let mut vertices = self.base_vertices.clone();
+        for (index, vertex) in vertices.iter_mut().enumerate() {
+            vertex.position = data.positions[index];
+            vertex.normal = normals[index];
+        }
+        queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&vertices));
+        let (extent, center) = extent_center(&data.positions);
+        self.extent = extent;
+        self.center = center;
+        self.deformed = true;
+    }
+
+    pub(super) fn restore_bind_pose(&mut self, queue: &wgpu::Queue) -> bool {
+        if !self.deformed {
+            return false;
+        }
+        queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&self.base_vertices));
+        self.extent = self.base_extent;
+        self.center = self.base_center;
+        self.deformed = false;
+        true
+    }
+
+    pub(super) fn base_positions(&self) -> Vec<[f32; 3]> {
+        self.base_vertices
+            .iter()
+            .map(|vertex| vertex.position)
+            .collect()
+    }
+
+    pub(super) fn triangle_indices(&self) -> &[u32] {
+        &self.triangle_indices
+    }
+}
+
+fn extent_center(positions: &[[f32; 3]]) -> ([f64; 3], [f64; 3]) {
+    let extent = std::array::from_fn(|axis| {
+        positions
+            .iter()
+            .map(|p| f64::from(p[axis]).abs())
+            .fold(0f64, f64::max)
+    });
+    let center = std::array::from_fn(|axis| {
+        let (low, high) = positions
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(low, high), p| {
+                (low.min(f64::from(p[axis])), high.max(f64::from(p[axis])))
+            });
+        if low <= high { (low + high) * 0.5 } else { 0. }
+    });
+    (extent, center)
+}
+
+fn generated_normals(positions: &[[f32; 3]], triangles: &[u32]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0f64; 3]; positions.len()];
+    for tri in triangles.as_chunks::<3>().0.iter() {
+        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let n = cross(
+            sub(positions[b].map(f64::from), positions[a].map(f64::from)),
+            sub(positions[c].map(f64::from), positions[a].map(f64::from)),
+        );
+        for index in [a, b, c] {
+            for axis in 0..3 {
+                normals[index][axis] += n[axis];
+            }
+        }
+    }
+    normals
+        .into_iter()
+        .map(|n| norm(n).unwrap_or([0., 0., 1.]).map(|x| x as f32))
+        .collect()
 }
 
 pub(super) fn validate_draws(
@@ -213,7 +325,7 @@ impl PreparedMesh {
             vertices: buffer(
                 "preview-mesh-vertices",
                 bytemuck::cast_slice(&self.vertices),
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
             triangles: buffer(
                 "preview-mesh-triangles",
@@ -230,6 +342,11 @@ impl PreparedMesh {
             extent: self.extent,
             center: self.center,
             bytes: self.bytes,
+            base_vertices: self.vertices,
+            base_extent: self.extent,
+            base_center: self.center,
+            triangle_indices: self.triangles,
+            deformed: false,
         }
     }
 }
