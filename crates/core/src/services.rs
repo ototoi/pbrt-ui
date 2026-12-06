@@ -116,7 +116,10 @@ pub enum Work {
         /// Prepared at job acceptance; later seeks cannot change this job.
         /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
-        resources: Arc<protocol::preview_update::PreviewResources>,
+        /// Prepared package and the skinning inputs used to deform it.
+        capture: crate::preview_update::PreparedCapture,
+        /// Active scene of the pinned snapshot, for definition/skin fallback.
+        scene: Option<project::SceneDocument>,
     },
     Export {
         artifact: Artifact,

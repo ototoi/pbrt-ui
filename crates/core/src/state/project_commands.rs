@@ -254,7 +254,7 @@ pub(crate) enum Pending {
         camera: Option<dto::RenderCamera>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
         destination: String,
-        resources: Option<Arc<protocol::preview_update::PreviewResources>>,
+        resources: Option<crate::preview_update::PreparedCapture>,
         snapshot: ProjectSnapshot,
     },
     Render {

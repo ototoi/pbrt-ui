@@ -82,6 +82,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_capture(None)
+}
+
+fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("Skinned preview");
     let scene_id = document.default_scene.unwrap();
@@ -315,7 +319,22 @@ fn fixture() -> Fixture {
         session.mark_saved(&receipt).unwrap();
     }
 
-    let host = CoreHost::start(Limits::default());
+    let host = if let Some(capture) = capture {
+        CoreHost::start_with_services(
+            Limits::default(),
+            Some(core::services::ServiceConfig {
+                gui: false,
+                capture: Some(capture),
+                renderer: None,
+                directory: std::sync::Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+                geometry_cache: Default::default(),
+                capture_daemon: Default::default(),
+                project_directories: Default::default(),
+            }),
+        )
+    } else {
+        CoreHost::start(Limits::default())
+    };
     let core = host.handle();
     let state = call(&core, Method::ProjectGetState, json!({}));
     let job = call(
@@ -446,4 +465,116 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
     };
     assert!(!applied.deformed_meshes.contains_key(&skinned_mesh));
     assert!(!applied.deformed_meshes.contains_key(&static_mesh));
+}
+
+#[cfg(unix)]
+fn geometry_recording_capture_adapter(directory: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let capture = directory.join("capture-geometry.py");
+    std::fs::write(
+        &capture,
+        r#"#!/usr/bin/python3
+import json, os, struct, sys
+spec = json.load(open(sys.argv[2]))
+manifest = json.load(open(spec['geometry_path']))
+root = os.path.dirname(spec['geometry_path'])
+def f32x3(mesh, key):
+    array = mesh.get(key)
+    if array is None:
+        return None
+    with open(os.path.join(root, mesh['blob']), 'rb') as source:
+        blob = source.read()
+    values = []
+    for index in range(array['count']):
+        offset = array['offset'] + index * array['stride']
+        values.append(list(struct.unpack_from('<3f', blob, offset)))
+    return values
+arrays = {}
+for mesh in manifest['meshes']:
+    arrays[str(mesh['mesh_id'])] = {
+        'positions': f32x3(mesh, 'positions'),
+        'normals': f32x3(mesh, 'normals'),
+    }
+with open(sys.argv[3], 'w') as output:
+    json.dump({'manifest': manifest, 'arrays': arrays}, output)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&capture, std::fs::Permissions::from_mode(0o755)).unwrap();
+    capture
+}
+
+fn artifact_bytes(core: &CoreHandle, job: &Value) -> Vec<u8> {
+    let artifact = call(
+        core,
+        Method::ArtifactGet,
+        json!({"artifact_id":job["result"]["artifact_id"]}),
+    );
+    std::fs::read(artifact["path"].as_str().unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_uses_the_posed_skinned_geometry() {
+    let adapter_dir = tempfile::tempdir().unwrap();
+    let fixture =
+        fixture_with_capture(Some(geometry_recording_capture_adapter(adapter_dir.path())));
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":fixture.project,"timeline":fixture.timeline}),
+    );
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":fixture.project,"time_seconds":1.0}),
+    );
+    let project: protocol::project::ProjectRef =
+        serde_json::from_value(fixture.project.clone()).unwrap();
+    let update = fixture
+        .core
+        .preview_update(PreviewUpdateRequest {
+            project,
+            request_id: 1,
+            applied: AppliedIds::default(),
+        })
+        .unwrap();
+    let frame = match update {
+        PreviewUpdate::InstallBase { frame, .. }
+        | PreviewUpdate::UpdateAppearance { frame, .. }
+        | PreviewUpdate::ApplyFrame { frame, .. } => frame,
+        _ => panic!("expected a preview frame"),
+    };
+    let skinned_mesh = mesh_for(&frame, fixture.skinned);
+    let expected = frame.deformed_meshes[&skinned_mesh].positions.clone();
+    assert!(
+        expected != vec![[0., 0., 0.], [-1., 1., 0.], [0., 0., 0.]],
+        "the posed frame must actually deform the capture geometry"
+    );
+
+    let job = wait(
+        &fixture.core,
+        &call(
+            &fixture.core,
+            Method::ProjectCapture,
+            json!({"project":fixture.project}),
+        ),
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let captured: Value = serde_json::from_slice(&artifact_bytes(&fixture.core, &job)).unwrap();
+    let actual: Vec<[f32; 3]> = captured["arrays"][skinned_mesh.to_string()]["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|position| {
+            let values = position.as_array().unwrap();
+            [
+                values[0].as_f64().unwrap() as f32,
+                values[1].as_f64().unwrap() as f32,
+                values[2].as_f64().unwrap() as f32,
+            ]
+        })
+        .collect();
+    assert_eq!(actual, expected);
 }
