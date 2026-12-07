@@ -205,8 +205,8 @@ impl Display {
             let draws = manifest.draws.len();
             let unsupported = manifest.unsupported.len() + resources.warning_count;
             self.log_preview_diagnostic_lines(resources.diagnostic_lines.iter().cloned());
-            let _ = self.tx.send(Update::Status(format!(
-                "Project preview: {draws} draws · {unsupported} unsupported"
+            let _ = self.tx.send(Update::Debug(format!(
+                "[debug] Project preview: {draws} draws · {unsupported} unsupported"
             )));
         }
     }
