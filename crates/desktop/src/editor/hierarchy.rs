@@ -1478,7 +1478,11 @@ impl Render for Hierarchy {
                                         let project = session.project_value();
                                         session.send(Command::Apply {
                                             project, edits,
-                                            follow: crate::backend::Follow::Reveal { parent: parent.to_owned() },
+                                            // The drop unpacks into a plain group;
+                                            // select that root, not a shape inside it.
+                                            follow: crate::backend::Follow::RevealFirstCreated {
+                                                parent: parent.to_owned(),
+                                            },
                                             form: None,
                                         }, cx);
                                     });

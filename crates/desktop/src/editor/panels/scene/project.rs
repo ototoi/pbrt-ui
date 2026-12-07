@@ -410,7 +410,9 @@ impl EditorPanel {
                             Command::Apply {
                                 project,
                                 edits,
-                                follow: crate::backend::Follow::Reveal {
+                                // The drop unpacks into a plain group;
+                                // select that root, not a shape inside it.
+                                follow: crate::backend::Follow::RevealFirstCreated {
                                     parent: scene_root.to_owned(),
                                 },
                                 form: None,
