@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod application;
 mod backend;
+mod debug;
 mod editor;
 mod editor_assets;
 mod image_display;

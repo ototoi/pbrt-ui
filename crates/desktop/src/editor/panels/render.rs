@@ -119,18 +119,29 @@ impl EditorPanel {
                     .small()
                     .tooltip("Save the result as an image")
                     .accessibility_label("Export result")
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let directory = std::env::var_os("HOME")
                             .map(PathBuf::from)
                             .unwrap_or_else(std::env::temp_dir);
                         let picker = cx.prompt_for_new_path(&directory, Some("pbrt-result.png"));
                         let session = session.clone();
-                        cx.spawn(async move |cx| {
-                            if let Ok(Ok(Some(path))) = picker.await {
-                                session.update(cx, |s, cx| s.send(Command::Export(id, path), cx));
-                            }
-                        })
-                        .detach();
+                        window
+                            .spawn(cx, async move |cx| match picker.await {
+                                Ok(Ok(Some(path))) => {
+                                    session
+                                        .update(cx, |s, cx| s.send(Command::Export(id, path), cx));
+                                }
+                                Ok(Err(error)) => {
+                                    let error = error.to_string();
+                                    let _ = cx.update(|window, cx| {
+                                        crate::editor::path_picker::notify_failure(
+                                            window, cx, &error,
+                                        )
+                                    });
+                                }
+                                _ => {}
+                            })
+                            .detach();
                     }),
             );
         }

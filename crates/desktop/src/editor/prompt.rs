@@ -380,7 +380,18 @@ fn choose_folder(
     let title = title.clone();
     window
         .spawn(cx, async move |cx| {
-            if let Ok(Ok(Some(paths))) = picker.await
+            let paths = match picker.await {
+                Ok(Ok(paths)) => paths,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = cx.update(|window, cx| {
+                        super::path_picker::notify_failure(window, cx, &error)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(paths) = paths
                 && let Some(path) = paths.into_iter().next()
             {
                 let text = path.display().to_string();
@@ -636,7 +647,18 @@ fn choose_sequence_output(window: &mut Window, cx: &mut App, output: &Entity<Inp
     let output = output.clone();
     window
         .spawn(cx, async move |cx| {
-            if let Ok(Ok(Some(paths))) = picker.await
+            let paths = match picker.await {
+                Ok(Ok(paths)) => paths,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = cx.update(|window, cx| {
+                        super::path_picker::notify_failure(window, cx, &error)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(paths) = paths
                 && let Some(path) = paths.into_iter().next()
             {
                 let text = path.display().to_string();
