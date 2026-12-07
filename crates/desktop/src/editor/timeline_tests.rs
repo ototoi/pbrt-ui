@@ -110,6 +110,20 @@ fn clip_start_field_accepts_nonnegative_seconds() {
 }
 
 #[test]
+fn clip_start_field_submits_only_text_the_user_changed() {
+    // 1/24 s displays as 0.042; focusing and leaving the field must not
+    // submit that rounded value and move the clip off its frame.
+    let frame_aligned = format!("{:.3}", 1.0 / 24.0);
+    assert_eq!(frame_aligned, "0.042");
+    assert_eq!(edited_start_seconds(&frame_aligned, &frame_aligned), None);
+    assert_eq!(edited_start_seconds(&frame_aligned, " 0.042 "), None);
+    assert_eq!(edited_start_seconds(&frame_aligned, "0.5"), Some(0.5));
+    assert_eq!(edited_start_seconds("0.500", "0.500"), None);
+    assert_eq!(edited_start_seconds("0.500", "0.5"), Some(0.5));
+    assert_eq!(edited_start_seconds("0.500", "abc"), None);
+}
+
+#[test]
 fn duplicate_places_a_full_clip_at_the_end_on_the_same_track() {
     let clip = project::AssetId::new();
     let operation = duplicate_placement_operation("Ball", clip, 0.5, 1.25);

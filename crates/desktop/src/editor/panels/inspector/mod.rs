@@ -54,13 +54,14 @@ impl EditorPanel {
                 Some(existing)
             }
             (_, Some((placement, start, binding))) => {
-                let input =
-                    cx.new(|cx| InputState::new(window, cx).default_value(format!("{start:.3}")));
+                let initial = format!("{start:.3}");
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
                 let submitted = Rc::new(RefCell::new(None));
                 let session = self.session.clone();
                 let edit_binding = binding.clone();
                 cx.subscribe(&input, {
                     let submitted = submitted.clone();
+                    let initial = initial.clone();
                     move |_, input, event: &InputEvent, cx| {
                         if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                             return;
@@ -69,7 +70,8 @@ impl EditorPanel {
                         if submitted.borrow().as_deref() == Some(value.as_str()) {
                             return;
                         }
-                        let Some(start) = crate::editor::timeline::parse_start_seconds(&value)
+                        let Some(start) =
+                            crate::editor::timeline::edited_start_seconds(&initial, &value)
                         else {
                             return;
                         };

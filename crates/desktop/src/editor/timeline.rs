@@ -218,6 +218,17 @@ pub(super) fn parse_start_seconds(text: &str) -> Option<f64> {
     (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
+/// The start a clip field submits on Enter/Blur. `None` while the text is
+/// still the value the field opened with, so focusing and leaving the field
+/// does not move a frame-aligned clip to its rounded display value.
+pub(super) fn edited_start_seconds(initial: &str, text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text == initial {
+        return None;
+    }
+    parse_start_seconds(text)
+}
+
 pub(super) fn placement_end(start_seconds: f64, duration_seconds: f64) -> f64 {
     start_seconds + duration_seconds
 }
