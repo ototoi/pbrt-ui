@@ -91,6 +91,8 @@ impl ParameterField {
         if initial.is_empty()
             || initial.len() != self.inputs.len()
             || std::mem::discriminant(&self.row.field) != std::mem::discriminant(&row.field)
+            // The "not set" placeholder is set only when the field is built.
+            || parameter_rows::is_unset(&self.row) != parameter_rows::is_unset(row)
         {
             return false;
         }

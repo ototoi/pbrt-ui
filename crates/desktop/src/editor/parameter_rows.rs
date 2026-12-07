@@ -108,7 +108,7 @@ pub fn is_unset(row: &Row) -> bool {
         "power" | "illuminance" => {
             return row_number(row).is_some_and(|value| value < 0.);
         }
-        "focaldistance" => return row_number(row).is_some_and(|value| value >= 1_000_000.),
+        "focaldistance" => return row_number(row) == Some(1_000_000.),
         "halffov" => return row_number(row).is_some_and(|value| value < 0.),
         _ => {}
     }
@@ -3631,6 +3631,15 @@ mod tests {
             "schema":[spec("power", json!(["float"]), Value::Null, "none")],
         });
         assert!(!is_unset(&rows(&page)[0]));
+
+        // Only the exact focus-distance sentinel is unset; a farther focus is a value.
+        for (distance, unset) in [(1_000_000.0, true), (2_000_000.0, false)] {
+            let page = json!({
+                "parameters":[declared("focaldistance","float","floats",json!([{"kind":"finite","value":distance}]))],
+                "schema":[spec("focaldistance", json!(["float"]), Value::Null, "none")],
+            });
+            assert_eq!(is_unset(&rows(&page)[0]), unset, "{distance}");
+        }
     }
 
     /// A SpectrumData connection is disconnected by removing the
