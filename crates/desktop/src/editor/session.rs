@@ -218,6 +218,64 @@ pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, nex
     }
 }
 
+/// Developer detail reaches the Console only with `PBRT_UI_DEBUG=1`. Like
+/// status lines it is recorded once until the detail changes, so a value
+/// repeated by every state poll does not flood the log.
+pub(super) fn record_debug(
+    last: &mut String,
+    messages: &mut Vec<String>,
+    enabled: bool,
+    next: String,
+) {
+    if !enabled || *last == next {
+        return;
+    }
+    *last = next.clone();
+    messages.push(next);
+    if messages.len() > 200 {
+        messages.remove(0);
+    }
+}
+
+/// One user-facing Console line for an animation problem. The track and clip
+/// names come from the prepared timeline, so the same warning is actionable
+/// outside the Timeline panel.
+pub(super) fn animation_diagnostic_line(
+    diagnostic: &protocol::commands::AnimationDiagnostic,
+) -> String {
+    let scope = match (diagnostic.track.as_deref(), diagnostic.clip.as_deref()) {
+        (Some(track), Some(clip)) => format!("track {track:?}, clip {clip:?}: "),
+        (Some(track), None) => format!("track {track:?}: "),
+        (None, Some(clip)) => format!("clip {clip:?}: "),
+        (None, None) => String::new(),
+    };
+    format!("Animation: {scope}{}", diagnostic.message)
+}
+
+/// The diagnostics that became true since the previous animation state.
+/// Playback repeats the same state every frame, so only changes are reported:
+/// a standing problem reaches the Console once until it goes away.
+pub(super) fn new_animation_diagnostic_lines(
+    previous: Option<&protocol::commands::AnimationState>,
+    next: &protocol::commands::AnimationState,
+) -> Vec<String> {
+    let same_timeline = previous.is_some_and(|state| state.timeline == next.timeline);
+    let before = if same_timeline {
+        previous
+            .map(|state| state.diagnostics.as_slice())
+            .unwrap_or(&[])
+    } else {
+        &[]
+    };
+    let mut fresh: Vec<&protocol::commands::AnimationDiagnostic> = Vec::new();
+    for diagnostic in &next.diagnostics {
+        if !before.contains(diagnostic) && !fresh.contains(&diagnostic) {
+            fresh.push(diagnostic);
+        }
+    }
+    fresh.into_iter().map(animation_diagnostic_line).collect()
+}
+
 fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed: bool) {
     if changed {
         *tree = serde_json::json!({"nodes": []});
@@ -227,8 +285,9 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 #[cfg(test)]
 mod status_tests {
     use super::{
-        camera_command_stops_follow, clear_project_tree_on_activation_change,
-        follow_navigation_preserves_follow, follow_needs_query, record_status,
+        animation_diagnostic_line, camera_command_stops_follow,
+        clear_project_tree_on_activation_change, follow_navigation_preserves_follow,
+        follow_needs_query, new_animation_diagnostic_lines, record_debug, record_status,
     };
     use crate::backend::Command;
 
@@ -319,6 +378,146 @@ mod status_tests {
             true,
             false
         ));
+    }
+
+    fn animation_state(
+        timeline: Option<uuid::Uuid>,
+        diagnostics: serde_json::Value,
+    ) -> protocol::commands::AnimationState {
+        serde_json::from_value(serde_json::json!({
+            "project": {
+                "project_id": uuid::Uuid::nil(),
+                "revision": "1",
+                "activation": "1",
+            },
+            "timeline": timeline,
+            "time_seconds": 0.0,
+            "frame": 0,
+            "pose_generation": 0,
+            "playing": false,
+            "diagnostics": diagnostics,
+        }))
+        .unwrap()
+    }
+
+    fn diagnostic(
+        code: &str,
+        message: &str,
+        track: Option<&str>,
+        clip: Option<&str>,
+    ) -> serde_json::Value {
+        let mut value = serde_json::json!({"code": code, "message": message});
+        if let Some(track) = track {
+            value["track"] = serde_json::json!(track);
+        }
+        if let Some(clip) = clip {
+            value["clip"] = serde_json::json!(clip);
+        }
+        value
+    }
+
+    #[test]
+    fn animation_console_lines_name_the_track_clip_and_reason() {
+        let full: protocol::commands::AnimationDiagnostic = serde_json::from_value(diagnostic(
+            "animation_target_unresolved",
+            "cannot resolve target \"Arm / Hand\" from Animator \"Hero\"",
+            Some("Hero"),
+            Some("walk.animclip"),
+        ))
+        .unwrap();
+        assert_eq!(
+            animation_diagnostic_line(&full),
+            "Animation: track \"Hero\", clip \"walk.animclip\": cannot resolve target \"Arm / Hand\" from Animator \"Hero\""
+        );
+
+        let track_only: protocol::commands::AnimationDiagnostic =
+            serde_json::from_value(diagnostic(
+                "animation_binding_unresolved",
+                "no node uses it",
+                Some("Hero"),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(
+            animation_diagnostic_line(&track_only),
+            "Animation: track \"Hero\": no node uses it"
+        );
+
+        let bare: protocol::commands::AnimationDiagnostic =
+            serde_json::from_value(diagnostic("animation_time_invalid", "bad time", None, None))
+                .unwrap();
+        assert_eq!(animation_diagnostic_line(&bare), "Animation: bad time");
+    }
+
+    #[test]
+    fn animation_diagnostics_are_reported_once_until_they_change() {
+        let timeline = uuid::Uuid::new_v4();
+        let first = animation_state(
+            Some(timeline),
+            serde_json::json!([
+                diagnostic(
+                    "animation_binding_unresolved",
+                    "missing",
+                    Some("Hero"),
+                    None
+                ),
+                diagnostic(
+                    "animation_binding_unresolved",
+                    "missing",
+                    Some("Hero"),
+                    None
+                ),
+            ]),
+        );
+        let lines = new_animation_diagnostic_lines(None, &first);
+        assert_eq!(lines, ["Animation: track \"Hero\": missing"]);
+
+        // A poll that repeats the same problem (even with a new playhead) is
+        // quiet; a new problem is added without repeating the old one.
+        let mut second = first.clone();
+        second.time_seconds = 0.5;
+        assert!(new_animation_diagnostic_lines(Some(&first), &second).is_empty());
+        let mut third = second.clone();
+        third.diagnostics.push(
+            serde_json::from_value(diagnostic(
+                "animation_clip_invalid",
+                "the clip data is invalid",
+                Some("Hero"),
+                Some("walk.animclip"),
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            new_animation_diagnostic_lines(Some(&second), &third),
+            ["Animation: track \"Hero\", clip \"walk.animclip\": the clip data is invalid"]
+        );
+
+        // Selecting another timeline reports its standing problems again.
+        let mut other = third.clone();
+        other.timeline = Some(uuid::Uuid::new_v4());
+        assert_eq!(
+            new_animation_diagnostic_lines(Some(&third), &other).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn debug_detail_is_logged_only_when_enabled_and_only_once() {
+        let mut last = String::new();
+        let mut messages = Vec::new();
+
+        record_debug(&mut last, &mut messages, false, "[debug] detail".into());
+        assert!(
+            messages.is_empty(),
+            "disabled debug detail must stay hidden"
+        );
+
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        assert_eq!(messages, ["[debug] detail"]);
+
+        record_debug(&mut last, &mut messages, true, "[debug] changed".into());
+        assert_eq!(messages, ["[debug] detail", "[debug] changed"]);
     }
 
     #[test]
@@ -1618,6 +1817,14 @@ impl Session {
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
                                 }
+                                Update::Debug(message) => {
+                                    record_debug(
+                                        &mut this.last_debug_message,
+                                        &mut this.messages,
+                                        crate::debug::enabled(),
+                                        message,
+                                    );
+                                }
                                 Update::OpenFailed(message) => {
                                     record_status(
                                         &mut this.status,
@@ -2208,6 +2415,15 @@ impl Session {
                                                 previous.as_ref(),
                                                 &parsed,
                                             );
+                                            for line in new_animation_diagnostic_lines(
+                                                previous.as_ref(),
+                                                &parsed,
+                                            ) {
+                                                this.messages.push(line);
+                                                if this.messages.len() > 200 {
+                                                    this.messages.remove(0);
+                                                }
+                                            }
                                             this.animation_state = Some(parsed);
                                             if refresh {
                                                 // A revision-only change keeps the shown
@@ -2753,6 +2969,7 @@ impl Session {
             backend,
             scene_key: "empty".into(),
             messages: Vec::new(),
+            last_debug_message: String::new(),
             status: "Open a project or import a PBRT scene to begin".into(),
             open_failure: None,
             image: None,

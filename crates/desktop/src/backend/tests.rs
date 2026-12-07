@@ -3318,7 +3318,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
             .fold((Vec::new(), Vec::new()), |mut both, update| {
                 match update {
                     Update::Log(line) => both.0.push(line),
-                    Update::Status(text) => both.1.push(text),
+                    Update::Debug(text) => both.1.push(text),
                     _ => {}
                 }
                 both
@@ -3334,7 +3334,10 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
         ["Preview: geometry_failed: cannot read broken.ply: no such file".to_owned()],
         "a duplicated warning within one package prints once: {first_logs:?}"
     );
-    assert_eq!(first_statuses, ["Project preview: 0 draws · 2 unsupported"]);
+    assert_eq!(
+        first_statuses,
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
+    );
     // The next edit produces the same warnings: said once, not repeated.
     gpu_results
         .send(gpu::GpuResult::Installed(Box::new(installed(2))))
@@ -3344,7 +3347,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
     assert!(repeat_logs.is_empty(), "the same warning repeated");
     assert_eq!(
         repeat_statuses,
-        ["Project preview: 0 draws · 2 unsupported"]
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
     );
     // A warning that goes away and comes back is reported again.
     gpu_results
@@ -3355,7 +3358,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
     assert!(healthy_logs.is_empty(), "a clean preview must stay quiet");
     assert_eq!(
         healthy_statuses,
-        ["Project preview: 0 draws · 0 unsupported"]
+        ["[debug] Project preview: 0 draws · 0 unsupported"]
     );
     gpu_results
         .send(gpu::GpuResult::Installed(Box::new(installed(2))))
@@ -3367,7 +3370,10 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
         1,
         "a returning warning is news: {back_logs:?}"
     );
-    assert_eq!(back_statuses, ["Project preview: 0 draws · 2 unsupported"]);
+    assert_eq!(
+        back_statuses,
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
+    );
 }
 
 /// An informational `media_not_previewed` diagnostic (retained data the
@@ -3411,7 +3417,7 @@ fn preview_info_notes_reach_the_console_without_counting_as_unsupported() {
     for update in updates.try_iter() {
         match update {
             Update::Log(line) => logs.push(line),
-            Update::Status(text) => statuses.push(text),
+            Update::Debug(text) => statuses.push(text),
             _ => {}
         }
     }
@@ -3422,7 +3428,10 @@ fn preview_info_notes_reach_the_console_without_counting_as_unsupported() {
         logs.contains(&"Preview: geometry_failed: cannot read broken.ply: no such file".to_owned()),
         "{logs:?}"
     );
-    assert_eq!(statuses, ["Project preview: 0 draws · 1 unsupported"]);
+    assert_eq!(
+        statuses,
+        ["[debug] Project preview: 0 draws · 1 unsupported"]
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -3660,15 +3669,15 @@ fn installed_applies_metadata_and_camera_owner() {
                 assert!(!pose_only);
                 preview = true;
             }
-            Update::Status(text) => {
-                assert!(text.starts_with("Project preview: "), "{text}");
+            Update::Debug(text) => {
+                assert!(text.starts_with("[debug] Project preview: "), "{text}");
                 status = true;
             }
             _ => {}
         }
     }
     assert!(preview, "the ProjectPreview update is missing");
-    assert!(status, "the status update is missing");
+    assert!(status, "the preview detail update is missing");
 }
 
 #[test]

@@ -29,6 +29,98 @@ fn clip() -> AnimationClip {
 }
 
 #[test]
+fn unresolved_track_diagnostics_name_the_track() {
+    let document = ProjectDocument::new("animation");
+    let scene_id = document.default_scene.unwrap();
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: Some("Hero".into()),
+            binding: "Missing".into(),
+            placements: Vec::new(),
+        }],
+    };
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new());
+    let diagnostic = prepared
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "animation_binding_unresolved")
+        .expect("missing binding diagnostic");
+    assert_eq!(diagnostic.track.as_deref(), Some("Hero"));
+    assert_eq!(diagnostic.clip, None);
+}
+
+#[test]
+fn target_diagnostics_name_the_track_and_clip() {
+    let mut document = ProjectDocument::new("animation");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let mut actor = Node::new(
+        "Actor",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: Vec::new(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    actor.animator = Some(Animator {
+        binding: "Actor".into(),
+    });
+    let actor_id = actor.id;
+    scene.nodes.insert(actor_id, actor);
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
+        children.push(actor_id);
+    }
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+
+    let clip_id = AssetId::new();
+    document.folders.insert("Animations".into());
+    document.assets.insert(
+        clip_id,
+        Asset {
+            id: clip_id,
+            location: "Animations/Walk.animclip".into(),
+            media_type: CLIP_MEDIA_TYPE.into(),
+            sha256: "0".repeat(64),
+            size: 0,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let mut clip = clip();
+    clip.channels[0].target_path = vec!["Missing".into()];
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: Some("Hero".into()),
+            binding: "Actor".into(),
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    let diagnostic = prepared
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "animation_target_unresolved")
+        .unwrap_or_else(|| panic!("missing target diagnostic: {:?}", prepared.diagnostics()));
+    assert_eq!(diagnostic.track.as_deref(), Some("Hero"));
+    assert_eq!(diagnostic.clip.as_deref(), Some("Walk.animclip"));
+}
+
+#[test]
 fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
     let mut document = ProjectDocument::new("animation");
     let scene_id = document.default_scene.unwrap();
@@ -244,10 +336,11 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
     let view = document.scene_view(Some(scene_id)).unwrap();
     let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
     assert!(
-        prepared
-            .diagnostics()
-            .iter()
-            .any(|d| d.code == "animation_base_trs_unavailable"),
+        prepared.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "animation_base_trs_unavailable"
+                && diagnostic.track.as_deref() == Some("Actor")
+                && diagnostic.clip.as_deref() == Some("Test.animclip")
+        }),
         "{:?}",
         prepared.diagnostics()
     );

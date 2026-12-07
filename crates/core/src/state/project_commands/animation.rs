@@ -458,6 +458,8 @@ impl CoreState {
                 binding: None,
                 target_path: Vec::new(),
                 property: None,
+                track: None,
+                clip: None,
             });
             return;
         };
@@ -512,6 +514,8 @@ impl CoreState {
                     binding: None,
                     target_path: Vec::new(),
                     property: None,
+                    track: None,
+                    clip: None,
                 });
             }
         }
@@ -681,6 +685,8 @@ pub(crate) fn wire_diagnostic(
             }
             .into()
         }),
+        track: diagnostic.track.clone(),
+        clip: diagnostic.clip.clone(),
     }
 }
 

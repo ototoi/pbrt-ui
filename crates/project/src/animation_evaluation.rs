@@ -24,7 +24,7 @@ pub struct BaseTrs {
     pub scale: [f64; 3],
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationDiagnostic {
     pub code: String,
@@ -37,6 +37,24 @@ pub struct AnimationDiagnostic {
     pub target_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property: Option<AnimationProperty>,
+    /// The timeline track's display name, when the problem belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// The clip's display name, when the problem belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+}
+
+impl AnimationDiagnostic {
+    fn with_track(mut self, track: impl Into<String>) -> Self {
+        self.track = Some(track.into());
+        self
+    }
+
+    fn with_clip(mut self, clip: impl Into<String>) -> Self {
+        self.clip = Some(clip.into());
+        self
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +124,7 @@ struct PreparedPlacement {
     #[allow(dead_code)]
     id: uuid::Uuid,
     clip: AnimationClip,
+    clip_name: String,
     start_seconds: f64,
     source_start_seconds: f64,
     duration_seconds: f64,
@@ -114,6 +133,7 @@ struct PreparedPlacement {
 #[derive(Clone, Debug)]
 struct PreparedTrack {
     binding: String,
+    name: String,
     placements: Vec<PreparedPlacement>,
 }
 
@@ -192,6 +212,7 @@ impl PreparedAnimation {
         }
 
         for track in &timeline.tracks {
+            let track_name = track_display_name(track);
             let matching: Vec<&Node> = view
                 .scene
                 .nodes
@@ -203,64 +224,77 @@ impl PreparedAnimation {
                 })
                 .collect();
             if matching.is_empty() {
-                diagnostics.push(diag(
-                    "animation_binding_unresolved",
-                    format!("no scene node has Animator binding {:?}", track.binding),
-                    None,
-                    Some(track.binding.clone()),
-                    Vec::new(),
-                    None,
-                ));
+                diagnostics.push(
+                    diag(
+                        "animation_binding_unresolved",
+                        format!(
+                            "no scene node uses the Animator binding {:?}",
+                            track.binding
+                        ),
+                        None,
+                        Some(track.binding.clone()),
+                        Vec::new(),
+                        None,
+                    )
+                    .with_track(track_name.clone()),
+                );
             }
             let mut placements = Vec::new();
             for placement in &track.placements {
+                let clip_name = clip_display_name(view.document, placement.clip);
+                let context = |diagnostic: AnimationDiagnostic| {
+                    diagnostic
+                        .with_track(track_name.clone())
+                        .with_clip(clip_name.clone())
+                };
                 let Some(clip_asset) = view.document.assets.get(&placement.clip) else {
-                    diagnostics.push(diag(
+                    diagnostics.push(context(diag(
                         "animation_clip_missing",
-                        format!("timeline references missing clip {}", placement.clip),
+                        "the clip is missing from the project".into(),
                         None,
                         Some(track.binding.clone()),
                         Vec::new(),
                         None,
-                    ));
+                    )));
                     continue;
                 };
                 if clip_asset.media_type != CLIP_MEDIA_TYPE {
-                    diagnostics.push(diag(
+                    diagnostics.push(context(diag(
                         "animation_clip_invalid",
-                        format!("{} is not an animation clip", placement.clip),
+                        "the referenced file is not an animation clip".into(),
                         None,
                         Some(track.binding.clone()),
                         Vec::new(),
                         None,
-                    ));
+                    )));
                     continue;
                 }
                 let Some(clip) = clips.get(&placement.clip) else {
-                    diagnostics.push(diag(
+                    diagnostics.push(context(diag(
                         "animation_clip_missing",
-                        format!("clip payload {} is unavailable", placement.clip),
+                        "the clip data is unavailable".into(),
                         None,
                         Some(track.binding.clone()),
                         Vec::new(),
                         None,
-                    ));
+                    )));
                     continue;
                 };
                 if clip.validate().is_err() {
-                    diagnostics.push(diag(
+                    diagnostics.push(context(diag(
                         "animation_clip_invalid",
-                        format!("clip {} has invalid payload", placement.clip),
+                        "the clip data is invalid".into(),
                         None,
                         Some(track.binding.clone()),
                         Vec::new(),
                         None,
-                    ));
+                    )));
                     continue;
                 }
                 placements.push(PreparedPlacement {
                     id: placement.id,
                     clip: clip.clone(),
+                    clip_name,
                     start_seconds: placement.start_seconds,
                     source_start_seconds: placement.source_start_seconds,
                     duration_seconds: placement.duration_seconds,
@@ -268,6 +302,7 @@ impl PreparedAnimation {
             }
             tracks.push(PreparedTrack {
                 binding: track.binding.clone(),
+                name: track_name,
                 placements,
             });
         }
@@ -287,23 +322,30 @@ impl PreparedAnimation {
                 .collect();
             for animator_node in matching {
                 for (placement_index, placement) in track.placements.iter().enumerate() {
+                    let context = |diagnostic: AnimationDiagnostic| {
+                        diagnostic
+                            .with_track(track.name.clone())
+                            .with_clip(placement.clip_name.clone())
+                    };
                     for channel in &placement.clip.channels {
                         let Some(target) =
                             resolve_target_path(view.scene, animator_node, &channel.target_path)
                         else {
-                            diagnostics.push(diag(
+                            diagnostics.push(context(diag(
                                 "animation_target_unresolved",
                                 format!(
-                                    "cannot resolve target path {:?} from Animator {:?} in binding {:?}",
-                                    channel.target_path,
-                                    scene_nodes.get(&animator_node).map(|n| n.label.as_str()),
-                                    track.binding
+                                    "cannot resolve target {} from Animator {:?}",
+                                    target_path_text(&channel.target_path),
+                                    scene_nodes
+                                        .get(&animator_node)
+                                        .map(|n| n.label.as_str())
+                                        .unwrap_or("unknown"),
                                 ),
                                 Some(animator_node),
                                 Some(track.binding.clone()),
                                 channel.target_path.clone(),
                                 Some(channel.property),
-                            ));
+                            )));
                             continue;
                         };
                         if !target_keys.insert((
@@ -327,27 +369,27 @@ impl PreparedAnimation {
                             match camera_implementation {
                                 Some("perspective") => {}
                                 Some(_) => {
-                                    diagnostics.push(diag(
+                                    diagnostics.push(context(diag(
                                         "animation_fov_non_perspective",
-                                        "fov channel targets a non-perspective camera; the channel is ignored"
+                                        "the fov channel targets a camera that is not perspective; the channel is ignored"
                                             .into(),
                                         Some(target),
                                         Some(track.binding.clone()),
                                         channel.target_path.clone(),
                                         Some(channel.property),
-                                    ));
+                                    )));
                                     continue;
                                 }
                                 None => {
-                                    diagnostics.push(diag(
+                                    diagnostics.push(context(diag(
                                         "animation_fov_target_not_camera",
-                                        "fov channel target is not a camera; the channel is ignored"
+                                        "the fov channel target is not a camera; the channel is ignored"
                                             .into(),
                                         Some(target),
                                         Some(track.binding.clone()),
                                         channel.target_path.clone(),
                                         Some(channel.property),
-                                    ));
+                                    )));
                                     continue;
                                 }
                             }
@@ -373,14 +415,14 @@ impl PreparedAnimation {
                                 target_data.sources.push(source);
                                 targets.push(target_data);
                             }
-                            Err(message) => diagnostics.push(diag(
+                            Err(message) => diagnostics.push(context(diag(
                                 "animation_target_invalid",
                                 message,
                                 Some(target),
                                 Some(track.binding.clone()),
                                 channel.target_path.clone(),
                                 Some(channel.property),
-                            )),
+                            ))),
                         }
                     }
                 }
@@ -433,17 +475,26 @@ impl PreparedAnimation {
         let mut extra = Vec::new();
         for target in &self.targets {
             if target.invalid_rotation_scale && self.target_needs_rotation_scale(target) {
-                extra.push(diag(
+                let label = node_display_name(&self.document, self.scene_id, target.node);
+                let mut diagnostic = diag(
                     "animation_base_trs_unavailable",
                     format!(
-                        "base rotation/scale for {:?} cannot be restored; rotation/scale replacements are disabled",
-                        target.node
+                        "the base rotation/scale of {label:?} cannot be restored; rotation/scale animation is disabled"
                     ),
                     Some(target.node),
                     Some(target.binding.clone()),
                     target.target_path.clone(),
                     None,
-                ));
+                );
+                if let Some(source) = target.sources.first()
+                    && let Some(track) = self.tracks.get(source.track_index)
+                    && let Some(placement) = track.placements.get(source.placement_index)
+                {
+                    diagnostic = diagnostic
+                        .with_track(track.name.clone())
+                        .with_clip(placement.clip_name.clone());
+                }
+                extra.push(diagnostic);
             }
         }
         self.diagnostics.extend(extra);
@@ -667,7 +718,13 @@ impl PreparedAnimation {
         // Sampling only reads prepared source rows and changes pose.
         for target in &self.targets {
             for source in &target.sources {
-                let placement = &self.tracks[source.track_index].placements[source.placement_index];
+                let track = &self.tracks[source.track_index];
+                let placement = &track.placements[source.placement_index];
+                let context = |diagnostic: AnimationDiagnostic| {
+                    diagnostic
+                        .with_track(track.name.clone())
+                        .with_clip(placement.clip_name.clone())
+                };
                 let end = placement.start_seconds + placement.duration_seconds;
                 if time_seconds < placement.start_seconds || time_seconds >= end {
                     continue;
@@ -699,14 +756,17 @@ impl PreparedAnimation {
                 let component = match sample_channel(channel, local_time) {
                     Some(v) if v.iter().all(|x| x.is_finite()) => v,
                     _ => {
-                        diagnostics.push(diag(
+                        diagnostics.push(context(diag(
                             "animation_sample_invalid",
-                            format!("sampled {property:?} value cannot be normalized"),
+                            format!(
+                                "the sampled {} value cannot be normalized",
+                                property_name(property)
+                            ),
                             Some(target.node),
-                            None,
+                            Some(target.binding.clone()),
                             channel.target_path.clone(),
                             Some(property),
-                        ));
+                        )));
                         continue;
                     }
                 };
@@ -724,15 +784,15 @@ impl PreparedAnimation {
                         ]) {
                             replacement.rotation = Some(q);
                         } else {
-                            diagnostics.push(diag(
+                            diagnostics.push(context(diag(
                                 "animation_quaternion_invalid",
-                                "sampled quaternion cannot be normalized; base rotation is used"
+                                "the sampled rotation cannot be normalized; the base rotation is used"
                                     .into(),
                                 Some(target.node),
-                                None,
+                                Some(target.binding.clone()),
                                 channel.target_path.clone(),
                                 Some(property),
-                            ));
+                            )));
                         }
                     }
                     AnimationProperty::Scale => {
@@ -1819,10 +1879,10 @@ fn find_conflicts(
     tracks: &[PreparedTrack],
     diagnostics: &mut Vec<AnimationDiagnostic>,
 ) -> BTreeMap<ConflictKey, Vec<(f64, f64)>> {
-    let mut writes: BTreeMap<ConflictKey, Vec<(usize, f64, f64)>> = BTreeMap::new();
+    let mut writes: BTreeMap<ConflictKey, Vec<(usize, usize, f64, f64)>> = BTreeMap::new();
     for (track_index, track) in tracks.iter().enumerate() {
         let matching = matching_animators_from_scene(scene, document, &track.binding);
-        for placement in &track.placements {
+        for (placement_index, placement) in track.placements.iter().enumerate() {
             for animator in &matching {
                 for channel in &placement.clip.channels {
                     let Some(target) = resolve_target_path(scene, *animator, &channel.target_path)
@@ -1837,6 +1897,7 @@ fn find_conflicts(
                         .or_default()
                         .push((
                             track_index,
+                            placement_index,
                             placement.start_seconds,
                             placement.start_seconds + placement.duration_seconds,
                         ));
@@ -1851,18 +1912,32 @@ fn find_conflicts(
             for j in i + 1..intervals.len() {
                 let a = intervals[i];
                 let b = intervals[j];
-                if a.0 != b.0 && a.1 < b.2 && b.1 < a.2 {
-                    let start = a.1.max(b.1);
-                    let end = a.2.min(b.2);
+                if a.0 != b.0 && a.2 < b.3 && b.2 < a.3 {
+                    let start = a.2.max(b.2);
+                    let end = a.3.min(b.3);
                     conflict_ranges.push((start, end));
+                    let a_track = &tracks[a.0];
+                    let b_track = &tracks[b.0];
+                    let a_clip = &a_track.placements[a.1].clip_name;
+                    let b_clip = &b_track.placements[b.1].clip_name;
+                    let node = node_display_name(document, scene.id, key.node);
+                    let property = property_name(key.property);
+                    let message = if a.0 == b.0 {
+                        format!(
+                            "clips {a_clip:?} and {b_clip:?} on track {:?} animate {property} on {node:?} at the same time",
+                            a_track.name
+                        )
+                    } else {
+                        format!(
+                            "track {:?} (clip {a_clip:?}) and track {:?} (clip {b_clip:?}) animate {property} on {node:?} at the same time",
+                            a_track.name, b_track.name
+                        )
+                    };
                     diagnostics.push(diag(
                         "animation_component_conflict",
-                        format!(
-                            "multiple writes for {:?} on node {:?} overlap",
-                            key.property, key.node
-                        ),
+                        message,
                         Some(key.node),
-                        None,
+                        Some(a_track.binding.clone()),
                         Vec::new(),
                         Some(key.property),
                     ));
@@ -1871,11 +1946,11 @@ fn find_conflicts(
         }
         // Duplicate writes from two Animators on the same track are also a conflict.
         let mut sorted = intervals.clone();
-        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        sorted.sort_by(|a, b| a.2.total_cmp(&b.2));
         for window in sorted.windows(2) {
-            if window[0].0 == window[1].0 && window[0].1 < window[1].2 && window[1].1 < window[0].2
+            if window[0].0 == window[1].0 && window[0].2 < window[1].3 && window[1].2 < window[0].3
             {
-                conflict_ranges.push((window[1].1.max(window[0].1), window[1].2.min(window[0].2)));
+                conflict_ranges.push((window[1].2.max(window[0].2), window[1].3.min(window[0].3)));
             }
         }
         if !conflict_ranges.is_empty() {
@@ -1990,5 +2065,50 @@ fn diag(
         binding,
         target_path,
         property,
+        track: None,
+        clip: None,
+    }
+}
+
+fn track_display_name(track: &AnimationTrack) -> String {
+    track
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| track.binding.clone())
+}
+
+fn clip_display_name(document: &ProjectDocument, clip: AssetId) -> String {
+    document
+        .assets
+        .get(&clip)
+        .and_then(|asset| asset.location.rsplit('/').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| clip.to_string())
+}
+
+fn node_display_name(document: &ProjectDocument, scene: SceneId, node: NodeId) -> String {
+    document
+        .scene(Some(scene))
+        .and_then(|scene| scene.nodes.get(&node))
+        .map(|node| node.label.clone())
+        .unwrap_or_else(|| node.to_string())
+}
+
+fn property_name(property: AnimationProperty) -> &'static str {
+    match property {
+        AnimationProperty::Translation => "translation",
+        AnimationProperty::Rotation => "rotation",
+        AnimationProperty::Scale => "scale",
+        AnimationProperty::Fov => "fov",
+    }
+}
+
+fn target_path_text(path: &[String]) -> String {
+    if path.is_empty() {
+        "the Animator root".to_owned()
+    } else {
+        path.join(" / ")
     }
 }
