@@ -29,6 +29,49 @@ fn same_project_activation(a: &serde_json::Value, b: &serde_json::Value) -> bool
     a["project_id"] == b["project_id"] && a["activation"] == b["activation"]
 }
 
+/// The document whose preview clipping is active, and the sidecar that
+/// persists it. Viewer documents have no sidecar, so the owner is what makes
+/// switching between two Viewer documents reset clipping.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PreviewClippingTarget {
+    owner: Option<uuid::Uuid>,
+    file: Option<std::path::PathBuf>,
+}
+
+impl PreviewClippingTarget {
+    pub(super) fn for_project(project: &protocol::project::ProjectState) -> Self {
+        let owner = project
+            .context
+            .project
+            .as_ref()
+            .map(|project| project.project_id);
+        let file = (project.mode == Some(protocol::project::ProjectMode::Project))
+            .then_some(project.path.as_deref())
+            .flatten()
+            .map(std::path::Path::new)
+            .map(crate::preview_clipping::file_path);
+        Self { owner, file }
+    }
+
+    pub(super) fn file(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
+    }
+
+    /// The clipping to push when this target replaces `previous`, or `None`
+    /// when the active document and its sidecar are unchanged.
+    pub(super) fn clipping_after(
+        &self,
+        previous: &Self,
+    ) -> Option<crate::preview_clipping::PreviewClipping> {
+        (self != previous).then(|| {
+            self.file
+                .as_deref()
+                .map(crate::preview_clipping::load)
+                .unwrap_or_default()
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -531,6 +574,21 @@ impl Session {
                 eprintln!("pbrt-ui: could not save node editor positions: {error}");
             }
         }
+    }
+
+    /// Change preview clipping for this project and push it to the display.
+    pub(super) fn set_preview_clipping(
+        &mut self,
+        clipping: crate::preview_clipping::PreviewClipping,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_clipping = clipping;
+        if let Some(path) = self.preview_clipping_target.file()
+            && let Err(error) = crate::preview_clipping::save(path, clipping)
+        {
+            eprintln!("pbrt-ui: could not save preview clipping: {error}");
+        }
+        self.send(Command::PreviewClipping(clipping), cx);
     }
 
     /// Classify the current document for menus, panels and the Inspector.
@@ -1575,6 +1633,21 @@ impl Session {
                                         }
                                         this.node_positions_file = file;
                                     }
+                                    // Preview clipping is per-project desktop UI
+                                    // state, kept in the project's `.pbrtui`
+                                    // sidecar rather than its format. Viewer
+                                    // documents have no sidecar, so the
+                                    // document owner decides when a different
+                                    // document starts with Auto.
+                                    let clipping_target =
+                                        PreviewClippingTarget::for_project(&this.project);
+                                    if let Some(clipping) = clipping_target
+                                        .clipping_after(&this.preview_clipping_target)
+                                    {
+                                        this.preview_clipping_target = clipping_target;
+                                        this.preview_clipping = clipping;
+                                        this.send(Command::PreviewClipping(clipping), cx);
+                                    }
                                     if revision_changed && !activation_changed {
                                         // The search box survives the revision.
                                         // The same query is re-run at the new revision
@@ -2490,6 +2563,8 @@ impl Session {
             image_size: [1280, 720],
             view_camera: None,
             preview_update: PreviewUpdate::Idle,
+            preview_clipping: crate::preview_clipping::PreviewClipping::Auto,
+            preview_clipping_target: PreviewClippingTarget::default(),
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,
@@ -3211,5 +3286,95 @@ mod deselect_tests {
         // page keeps the page it has.
         let item = json!({"item": {"id": "gold"}});
         assert_eq!(deselect_state(None, item.clone()), (None, item));
+    }
+}
+
+#[cfg(test)]
+mod preview_clipping_target_tests {
+    use super::PreviewClippingTarget;
+    use crate::preview_clipping::PreviewClipping;
+    use protocol::project::{ProjectMode, ProjectRef, ProjectState};
+
+    fn project_ref(id: u128, activation: u64) -> ProjectRef {
+        ProjectRef {
+            project_id: uuid::Uuid::from_u128(id),
+            revision: protocol::Revision::from_u64(1),
+            activation: protocol::Revision::from_u64(activation),
+        }
+    }
+
+    fn state(
+        mode: ProjectMode,
+        path: Option<&str>,
+        source_path: Option<&str>,
+        project: ProjectRef,
+    ) -> ProjectState {
+        let mut state = super::super::document::empty_project_state();
+        state.mode = Some(mode);
+        state.path = path.map(str::to_owned);
+        state.source_path = source_path.map(str::to_owned);
+        state.context.project = Some(project);
+        state
+    }
+
+    #[test]
+    fn switching_viewer_documents_reloads_auto_clipping() {
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("first.pbrt"),
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("second.pbrt"),
+            project_ref(2, 2),
+        ));
+        assert_eq!(first.file(), None);
+        assert_eq!(second.file(), None);
+        assert_eq!(
+            second.clipping_after(&first),
+            Some(PreviewClipping::Auto),
+            "a different Viewer document must start with Auto"
+        );
+    }
+
+    #[test]
+    fn the_same_viewer_document_keeps_manual_clipping_across_updates() {
+        let current = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 1),
+        ));
+        let revision = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 2),
+        ));
+        assert_eq!(revision.clipping_after(&current), None);
+    }
+
+    #[test]
+    fn project_documents_reload_their_sidecar_when_the_folder_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder_a = directory.path().join("A");
+        let folder_b = directory.path().join("B");
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_a.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_b.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        assert_ne!(first, second);
+        assert_eq!(second.clipping_after(&first), Some(PreviewClipping::Auto));
     }
 }
