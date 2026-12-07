@@ -72,9 +72,36 @@ pub(super) fn aspect_frame(bounds: Bounds<Pixels>, aspect: f64) -> Option<Bounds
     ))
 }
 
+/// The film frame to paint over the preview. When the viewport looks
+/// through the followed render camera (`through_camera`), the preview's
+/// vertical FOV is the film's, so the film spans the full preview height
+/// and its width follows the film aspect — a landscape film in a square
+/// panel is wider than the viewport, and the matte falls outside it.
+/// Otherwise the largest film-aspect rectangle that fits, a guide only.
+pub(super) fn film_frame(
+    bounds: Bounds<Pixels>,
+    aspect: f64,
+    through_camera: bool,
+) -> Option<Bounds<Pixels>> {
+    if !through_camera {
+        return aspect_frame(bounds, aspect);
+    }
+    let width = f64::from(f32::from(bounds.size.width));
+    let height = f64::from(f32::from(bounds.size.height));
+    if !(width > 0. && height > 0. && aspect.is_finite() && aspect > 0.) {
+        return None;
+    }
+    let frame_width = height * aspect;
+    let x = (width - frame_width) / 2.;
+    Some(Bounds::new(
+        point(bounds.origin.x + px(x as f32), bounds.origin.y),
+        size(px(frame_width as f32), bounds.size.height),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{aspect_frame, image_coordinates};
+    use super::{aspect_frame, film_frame, image_coordinates};
     use gpui_kit::{Bounds, point, px, size};
     #[test]
     fn picking_excludes_letterbox_and_uses_logical_panel_coordinates() {
@@ -109,5 +136,30 @@ mod tests {
         assert_eq!(same, bounds);
         assert!(aspect_frame(bounds, 0.).is_none());
         assert!(aspect_frame(bounds, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn film_frame_uses_the_full_preview_height_through_the_render_camera() {
+        let bounds = Bounds::new(point(px(100.), px(50.)), size(px(800.), px(800.)));
+        // Not following: the overlay stays the fit-inside guide.
+        assert_eq!(
+            film_frame(bounds, 16. / 9., false),
+            aspect_frame(bounds, 16. / 9.)
+        );
+        // Following: the preview's vertical FOV is the film's, so a 16:9
+        // film spans the full height and extends past a square viewport.
+        let landscape = film_frame(bounds, 16. / 9., true).unwrap();
+        let width = 800. * 16. / 9.;
+        assert_eq!(f32::from(landscape.origin.y), 50.);
+        assert_eq!(f32::from(landscape.size.height), 800.);
+        assert!((f32::from(landscape.size.width) - width as f32).abs() < 1e-3);
+        assert!((f32::from(landscape.origin.x) - (100. + (800. - width) / 2.) as f32).abs() < 1e-3);
+        // A portrait film still fits inside the viewport.
+        assert_eq!(
+            film_frame(bounds, 9. / 16., true),
+            aspect_frame(bounds, 9. / 16.)
+        );
+        assert!(film_frame(bounds, 0., true).is_none());
+        assert!(film_frame(bounds, f64::NAN, true).is_none());
     }
 }

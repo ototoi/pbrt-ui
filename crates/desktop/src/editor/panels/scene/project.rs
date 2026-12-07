@@ -1,6 +1,6 @@
 //! Native project viewport and controls.
 use super::Space;
-use super::coordinates::{aspect_frame, image_coordinates_for_size, image_placement};
+use super::coordinates::{film_frame, image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
@@ -653,10 +653,15 @@ impl EditorPanel {
         if self.render_frame_visible
             && let Some(aspect) = model.film_aspect
         {
+            // Through the followed camera the preview's vertical FOV is
+            // the film's, so the film's bounds are the full preview height.
+            let through_camera = model.follow_camera.is_some();
             viewport = viewport.child(
                 canvas(
                     |_, _, _| {},
-                    move |rect, _, window, _| paint_render_frame(window, rect, aspect),
+                    move |rect, _, window, _| {
+                        paint_render_frame(window, rect, aspect, through_camera)
+                    },
                 )
                 .absolute()
                 .size_full(),
@@ -899,9 +904,16 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
 
 /// The film's aspect frame over the viewport: a translucent dark matte
 /// outside the frame and a thin border. Display only — the canvas has no
-/// mouse handlers, so picking and the gizmo are unchanged.
-fn paint_render_frame(window: &mut Window, bounds: Bounds<Pixels>, aspect: f64) {
-    let Some(frame) = aspect_frame(bounds, aspect) else {
+/// mouse handlers, so picking and the gizmo are unchanged. Through the
+/// followed camera the frame can be wider than the viewport, so painting
+/// is clipped to the canvas.
+fn paint_render_frame(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    aspect: f64,
+    through_camera: bool,
+) {
+    let Some(frame) = film_frame(bounds, aspect, through_camera) else {
         return;
     };
     let dark = rgba(0x00000088);
@@ -913,25 +925,27 @@ fn paint_render_frame(window: &mut Window, bounds: Bounds<Pixels>, aspect: f64) 
     let frame_top = f32::from(frame.origin.y);
     let frame_right = frame_left + f32::from(frame.size.width);
     let frame_bottom = frame_top + f32::from(frame.size.height);
-    for rect in [
-        // left and right run the full height; top and bottom sit between
-        // them so the four never overlap.
-        (left, top, frame_left, bottom),
-        (frame_right, top, right, bottom),
-        (frame_left, top, frame_right, frame_top),
-        (frame_left, frame_bottom, frame_right, bottom),
-    ] {
-        paint_rect(window, rect, dark);
-    }
-    let mut border = PathBuilder::stroke(px(1.));
-    border.move_to(point(px(frame_left), px(frame_top)));
-    border.line_to(point(px(frame_right), px(frame_top)));
-    border.line_to(point(px(frame_right), px(frame_bottom)));
-    border.line_to(point(px(frame_left), px(frame_bottom)));
-    border.close();
-    if let Ok(border) = border.build() {
-        window.paint_path(border, rgba(0xd8dee9cc));
-    }
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for rect in [
+            // left and right run the full height; top and bottom sit between
+            // them so the four never overlap.
+            (left, top, frame_left, bottom),
+            (frame_right, top, right, bottom),
+            (frame_left, top, frame_right, frame_top),
+            (frame_left, frame_bottom, frame_right, bottom),
+        ] {
+            paint_rect(window, rect, dark);
+        }
+        let mut border = PathBuilder::stroke(px(1.));
+        border.move_to(point(px(frame_left), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_bottom)));
+        border.line_to(point(px(frame_left), px(frame_bottom)));
+        border.close();
+        if let Ok(border) = border.build() {
+            window.paint_path(border, rgba(0xd8dee9cc));
+        }
+    });
 }
 
 fn paint_rect(window: &mut Window, rect: (f32, f32, f32, f32), color: Rgba) {
