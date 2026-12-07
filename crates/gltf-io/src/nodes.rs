@@ -1,3 +1,4 @@
+use crate::axis::BasisChange;
 use project::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,13 +16,14 @@ pub fn build_nodes(
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
 ) -> BuiltNodes {
     let roots = document
         .scenes()
         .next()
         .map(|scene| scene.nodes().map(|n| n.index()).collect::<Vec<_>>())
         .unwrap_or_else(|| root_nodes(document));
-    build_scene(document, roots, mesh_assets, material_ids, warn)
+    build_scene(document, roots, mesh_assets, material_ids, warn, basis)
 }
 
 /// Builds `roots` and their descendants with one shared id map, so skin
@@ -32,6 +34,7 @@ pub fn build_scene(
     mesh_assets: &BTreeMap<(usize, usize), AssetId>,
     material_ids: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
 ) -> BuiltNodes {
     let mut nodes = BTreeMap::new();
     let mut node_map = BTreeMap::new();
@@ -45,7 +48,15 @@ pub fn build_scene(
     let root_ids = roots
         .into_iter()
         .filter_map(|index| {
-            build_node_below(document, index, mesh_assets, material_ids, warn, &mut state)
+            build_node_below(
+                document,
+                index,
+                mesh_assets,
+                material_ids,
+                warn,
+                &mut state,
+                basis,
+            )
         })
         .collect();
     drop(state);
@@ -165,7 +176,15 @@ pub fn build_node(
         shapes: &mut shapes,
         ancestors: Vec::new(),
     };
-    build_node_below(document, index, meshes, materials, warn, &mut state)
+    build_node_below(
+        document,
+        index,
+        meshes,
+        materials,
+        warn,
+        &mut state,
+        &BasisChange::identity(),
+    )
 }
 
 /// glTF node depth that still fits the project's scope depth (256) together
@@ -189,6 +208,7 @@ fn build_node_below(
     materials: &BTreeMap<usize, ResourceId>,
     warn: &mut Vec<ImportDiagnostic>,
     state: &mut NodeBuildState<'_>,
+    basis: &BasisChange,
 ) -> Option<NodeId> {
     if state.ancestors.len() >= MAX_NODE_DEPTH {
         warn.push(warning(
@@ -205,13 +225,27 @@ fn build_node_below(
         return None;
     }
     let source = document.nodes().nth(index)?;
-    let (mut children, shape_ids) =
-        own_children(&source, document, meshes, materials, warn, state.nodes);
+    let (mut children, shape_ids) = own_children(
+        &source,
+        document,
+        meshes,
+        materials,
+        warn,
+        state.nodes,
+        basis,
+    );
     state.shapes.insert(index, shape_ids);
     state.ancestors.push(index);
     for child in source.children() {
-        if let Some(id) = build_node_below(document, child.index(), meshes, materials, warn, state)
-        {
+        if let Some(id) = build_node_below(
+            document,
+            child.index(),
+            meshes,
+            materials,
+            warn,
+            state,
+            basis,
+        ) {
             children.push(state.nodes.remove(&id).unwrap());
         }
     }
@@ -224,10 +258,15 @@ fn build_node_below(
     } = source.transform()
         && let Some(node) = state.nodes.get_mut(&id)
     {
+        let (translation, rotation, scale) = basis.trs(
+            translation.map(|v| v as f64),
+            rotation.map(|v| v as f64),
+            scale.map(|v| v as f64),
+        );
         node.base_trs = Some(project::BaseTrs {
-            translation: translation.map(|v| v as f64),
-            rotation: rotation.map(|v| v as f64),
-            scale: scale.map(|v| v as f64),
+            translation,
+            rotation,
+            scale,
         });
     }
     state.node_map.insert(index, id);
@@ -245,6 +284,7 @@ fn own_children(
     materials: &BTreeMap<usize, ResourceId>,
     _warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
+    basis: &BasisChange,
 ) -> (Vec<Node>, Vec<NodeId>) {
     let mut children = Vec::new();
     let mut shape_ids = Vec::new();
@@ -255,11 +295,18 @@ fn own_children(
             translation,
             rotation,
             scale,
-        } => Some(project::BaseTrs {
-            translation: translation.map(|v| v as f64),
-            rotation: rotation.map(|v| v as f64),
-            scale: scale.map(|v| v as f64),
-        }),
+        } => {
+            let (translation, rotation, scale) = basis.trs(
+                translation.map(|v| v as f64),
+                rotation.map(|v| v as f64),
+                scale.map(|v| v as f64),
+            );
+            Some(project::BaseTrs {
+                translation,
+                rotation,
+                scale,
+            })
+        }
     };
     let transform = transform.matrix();
     let matrix = [
@@ -280,6 +327,7 @@ fn own_children(
         transform[2][3] as f64,
         transform[3][3] as f64,
     ];
+    let matrix = basis.conjugate(matrix);
     if matrix != identity() {
         let mut transform = Node::new(
             "Transform",
@@ -313,13 +361,17 @@ fn own_children(
             ),
         };
         // Own scope, so the flip does not mirror the node's meshes, lights or children.
+        // The flip is the camera's local frame, so the basis change applies
+        // on its left (C·Z), not as a node-matrix conjugation.
         let camera_children = [
             Node::new(
                 "Camera Z flip",
                 NodeKind::State {
-                    operation: StateOperation::Transform(TransformOperation::Concat([
-                        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
-                    ])),
+                    operation: StateOperation::Transform(TransformOperation::Concat(
+                        basis.local_frame([
+                            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
+                        ]),
+                    )),
                 },
             ),
             Node::new(
@@ -374,13 +426,16 @@ fn own_children(
                         "conedelta",
                         [(outer_cone_angle - inner_cone_angle).to_degrees() as f64],
                     ),
-                    point3("from", [0., 0., 0.]),
-                    point3("to", [0., 0., -1.]),
+                    point3("from", basis.point([0., 0., 0.])),
+                    point3("to", basis.point([0., 0., -1.])),
                 ],
             ),
         };
         if implementation == "distant" {
-            params.extend([point3("from", [0., 0., 0.]), point3("to", [0., 0., -1.])]);
+            params.extend([
+                point3("from", basis.point([0., 0., 0.])),
+                point3("to", basis.point([0., 0., -1.])),
+            ]);
         }
         children.push(Node::new(
             "Light",
@@ -509,21 +564,11 @@ fn warning(code: &str, message: &str) -> ImportDiagnostic {
 pub fn object_definition(
     label: String,
     roots: Vec<NodeId>,
-    nodes: &mut BTreeMap<NodeId, Node>,
-    axis: Option<[f64; 16]>,
+    _nodes: &mut BTreeMap<NodeId, Node>,
 ) -> (Resource, Node) {
-    let mut children = Vec::new();
-    if let Some(matrix) = axis.filter(|m| *m != identity()) {
-        let state = Node::new(
-            "Axis",
-            NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Concat(matrix)),
-            },
-        );
-        children.push(state.id);
-        nodes.insert(state.id, state);
-    }
-    children.extend(roots);
+    // The basis change is baked into the nodes and meshes themselves, so
+    // the definition root stays the identity.
+    let children = roots;
     let root = Node::new(
         label.clone(),
         NodeKind::Scope {

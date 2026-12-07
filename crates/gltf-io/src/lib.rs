@@ -152,10 +152,16 @@ pub fn prepare(
         );
         material_ids.insert(material.index().unwrap_or(usize::MAX), id);
     }
+    let basis = options
+        .target
+        .map(axis::BasisChange::new)
+        .unwrap_or_else(axis::BasisChange::identity);
     let mut mesh_assets = std::collections::BTreeMap::new();
     for gltf_mesh in gltf.document.meshes() {
         for primitive in gltf_mesh.primitives() {
-            if let Some(value) = meshes::primitive_mesh(&primitive, &buffers, &mut diagnostics) {
+            if let Some(value) =
+                meshes::primitive_mesh_with_basis(&primitive, &buffers, &mut diagnostics, &basis)
+            {
                 let mut data = Vec::new();
                 mesh::encode(&value, &mut data)?;
                 let id = project::AssetId::new();
@@ -209,6 +215,7 @@ pub fn prepare(
                 &mesh_assets,
                 &material_ids,
                 &mut diagnostics,
+                &basis,
             )
         } else {
             nodes::build_nodes(
@@ -216,6 +223,7 @@ pub fn prepare(
                 &mesh_assets,
                 &material_ids,
                 &mut diagnostics,
+                &basis,
             )
         };
         imported_nodes.extend(built.node_map.keys().copied());
@@ -224,15 +232,20 @@ pub fn prepare(
                 node.label = name.clone();
             }
         }
-        skins::apply(&gltf.document, &buffers, &mut built, &mut diagnostics);
+        skins::apply(
+            &gltf.document,
+            &buffers,
+            &mut built,
+            &mut diagnostics,
+            &basis,
+        );
         let label = if scene_index == 0 {
             title.clone()
         } else {
             format!("{title}_{scene_index}")
         };
-        let axis = options.target.map(axis_conversion);
         let (mut resource, mut root) =
-            nodes::object_definition(label.clone(), built.roots, &mut built.nodes, axis);
+            nodes::object_definition(label.clone(), built.roots, &mut built.nodes);
         root.animator = Some(project::Animator {
             binding: title.clone(),
         });
@@ -249,6 +262,7 @@ pub fn prepare(
         &mut namer,
         &mut diagnostics,
         &imported_nodes,
+        &basis,
     ) {
         let id = asset.id;
         document.assets.insert(id, asset);

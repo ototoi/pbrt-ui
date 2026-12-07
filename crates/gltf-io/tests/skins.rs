@@ -152,6 +152,28 @@ fn imports_skin_joints_weights_inverse_bind_and_bone() {
     assert_eq!(mesh.joints, Some(vec![[0; 4]; 3]));
     assert_eq!(mesh.weights, Some(vec![[1., 0., 0., 0.]; 3]));
     document.validate().unwrap();
+
+    // The same skin imported into a Z-up scene has C·IBM·C⁻¹: a
+    // translation by C·(2,3,4).
+    let converted = prepare(
+        &path,
+        &ImportOptions {
+            target: Some(project::CoordinateSystem::new(
+                project::Axis::PosZ,
+                project::Handedness::Right,
+            )),
+        },
+        dir.path(),
+        || false,
+    )
+    .unwrap();
+    let converted_shape = crate::shape(converted.prepared.document());
+    assert_eq!(
+        converted_shape.skin.as_ref().unwrap().inverse_bind,
+        vec![[
+            1., 0., 0., 2., 0., 1., 0., -4., 0., 0., 1., 3., 0., 0., 0., 1.,
+        ]]
+    );
 }
 
 #[test]

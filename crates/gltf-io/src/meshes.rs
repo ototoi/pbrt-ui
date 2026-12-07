@@ -1,3 +1,4 @@
+use crate::axis::BasisChange;
 use crate::source::Buffers;
 use project::ImportDiagnostic;
 
@@ -8,10 +9,29 @@ pub fn primitive_mesh(
     buffers: &Buffers,
     warn: &mut Vec<ImportDiagnostic>,
 ) -> Option<mesh::Mesh> {
+    primitive_mesh_with_basis(primitive, buffers, warn, &BasisChange::identity())
+}
+
+/// `primitive_mesh` with the import's change of basis baked into the
+/// vertices: positions and normals by `C`, triangle winding reversed when
+/// `C` is a reflection.
+pub(crate) fn primitive_mesh_with_basis(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
+) -> Option<mesh::Mesh> {
     let Some(positions) = read_vec3(primitive, buffers, "POSITION") else {
         return invalid(warn);
     };
     let count = positions.len();
+    let positions = positions
+        .into_iter()
+        .map(|p| {
+            let p = basis.point([p[0] as f64, p[1] as f64, p[2] as f64]);
+            [p[0] as f32, p[1] as f32, p[2] as f32]
+        })
+        .collect::<Vec<_>>();
     // An index accessor that is present but unreadable must not become 0..n.
     let indices = match primitive.indices() {
         Some(_) => match read_indices(primitive, buffers) {
@@ -71,7 +91,15 @@ pub fn primitive_mesh(
             return None;
         }
     };
-    let normals = read_vec3(primitive, buffers, "NORMAL");
+    let normals = read_vec3(primitive, buffers, "NORMAL").map(|normals| {
+        normals
+            .into_iter()
+            .map(|n| {
+                let n = basis.vector([n[0] as f64, n[1] as f64, n[2] as f64]);
+                [n[0] as f32, n[1] as f32, n[2] as f32]
+            })
+            .collect::<Vec<_>>()
+    });
     let uvs = read_vec2(primitive, buffers, "TEXCOORD_0").map(|uvs| {
         uvs.into_iter()
             .map(|[u, v]| [u, 1.0 - v])
@@ -88,6 +116,14 @@ pub fn primitive_mesh(
         return invalid(warn);
     }
     let (joints, weights) = read_skin_attributes(primitive, buffers, count, warn);
+    let triangles = if basis.flips_winding() {
+        triangles
+            .into_iter()
+            .map(|[a, b, c]| [a, c, b])
+            .collect::<Vec<_>>()
+    } else {
+        triangles
+    };
     let mesh = mesh::Mesh {
         positions: mesh::Positions::F32(positions),
         triangles,
@@ -526,6 +562,54 @@ mod tests {
         let (mesh, codes) = mesh_of(&document, &buffers);
         assert!(mesh.is_none());
         assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    #[test]
+    fn a_basis_change_bakes_positions_normals_and_winding() {
+        let mut bytes = triangle_bytes();
+        for _ in 0..3 {
+            for value in [0f32, 1., 0.] {
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[r#"{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":36}"#],
+            bytes,
+        );
+        let primitive = document
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let mut warn = Vec::new();
+        let z_up = BasisChange::new(project::CoordinateSystem::new(
+            project::Axis::PosZ,
+            project::Handedness::Right,
+        ));
+        let mesh = primitive_mesh_with_basis(&primitive, &buffers, &mut warn, &z_up).unwrap();
+        assert_eq!(
+            mesh.positions,
+            mesh::Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]])
+        );
+        assert_eq!(mesh.normals, Some(vec![[0., 0., 1.]; 3]));
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+
+        let left = BasisChange::new(project::CoordinateSystem::new(
+            project::Axis::PosY,
+            project::Handedness::Left,
+        ));
+        let mesh = primitive_mesh_with_basis(&primitive, &buffers, &mut warn, &left).unwrap();
+        assert_eq!(
+            mesh.positions,
+            mesh::Positions::F32(vec![[0., 0., 0.], [-1., 0., 0.], [0., 1., 0.]])
+        );
+        assert_eq!(mesh.normals, Some(vec![[0., 1., 0.]; 3]));
+        assert_eq!(mesh.triangles, vec![[0, 2, 1]]);
     }
 
     #[test]
