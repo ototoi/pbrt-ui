@@ -165,6 +165,67 @@ pub fn unset_swatch() -> impl IntoElement {
     .size_full()
 }
 
+/// The light parameter that carries the overall brightness of `kind` /
+/// `implementation`, when it has one. Point and spot use `power`;
+/// distant and infinite use `illuminance`; an area light has neither
+/// (its `L` and `scale` are the brightness).
+pub fn light_brightness(kind: &str, implementation: &str) -> Option<&'static str> {
+    match kind {
+        "light" => match implementation {
+            "point" | "spot" => Some("power"),
+            "distant" | "infinite" => Some("illuminance"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `name` is one of a component's everyday "main" rows. The
+/// other rows fold into the component's Details section. `brightness_set`
+/// says whether the light's brightness parameter is actually given; when
+/// it is not, the colour row and `scale` carry the brightness instead.
+/// Components without a curated list keep every row in the main section.
+pub fn is_main_parameter(
+    kind: &str,
+    implementation: &str,
+    name: &str,
+    brightness_set: bool,
+) -> bool {
+    match kind {
+        "light" | "area_light" => {
+            let colour = match kind {
+                "area_light" => "L",
+                _ if matches!(implementation, "distant" | "infinite") => "L",
+                _ => "I",
+            };
+            name == colour
+                || (light_brightness(kind, implementation) == Some(name) && brightness_set)
+                || (name == "scale" && !brightness_set)
+                || (implementation == "spot" && matches!(name, "coneangle" | "conedelta"))
+        }
+        "camera" => matches!(name, "fov" | "lensradius" | "focaldistance"),
+        "film" => matches!(name, "filename" | "xresolution" | "yresolution"),
+        "sampler" => name == "pixelsamples",
+        "integrator" => false,
+        _ => true,
+    }
+}
+
+/// The Skin component's collapsed header: only how many joints it has.
+pub fn joint_count_label(count: u64) -> String {
+    format!("{count} joint{}", if count == 1 { "" } else { "s" })
+}
+
+/// A friendlier Inspector label for a PBRT parameter, when the raw name
+/// is not what a person would call it. `None` keeps the raw name.
+pub fn parameter_label(kind: &str, name: &str) -> Option<&'static str> {
+    match (kind, name) {
+        ("camera", "lensradius") => Some("Blur (lens radius)"),
+        ("camera", "focaldistance") => Some("Focus distance"),
+        _ => None,
+    }
+}
+
 /// The text after a component's title: its implementation, or what it
 /// points at.
 pub fn subtitle(component: &Value, items: &Value) -> String {
@@ -541,6 +602,144 @@ mod tests {
             "fog": {"kind":"resource","resource_kind":"medium","name":"fog"},
             "a": {"kind":"asset","name":"bunny.ply"}
         })
+    }
+
+    /// A light's first screen is brightness + colour (and the spot cone):
+    /// power when given, otherwise the colour row and scale; placement
+    /// and the rest fold into Details.
+    #[test]
+    fn light_main_rows_follow_brightness_and_kind() {
+        // Point: no power given -> I and scale carry the brightness.
+        assert!(is_main_parameter("light", "point", "I", false));
+        assert!(is_main_parameter("light", "point", "scale", false));
+        assert!(!is_main_parameter("light", "point", "power", false));
+        assert!(!is_main_parameter("light", "point", "from", false));
+        // Power given -> it is the brightness; scale steps back.
+        assert!(is_main_parameter("light", "point", "power", true));
+        assert!(!is_main_parameter("light", "point", "scale", true));
+        // Spot adds its cone; from/to stay in Details.
+        for name in ["I", "scale", "coneangle", "conedelta"] {
+            assert!(is_main_parameter("light", "spot", name, false), "{name}");
+        }
+        assert!(!is_main_parameter("light", "spot", "from", false));
+        assert!(!is_main_parameter("light", "spot", "to", false));
+        // Distant / infinite colour is L; illuminance is their
+        // brightness when given.
+        assert!(is_main_parameter("light", "distant", "L", false));
+        assert!(is_main_parameter("light", "infinite", "scale", false));
+        assert!(!is_main_parameter("light", "infinite", "filename", false));
+        assert!(is_main_parameter("light", "distant", "illuminance", true));
+        assert!(!is_main_parameter("light", "distant", "scale", true));
+        // An area light has no power: L and scale are the brightness.
+        assert!(is_main_parameter("area_light", "diffuse", "L", false));
+        assert!(is_main_parameter("area_light", "diffuse", "scale", false));
+        assert!(!is_main_parameter(
+            "area_light",
+            "diffuse",
+            "twosided",
+            false
+        ));
+        assert!(!is_main_parameter(
+            "area_light",
+            "diffuse",
+            "nsamples",
+            false
+        ));
+        // The brightness parameter per light kind.
+        assert_eq!(light_brightness("light", "point"), Some("power"));
+        assert_eq!(light_brightness("light", "spot"), Some("power"));
+        assert_eq!(light_brightness("light", "distant"), Some("illuminance"));
+        assert_eq!(light_brightness("light", "infinite"), Some("illuminance"));
+        assert_eq!(light_brightness("area_light", "diffuse"), None);
+    }
+
+    /// The camera's first screen is the lens and depth of field; the
+    /// frame, shutter and half-fov overrides fold into Details.
+    #[test]
+    fn camera_main_rows_are_fov_and_depth_of_field() {
+        for name in ["fov", "lensradius", "focaldistance"] {
+            assert!(
+                is_main_parameter("camera", "perspective", name, false),
+                "{name}"
+            );
+        }
+        for name in [
+            "screenwindow",
+            "frameaspectratio",
+            "shutteropen",
+            "shutterclose",
+            "halffov",
+        ] {
+            assert!(
+                !is_main_parameter("camera", "perspective", name, false),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parameter_label("camera", "lensradius"),
+            Some("Blur (lens radius)")
+        );
+        assert_eq!(
+            parameter_label("camera", "focaldistance"),
+            Some("Focus distance")
+        );
+        assert_eq!(parameter_label("camera", "fov"), None);
+        assert_eq!(parameter_label("light", "lensradius"), None);
+    }
+
+    /// Render Settings keeps resolution, sample count and the output name
+    /// on the first screen; every other Film, Sampler and Integrator row
+    /// folds into Details.
+    #[test]
+    fn render_settings_main_rows_are_resolution_samples_and_output() {
+        for name in ["filename", "xresolution", "yresolution"] {
+            assert!(is_main_parameter("film", "rgb", name, false), "{name}");
+        }
+        for name in [
+            "pixelbounds",
+            "cropwindow",
+            "scale",
+            "diagonal",
+            "maxcomponentvalue",
+            "iso",
+            "whitebalance",
+            "sensor",
+        ] {
+            assert!(!is_main_parameter("film", "rgb", name, false), "{name}");
+        }
+        assert!(is_main_parameter(
+            "sampler",
+            "zsobol",
+            "pixelsamples",
+            false
+        ));
+        for name in ["randomization", "seed"] {
+            assert!(
+                !is_main_parameter("sampler", "zsobol", name, false),
+                "{name}"
+            );
+        }
+        // The stratified sampler's own counts are Details too.
+        assert!(!is_main_parameter(
+            "sampler",
+            "stratified",
+            "xsamples",
+            false
+        ));
+        assert!(!is_main_parameter("integrator", "path", "maxdepth", false));
+        assert!(!is_main_parameter(
+            "integrator",
+            "path",
+            "lightsamplestrategy",
+            false
+        ));
+    }
+
+    #[test]
+    fn skin_header_counts_joints_without_listing_them() {
+        assert_eq!(joint_count_label(0), "0 joints");
+        assert_eq!(joint_count_label(1), "1 joint");
+        assert_eq!(joint_count_label(12), "12 joints");
     }
 
     #[test]

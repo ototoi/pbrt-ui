@@ -3051,6 +3051,7 @@ impl Session {
             import_warnings: 0,
             folded: Default::default(),
             folded_path: None,
+            inspector_details_open: Default::default(),
             transform_matrix: false,
             edit_feedback: Default::default(),
             colour_dialogs: Default::default(),
@@ -3075,6 +3076,14 @@ impl Session {
         self.folded.unfold(kind);
         if let Some(path) = &self.folded_path {
             let _ = self.folded.save(path);
+        }
+    }
+
+    /// Open or close one Inspector Details section. UI-only: nothing is
+    /// written to the project or the fold file.
+    pub(super) fn toggle_inspector_details(&mut self, key: &str) {
+        if !self.inspector_details_open.remove(key) {
+            self.inspector_details_open.insert(key.to_owned());
         }
     }
 }
