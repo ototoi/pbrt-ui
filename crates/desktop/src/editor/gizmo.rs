@@ -2,7 +2,7 @@
 //! the one edit a drag commits. The core re-checks every edit.
 use project::math::{Mat4, inverse};
 use project::transform_trs::decompose;
-use scene_view::preview::gizmo::Drag;
+use scene_view::preview::gizmo::{Drag, Tool};
 use serde_json::{Value, json};
 
 /// The form id of gizmo commits, so a refusal can put the preview back.
@@ -19,17 +19,23 @@ pub struct Target {
     pub parent: Mat4,
     /// The current TRS, sent back unchanged for the parts a move keeps.
     pub trs: Option<Value>,
+    /// Cameras carry a `Scale -1 1 1` in their local matrix for
+    /// right-handed scenes, so their drags use the matrix path and the
+    /// scale tool is refused.
+    pub camera: bool,
 }
 
 /// The selected node as a gizmo target, or why it has no gizmo.
 pub fn target(details: &Value) -> Result<Target, String> {
     let node = &details["node"];
+    let object = node["object"].as_str();
     if !matches!(
-        node["object"].as_str(),
-        Some("group" | "shape" | "light" | "instance")
+        object,
+        Some("group" | "shape" | "light" | "camera" | "instance")
     ) {
-        return Err("Select a group, shape, light or instance to move it".into());
+        return Err("Select a group, shape, light, camera or instance to move it".into());
     }
+    let camera = object == Some("camera");
     let component = node["components"]
         .as_array()
         .into_iter()
@@ -61,7 +67,10 @@ pub fn target(details: &Value) -> Result<Target, String> {
         world: start,
         pivot: None,
         parent,
-        trs: local["trs"].is_object().then(|| local["trs"].clone()),
+        // A camera's mirrored local matrix has no faithful TRS; use
+        // the existing matrix path for all its edits.
+        trs: (!camera && local["trs"].is_object()).then(|| local["trs"].clone()),
+        camera,
     })
 }
 
@@ -75,6 +84,11 @@ fn matrix(value: &Value) -> Option<Mat4> {
 }
 
 impl Target {
+    /// Why `tool` cannot drag this target, if it cannot. Cameras move and
+    /// rotate but never scale.
+    pub fn tool_error(&self, tool: Tool) -> Option<&'static str> {
+        (self.camera && tool == Tool::Scale).then_some("Cameras do not scale")
+    }
     pub fn origin(&self) -> [f64; 3] {
         let m = &self.world.0;
         [m[3], m[7], m[11]]
@@ -171,6 +185,7 @@ fn matrix_edit(node_id: &str, matrix: [f64; 16]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{Drag, Mat4, inverse, matrix, target};
+    use scene_view::preview::gizmo::Tool;
     use serde_json::{Value, json};
 
     fn details(world: Mat4, local: Mat4, parent: &str, trs: Value) -> Value {
@@ -219,9 +234,48 @@ mod tests {
         animated["node"]["components"][0]["local"]["matrix"] = Value::Null;
         animated["node"]["components"][0]["local"]["matrix_reason"] = json!("animated");
         assert!(target(&animated).unwrap_err().contains("animated"));
-        let mut camera = details(shear, shear, "group", Value::Null);
+    }
+
+    /// A camera's local matrix carries the right-handed `Scale -1 1 1`,
+    /// which a TRS round-trip would lose, so every camera drag commits
+    /// the existing matrix path. The scale tool is refused.
+    #[test]
+    fn cameras_move_and_rotate_as_matrices_and_do_not_scale() {
+        let local = Mat4::translation(1., 2., 3.)
+            .compose(Mat4::rotation(20., 0., 1., 0.))
+            .compose(Mat4::scale(-1., 1., 1.));
+        let trs = json!({"translation":[1.,2.,3.],"rotation_euler_degrees":[0.,20.,0.],"scale":[-1.,1.,1.]});
+        let mut camera = details(local, local, "root", trs);
         camera["node"]["object"] = json!("camera");
-        assert!(target(&camera).is_err());
+        let camera_target = target(&camera).unwrap();
+        assert!(camera_target.camera);
+        assert_eq!(
+            camera_target.tool_error(Tool::Scale),
+            Some("Cameras do not scale")
+        );
+        assert_eq!(camera_target.tool_error(Tool::Move), None);
+        assert_eq!(camera_target.tool_error(Tool::Rotate), None);
+
+        let moved = camera_target.edit(Drag::Move([1., 0., 0.])).unwrap();
+        assert_eq!(moved["kind"], "set_local_matrix");
+        let moved = matrix(&moved["matrix"]).unwrap();
+        assert!((moved.0[3] - 2.).abs() < 1e-12);
+        // The linear part (including the mirror) is untouched by a move.
+        for index in [0, 1, 2, 4, 5, 6, 8, 9, 10] {
+            assert!((moved.0[index] - local.0[index]).abs() < 1e-12);
+        }
+
+        let rotated = camera_target
+            .edit(Drag::Rotate {
+                axis: [0., 0., 1.],
+                degrees: 45.,
+            })
+            .unwrap();
+        assert_eq!(rotated["kind"], "set_local_matrix");
+
+        let shape = target(&details(local, local, "root", Value::Null)).unwrap();
+        assert!(!shape.camera);
+        assert_eq!(shape.tool_error(Tool::Scale), None);
     }
 
     fn vec3(value: &Value) -> Vec<f64> {

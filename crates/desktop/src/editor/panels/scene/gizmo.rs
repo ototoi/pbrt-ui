@@ -130,6 +130,9 @@ impl EditorPanel {
             Ok(target) => target,
             Err(reason) => return Some(Err(reason)),
         };
+        if let Some(reason) = target.tool_error(self.gizmo_tool) {
+            return Some(Err(reason.into()));
+        }
         let bounds_center = session.selection_bounds_center;
         if self.gizmo_center {
             target.pivot = bounds_center;
