@@ -364,7 +364,8 @@ pub(crate) fn parse_sequence_start(
 }
 
 /// Sequence start: output folder, frame range and samples per pixel.
-/// Defaults are the whole timeline and the scene's sample value.
+/// Defaults are the whole timeline and the current render settings' sample
+/// value (an empty field sends no per-sequence override).
 pub(crate) fn sequence_render(
     window: &mut Window,
     cx: &mut App,
@@ -375,7 +376,7 @@ pub(crate) fn sequence_render(
     let output = cx.new(|cx| InputState::new(window, cx).placeholder("Output folder"));
     let start = cx.new(|cx| InputState::new(window, cx).default_value("0"));
     let end = cx.new(|cx| InputState::new(window, cx).default_value(frame_count.to_string()));
-    let samples = cx.new(|cx| InputState::new(window, cx).placeholder("Scene"));
+    let samples = cx.new(|cx| InputState::new(window, cx).placeholder("Current"));
     let error = cx.new(|_| String::new());
     let on_start: OnSequenceStart = Rc::new(on_start);
     for field in [&output, &start, &end, &samples] {
@@ -448,7 +449,7 @@ pub(crate) fn sequence_render(
                         div()
                             .pt_1()
                             .text_color(rgb(0x9098a6))
-                            .child("Samples per pixel (empty = scene)"),
+                            .child("Samples per pixel (empty = current render settings)"),
                     )
                     .child(Input::new(&samples).w_full())
                     .when(!error_text.is_empty(), |column| {
@@ -555,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn sequence_start_defaults_to_the_whole_timeline_and_scene_samples() {
+    fn sequence_start_defaults_to_the_whole_timeline_and_no_sample_override() {
         let options = parse_sequence_start("/tmp/frames", "0", "48", "", 48).unwrap();
         assert_eq!(
             options,
