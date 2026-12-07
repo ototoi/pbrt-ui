@@ -434,6 +434,19 @@ pub(crate) fn sequence_frame_count(duration_seconds: f64, fps: u32) -> u64 {
     frames.max(1)
 }
 
+/// Validate the output folder on its own, so the dialog can show the
+/// message directly under that field and stay open.
+pub(crate) fn validate_sequence_output_dir(output_dir: &str) -> Result<(), String> {
+    let output_dir = output_dir.trim();
+    if output_dir.is_empty() {
+        return Err("Choose an output folder".into());
+    }
+    if !std::path::Path::new(output_dir).is_absolute() {
+        return Err("Choose an absolute folder path.".into());
+    }
+    Ok(())
+}
+
 /// Validate the sequence start dialog. `frame_count` is the timeline's
 /// whole range, so the defaults `0` and `frame_count` mean "all frames".
 pub(crate) fn parse_sequence_start(
@@ -444,9 +457,7 @@ pub(crate) fn parse_sequence_start(
     frame_count: u64,
 ) -> Result<SequenceStart, String> {
     let output_dir = output_dir.trim();
-    if output_dir.is_empty() {
-        return Err("Choose an output folder".into());
-    }
+    validate_sequence_output_dir(output_dir)?;
     let parse_frame = |text: &str, label: &str| -> Result<u64, String> {
         text.trim()
             .parse::<u64>()
@@ -494,6 +505,7 @@ pub(crate) fn sequence_render(
     let end = cx.new(|cx| InputState::new(window, cx).default_value(frame_count.to_string()));
     let samples = cx.new(|cx| InputState::new(window, cx).placeholder("Current"));
     let error = cx.new(|_| String::new());
+    let output_error = cx.new(|_| String::new());
     let on_start: OnSequenceStart = Rc::new(on_start);
     for field in [&output, &start, &end, &samples] {
         let output = output.clone();
@@ -501,6 +513,7 @@ pub(crate) fn sequence_render(
         let end = end.clone();
         let samples = samples.clone();
         let error = error.clone();
+        let output_error = output_error.clone();
         let on_start = on_start.clone();
         window
             .subscribe(field, cx, move |_, event: &InputEvent, window, cx| {
@@ -512,6 +525,7 @@ pub(crate) fn sequence_render(
                         &end,
                         &samples,
                         &error,
+                        &output_error,
                         frame_count,
                         window,
                         cx,
@@ -527,8 +541,10 @@ pub(crate) fn sequence_render(
         let end_ok = end.clone();
         let samples_ok = samples.clone();
         let error_ok = error.clone();
+        let output_error_ok = output_error.clone();
         let on_start_ok = on_start.clone();
         let error_text = error.read(cx).clone();
+        let output_error_text = output_error.read(cx).clone();
         dialog
             .title(title)
             .child(
@@ -552,6 +568,9 @@ pub(crate) fn sequence_render(
                                     }),
                             ),
                     )
+                    .when(!output_error_text.is_empty(), |column| {
+                        column.child(div().text_color(rgb(0xd99a74)).child(output_error_text))
+                    })
                     .child(div().pt_1().text_color(rgb(0x9098a6)).child("Start frame"))
                     .child(Input::new(&start).w_full())
                     .child(
@@ -591,6 +610,7 @@ pub(crate) fn sequence_render(
                                     &end_ok,
                                     &samples_ok,
                                     &error_ok,
+                                    &output_error_ok,
                                     frame_count,
                                     window,
                                     cx,
@@ -609,6 +629,7 @@ fn submit_sequence_start(
     end: &Entity<InputState>,
     samples: &Entity<InputState>,
     error: &Entity<String>,
+    output_error: &Entity<String>,
     frame_count: u64,
     window: &mut Window,
     cx: &mut App,
@@ -617,6 +638,21 @@ fn submit_sequence_start(
     let start_frame = start.read(cx).value();
     let end_frame = end.read(cx).value();
     let samples_per_pixel = samples.read(cx).value();
+    if let Err(message) = validate_sequence_output_dir(&output_dir) {
+        output_error.update(cx, |text, cx| {
+            *text = message;
+            cx.notify();
+        });
+        error.update(cx, |text, cx| {
+            text.clear();
+            cx.notify();
+        });
+        return;
+    }
+    output_error.update(cx, |text, cx| {
+        text.clear();
+        cx.notify();
+    });
     match parse_sequence_start(
         &output_dir,
         &start_frame,
@@ -680,6 +716,14 @@ mod tests {
         assert_eq!(sequence_frame_count(2.0, 24), 48);
         assert_eq!(sequence_frame_count(1.5, 24), 36);
         assert_eq!(sequence_frame_count(0.0, 24), 1);
+    }
+
+    #[test]
+    fn sequence_start_requires_an_absolute_output_folder() {
+        let error = parse_sequence_start("frames/shot", "0", "48", "", 48).unwrap_err();
+        assert_eq!(error, "Choose an absolute folder path.");
+        let output = std::env::temp_dir().join("frames");
+        assert!(parse_sequence_start(output.to_str().unwrap(), "0", "48", "", 48).is_ok());
     }
 
     #[test]
