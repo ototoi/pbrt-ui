@@ -84,6 +84,207 @@ pub(super) fn rest_dropped_instance(
     Some(edit)
 }
 
+/// The bottom of the active scene's geometry along its up axis, or `None`
+/// when it has no measurable shape. Create uses it as the floor a new
+/// shape rests on.
+pub(super) fn scene_floor(
+    session: &project::ProjectSession,
+    assets_root: &Path,
+    cache: &mut MeshBoundsCache,
+) -> Option<f64> {
+    let snapshot = session.snapshot();
+    let scene = snapshot.scene_view().ok()?;
+    let evaluated = project::evaluate(&scene).ok()?;
+    let up = scene.scene.coordinate_system.up_vector();
+    let mut lowest: Option<f64> = None;
+    let mut stack = vec![scene.scene.world];
+    while let Some(id) = stack.pop() {
+        let Some(node) = scene.scene.nodes.get(&id) else {
+            continue;
+        };
+        if !node.active {
+            continue;
+        }
+        match &node.data {
+            project::NodeKind::Scope { children, .. } => {
+                stack.extend(children.iter().copied());
+            }
+            project::NodeKind::Entity {
+                entity: project::EntityKind::Shape,
+                implementation,
+                parameters,
+                ..
+            } => {
+                let Some(state) = evaluated.nodes.get(&id) else {
+                    continue;
+                };
+                if let Some(value) = shape_lowest(
+                    scene.document,
+                    assets_root,
+                    &snapshot,
+                    implementation,
+                    parameters,
+                    state.transform,
+                    up,
+                    cache,
+                ) {
+                    lowest = Some(lowest.map_or(value, |current| current.min(value)));
+                }
+            }
+            project::NodeKind::Instance { definition } => {
+                let Some(state) = evaluated.nodes.get(&id) else {
+                    continue;
+                };
+                definition_floor(
+                    scene.document,
+                    assets_root,
+                    &snapshot,
+                    &evaluated,
+                    *definition,
+                    state.transform,
+                    up,
+                    cache,
+                    &mut lowest,
+                    0,
+                );
+            }
+            _ => {}
+        }
+    }
+    lowest.filter(|value| value.is_finite())
+}
+
+/// The shapes of an instanced definition, measured in world space through
+/// the instance's transform. A nested instance composes its own local
+/// transform into the world matrix it passes down.
+#[allow(clippy::too_many_arguments)]
+fn definition_floor(
+    document: &ProjectDocument,
+    assets_root: &Path,
+    snapshot: &ProjectSnapshot,
+    evaluated: &project::EvaluatedScene,
+    definition: ResourceId,
+    instance_world: Mat4,
+    up: [f64; 3],
+    cache: &mut MeshBoundsCache,
+    lowest: &mut Option<f64>,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Some(scope) = document
+        .resources
+        .get(&definition)
+        .and_then(|resource| resource.definition_scope)
+    else {
+        return;
+    };
+    let mut stack = vec![scope];
+    while let Some(id) = stack.pop() {
+        let Some(node) = document.definition_nodes.get(&id) else {
+            continue;
+        };
+        if !node.active {
+            continue;
+        }
+        let Some(state) = evaluated.nodes.get(&id) else {
+            continue;
+        };
+        let world = instance_world.compose(state.transform);
+        match &node.data {
+            project::NodeKind::Scope { children, .. } => {
+                stack.extend(children.iter().copied());
+            }
+            project::NodeKind::Entity {
+                entity: project::EntityKind::Shape,
+                implementation,
+                parameters,
+                ..
+            } => {
+                if let Some(value) = shape_lowest(
+                    document,
+                    assets_root,
+                    snapshot,
+                    implementation,
+                    parameters,
+                    world,
+                    up,
+                    cache,
+                ) {
+                    *lowest = Some(lowest.map_or(value, |current| current.min(value)));
+                }
+            }
+            project::NodeKind::Instance { definition } => {
+                definition_floor(
+                    document,
+                    assets_root,
+                    snapshot,
+                    evaluated,
+                    *definition,
+                    world,
+                    up,
+                    cache,
+                    lowest,
+                    depth + 1,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Move a shape preset's view so its look-at point lies on the scene
+/// floor. `make_body` then rests the shape's own bottom on that point;
+/// both view points move together so the eye distance (and therefore the
+/// created size) is unchanged.
+pub(super) fn ground_created_shape(
+    session: &project::ProjectSession,
+    assets_root: &Path,
+    cache: &mut MeshBoundsCache,
+    edit: &dto::ProjectEdit,
+) -> Option<dto::ProjectEdit> {
+    let dto::ProjectEdit::CreatePreset {
+        preset,
+        view: Some(view),
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    let preset = project::presets::builtin(project::ResourceId(*preset))?;
+    if preset.category != "shape" {
+        return None;
+    }
+    let floor = scene_floor(session, assets_root, cache).unwrap_or(0.);
+    let snapshot = session.snapshot();
+    let scene = snapshot.scene_view().ok()?;
+    let up = scene.scene.coordinate_system.up_vector();
+    // Move the whole view so its look-at point lies on the floor. The
+    // eye moves with it, so the eye distance (and the created size) is
+    // unchanged; `make_body` then rests the shape's bottom on look_at.
+    let current = (0..3)
+        .map(|axis| view.look_at[axis] * up[axis])
+        .sum::<f64>();
+    let shift = up.map(|axis| axis * (floor - current));
+    if shift.iter().all(|value| *value == 0.) {
+        return None;
+    }
+    let mut edit = edit.clone();
+    if let dto::ProjectEdit::CreatePreset {
+        view: Some(view_out),
+        ..
+    } = &mut edit
+    {
+        for point in [&mut view_out.position, &mut view_out.look_at] {
+            for (axis, value) in point.iter_mut().enumerate() {
+                *value += shift[axis];
+            }
+        }
+    }
+    Some(edit)
+}
+
 /// Lowest point of a definition along `direction`, in the definition's
 /// own coordinates (`direction` need not be unit length).
 #[cfg(test)]

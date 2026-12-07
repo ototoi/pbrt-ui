@@ -1043,7 +1043,13 @@ impl CoreState {
                         &mut active.mesh_bounds.borrow_mut(),
                         wire_edit,
                     );
-                    let wire_edit = rested.as_ref().unwrap_or(wire_edit);
+                    let grounded = super::instance_rest::ground_created_shape(
+                        &validation_session,
+                        &assets_root,
+                        &mut active.mesh_bounds.borrow_mut(),
+                        rested.as_ref().unwrap_or(wire_edit),
+                    );
+                    let wire_edit = grounded.as_ref().or(rested.as_ref()).unwrap_or(wire_edit);
                     validate_item_edit(
                         wire_edit,
                         validation_session.document(),

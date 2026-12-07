@@ -17,23 +17,41 @@ pub fn accepts_saved_layout(version: Option<usize>) -> bool {
 /// a sibling file to `layout.json`, keyed by viewport name so additional
 /// viewport panels can retain independent state later.
 pub fn overlays_visible(bytes: &[u8], viewport: &str) -> Option<bool> {
+    viewport_flag(bytes, viewport, "overlays")
+}
+
+/// Whether the Scene viewport's snap toggle is on. Missing means the
+/// caller's default (off, which keeps Ctrl as the temporary snap).
+pub fn snapping_enabled(bytes: &[u8], viewport: &str) -> Option<bool> {
+    viewport_flag(bytes, viewport, "snapping")
+}
+
+fn viewport_flag(bytes: &[u8], viewport: &str, key: &str) -> Option<bool> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     (value["version"] == 1)
-        .then(|| value["viewports"][viewport]["overlays"].as_bool())
+        .then(|| value["viewports"][viewport][key].as_bool())
         .flatten()
 }
 
 pub fn save_overlays(path: &Path, viewport: &str, visible: bool) -> std::io::Result<()> {
-    let mut value = std::fs::read(path)
+    save_viewport_flag(path, viewport, "overlays", visible)
+}
+
+pub fn save_snapping(path: &Path, viewport: &str, enabled: bool) -> std::io::Result<()> {
+    save_viewport_flag(path, viewport, "snapping", enabled)
+}
+
+fn save_viewport_flag(path: &Path, viewport: &str, key: &str, value: bool) -> std::io::Result<()> {
+    let mut root = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(|value| value["version"] == 1)
         .unwrap_or_else(|| json!({"version": 1, "viewports": {}}));
-    value["viewports"][viewport]["overlays"] = json!(visible);
+    root["viewports"][viewport][key] = json!(value);
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec_pretty(&root).map_err(std::io::Error::other)?;
     std::fs::write(&temporary, bytes)?;
     std::fs::rename(temporary, path)
 }
@@ -210,14 +228,34 @@ mod tests {
     }
 
     #[test]
+    fn viewport_snap_preferences_are_independent_and_versioned() {
+        let bytes =
+            br#"{"version":1,"viewports":{"Scene":{"snapping":true},"Other":{"snapping":false}}}"#;
+        assert_eq!(snapping_enabled(bytes, "Scene"), Some(true));
+        assert_eq!(snapping_enabled(bytes, "Other"), Some(false));
+        assert_eq!(snapping_enabled(bytes, "Missing"), None);
+        assert_eq!(
+            snapping_enabled(
+                br#"{"version":2,"viewports":{"Scene":{"snapping":true}}}"#,
+                "Scene"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn saving_one_viewport_preserves_the_others() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("viewport-overlays.json");
         save_overlays(&path, "Scene", false).unwrap();
         save_overlays(&path, "Other", true).unwrap();
+        save_snapping(&path, "Scene", true).unwrap();
+        save_snapping(&path, "Other", false).unwrap();
         let bytes = std::fs::read(path).unwrap();
         assert_eq!(overlays_visible(&bytes, "Scene"), Some(false));
         assert_eq!(overlays_visible(&bytes, "Other"), Some(true));
+        assert_eq!(snapping_enabled(&bytes, "Scene"), Some(true));
+        assert_eq!(snapping_enabled(&bytes, "Other"), Some(false));
     }
 
     #[test]

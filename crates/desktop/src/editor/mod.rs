@@ -382,8 +382,12 @@ struct EditorPanel {
     gizmo_tool: scene_view::preview::gizmo::Tool,
     gizmo_space: panels::scene::Space,
     gizmo_center: bool,
+    /// Scene viewport snap toggle; Ctrl inverts it for one drag.
+    snap_enabled: bool,
     overlays_visible: bool,
-    overlays_path: Option<std::path::PathBuf>,
+    /// `.pbrtui/viewport-overlays.json`: per-viewport overlay and snap
+    /// preferences. UI state only, never the project format.
+    viewport_state_path: Option<std::path::PathBuf>,
     /// Scene toolbar: the render film's aspect frame over the viewport.
     render_frame_visible: bool,
     /// When the Jobs panel first saw each job, and its final elapsed time.

@@ -215,9 +215,35 @@ pub(crate) fn make_body(
     coordinate_system: CoordinateSystem,
     view: Option<PresetView>,
 ) -> Vec<Node> {
+    make_body_with_cube(preset, coordinate_system, view, None)
+}
+
+/// `make_body` with the mesh a view-sized cube uses. Without a view (or
+/// without a generated mesh) the built-in unit cube is used.
+pub(crate) fn make_body_with_cube(
+    preset: &BuiltinPreset,
+    coordinate_system: CoordinateSystem,
+    view: Option<PresetView>,
+    cube_mesh: Option<crate::AssetId>,
+) -> Vec<Node> {
+    make_body_with_cube_at(preset, coordinate_system, view, cube_mesh, Mat4::identity())
+}
+
+/// `make_body_with_cube` with the world-from-local transform the body
+/// inherits at its insertion point.
+pub(crate) fn make_body_with_cube_at(
+    preset: &BuiltinPreset,
+    coordinate_system: CoordinateSystem,
+    view: Option<PresetView>,
+    cube_mesh: Option<crate::AssetId>,
+    inherited: Mat4,
+) -> Vec<Node> {
     if preset.name == "instance.object" || preset.name == "group.empty" {
         return Vec::new();
     }
+    // The view-sized body keeps the old world size: the shape's own
+    // parameters carry it instead of a Scale node.
+    let size = view.map(view_scale).unwrap_or(1.);
     let (entity, implementation, mut parameters) = match preset.name {
         "camera.perspective" => (
             EntityKind::Camera,
@@ -227,28 +253,31 @@ pub(crate) fn make_body(
         "shape.sphere" | "area.sphere" => (
             EntityKind::Shape,
             "sphere",
-            vec![Parameter::floats("radius", [1.])],
+            vec![Parameter::floats("radius", [size])],
         ),
         "shape.disk" => (
             EntityKind::Shape,
             "disk",
-            vec![Parameter::floats("radius", [1.])],
+            vec![Parameter::floats("radius", [size])],
         ),
         "shape.cylinder" => (
             EntityKind::Shape,
             "cylinder",
             vec![
-                Parameter::floats("radius", [1.]),
-                Parameter::floats("zmin", [-1.]),
-                Parameter::floats("zmax", [1.]),
+                Parameter::floats("radius", [size]),
+                Parameter::floats("zmin", [-size]),
+                Parameter::floats("zmax", [size]),
             ],
         ),
         // Bilinear patch corners p00, p10, p01, p11 with dp/du × dp/dv
         // up: the object-space normal is +Y and a rotation aligns it with
         // the scene's up axis.
-        "shape.floor" => (EntityKind::Shape, "bilinearmesh", plane_points(5.)),
-        "shape.plane" | "area.quad" => (EntityKind::Shape, "bilinearmesh", plane_points(0.5)),
-        // The session adds the built-in record the filename refers to.
+        "shape.floor" => (EntityKind::Shape, "bilinearmesh", plane_points(5. * size)),
+        "shape.plane" | "area.quad" => {
+            (EntityKind::Shape, "bilinearmesh", plane_points(0.5 * size))
+        }
+        // The session adds the built-in record the filename refers to, or
+        // the generated mesh whose vertices carry the view size.
         "shape.cube" => (
             EntityKind::Shape,
             "plymesh",
@@ -256,7 +285,9 @@ pub(crate) fn make_body(
                 value_type: "string".into(),
                 name: "filename".into(),
                 color_space: Default::default(),
-                values: ParameterValues::Assets(vec![crate::builtin_assets::CUBE_MESH.id]),
+                values: ParameterValues::Assets(vec![
+                    cube_mesh.unwrap_or(crate::builtin_assets::CUBE_MESH.id),
+                ]),
             }],
         ),
         // A point/spot light's default is a 100 W lamp: `power` scales
@@ -369,12 +400,25 @@ pub(crate) fn make_body(
     if preset.name != "camera.perspective"
         && let Some(view) = view
     {
-        let tenth = view_scale(view);
         let placement = if matches!(
             preset.name,
             "light.point" | "light.spot" | "light.distant" | "area.quad" | "area.sphere"
         ) {
             raised_light_position(view, coordinate_system.up_vector())
+        } else if preset.category == "shape" {
+            // The caller (core) has moved the view so its look-at point
+            // sits on the scene floor. The view is in the parent's local
+            // space: find the shape's world-space lowest point through
+            // the inherited transform, then bring the world-up lift
+            // back into local space.
+            let offset = grounding_offset(
+                preset.name,
+                size,
+                orientation.as_ref(),
+                inherited,
+                coordinate_system.up_vector(),
+            );
+            std::array::from_fn(|axis| view.look_at[axis] + offset[axis])
         } else {
             view.look_at
         };
@@ -384,18 +428,6 @@ pub(crate) fn make_body(
                 operation: StateOperation::Transform(TransformOperation::Translate(placement)),
             },
         ));
-        // Shapes and area-light bodies size to the view. Point and directional
-        // lights carry their own reach, and the camera takes its pose above.
-        if matches!(preset.category, "shape" | "area") {
-            nodes.push(Node::new(
-                "Scale",
-                NodeKind::State {
-                    operation: StateOperation::Transform(TransformOperation::Scale([
-                        tenth, tenth, tenth,
-                    ])),
-                },
-            ));
-        }
     }
     if let Some(rotation) = orientation {
         nodes.push(Node::new(
@@ -439,14 +471,152 @@ pub(crate) fn make_body(
     nodes
 }
 
+/// The built-in cube with its vertices scaled to `size`. Create uses this
+/// so a view-sized cube keeps a scale-1 node transform.
+pub(crate) fn scaled_cube_bytes(size: f64) -> Vec<u8> {
+    let mut cube = mesh::decode(crate::builtin_assets::CUBE_MESH.bytes)
+        .expect("the built-in cube is a valid mesh");
+    match &mut cube.positions {
+        mesh::Positions::F32(points) => {
+            for point in points {
+                for component in point {
+                    *component *= size as f32;
+                }
+            }
+        }
+        mesh::Positions::F64(points) => {
+            for point in points {
+                for component in point {
+                    *component *= size;
+                }
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    mesh::encode(&cube, &mut bytes).expect("the scaled built-in cube stays valid");
+    bytes
+}
+
+/// The linear part of `matrix` applied to a direction, without the
+/// translation.
+fn transform_direction(matrix: Mat4, direction: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|row| {
+        (0..3)
+            .map(|column| matrix.0[row * 4 + column] * direction[column])
+            .sum()
+    })
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|axis| a[axis] * b[axis]).sum()
+}
+
+/// The shape's lowest point along `direction`, in its own geometry
+/// coordinates. `direction` is the local up and need not be unit length.
+fn shape_lowest_point(preset: &str, size: f64, direction: [f64; 3]) -> [f64; 3] {
+    // The coordinate minimizing `direction · p` on a ±extent axis.
+    let lowest = |component: f64, extent: f64| {
+        if component > 0. { -extent } else { extent }
+    };
+    match preset {
+        "shape.sphere" => {
+            let length = dot(direction, direction).sqrt();
+            if length > 0. {
+                direction.map(|value| -size * value / length)
+            } else {
+                [0.; 3]
+            }
+        }
+        "shape.cube" => std::array::from_fn(|axis| lowest(direction[axis], size / 2.)),
+        "shape.cylinder" => {
+            let radial = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+            let mut point = if radial > 0. {
+                [
+                    -size * direction[0] / radial,
+                    -size * direction[1] / radial,
+                    0.,
+                ]
+            } else {
+                [0.; 3]
+            };
+            point[2] = lowest(direction[2], size);
+            point
+        }
+        "shape.disk" => {
+            let radial = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+            if radial > 0. {
+                [
+                    -size * direction[0] / radial,
+                    -size * direction[1] / radial,
+                    0.,
+                ]
+            } else {
+                [0.; 3]
+            }
+        }
+        "shape.floor" => [
+            lowest(direction[0], 5. * size),
+            0.,
+            lowest(direction[2], 5. * size),
+        ],
+        "shape.plane" => [
+            lowest(direction[0], 0.5 * size),
+            0.,
+            lowest(direction[2], 0.5 * size),
+        ],
+        _ => [0.; 3],
+    }
+}
+
+/// The local-space lift that puts the shape's world-space lowest point
+/// on the view's floor plane. `inherited` maps the preset's local space
+/// to world space; `view` is already in that local space.
+fn grounding_offset(
+    preset: &str,
+    size: f64,
+    orientation: Option<&TransformOperation>,
+    inherited: Mat4,
+    world_up: [f64; 3],
+) -> [f64; 3] {
+    let Some(world_to_local) = inverse(inherited) else {
+        return [0.; 3];
+    };
+    let orientation = match orientation {
+        Some(TransformOperation::Rotate { degrees, axis }) => {
+            Mat4::rotation(*degrees, axis[0], axis[1], axis[2])
+        }
+        _ => Mat4::identity(),
+    };
+    // World up in the shape's own geometry space: the inherited
+    // transform and the preset's orientation both map it back.
+    let local_up = transform_direction(world_to_local, world_up);
+    let shape_up = inverse(orientation).map_or(local_up, |orientation_to_local| {
+        transform_direction(orientation_to_local, local_up)
+    });
+    let bottom = shape_lowest_point(preset, size, shape_up);
+    let bottom_world = transform_direction(inherited, transform_direction(orientation, bottom));
+    let lift_world = world_up.map(|value| -dot(bottom_world, world_up) * value);
+    transform_direction(world_to_local, lift_world)
+}
+
 /// A placeable shape or area-light body is one tenth of its view distance.
-fn view_scale(view: PresetView) -> f64 {
+pub(crate) fn view_scale(view: PresetView) -> f64 {
     let delta = [
         view.position[0] - view.look_at[0],
         view.position[1] - view.look_at[1],
         view.position[2] - view.look_at[2],
     ];
-    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt() / 10.
+    round_two_digits((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt() / 10.)
+}
+
+/// Two significant digits, so a created shape gets `radius 0.74`, not
+/// `0.7449214804032933`.
+fn round_two_digits(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0. {
+        return value;
+    }
+    let step = 10f64.powf(value.log10().floor() - 1.);
+    (value / step).round() * step
 }
 
 /// `scale` that gives irradiance π (the default Environment Light's) at the
@@ -832,15 +1002,42 @@ fn text(name: &str, values: &[&str]) -> Parameter {
 mod tests {
     use super::*;
 
-    fn preset_scale(preset: &BuiltinPreset, view: PresetView) -> Option<[f64; 3]> {
-        make_body(preset, CoordinateSystem::default(), Some(view))
-            .into_iter()
-            .find_map(|node| match node.data {
-                NodeKind::State {
-                    operation: StateOperation::Transform(TransformOperation::Scale(scale)),
-                } => Some(scale),
-                _ => None,
-            })
+    fn maybe_param_floats(body: &[Node], entity: EntityKind, name: &str) -> Option<Vec<f64>> {
+        body.iter().find_map(|node| match &node.data {
+            NodeKind::Entity {
+                entity: kind,
+                parameters,
+                ..
+            } if *kind == entity => parameters
+                .iter()
+                .find(|parameter| parameter.name == name)
+                .and_then(|parameter| match &parameter.values {
+                    ParameterValues::Floats(values) => Some(
+                        values
+                            .iter()
+                            .map(|value| match value {
+                                FloatValue::Finite(value) => *value,
+                                _ => panic!("finite parameter"),
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                }),
+            _ => None,
+        })
+    }
+
+    fn param_floats(body: &[Node], entity: EntityKind, name: &str) -> Vec<f64> {
+        maybe_param_floats(body, entity, name).unwrap()
+    }
+
+    fn assert_no_scale_node(body: &[Node]) {
+        assert!(!body.iter().any(|node| matches!(
+            node.data,
+            NodeKind::State {
+                operation: StateOperation::Transform(TransformOperation::Scale(_))
+            }
+        )));
     }
 
     fn entity_parameters<'a>(body: &'a [Node], implementation: &str) -> &'a [Parameter] {
@@ -908,15 +1105,48 @@ mod tests {
     }
 
     #[test]
-    fn area_light_shapes_scale_to_one_tenth_of_the_view_distance() {
+    fn view_sizes_round_to_two_significant_digits() {
+        let size = |distance: f64| {
+            view_scale(PresetView {
+                position: [0., 0., distance],
+                look_at: [0., 0., 0.],
+            })
+        };
+        assert!((size(7.449214804032933) - 0.74).abs() < 1e-12);
+        assert!((size(123.4) - 12.).abs() < 1e-12);
+        assert_eq!(size(10.), 1.);
+    }
+
+    #[test]
+    fn create_bodies_take_their_size_from_shape_parameters() {
         let view = PresetView {
             position: [0., 0., 10.],
             look_at: [0., 0., 0.],
         };
-        assert_eq!(preset_scale(&AREA_QUAD, view), Some([1., 1., 1.]));
-        assert_eq!(preset_scale(&AREA_SPHERE, view), Some([1., 1., 1.]));
-        assert_eq!(preset_scale(&SHAPE_SPHERE, view), Some([1., 1., 1.]));
-        assert_eq!(preset_scale(&LIGHT_POINT, view), None);
+        let quad = make_body(&AREA_QUAD, CoordinateSystem::default(), Some(view));
+        assert_eq!(param_floats(&quad, EntityKind::Shape, "P")[0], -0.5);
+        assert_no_scale_node(&quad);
+        let sphere = make_body(&AREA_SPHERE, CoordinateSystem::default(), Some(view));
+        assert_eq!(param_floats(&sphere, EntityKind::Shape, "radius"), [1.]);
+        assert_no_scale_node(&sphere);
+        let shape = make_body(&SHAPE_SPHERE, CoordinateSystem::default(), Some(view));
+        assert_eq!(param_floats(&shape, EntityKind::Shape, "radius"), [1.]);
+        assert_no_scale_node(&shape);
+        assert_no_scale_node(&make_body(
+            &LIGHT_POINT,
+            CoordinateSystem::default(),
+            Some(view),
+        ));
+
+        // Twice the distance doubles the parameter, not a transform.
+        let far = PresetView {
+            position: [0., 0., 20.],
+            look_at: [0., 0., 0.],
+        };
+        let sphere = make_body(&SHAPE_SPHERE, CoordinateSystem::default(), Some(far));
+        assert_eq!(param_floats(&sphere, EntityKind::Shape, "radius"), [2.]);
+        let quad = make_body(&AREA_QUAD, CoordinateSystem::default(), Some(far));
+        assert_eq!(param_floats(&quad, EntityKind::Shape, "P")[0], -1.);
     }
 
     #[test]
@@ -948,32 +1178,50 @@ mod tests {
                 })
                 .unwrap()
         };
-        // Irradiance at the look-at point from the body's own placement.
-        let placement = |body: &[Node]| {
-            let mut height = 0.;
-            let mut size = 1.;
-            for node in body {
-                if let NodeKind::State {
-                    operation: StateOperation::Transform(operation),
-                } = &node.data
-                {
-                    match operation {
-                        TransformOperation::Translate(p) => {
-                            height = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
-                        }
-                        TransformOperation::Scale(s) => size = s[0],
-                        _ => {}
-                    }
-                }
+        // The body's own size now comes from its shape parameters: the
+        // quad's side and the sphere's radius are both d/10.
+        let shape_size = |body: &[Node]| {
+            if let Some(p) = maybe_param_floats(body, EntityKind::Shape, "P") {
+                return p[6] - p[0];
             }
-            (height, size)
+            param_floats(body, EntityKind::Shape, "radius")[0]
         };
-        let (h, s) = placement(&quad);
+        let height = |body: &[Node]| {
+            body.iter()
+                .find_map(|node| match &node.data {
+                    NodeKind::State {
+                        operation: StateOperation::Transform(TransformOperation::Translate(p)),
+                    } => Some((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (h, s) = (height(&quad), shape_size(&quad));
         let quad_irradiance = scale(&quad) * s * s / (h * h);
-        let (h, r) = placement(&sphere);
+        let (h, r) = (height(&sphere), shape_size(&sphere));
         let sphere_irradiance = std::f64::consts::PI * scale(&sphere) * r * r / (h * h);
         assert!((quad_irradiance - std::f64::consts::PI).abs() < 1e-10);
         assert!((sphere_irradiance - std::f64::consts::PI).abs() < 1e-10);
+    }
+
+    #[test]
+    fn a_view_sized_cube_carries_its_size_in_its_vertices() {
+        let mesh = mesh::decode(&scaled_cube_bytes(2.5)).unwrap();
+        let positions = match mesh.positions {
+            mesh::Positions::F32(points) => points,
+            _ => panic!("the built-in cube is f32"),
+        };
+        for axis in 0..3 {
+            let min = positions
+                .iter()
+                .map(|point| point[axis])
+                .fold(f32::INFINITY, f32::min);
+            let max = positions
+                .iter()
+                .map(|point| point[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!((max - min - 2.5).abs() < 1e-6, "axis {axis}");
+        }
     }
 
     #[test]

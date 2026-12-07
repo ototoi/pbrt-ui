@@ -1,3 +1,4 @@
+use crate::axis::BasisChange;
 use crate::source::Buffers;
 use project::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationKey, AnimationProperty,
@@ -6,6 +7,7 @@ use project::{
 use sha2::Digest;
 use std::collections::BTreeMap;
 
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     document: &gltf::Document,
     names: &BTreeMap<usize, String>,
@@ -14,6 +16,7 @@ pub fn prepare(
     namer: &mut project::layout::LocationNamer,
     diagnostics: &mut Vec<ImportDiagnostic>,
     imported_nodes: &std::collections::BTreeSet<usize>,
+    basis: &BasisChange,
 ) -> Vec<(Asset, Vec<u8>)> {
     let parents = parent_indices(document);
     document
@@ -145,6 +148,34 @@ pub fn prepare(
                     ));
                     continue;
                 }
+                // The basis change is linear on each channel's values, so
+                // the same map applies to CUBICSPLINE tangents.
+                let bake = |values: &[f64]| -> Vec<f64> {
+                    match property {
+                        AnimationProperty::Translation => {
+                            basis.point([values[0], values[1], values[2]]).to_vec()
+                        }
+                        AnimationProperty::Rotation => {
+                            let (_, rotation, _) = basis.trs(
+                                [0.; 3],
+                                [values[0], values[1], values[2], values[3]],
+                                [1.; 3],
+                            );
+                            rotation.to_vec()
+                        }
+                        AnimationProperty::Scale => {
+                            let (_, _, scale) = basis.trs(
+                                [0.; 3],
+                                [0., 0., 0., 1.],
+                                [values[0], values[1], values[2]],
+                            );
+                            scale.to_vec()
+                        }
+                        // glTF import never authors FOV channels; they are
+                        // not spatial and need no basis change.
+                        AnimationProperty::Fov => values.to_vec(),
+                    }
+                };
                 let mut keys = Vec::with_capacity(times.len());
                 let mut valid = true;
                 for (index, time) in times.iter().copied().enumerate() {
@@ -171,9 +202,9 @@ pub fn prepare(
                     }
                     keys.push(AnimationKey {
                         time_seconds: time,
-                        value: value.clone(),
-                        in_tangent: input.cloned(),
-                        out_tangent: output.cloned(),
+                        value: bake(value),
+                        in_tangent: input.map(|values| bake(values)),
+                        out_tangent: output.map(|values| bake(values)),
                     });
                 }
                 if !valid {

@@ -1,5 +1,6 @@
 //! glTF skins: the joint node ids and inverse bind matrices a shape's Skin
 //! component names. Mesh joint indices are positions in `Skin::joints`.
+use crate::axis::BasisChange;
 use crate::nodes::BuiltNodes;
 use crate::source::Buffers;
 use project::{Bone, ImportDiagnostic, NodeId, Skin};
@@ -13,6 +14,7 @@ pub fn apply(
     buffers: &Buffers,
     built: &mut BuiltNodes,
     warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
 ) {
     let mut failed = BTreeSet::new();
     let mut bone_joints = BTreeSet::new();
@@ -26,7 +28,7 @@ pub fn apply(
         if shape_ids.is_empty() {
             continue;
         }
-        let Some(skin) = import_skin(&gltf_skin, buffers, &built.node_map) else {
+        let Some(skin) = import_skin(&gltf_skin, buffers, &built.node_map, basis) else {
             if failed.insert(gltf_skin.index()) {
                 warn.push(ImportDiagnostic::warning(
                     "gltf_skin_skipped",
@@ -57,6 +59,7 @@ fn import_skin(
     skin: &gltf::Skin<'_>,
     buffers: &Buffers,
     node_map: &BTreeMap<usize, NodeId>,
+    basis: &BasisChange,
 ) -> Option<Skin> {
     let joints = skin
         .joints()
@@ -74,6 +77,11 @@ fn import_skin(
         return None;
     }
     inverse_bind.truncate(joints.len());
+    if !basis.is_identity() {
+        for matrix in &mut inverse_bind {
+            *matrix = basis.conjugate(*matrix);
+        }
+    }
     Some(Skin {
         joints,
         inverse_bind,

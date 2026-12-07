@@ -26,16 +26,21 @@ impl EditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let overlays_path = layout_path
+        let viewport_state_path = layout_path
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|parent| parent.join("viewport-overlays.json"));
-        let overlays_visible = overlays_path
+        let viewport_state = viewport_state_path
             .as_deref()
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| std::fs::read(path).ok());
+        let overlays_visible = viewport_state
             .as_deref()
             .and_then(|bytes| super::layout::overlays_visible(bytes, kind.name()))
             .unwrap_or(true);
+        let snap_enabled = viewport_state
+            .as_deref()
+            .and_then(|bytes| super::layout::snapping_enabled(bytes, kind.name()))
+            .unwrap_or(false);
         let contents_search_project_key = session.read(cx).project_value().to_string();
         cx.observe(&session, |this, _, cx| {
             let session = this.session.read(cx);
@@ -123,9 +128,10 @@ impl EditorPanel {
             gizmo_tool: scene_view::preview::gizmo::Tool::Move,
             gizmo_space: scene::Space::Local,
             gizmo_center: false,
+            snap_enabled,
             overlays_visible,
-            overlays_path: matches!(kind, PanelKind::Scene)
-                .then_some(overlays_path)
+            viewport_state_path: matches!(kind, PanelKind::Scene)
+                .then_some(viewport_state_path)
                 .flatten(),
             render_frame_visible: true,
             job_times: Default::default(),
