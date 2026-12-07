@@ -203,7 +203,18 @@ pub fn is_main_parameter(
                 || (name == "scale" && !brightness_set)
                 || (implementation == "spot" && matches!(name, "coneangle" | "conedelta"))
         }
+        "camera" => matches!(name, "fov" | "lensradius" | "focaldistance"),
         _ => true,
+    }
+}
+
+/// A friendlier Inspector label for a PBRT parameter, when the raw name
+/// is not what a person would call it. `None` keeps the raw name.
+pub fn parameter_label(kind: &str, name: &str) -> Option<&'static str> {
+    match (kind, name) {
+        ("camera", "lensradius") => Some("Blur (lens radius)"),
+        ("camera", "focaldistance") => Some("Focus distance"),
+        _ => None,
     }
 }
 
@@ -632,6 +643,40 @@ mod tests {
         assert_eq!(light_brightness("light", "distant"), Some("illuminance"));
         assert_eq!(light_brightness("light", "infinite"), Some("illuminance"));
         assert_eq!(light_brightness("area_light", "diffuse"), None);
+    }
+
+    /// The camera's first screen is the lens and depth of field; the
+    /// frame, shutter and half-fov overrides fold into Details.
+    #[test]
+    fn camera_main_rows_are_fov_and_depth_of_field() {
+        for name in ["fov", "lensradius", "focaldistance"] {
+            assert!(
+                is_main_parameter("camera", "perspective", name, false),
+                "{name}"
+            );
+        }
+        for name in [
+            "screenwindow",
+            "frameaspectratio",
+            "shutteropen",
+            "shutterclose",
+            "halffov",
+        ] {
+            assert!(
+                !is_main_parameter("camera", "perspective", name, false),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parameter_label("camera", "lensradius"),
+            Some("Blur (lens radius)")
+        );
+        assert_eq!(
+            parameter_label("camera", "focaldistance"),
+            Some("Focus distance")
+        );
+        assert_eq!(parameter_label("camera", "fov"), None);
+        assert_eq!(parameter_label("light", "lensradius"), None);
     }
 
     #[test]

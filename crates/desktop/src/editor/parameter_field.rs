@@ -32,6 +32,9 @@ pub struct ParameterField {
     session: Entity<Session>,
     target: Value,
     project: Value,
+    /// The owning Inspector component kind ("camera", "light", …), for
+    /// friendly labels.
+    kind: String,
     row: Row,
     /// The colour dialog behind a spectrum-capable row's colour box.
     dialog: Option<Entity<super::color_dialog::ColourEdit>>,
@@ -122,6 +125,7 @@ impl ParameterField {
         session: Entity<Session>,
         target: Value,
         project: Value,
+        kind: &str,
         page: &Value,
         row: Row,
         items: Rc<Value>,
@@ -255,6 +259,7 @@ impl ParameterField {
             session,
             target,
             project,
+            kind: kind.to_owned(),
             row,
             dialog,
             names,
@@ -1038,6 +1043,9 @@ impl Render for ParameterField {
         } else {
             rgb(0x676d78)
         };
+        let display_name = super::components::parameter_label(&self.kind, &self.row.name)
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.row.name.clone());
         let value = self.value(cx);
         div()
             .capture_action(cx.listener(
@@ -1072,7 +1080,7 @@ impl Render for ParameterField {
                     .items_center()
                     .child(parameter_label(
                         format!("{}-parameter-label", self.form),
-                        self.row.name.clone(),
+                        display_name,
                         label,
                     ))
                     .child(
@@ -1182,6 +1190,7 @@ fn parameter_label(id: String, name: String, color: Rgba) -> impl IntoElement {
 /// under, so an Inspector page can weave an extra element between
 /// them.
 pub fn read_only_rows(
+    kind: &str,
     target_id: &str,
     page: &Value,
     keep: &dyn Fn(&str) -> bool,
@@ -1220,13 +1229,15 @@ pub fn read_only_rows(
             } else {
                 rgb(0x676d78)
             };
+            let display_name =
+                super::components::parameter_label(kind, &row.name).map(str::to_owned);
             let row_element = div()
                 .flex()
                 .gap_2()
                 .py(px(2.))
                 .child(parameter_label(
                     format!("{target_id}-{}-read-only-parameter-label", row.name),
-                    row.name,
+                    display_name.unwrap_or_else(|| row.name.clone()),
                     rgb(0x9098a6),
                 ))
                 .child(

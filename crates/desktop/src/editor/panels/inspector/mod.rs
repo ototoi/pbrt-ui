@@ -219,7 +219,27 @@ impl EditorPanel {
         // A spectrum data resource's page builds none of
         // them — its Inspector shows the read-only summary instead, so
         // its wavelengths/values tables never become fields.
-        let mut pages: Vec<(Value, Value, String)> = Vec::new();
+        // The component kind of each parameter target, for friendly labels
+        // (the camera's Blur / Focus distance). The node's own target is
+        // its entity or configuration; the others name their component.
+        let own_kind = details["node"]["data"]["entity"]
+            .as_str()
+            .or(details["node"]["data"]["configuration"].as_str())
+            .or(details["resource"]["kind"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let component_kinds: std::collections::HashMap<String, String> =
+            details["node"]["components"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|component| {
+                    let id = component["parameter_target"]["id"].as_str()?;
+                    let kind = component["kind"].as_str()?;
+                    Some((id.to_owned(), kind.to_owned()))
+                })
+                .collect();
+        let mut pages: Vec<(Value, Value, String, String)> = Vec::new();
         if details["parameter_target"].is_object()
             && project::item_builds_parameter_rows(&details["item"])
         {
@@ -232,6 +252,7 @@ impl EditorPanel {
                 details["parameter_target"].clone(),
                 details["parameters"].clone(),
                 edition,
+                own_kind,
             ));
         }
         for (id, page) in details["component_parameters"]
@@ -243,11 +264,12 @@ impl EditorPanel {
                 serde_json::json!({"kind":"node","id":id}),
                 page.clone(),
                 project["revision"].as_str().unwrap_or("0").to_owned(),
+                component_kinds.get(id).cloned().unwrap_or_default(),
             ));
         }
         let items = std::rc::Rc::new(details["items"].clone());
         let mut forms = Vec::new();
-        for (target, page, edition) in pages {
+        for (target, page, edition, kind) in pages {
             let target_id = target["id"].as_str().unwrap_or_default().to_owned();
             // Build one typed field per table row (declared or greyed
             // default) and per declared parameter the table lacks.
@@ -310,6 +332,7 @@ impl EditorPanel {
                             self.session.clone(),
                             target.clone(),
                             project.clone(),
+                            &kind,
                             &page,
                             row,
                             items.clone(),

@@ -317,6 +317,7 @@ impl EditorPanel {
     /// or read-only rows, each with the parameter name it renders under.
     fn parameter_entries(
         &self,
+        kind: &str,
         target_id: &str,
         page: &Value,
         read_only: bool,
@@ -335,7 +336,7 @@ impl EditorPanel {
             })
             .collect::<Vec<_>>();
         if read_only || forms.is_empty() {
-            parameter_field::read_only_rows(target_id, page, keep)
+            parameter_field::read_only_rows(kind, target_id, page, keep)
         } else {
             forms
         }
@@ -345,13 +346,14 @@ impl EditorPanel {
     /// or read-only rows.
     fn parameters(
         &self,
+        kind: &str,
         target_id: &str,
         page: &Value,
         read_only: bool,
         keep: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let rows = self.parameter_entries(target_id, page, read_only, keep, cx);
+        let rows = self.parameter_entries(kind, target_id, page, read_only, keep, cx);
         self.with_metal_colour(rows, page, target_id, cx)
     }
 
@@ -370,7 +372,7 @@ impl EditorPanel {
         main: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let rows = self.parameter_entries(target_id, page, read_only, keep, cx);
+        let rows = self.parameter_entries(kind, target_id, page, read_only, keep, cx);
         let (main_rows, detail_rows): (Vec<_>, Vec<_>) =
             rows.into_iter().partition(|(name, _)| main(name));
         let mut body = main_rows
@@ -1163,6 +1165,7 @@ impl EditorPanel {
                     .as_str()
                     .unwrap_or_default();
                 body.extend(self.parameters(
+                    "alpha_mask",
                     target,
                     &details["parameters"],
                     read_only,
@@ -1855,6 +1858,7 @@ impl EditorPanel {
                 body.extend(self.spectrum_data_summary_body(target, item, cx));
             } else {
                 body.extend(self.parameters(
+                    component["kind"].as_str().unwrap_or_default(),
                     target,
                     &details["parameters"],
                     read_only,
@@ -1889,6 +1893,7 @@ impl EditorPanel {
                     })
                     .unwrap_or_default();
                 let body = self.parameters(
+                    "mapping",
                     target,
                     &details["parameters"],
                     read_only,
