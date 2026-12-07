@@ -497,6 +497,9 @@ pub(super) struct TimelinePanel {
     pub duration_edit: Option<Entity<InputState>>,
     pub fps_edit: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
+    /// The open timeline and its track count at the last render, so a new
+    /// track (appended last) can be scrolled into view.
+    pub seen_tracks: Option<(String, usize)>,
     pub panel_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub content_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -514,6 +517,7 @@ impl TimelinePanel {
             duration_edit: None,
             fps_edit: None,
             scroll: ScrollHandle::new(),
+            seen_tracks: None,
             panel_bounds: Rc::new(Cell::new(Bounds::default())),
             content_bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -981,6 +985,17 @@ impl EditorPanel {
         let read_only = session.document().is_read_only();
         let selected_placement = session.selected_timeline_placement;
         let selected_timeline = session.animation_timeline_id.clone();
+        let seen = selected_timeline
+            .clone()
+            .zip(timeline.as_ref().map(|timeline| timeline.tracks.len()));
+        if let (Some((id, count)), Some((seen_id, seen_count))) =
+            (&seen, &self.timeline.seen_tracks)
+            && id == seen_id
+            && count > seen_count
+        {
+            self.timeline.scroll.scroll_to_bottom();
+        }
+        self.timeline.seen_tracks = seen;
         let playing = state.as_ref().is_some_and(|state| state.playing);
         let dropped = session.animation_dropped_frames;
         let looping = session.loop_enabled;
