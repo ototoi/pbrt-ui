@@ -226,6 +226,18 @@ pub(crate) fn make_body_with_cube(
     view: Option<PresetView>,
     cube_mesh: Option<crate::AssetId>,
 ) -> Vec<Node> {
+    make_body_with_cube_at(preset, coordinate_system, view, cube_mesh, Mat4::identity())
+}
+
+/// `make_body_with_cube` with the world-from-local transform the body
+/// inherits at its insertion point.
+pub(crate) fn make_body_with_cube_at(
+    preset: &BuiltinPreset,
+    coordinate_system: CoordinateSystem,
+    view: Option<PresetView>,
+    cube_mesh: Option<crate::AssetId>,
+    inherited: Mat4,
+) -> Vec<Node> {
     if preset.name == "instance.object" || preset.name == "group.empty" {
         return Vec::new();
     }
@@ -366,13 +378,19 @@ pub(crate) fn make_body_with_cube(
         ) {
             raised_light_position(view, coordinate_system.up_vector())
         } else if preset.category == "shape" {
-            // The caller (core) has moved the view so the scene floor is
-            // this frame's zero plane. Put the shape's own bottom on it.
-            let up = coordinate_system.up_vector();
-            let bottom = shape_bottom(preset.name, size);
             // The caller (core) has moved the view so its look-at point
-            // sits on the scene floor. Rest the shape's own bottom there.
-            std::array::from_fn(|axis| view.look_at[axis] - up[axis] * bottom)
+            // sits on the scene floor. The view is in the parent's local
+            // space: find the shape's world-space lowest point through
+            // the inherited transform, then bring the world-up lift
+            // back into local space.
+            let offset = grounding_offset(
+                preset.name,
+                size,
+                orientation.as_ref(),
+                inherited,
+                coordinate_system.up_vector(),
+            );
+            std::array::from_fn(|axis| view.look_at[axis] + offset[axis])
         } else {
             view.look_at
         };
@@ -451,14 +469,106 @@ pub(crate) fn scaled_cube_bytes(size: f64) -> Vec<u8> {
     bytes
 }
 
-/// The shape's lowest point along its up axis, relative to its origin,
-/// once its parameters carry `size`.
-fn shape_bottom(preset: &str, size: f64) -> f64 {
+/// The linear part of `matrix` applied to a direction, without the
+/// translation.
+fn transform_direction(matrix: Mat4, direction: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|row| {
+        (0..3)
+            .map(|column| matrix.0[row * 4 + column] * direction[column])
+            .sum()
+    })
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|axis| a[axis] * b[axis]).sum()
+}
+
+/// The shape's lowest point along `direction`, in its own geometry
+/// coordinates. `direction` is the local up and need not be unit length.
+fn shape_lowest_point(preset: &str, size: f64, direction: [f64; 3]) -> [f64; 3] {
+    // The coordinate minimizing `direction · p` on a ±extent axis.
+    let lowest = |component: f64, extent: f64| {
+        if component > 0. { -extent } else { extent }
+    };
     match preset {
-        "shape.sphere" | "shape.cylinder" => -size,
-        "shape.cube" => -size / 2.,
-        _ => 0.,
+        "shape.sphere" => {
+            let length = dot(direction, direction).sqrt();
+            if length > 0. {
+                direction.map(|value| -size * value / length)
+            } else {
+                [0.; 3]
+            }
+        }
+        "shape.cube" => std::array::from_fn(|axis| lowest(direction[axis], size / 2.)),
+        "shape.cylinder" => {
+            let radial = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+            let mut point = if radial > 0. {
+                [
+                    -size * direction[0] / radial,
+                    -size * direction[1] / radial,
+                    0.,
+                ]
+            } else {
+                [0.; 3]
+            };
+            point[2] = lowest(direction[2], size);
+            point
+        }
+        "shape.disk" => {
+            let radial = (direction[0] * direction[0] + direction[1] * direction[1]).sqrt();
+            if radial > 0. {
+                [
+                    -size * direction[0] / radial,
+                    -size * direction[1] / radial,
+                    0.,
+                ]
+            } else {
+                [0.; 3]
+            }
+        }
+        "shape.floor" => [
+            lowest(direction[0], 5. * size),
+            0.,
+            lowest(direction[2], 5. * size),
+        ],
+        "shape.plane" => [
+            lowest(direction[0], 0.5 * size),
+            0.,
+            lowest(direction[2], 0.5 * size),
+        ],
+        _ => [0.; 3],
     }
+}
+
+/// The local-space lift that puts the shape's world-space lowest point
+/// on the view's floor plane. `inherited` maps the preset's local space
+/// to world space; `view` is already in that local space.
+fn grounding_offset(
+    preset: &str,
+    size: f64,
+    orientation: Option<&TransformOperation>,
+    inherited: Mat4,
+    world_up: [f64; 3],
+) -> [f64; 3] {
+    let Some(world_to_local) = inverse(inherited) else {
+        return [0.; 3];
+    };
+    let orientation = match orientation {
+        Some(TransformOperation::Rotate { degrees, axis }) => {
+            Mat4::rotation(*degrees, axis[0], axis[1], axis[2])
+        }
+        _ => Mat4::identity(),
+    };
+    // World up in the shape's own geometry space: the inherited
+    // transform and the preset's orientation both map it back.
+    let local_up = transform_direction(world_to_local, world_up);
+    let shape_up = inverse(orientation).map_or(local_up, |orientation_to_local| {
+        transform_direction(orientation_to_local, local_up)
+    });
+    let bottom = shape_lowest_point(preset, size, shape_up);
+    let bottom_world = transform_direction(inherited, transform_direction(orientation, bottom));
+    let lift_world = world_up.map(|value| -dot(bottom_world, world_up) * value);
+    transform_direction(world_to_local, lift_world)
 }
 
 /// A placeable shape or area-light body is one tenth of its view distance.

@@ -677,6 +677,120 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let _ = distance;
 }
 
+/// The view is world space. Under a parent that turns the scene's up
+/// away from world up, the grounding offset must be converted back into
+/// the parent's local space, so the shape's world-space lowest point
+/// still rests on the floor.
+#[test]
+fn a_placed_sphere_under_a_rotated_parent_rests_on_the_floor() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Rotated parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 180.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let change = create_with(&mut session, presets::SHAPE_SPHERE.id, parent, Some(view));
+    let shape = *change.created.last().unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let center = evaluated.nodes[&shape]
+        .transform
+        .transform_point([0., 0., 0.]);
+    let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&shape].data else {
+        panic!("the preset creates a sphere");
+    };
+    let radius = parameters
+        .iter()
+        .find(|parameter| parameter.name == "radius")
+        .and_then(|parameter| match &parameter.values {
+            ParameterValues::Floats(values) => match values.as_slice() {
+                [FloatValue::Finite(value)] => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let bottom = center[1] - radius;
+    assert!(
+        (bottom - view.look_at[1]).abs() < 1e-9,
+        "the sphere's world-space bottom is {bottom}, not the floor {}",
+        view.look_at[1]
+    );
+}
+
+/// A cube's lowest world-space point is a corner once its parent turns
+/// it, not the middle of a face.
+#[test]
+fn a_placed_cube_under_a_tilted_parent_rests_on_its_lowest_corner() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Tilted parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 45.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let change = create_with(&mut session, presets::SHAPE_CUBE.id, parent, Some(view));
+    let shape = *change.created.last().unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let world_from_shape = evaluated.nodes[&shape].transform;
+    let parent_world = evaluated.nodes[&parent].transform;
+    let inverse = project::math::inverse(parent_world).unwrap();
+    let local_view = PresetView {
+        position: inverse.transform_point(view.position),
+        look_at: inverse.transform_point(view.look_at),
+    };
+    let size = two_digits(
+        (0..3)
+            .map(|axis| (local_view.position[axis] - local_view.look_at[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            / 10.,
+    );
+    let mut lowest = f64::INFINITY;
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            for z in [-1., 1.] {
+                let corner =
+                    world_from_shape.transform_point([x * size / 2., y * size / 2., z * size / 2.]);
+                lowest = lowest.min(corner[1]);
+            }
+        }
+    }
+    assert!(
+        (lowest - view.look_at[1]).abs() < 1e-6,
+        "the cube's world-space lowest corner is {lowest}, not the floor {}",
+        view.look_at[1]
+    );
+}
+
 /// point and directional lights rise without scaling; area-light
 /// bodies rise too, and their shape parameters carry the view size.
 #[test]
