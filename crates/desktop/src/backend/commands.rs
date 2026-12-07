@@ -90,6 +90,14 @@ impl Display {
                     }
                     Ok(())
                 }
+                Command::PreviewClipping(clipping) => {
+                    if self.preview_clipping != clipping {
+                        self.preview_clipping = clipping;
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                    }
+                    Ok(())
+                }
                 Command::Resize(size) => {
                     let size = fit_viewport(size);
                     if size != self.size {
@@ -167,8 +175,7 @@ impl Display {
                         // Orbit turns about the camera's up, so keep the scene's up axis
                         // rather than the camera's own (tilted) up; a rolled camera loses its roll.
                         self.camera.eye=eye; self.camera.target=target; self.camera.up=up_for_view(eye, target, self.scene_up().vector(), camera_up); self.camera.fov_y_degrees=vertical;
-                        let bounds = self.project_geometry.as_ref().and_then(|geometry| geometry.bounds.as_ref());
-                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.apply_preview_clipping();
                         self.camera.mirror=self.scene_mirror();
                         self.dirty=true; self.arm_ipr_submit(); Ok(())
                     })()
@@ -441,11 +448,7 @@ impl Display {
                         self.camera.target = target;
                         self.camera.up = up;
                         self.camera.fov_y_degrees = vertical;
-                        let bounds = self
-                            .project_geometry
-                            .as_ref()
-                            .and_then(|geometry| geometry.bounds.as_ref());
-                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.apply_preview_clipping();
                         self.camera.mirror = self.scene_mirror();
                         self.dirty = true;
                         self.arm_ipr_submit();
@@ -1240,15 +1243,29 @@ fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<Str
     }
 }
 
-fn clipping_for_eye(eye: [f64; 3], bounds: Option<&protocol::geometry::Bounds>) -> (f64, f64) {
-    let (center, radius) = bounds
-        .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
-        .unwrap_or(([0.; 3], 1.));
-    let distance = (0..3)
-        .map(|axis| (eye[axis] - center[axis]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    ((distance - radius * 2.).max(0.001), distance + radius * 2.)
+pub(super) fn clipping_for_view(
+    eye: [f64; 3],
+    target: [f64; 3],
+    bounds: Option<&protocol::geometry::Bounds>,
+) -> (f64, f64) {
+    crate::preview_clipping::auto_for_view(eye, target, bounds)
+}
+
+impl Display {
+    /// Apply the current preview clipping setting to the camera that the
+    /// next render (and therefore pick/instance drop) will use.
+    pub(super) fn apply_preview_clipping(&mut self) {
+        let bounds = self
+            .project_geometry
+            .as_ref()
+            .and_then(|geometry| geometry.bounds.as_ref());
+        let (near, far) = match self.preview_clipping {
+            PreviewClipping::Auto => clipping_for_view(self.camera.eye, self.camera.target, bounds),
+            manual => manual.resolve(self.camera.eye, self.camera.target, bounds),
+        };
+        self.camera.near = near;
+        self.camera.far = far;
+    }
 }
 
 /// Keep the scene axis as screen-up unless it would make the view basis
@@ -1278,7 +1295,7 @@ fn up_for_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{clipping_for_eye, reveal_candidate, up_for_view};
+    use super::{clipping_for_view, reveal_candidate, up_for_view};
     use serde_json::json;
 
     #[test]
@@ -1321,9 +1338,62 @@ mod tests {
             min: [-1., -1., -1.],
             max: [1., 1., 1.],
         };
-        let (near, far) = clipping_for_eye([0., 0., 1000.], Some(&bounds));
+        let (near, far) = clipping_for_view([0., 0., 1000.], [0., 0., 0.], Some(&bounds));
         assert!(near > 990.);
         assert!(far > 1000.);
+        assert!(near < far);
+    }
+
+    #[test]
+    fn auto_clipping_inside_large_bounds_keeps_a_safe_depth_ratio() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        };
+        let (near, far) = clipping_for_view([0.; 3], [0., 0., -1.], Some(&bounds));
+        let floor = (far * 1e-5).max(0.001);
+        assert!(far >= 500_000. * 3f64.sqrt(), "far={far}");
+        assert!(
+            (near - floor).abs() <= floor * 1e-12,
+            "near={near} floor={floor} far={far}"
+        );
+        assert!(near / far >= 1e-5, "near={near} far={far}");
+    }
+
+    #[test]
+    fn auto_clipping_after_orbit_contains_the_scene_bounds() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-2., -2., -2.],
+            max: [2., 2., 2.],
+        };
+        let mut camera = scene_view::ViewerCamera::frame(Some(&bounds), 16. / 9.);
+        // Orbit around a target away from the bounds centre: the eye's distance
+        // to the scene changes, so clipping must be recomputed for the new eye.
+        camera.target = [1.5, 0., 0.];
+        camera.orbit(0.9, -0.4).unwrap();
+        let (near, far) = clipping_for_view(camera.eye, camera.target, Some(&bounds));
+        let mut nearest = f64::INFINITY;
+        let mut farthest = 0f64;
+        for x in [bounds.min[0], bounds.max[0]] {
+            for y in [bounds.min[1], bounds.max[1]] {
+                for z in [bounds.min[2], bounds.max[2]] {
+                    let distance = (0..3)
+                        .map(|axis| {
+                            let corner = [x, y, z];
+                            (camera.eye[axis] - corner[axis]).powi(2)
+                        })
+                        .sum::<f64>()
+                        .sqrt();
+                    nearest = nearest.min(distance);
+                    farthest = farthest.max(distance);
+                }
+            }
+        }
+        assert!(
+            near > 0. && near <= nearest,
+            "near={near} nearest={nearest}"
+        );
+        assert!(far >= farthest, "far={far} farthest={farthest}");
         assert!(near < far);
     }
 }
