@@ -1145,7 +1145,12 @@ impl EditorPanel {
                 };
                 let kind = component["kind"].as_str().unwrap_or_default();
                 let implementation = component["implementation"].as_str().unwrap_or_default();
-                let brightness_set = false;
+                let brightness_set = components::light_brightness(kind, implementation)
+                    .is_some_and(|name| {
+                        parameter_rows::rows(page)
+                            .iter()
+                            .any(|row| row.name == name && !parameter_rows::is_unset(row))
+                    });
                 let main = |name: &str| {
                     components::is_main_parameter(kind, implementation, name, brightness_set)
                 };
