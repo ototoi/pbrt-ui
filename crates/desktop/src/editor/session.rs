@@ -72,6 +72,42 @@ impl PreviewClippingTarget {
     }
 }
 
+/// Follow-mode wheel/pinch commit debounce: a tick (re)starts the 400 ms
+/// timer, and only the latest tick's timer fires. Starting a camera drag
+/// flushes a pending tick so the wheel's pose lands as its own undo step
+/// before the drag, instead of the timer saving a half-finished drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FollowWheelCommit {
+    generation: u64,
+    pending: bool,
+}
+
+impl FollowWheelCommit {
+    /// A wheel/pinch tick; returns the generation its timer must present.
+    pub(super) fn tick(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.generation
+    }
+
+    /// The timer fired: true when this tick still owes its commit.
+    pub(super) fn fires(&mut self, generation: u64) -> bool {
+        if self.pending && self.generation == generation {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A camera drag is starting: cancel the pending timer and report
+    /// whether a wheel commit was owed, so the caller flushes it first.
+    pub(super) fn flush(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.pending)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -1240,6 +1276,12 @@ impl Session {
             self.stop_follow_camera(cx);
             return false;
         }
+        // A wheel/pinch commit may still be debouncing. Land it now, before
+        // the drag starts, so the timer cannot save a half-finished drag
+        // and the release is one undo step of its own.
+        if self.follow_wheel.flush() {
+            self.commit_followed_camera(cx);
+        }
         true
     }
 
@@ -1278,14 +1320,13 @@ impl Session {
         if self.follow_camera.is_none() {
             return;
         }
-        self.follow_wheel_generation = self.follow_wheel_generation.wrapping_add(1);
-        let generation = self.follow_wheel_generation;
+        let generation = self.follow_wheel.tick();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(400))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.follow_wheel_generation == generation {
+                if this.follow_wheel.fires(generation) {
                     this.commit_followed_camera(cx);
                 }
             });
@@ -2738,7 +2779,7 @@ impl Session {
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
-            follow_wheel_generation: 0,
+            follow_wheel: FollowWheelCommit::default(),
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
@@ -2818,6 +2859,37 @@ impl Session {
         if let Some(path) = &self.folded_path {
             let _ = self.folded.save(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod follow_wheel_commit_tests {
+    use super::FollowWheelCommit;
+
+    #[test]
+    fn only_the_latest_wheel_tick_commits_when_its_timer_fires() {
+        let mut wheel = FollowWheelCommit::default();
+        let first = wheel.tick();
+        let second = wheel.tick();
+        assert!(
+            !wheel.fires(first),
+            "a newer tick supersedes the older timer"
+        );
+        assert!(wheel.fires(second), "the latest tick commits once");
+        assert!(!wheel.fires(second), "the same timer cannot commit twice");
+    }
+
+    #[test]
+    fn starting_a_drag_flushes_the_pending_wheel_commit_once() {
+        let mut wheel = FollowWheelCommit::default();
+        assert!(!wheel.flush(), "no wheel gesture, nothing to flush");
+        let tick = wheel.tick();
+        assert!(wheel.flush(), "the drag owes the wheel its commit");
+        assert!(
+            !wheel.fires(tick),
+            "the flushed timer must not fire mid-drag"
+        );
+        assert!(!wheel.flush(), "the flush cleared the pending commit");
     }
 }
 
