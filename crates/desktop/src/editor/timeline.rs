@@ -249,6 +249,21 @@ pub(super) fn duplicate_placement_operation(
     })
 }
 
+/// Whether retargeting the track at `row` to `binding` would collide with a
+/// different track that already uses it. The row's own track is excluded:
+/// retargeting an unresolved track onto its own binding is the repair path
+/// (the bind flow adds the missing Animator and skips the rename).
+pub(super) fn retarget_binding_conflict(
+    tracks: &[project::AnimationTrack],
+    row: usize,
+    binding: &str,
+) -> bool {
+    tracks
+        .iter()
+        .enumerate()
+        .any(|(index, track)| index != row && track.binding == binding)
+}
+
 /// The edits a node drop sends, in one transaction: an Animator named by the
 /// node's label when it has none, then the track rename or a new track.
 pub(super) fn node_binding_edits(
@@ -1027,17 +1042,15 @@ impl EditorPanel {
         };
         // Retargeting onto a binding that already has a track is refused by
         // core, so the menu item is disabled instead of failing silently.
-        let selected_binding_has_track = {
+        // The row's own track is not a conflict: retargeting an unresolved
+        // track onto its own binding repairs it.
+        let selected_binding = {
             let session = self.session.read(cx);
             session
                 .selected_project_node
                 .as_deref()
                 .and_then(|node| super::project_actions::node_binding(&session.project_tree, node))
-                .is_some_and(|(binding, _)| {
-                    timeline.as_ref().is_some_and(|timeline| {
-                        timeline.tracks.iter().any(|t| t.binding == binding)
-                    })
-                })
+                .map(|(binding, _)| binding)
         };
         let track_rows = timeline
             .as_ref()
@@ -1045,7 +1058,12 @@ impl EditorPanel {
                 timeline
                     .tracks
                     .iter()
-                    .map(|track| {
+                    .enumerate()
+                    .map(|(row, track)| {
+                        let selected_binding_has_track =
+                            selected_binding.as_deref().is_some_and(|binding| {
+                                retarget_binding_conflict(&timeline.tracks, row, binding)
+                            });
                         self.timeline_track(
                             track,
                             metrics,

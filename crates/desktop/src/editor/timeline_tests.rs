@@ -123,6 +123,28 @@ fn clip_start_field_submits_only_text_the_user_changed() {
     assert_eq!(edited_start_seconds("0.500", "abc"), None);
 }
 
+fn track(binding: &str) -> project::AnimationTrack {
+    project::AnimationTrack {
+        binding: binding.to_owned(),
+        name: None,
+        placements: Vec::new(),
+    }
+}
+
+#[test]
+fn retarget_conflict_ignores_the_row_being_retargeted() {
+    let tracks = vec![track("Ball"), track("Cube")];
+    // An unresolved "Ball" track can be retargeted to a node whose binding
+    // is also "Ball": the bind flow adds the missing Animator and skips the
+    // rename, so the row's own track is not a conflict.
+    assert!(!retarget_binding_conflict(&tracks, 0, "Ball"));
+    assert!(!retarget_binding_conflict(&tracks, 1, "Cube"));
+    // A different row already uses the binding.
+    assert!(retarget_binding_conflict(&tracks, 0, "Cube"));
+    assert!(retarget_binding_conflict(&tracks, 1, "Ball"));
+    assert!(!retarget_binding_conflict(&tracks, 0, "Missing"));
+}
+
 #[test]
 fn duplicate_places_a_full_clip_at_the_end_on_the_same_track() {
     let clip = project::AssetId::new();
