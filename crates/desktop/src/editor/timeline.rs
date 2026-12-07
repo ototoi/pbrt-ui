@@ -35,6 +35,13 @@ pub(super) fn x_to_time(x: f32, duration: f64, width: f64, zoom: f32) -> f64 {
     (f64::from(x).max(0.0) / pixels_per_second(duration, width, zoom)).max(0.0)
 }
 
+/// The clip time a drop at content x `x` places or moves to: the pointer
+/// position on the frame grid. `x` is relative to the timeline content, so
+/// the track header is already excluded.
+pub(super) fn drop_time_at_x(x: f32, duration: f64, width: f64, zoom: f32, fps: u32) -> f64 {
+    snap_time_to_frame(x_to_time(x, duration, width, zoom), fps)
+}
+
 pub(super) fn snap_time_to_frame(time: f64, fps: u32) -> f64 {
     let fps = f64::from(fps.max(1));
     (time.max(0.0) * fps).round() / fps
@@ -269,12 +276,6 @@ struct CameraKeyDrag {
     clip_time: f64,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct DropTarget {
-    pub binding: Option<String>,
-    pub time_seconds: f64,
-}
-
 pub(super) struct TrackRename {
     pub binding: String,
     pub name: String,
@@ -295,7 +296,6 @@ pub(super) struct TimelinePanel {
     pub selected_placement: Option<uuid::Uuid>,
     pub drag_preview: Option<PlacementPreview>,
     pub drag_grab_offset: f64,
-    pub drop_target: Option<DropTarget>,
     pub selected_key: Option<SelectedCameraKey>,
     pub key_drag_preview: Option<CameraKeyPreview>,
     pub scrub_held: bool,
@@ -314,7 +314,6 @@ impl TimelinePanel {
             selected_placement: None,
             drag_preview: None,
             drag_grab_offset: 0.0,
-            drop_target: None,
             selected_key: None,
             key_drag_preview: None,
             scrub_held: false,
@@ -586,7 +585,6 @@ impl EditorPanel {
     pub(super) fn timeline_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !cx.has_active_drag() {
             self.timeline.drag_preview = None;
-            self.timeline.drop_target = None;
             self.timeline.key_drag_preview = None;
         }
         // While playing, the backend's looping state is what the Loop button
@@ -805,23 +803,14 @@ impl EditorPanel {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let mut body = div()
-            .id("timeline-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .track_scroll(&self.timeline.scroll)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(HEADER_WIDTH + right_width))
-                    .child(self.timeline_ruler(metrics, playhead_x, cx))
-                    .children(track_rows)
-                    .child(self.timeline_empty_target(timeline.as_ref(), metrics, read_only, cx)),
-            );
+        let mut scroll_content = div()
+            .flex()
+            .flex_col()
+            .w(px(HEADER_WIDTH + right_width))
+            .child(self.timeline_ruler(metrics, playhead_x, cx))
+            .children(track_rows);
         if let Some(error) = timeline_error {
-            body = body.child(
+            scroll_content = scroll_content.child(
                 div()
                     .px_3()
                     .py_2()
@@ -830,6 +819,23 @@ impl EditorPanel {
                     .child(error),
             );
         }
+        // The drop target is pinned below the scrolled track list so a short
+        // panel never hides it.
+        let body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .id("timeline-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .track_scroll(&self.timeline.scroll)
+                    .child(scroll_content),
+            )
+            .child(self.timeline_empty_target(timeline.as_ref(), metrics, read_only, cx));
 
         let add_track = {
             let session = self.session.clone();
@@ -1236,7 +1242,6 @@ impl EditorPanel {
             );
         }
         let drop_binding = track.binding.clone();
-        let drag_move_binding = track.binding.clone();
         let move_binding = track.binding.clone();
         let drag_binding = track.binding.clone();
         let key_drop_binding = track.binding.clone();
@@ -1282,35 +1287,17 @@ impl EditorPanel {
                     this.move_placement(drag.placement, &move_binding, start, cx);
                 }
             }))
-            .on_drag_move(cx.listener(
-                move |this, event: &DragMoveEvent<super::panels::contents::ContentsDrag>, _, cx| {
-                    if event.drag(cx).entry["media_type"] != project::CLIP_MEDIA_TYPE {
-                        return;
-                    }
-                    let bounds = this.timeline.content_bounds.get();
-                    let x = f32::from(event.event.position.x - bounds.origin.x);
-                    let time =
-                        snap_time_to_frame(x_to_time(x, duration, f64::from(available), zoom), fps);
-                    this.timeline.drop_target = Some(DropTarget {
-                        binding: Some(drag_move_binding.clone()),
-                        time_seconds: time,
-                    });
-                    cx.notify();
-                },
-            ))
             .on_drop(cx.listener(
-                move |this, drag: &super::panels::contents::ContentsDrag, _, cx| {
+                move |this, drag: &super::panels::contents::ContentsDrag, window, cx| {
                     if drag.entry["media_type"] != project::CLIP_MEDIA_TYPE {
                         return;
                     }
-                    let time = this
-                        .timeline
-                        .drop_target
-                        .as_ref()
-                        .filter(|target| target.binding.as_deref() == Some(drop_binding.as_str()))
-                        .map(|target| target.time_seconds)
-                        .unwrap_or(0.0);
-                    this.timeline.drop_target = None;
+                    // Read the drop position directly: a drop on a child band
+                    // or a fast drag may not have delivered a drag-move to
+                    // this row.
+                    let bounds = this.timeline.content_bounds.get();
+                    let x = f32::from(window.mouse_position().x - bounds.origin.x);
+                    let time = drop_time_at_x(x, duration, f64::from(available), zoom, fps);
                     let clip = drag.entry["id"].as_str().unwrap_or_default().to_owned();
                     if clip.is_empty() {
                         return;
@@ -1547,8 +1534,9 @@ impl EditorPanel {
         div()
             .id("timeline-empty-target")
             .flex()
+            .flex_none()
             .h(px(ROW_HEIGHT * 2.0))
-            .w(px(HEADER_WIDTH + available * zoom))
+            .w_full()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1579,40 +1567,21 @@ impl EditorPanel {
                         this.drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| {
                             style.bg(rgb(0x2b3b32))
                         })
-                        .on_drag_move(cx.listener(
-                            move |this,
-                                  event: &DragMoveEvent<super::panels::contents::ContentsDrag>,
-                                  _,
-                                  cx| {
-                                if event.drag(cx).entry["media_type"] != project::CLIP_MEDIA_TYPE {
-                                    return;
-                                }
-                                let bounds = this.timeline.content_bounds.get();
-                                let x = f32::from(event.event.position.x - bounds.origin.x);
-                                let time = snap_time_to_frame(
-                                    x_to_time(x, duration, f64::from(available), zoom),
-                                    fps,
-                                );
-                                this.timeline.drop_target = Some(DropTarget {
-                                    binding: None,
-                                    time_seconds: time,
-                                });
-                                cx.notify();
-                            },
-                        ))
                         .on_drop(cx.listener(
-                            move |this, drag: &super::panels::contents::ContentsDrag, _, cx| {
+                            move |this,
+                                  drag: &super::panels::contents::ContentsDrag,
+                                  window,
+                                  cx| {
                                 if drag.entry["media_type"] != project::CLIP_MEDIA_TYPE {
                                     return;
                                 }
-                                let time = this
-                                    .timeline
-                                    .drop_target
-                                    .as_ref()
-                                    .filter(|target| target.binding.is_none())
-                                    .map(|target| target.time_seconds)
-                                    .unwrap_or(0.0);
-                                this.timeline.drop_target = None;
+                                // The pinned target sits outside the scrolled
+                                // content, but the ruler canvas origin still
+                                // gives the matching content x.
+                                let bounds = this.timeline.content_bounds.get();
+                                let x = f32::from(window.mouse_position().x - bounds.origin.x);
+                                let time =
+                                    drop_time_at_x(x, duration, f64::from(available), zoom, fps);
                                 let Some(clip) = drag.entry["id"].as_str() else {
                                     return;
                                 };

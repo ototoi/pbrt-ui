@@ -30,6 +30,22 @@ fn seek_clamps_to_a_valid_time_below_the_duration() {
 }
 
 #[test]
+fn clip_drop_time_uses_the_pointer_and_frame_grid() {
+    // The pointer's x is in timeline content coordinates: the header is
+    // already subtracted by the caller.
+    assert_eq!(drop_time_at_x(-5.0, 2.0, 400.0, 1.0, 24), 0.0);
+    assert_eq!(drop_time_at_x(0.0, 2.0, 400.0, 1.0, 24), 0.0);
+    assert_eq!(
+        drop_time_at_x(100.0, 2.0, 400.0, 1.0, 24),
+        snap_time_to_frame(0.5, 24)
+    );
+    assert_eq!(
+        drop_time_at_x(100.0, 2.0, 400.0, 2.0, 24),
+        snap_time_to_frame(0.25, 24)
+    );
+}
+
+#[test]
 fn fps_field_accepts_only_1_to_240() {
     assert_eq!(parse_fps("24"), Some(24));
     assert_eq!(parse_fps(" 240 "), Some(240));
