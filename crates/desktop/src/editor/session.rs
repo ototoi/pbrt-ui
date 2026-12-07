@@ -2081,6 +2081,9 @@ impl Session {
                                         }
                                     }
                                 }
+                                Update::AnimationDropped(dropped) => {
+                                    this.animation_dropped_frames = dropped;
+                                }
                                 Update::AnimationTimelines { project, timelines } => {
                                     let current = this.project_value();
                                     if same_project_activation(&project, &current) {
@@ -2571,6 +2574,7 @@ impl Session {
             preview_mode: PreviewMode::Solid,
             project: super::document::empty_project_state(),
             animation_state: None,
+            animation_dropped_frames: 0,
             animation_timelines: Vec::new(),
             animation_clip_names: Default::default(),
             animation_timeline: None,
