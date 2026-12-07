@@ -1027,7 +1027,7 @@ impl Display {
 
     /// Open a created scene, or pick the created object to reveal: a shape,
     /// light or instance before its wrapper group.
-    fn follow_apply(&mut self, result: &Value, follow: Follow) {
+    pub(super) fn follow_apply(&mut self, result: &Value, follow: Follow) {
         let created = result["created"].as_array().cloned().unwrap_or_default();
         let project = result["project"].clone();
         match follow {
@@ -1044,10 +1044,22 @@ impl Display {
                 }
             }
             Follow::RevealFirstCreated { parent } => {
+                // The created list is not ordered root-first (a group's
+                // Translate can come before it): take the shallowest node.
                 if let Some(node) = created
                     .iter()
-                    .find(|item| item["kind"] == "node")
-                    .and_then(|item| item["id"].as_str())
+                    .filter(|item| item["kind"] == "node")
+                    .filter_map(|item| item["id"].as_str())
+                    .min_by_key(|id| {
+                        request(
+                            &self.core,
+                            Method::ProjectGetNode,
+                            json!({"project":project,"node_id":id}),
+                        )
+                        .ok()
+                        .and_then(|node| node["path"].as_array().map(Vec::len))
+                        .unwrap_or(usize::MAX)
+                    })
                 {
                     let _ = self.tx.send(Update::Created {
                         node: node.to_owned(),

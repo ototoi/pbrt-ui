@@ -6157,3 +6157,50 @@ fn sequence_frames_decode_exr_and_png_for_the_render_panel() {
             .contains("Unsupported")
     );
 }
+
+#[test]
+fn reveal_first_created_selects_the_shallowest_created_node() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nAttributeBegin\nTranslate 1 0 0\nShape \"sphere\"\nAttributeEnd\n",
+    );
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    let list = |parent: Value| {
+        request(
+            &core,
+            Method::ProjectListNodes,
+            json!({"project":project,"parent":parent,"view":"directives","limit":100}),
+        )
+        .unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let world = list(Value::Null)[0]["node_id"].clone();
+    let group = list(world)
+        .into_iter()
+        .find(|node| node["child_count"].as_u64() > Some(0))
+        .expect("the attribute block is a group");
+    let group_id = group["node_id"].as_str().unwrap().to_owned();
+    let child_id = list(json!(group_id))[0]["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    while animation.updates.try_recv().is_ok() {}
+    // The inner node is listed first, as an instance drop's Translate is.
+    animation.display.follow_apply(
+        &json!({"project":project,"created":[
+            {"kind":"node","id":child_id},{"kind":"node","id":group_id}]}),
+        Follow::RevealFirstCreated {
+            parent: "root".into(),
+        },
+    );
+    let selected = animation
+        .updates
+        .try_iter()
+        .find_map(|update| match update {
+            Update::Created { node, .. } => Some(node),
+            _ => None,
+        });
+    assert_eq!(selected, Some(group_id));
+}
