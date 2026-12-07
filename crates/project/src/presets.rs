@@ -376,7 +376,8 @@ pub(crate) fn make_body_with_cube_at(
             align_rotation([0., 1., 0.], coordinate_system.up_vector())
         }
         "area.quad" => {
-            let up = coordinate_system.up_vector();
+            // Face along the same local up the light is raised by.
+            let up = light_up;
             let direction = if view.is_some() {
                 up.map(|axis| -axis)
             } else {
@@ -898,8 +899,7 @@ pub fn raised_light_position(view: PresetView, up: [f64; 3]) -> [f64; 3] {
 
 /// The rotation (a `Rotate` operation) mapping unit `from` onto unit `to`;
 /// `None` when they already agree, and a 180° turn about a perpendicular
-/// axis when they oppose. For axis-aligned pairs only, which is every
-/// used by these presets.
+/// axis when they oppose.
 pub(crate) fn align_rotation(from: [f64; 3], to: [f64; 3]) -> Option<TransformOperation> {
     let near = |a: [f64; 3], b: [f64; 3]| {
         (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 && (a[2] - b[2]).abs() < 1e-9
@@ -929,7 +929,10 @@ pub(crate) fn align_rotation(from: [f64; 3], to: [f64; 3]) -> Option<TransformOp
         });
     }
     let unit = axis.map(|value| value / length);
-    for degrees in [90., 270.] {
+    let dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2];
+    let angle = length.atan2(dot).to_degrees();
+    // Mat4::rotation's handedness decides which of the two turns lands.
+    for degrees in [angle, 360. - angle] {
         let rotated = Mat4::rotation(degrees, unit[0], unit[1], unit[2]);
         if near(rotated.transform_point(from), to) {
             return Some(TransformOperation::Rotate {

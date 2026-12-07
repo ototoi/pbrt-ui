@@ -1663,3 +1663,57 @@ fn a_placed_spot_light_under_a_rotated_parent_rises_and_aims_in_world_space() {
     );
     assert_eq!(floats(rotated, "power"), floats(root, "power"));
 }
+
+/// A quad area light placed above the target under a rotated or tilted
+/// parent faces down in world space, toward the target it lights.
+#[test]
+fn a_placed_quad_light_under_a_rotated_parent_faces_the_target() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    for rotation in [[0., 0., 180.], [45., 0., 30.]] {
+        let document = ProjectDocument::new("Rotated quad parent");
+        let world = scene(&document).world;
+        let mut session = ProjectSession::new(document).unwrap();
+        let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+        session
+            .apply(
+                &session.revision(),
+                &[Edit::SetLocalTransform {
+                    node: parent,
+                    value: LocalTransform::Trs(transform_trs::Trs {
+                        translation: [0.; 3],
+                        rotation_euler_degrees: rotation,
+                        scale: [1.; 3],
+                    }),
+                }],
+            )
+            .unwrap();
+        let change = create_with(&mut session, presets::AREA_QUAD.id, parent, Some(view));
+        let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+        let shape = change
+            .created
+            .iter()
+            .copied()
+            .find(|node| {
+                matches!(
+                    &scene(session.document()).nodes[node].data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        ..
+                    }
+                )
+            })
+            .expect("the preset creates the quad shape");
+        let transform = evaluated.nodes[&shape].transform;
+        let origin = transform.transform_point([0., 0., 0.]);
+        let tip = transform.transform_point([0., 1., 0.]);
+        let normal: Vec<f64> = (0..3).map(|axis| tip[axis] - origin[axis]).collect();
+        assert!(origin[1] > view.look_at[1], "{rotation:?}: the quad rises");
+        assert!(
+            (normal[0].abs() < 1e-9) && (normal[1] + 1.).abs() < 1e-9 && (normal[2].abs() < 1e-9),
+            "{rotation:?}: the quad's emitting side faces {normal:?}, not down"
+        );
+    }
+}
