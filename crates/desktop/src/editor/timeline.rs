@@ -380,6 +380,8 @@ pub(super) struct TimelineTrackContext<'a> {
     read_only: bool,
     /// Why the track's binding has no scene target, when it has none.
     unresolved: Option<String>,
+    /// The selected node's binding already has its own track.
+    selected_binding_has_track: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1012,6 +1014,20 @@ impl EditorPanel {
             zoom,
             pps,
         };
+        // Retargeting onto a binding that already has a track is refused by
+        // core, so the menu item is disabled instead of failing silently.
+        let selected_binding_has_track = {
+            let session = self.session.read(cx);
+            session
+                .selected_project_node
+                .as_deref()
+                .and_then(|node| super::project_actions::node_binding(&session.project_tree, node))
+                .is_some_and(|(binding, _)| {
+                    timeline.as_ref().is_some_and(|timeline| {
+                        timeline.tracks.iter().any(|t| t.binding == binding)
+                    })
+                })
+        };
         let track_rows = timeline
             .as_ref()
             .map(|timeline| {
@@ -1032,6 +1048,7 @@ impl EditorPanel {
                                     state.as_ref(),
                                     &track.binding,
                                 ),
+                                selected_binding_has_track,
                             },
                             cx,
                         )
@@ -1068,8 +1085,11 @@ impl EditorPanel {
             .child(
                 div()
                     .relative()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(
                         div()
                             .id("timeline-scroll")
@@ -1289,6 +1309,7 @@ impl EditorPanel {
             camera_track,
             read_only,
             unresolved,
+            selected_binding_has_track,
         } = context;
         let TimelineMetrics {
             duration,
@@ -1297,8 +1318,14 @@ impl EditorPanel {
             zoom,
             pps,
         } = metrics;
-        let header =
-            self.timeline_track_header(track, camera_track, read_only, unresolved.clone(), cx);
+        let header = self.timeline_track_header(
+            track,
+            camera_track,
+            read_only,
+            unresolved.clone(),
+            selected_binding_has_track,
+            cx,
+        );
         let ghost = {
             let preview = self
                 .timeline
@@ -1748,6 +1775,7 @@ impl EditorPanel {
         camera_track: bool,
         read_only: bool,
         unresolved: Option<String>,
+        selected_binding_has_track: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let binding = track.binding.clone();
@@ -1820,7 +1848,8 @@ impl EditorPanel {
         let rename_binding = binding.clone();
         let rename_name = name.clone();
         let delete_binding = binding.clone();
-        let can_retarget = self.session.read(cx).selected_project_node.is_some();
+        let can_retarget =
+            self.session.read(cx).selected_project_node.is_some() && !selected_binding_has_track;
         let this = cx.entity().downgrade();
         div()
             .w(px(HEADER_WIDTH))
@@ -1872,14 +1901,18 @@ impl EditorPanel {
                     }),
                 )
                 .item(
-                    PopupMenuItem::new("Retarget to Selected Node")
-                        .disabled(!can_retarget)
-                        .on_click(move |_, _, cx| {
-                            let track = retarget.clone();
-                            let _ = this_retarget.update(cx, |this, cx| {
-                                this.retarget_track_to_selected_node(track, cx);
-                            });
-                        }),
+                    PopupMenuItem::new(if selected_binding_has_track {
+                        "Retarget to Selected Node (it already has a track)"
+                    } else {
+                        "Retarget to Selected Node"
+                    })
+                    .disabled(!can_retarget)
+                    .on_click(move |_, _, cx| {
+                        let track = retarget.clone();
+                        let _ = this_retarget.update(cx, |this, cx| {
+                            this.retarget_track_to_selected_node(track, cx);
+                        });
+                    }),
                 )
             })
             .into_any_element()
@@ -1913,7 +1946,7 @@ impl EditorPanel {
             .id("timeline-empty-target")
             .flex()
             .flex_none()
-            .h(px(ROW_HEIGHT * 2.0))
+            .h(px(ROW_HEIGHT * 0.6))
             .w_full()
             .on_mouse_down(
                 MouseButton::Left,
