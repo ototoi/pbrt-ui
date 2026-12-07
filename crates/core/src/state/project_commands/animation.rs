@@ -443,6 +443,24 @@ impl CoreState {
         let Some(timeline_id) = self.projects.animation.timeline else {
             return;
         };
+        // The timeline itself is gone (deleted, or its creation undone): there
+        // is nothing left to show, so drop the selection rather than report it.
+        let timeline_exists = self.projects.active.as_ref().is_some_and(|active| {
+            active
+                .session
+                .snapshot()
+                .document()
+                .assets
+                .contains_key(&timeline_id)
+        });
+        if !timeline_exists {
+            let pose_generation = self.projects.animation.pose_generation.saturating_add(1);
+            self.projects.animation = super::AnimationSession {
+                pose_generation,
+                ..Default::default()
+            };
+            return;
+        }
         let scene_id = self.projects.animation.scene.or_else(|| {
             self.projects
                 .active
@@ -490,19 +508,17 @@ impl CoreState {
                 self.projects.animation.duration_seconds = Some(duration);
                 self.projects.animation.fps = Some(fps);
                 self.projects.animation.prepare_error = None;
+                // A rebuilt plan can pose differently (or only gain a track), and
+                // clients refresh the timeline when the generation moves.
+                self.projects.animation.pose_generation =
+                    self.projects.animation.pose_generation.saturating_add(1);
                 let time = self.projects.animation.time_seconds;
                 if duration <= 0.0 {
-                    if time != 0.0 {
-                        self.projects.animation.time_seconds = 0.0;
-                        self.projects.animation.pose_generation =
-                            self.projects.animation.pose_generation.saturating_add(1);
-                    }
+                    self.projects.animation.time_seconds = 0.0;
                 } else if !time.is_finite() || time >= duration {
                     let last_frame = Self::animation_last_frame(duration, fps);
                     self.projects.animation.time_seconds =
                         last_frame as f64 / f64::from(fps.max(1));
-                    self.projects.animation.pose_generation =
-                        self.projects.animation.pose_generation.saturating_add(1);
                 }
             }
             Err(error) => {
