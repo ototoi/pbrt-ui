@@ -58,8 +58,14 @@ pub struct ParameterField {
     step_value: Option<i64>,
 }
 
-fn texts(field: &Field) -> Vec<String> {
-    match field {
+fn texts(row: &Row) -> Vec<String> {
+    // A "not set" sentinel is shown as an empty field with a "not set"
+    // placeholder, never as the raw sentinel; the row keeps the value so
+    // editing can replace it.
+    if parameter_rows::is_unset(row) && matches!(row.field, Field::Number { .. }) {
+        return vec![String::new()];
+    }
+    match &row.field {
         Field::Number { value, .. } => vec![value.clone()],
         Field::Rgb(xyz) | Field::Vector(xyz) => xyz.iter().map(f64::to_string).collect(),
         Field::Text(text) => vec![text.clone()],
@@ -78,7 +84,7 @@ impl ParameterField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let initial = texts(&row.field);
+        let initial = texts(row);
         if initial.is_empty()
             || initial.len() != self.inputs.len()
             || std::mem::discriminant(&self.row.field) != std::mem::discriminant(&row.field)
@@ -145,11 +151,20 @@ impl ParameterField {
                     )
                 })
             });
-        let initial = texts(&row.field);
+        let initial = texts(&row);
+        let unset_number =
+            parameter_rows::is_unset(&row) && matches!(row.field, Field::Number { .. });
         let inputs = initial
             .iter()
             .map(|text| {
-                let input = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
+                let input = cx.new(|cx| {
+                    let state = InputState::new(window, cx).default_value(text.clone());
+                    if unset_number {
+                        state.placeholder("not set")
+                    } else {
+                        state
+                    }
+                });
                 // Enter applies the whole row (all three channels of a
                 // color at once). Focus changes are not relied on: the
                 // inputs here do not report them, and applying per channel
@@ -393,6 +408,21 @@ impl ParameterField {
     }
 
     fn apply_values(&mut self, texts: &[String], cx: &mut Context<Self>) {
+        // Clearing a "not set" sentinel returns the parameter to its
+        // unset state: remove the declaration when there is one, and
+        // otherwise leave it alone. Typing a real value declares it.
+        if parameter_rows::is_unset(&self.row)
+            && matches!(self.row.field, Field::Number { .. })
+            && texts.iter().all(|text| text.trim().is_empty())
+        {
+            if let Some(edit) = parameter_rows::reset_edit(&self.target, &self.row) {
+                self.send(edit, cx);
+            } else {
+                self.message.clear();
+                cx.notify();
+            }
+            return;
+        }
         if self.is_integer_single()
             && let (Some(minimum), Some(value)) = (
                 self.integer_minimum(),
@@ -1002,7 +1032,8 @@ impl Render for ParameterField {
                 })
         });
         let feedback = parameter_form::feedback_text(&self.message, &self.session, &self.form, cx);
-        let label = if self.row.declared {
+        let unset = parameter_rows::is_unset(&self.row);
+        let label = if self.row.declared && !unset {
             rgb(0x9098a6)
         } else {
             rgb(0x676d78)
@@ -1048,12 +1079,13 @@ impl Render for ParameterField {
                         div()
                             .flex_1()
                             .min_w_0()
-                            // Greyed until declared, and while the
-                            // conductor's reflectance reads in eta/k's
-                            // place.
-                            .when(!self.row.declared || self.row.ignored.is_some(), |this| {
-                                this.opacity(0.55)
-                            })
+                            // Greyed until declared, at a "not set"
+                            // sentinel, and while the conductor's
+                            // reflectance reads in eta/k's place.
+                            .when(
+                                !self.row.declared || unset || self.row.ignored.is_some(),
+                                |this| this.opacity(0.55),
+                            )
                             .child(value),
                     )
                     .when_some(choose_image, |this, button| this.child(button))
@@ -1078,15 +1110,20 @@ impl Render for ParameterField {
                         )
                     }),
             )
-            .when(!self.row.declared && !self.row.hint.is_empty(), |this| {
-                this.child(
-                    div()
-                        .pl(px(100.))
-                        .text_xs()
-                        .text_color(rgb(0x676d78))
-                        .child(self.row.hint.clone()),
-                )
-            })
+            .when(
+                !(self.row.declared
+                    || self.row.hint.is_empty()
+                    || unset && matches!(self.row.field, Field::Number { .. })),
+                |this| {
+                    this.child(
+                        div()
+                            .pl(px(100.))
+                            .text_xs()
+                            .text_color(rgb(0x676d78))
+                            .child(self.row.hint.clone()),
+                    )
+                },
+            )
             // The conductor's unused eta/k rows carry their hint
             // even declared — amber, the warning colour.
             .when_some(self.row.ignored, |this, hint| {
@@ -1154,7 +1191,10 @@ pub fn read_only_rows(
         .filter(|row| keep(&row.name))
         .map(|row| {
             let name = row.name.clone();
-            let text = if row.declared {
+            let unset = parameter_rows::is_unset(&row);
+            let text = if unset {
+                "not set".to_owned()
+            } else if row.declared {
                 let truncated = if row.parameter["preview_truncated"] == true {
                     " … (read-only preview)"
                 } else {
@@ -1175,7 +1215,7 @@ pub fn read_only_rows(
                     _ => format!("({})", row.hint),
                 }
             };
-            let color = if row.declared {
+            let color = if row.declared && !unset {
                 rgb(0xc4c8d0)
             } else {
                 rgb(0x676d78)

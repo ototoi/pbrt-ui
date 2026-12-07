@@ -314,15 +314,15 @@ struct BoxChrome {
 
 impl EditorPanel {
     /// The typed fields built for one target whose names `keep` accepts,
-    /// or read-only rows.
-    fn parameters(
+    /// or read-only rows, each with the parameter name it renders under.
+    fn parameter_entries(
         &self,
         target_id: &str,
         page: &Value,
         read_only: bool,
         keep: &dyn Fn(&str) -> bool,
         cx: &mut App,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let forms = self
             .parameter_forms
             .iter()
@@ -334,12 +334,107 @@ impl EditorPanel {
                 )
             })
             .collect::<Vec<_>>();
-        let rows = if read_only || forms.is_empty() {
+        if read_only || forms.is_empty() {
             parameter_field::read_only_rows(target_id, page, keep)
         } else {
             forms
-        };
+        }
+    }
+
+    /// The typed fields built for one target whose names `keep` accepts,
+    /// or read-only rows.
+    fn parameters(
+        &self,
+        target_id: &str,
+        page: &Value,
+        read_only: bool,
+        keep: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rows = self.parameter_entries(target_id, page, read_only, keep, cx);
         self.with_metal_colour(rows, page, target_id, cx)
+    }
+
+    /// One component's parameters split into its main rows and a
+    /// collapsed Details section. `main` decides which names stay on
+    /// the first screen; everything else goes into Details. Components
+    /// whose rows are all main render exactly as before.
+    #[allow(clippy::too_many_arguments)]
+    fn parameter_sections(
+        &self,
+        kind: &str,
+        target_id: &str,
+        page: &Value,
+        read_only: bool,
+        keep: &dyn Fn(&str) -> bool,
+        main: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rows = self.parameter_entries(target_id, page, read_only, keep, cx);
+        let (main_rows, detail_rows): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|(name, _)| main(name));
+        let mut body = main_rows
+            .into_iter()
+            .map(|(_, element)| element)
+            .collect::<Vec<_>>();
+        if !detail_rows.is_empty() {
+            let details = detail_rows
+                .into_iter()
+                .map(|(_, element)| element)
+                .collect::<Vec<_>>();
+            body.push(self.collapsible_section(
+                format!("{target_id}:{kind}"),
+                "Details".to_owned(),
+                details,
+                cx,
+            ));
+        }
+        body
+    }
+
+    /// A collapsed-by-default section. Open/closed state lives in the
+    /// session's UI-only set, never in the project or the fold file.
+    fn collapsible_section(
+        &self,
+        key: String,
+        title: String,
+        body: Vec<AnyElement>,
+        cx: &mut App,
+    ) -> AnyElement {
+        let open = self.session.read(cx).inspector_details_open.contains(&key);
+        let session = self.session.clone();
+        let toggle_key = key.clone();
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(format!("collapsible-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .child(
+                        Icon::new(if open {
+                            assets::IconName::ChevronDown
+                        } else {
+                            assets::IconName::ChevronRight
+                        })
+                        .size(px(12.)),
+                    )
+                    .child(div().text_color(muted()).child(title))
+                    .on_click(move |_, _, cx| {
+                        session.update(cx, |session, cx| {
+                            session.toggle_inspector_details(&toggle_key);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .when(open, |this| {
+                this.child(div().flex().flex_col().gap_1().pl_2().children(body))
+            })
+            .into_any_element()
     }
 
     /// A conductor or coatedconductor page places the read-only
@@ -1048,7 +1143,15 @@ impl EditorPanel {
                     (component["kind"] != "shape" || !alpha_mask_row(name))
                         && !(mesh_filename && name == "filename")
                 };
-                body.extend(self.parameters(target, page, read_only, &keep, cx));
+                let kind = component["kind"].as_str().unwrap_or_default();
+                let implementation = component["implementation"].as_str().unwrap_or_default();
+                let brightness_set = false;
+                let main = |name: &str| {
+                    components::is_main_parameter(kind, implementation, name, brightness_set)
+                };
+                body.extend(
+                    self.parameter_sections(kind, target, page, read_only, &keep, &main, cx),
+                );
             }
             "alpha_mask" => {
                 let target = component["parameter_target"]["id"]

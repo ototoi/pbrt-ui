@@ -253,9 +253,15 @@ impl EditorPanel {
             // default) and per declared parameter the table lacks.
             let scale_row = parameter_rows::dialog_scale(&parameter_rows::rows(&page));
             for row in parameter_rows::rows(&page) {
+                // The unset state is part of the key: crossing it rebuilds
+                // the field so its "not set" placeholder never lingers
+                // after a real value (or the other way round).
                 let key = format!(
-                    "{project}:{target}:{edition}:{}:{}:{}",
-                    row.value_type, row.name, row.declared
+                    "{project}:{target}:{edition}:{}:{}:{}:{}",
+                    row.value_type,
+                    row.name,
+                    row.declared,
+                    parameter_rows::is_unset(&row)
                 );
                 let form_id = format!("parameter:{target_id}:{}", row.name);
                 let reset = self

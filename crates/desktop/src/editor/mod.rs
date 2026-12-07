@@ -272,6 +272,9 @@ struct Session {
     /// Folded Inspector component kinds and where they are kept.
     folded: components::Folded,
     folded_path: Option<PathBuf>,
+    /// Inspector Details sections the user opened, keyed by component.
+    /// UI-only: never saved in the project or the per-user fold file.
+    inspector_details_open: std::collections::BTreeSet<String>,
     /// Show transforms as a 4×4 matrix instead of TRS. Display only.
     transform_matrix: bool,
     /// Messages under Inspector fields: rejections and overwritten typing.

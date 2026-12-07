@@ -165,6 +165,18 @@ pub fn unset_swatch() -> impl IntoElement {
     .size_full()
 }
 
+/// Whether `name` is one of a component's everyday "main" rows. The
+/// other rows fold into the component's Details section. Components
+/// without a curated list keep every row in the main section.
+pub fn is_main_parameter(
+    _kind: &str,
+    _implementation: &str,
+    _name: &str,
+    _brightness_set: bool,
+) -> bool {
+    true
+}
+
 /// The text after a component's title: its implementation, or what it
 /// points at.
 pub fn subtitle(component: &Value, items: &Value) -> String {
