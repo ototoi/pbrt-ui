@@ -440,7 +440,7 @@ fn a_shape_preset_with_a_view_grounds_and_sizes_through_parameters() {
         look_at: [4., 0.5, -2.],
     };
     let distance: f64 = (6.0f64 * 6.0 + 1.5 * 1.5 + 5.0 * 5.0).sqrt();
-    let size = distance / 10.;
+    let size = two_digits(distance / 10.);
     let document = ProjectDocument::new("Placed shape");
     let world = scene(&document).world;
     let mut session = ProjectSession::new(document).unwrap();
@@ -587,6 +587,7 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
         .sum::<f64>()
         .sqrt())
         / 10.;
+    let local_size = two_digits(local_size);
     let expected_local = [
         local_view.look_at[0],
         local_view.look_at[1] + local_size / 2.,
@@ -625,7 +626,8 @@ fn light_and_area_presets_with_a_view_use_their_expected_scale() {
     let up = [0., 1., 0.];
     let raised = presets::raised_light_position(view, up);
     let delta = std::array::from_fn::<_, 3, _>(|axis| view.position[axis] - view.look_at[axis]);
-    let expected_size = delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.;
+    let expected_size =
+        two_digits(delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.);
     for preset in [
         presets::LIGHT_POINT,
         presets::LIGHT_SPOT,
@@ -1400,4 +1402,10 @@ fn clearing_a_local_binding_keeps_a_moved_preset_group() {
         unreachable!();
     };
     assert_eq!(children, &[translate_id, binding_id, shape_id]);
+}
+
+/// Create rounds a view-sized shape to two significant digits.
+fn two_digits(value: f64) -> f64 {
+    let step = 10f64.powf(value.log10().floor() - 1.);
+    (value / step).round() * step
 }

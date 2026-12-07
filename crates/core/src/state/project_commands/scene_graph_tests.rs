@@ -1088,7 +1088,8 @@ fn a_created_shape_rests_on_the_scene_bounds_bottom() {
         Method::ProjectGetNode,
         json!({"node_id":created[1]["id"]}),
     );
-    let size = 50f64.sqrt() / 10.;
+    // |view| = √50 ≈ 7.07, a tenth of it rounded to two digits.
+    let size = 0.71;
     let expected = json!([0., 1. + size / 2., 0.]);
     assert_eq!(translate["data"]["operation"]["value"]["value"], expected);
     // No Scale node: the size is in the generated cube's vertices, so the

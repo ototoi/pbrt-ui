@@ -468,7 +468,17 @@ pub(crate) fn view_scale(view: PresetView) -> f64 {
         view.position[1] - view.look_at[1],
         view.position[2] - view.look_at[2],
     ];
-    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt() / 10.
+    round_two_digits((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt() / 10.)
+}
+
+/// Two significant digits, so a created shape gets `radius 0.74`, not
+/// `0.7449214804032933`.
+fn round_two_digits(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0. {
+        return value;
+    }
+    let step = 10f64.powf(value.log10().floor() - 1.);
+    (value / step).round() * step
 }
 
 /// `scale` that gives irradiance π (the default Environment Light's) at the
@@ -854,6 +864,19 @@ mod tests {
                 operation: StateOperation::Transform(TransformOperation::Scale(_))
             }
         )));
+    }
+
+    #[test]
+    fn view_sizes_round_to_two_significant_digits() {
+        let size = |distance: f64| {
+            view_scale(PresetView {
+                position: [0., 0., distance],
+                look_at: [0., 0., 0.],
+            })
+        };
+        assert!((size(7.449214804032933) - 0.74).abs() < 1e-12);
+        assert!((size(123.4) - 12.).abs() < 1e-12);
+        assert_eq!(size(10.), 1.);
     }
 
     #[test]
