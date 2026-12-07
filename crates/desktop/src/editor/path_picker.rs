@@ -36,6 +36,17 @@ pub(crate) fn failure_message(error: &str) -> String {
     }
 }
 
+/// Report a file dialog that could not open as an error notification.
+pub(crate) fn notify_failure(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, error: &str) {
+    use gpui_kit::component::WindowExt as _;
+    window.push_notification(
+        gpui_kit::component::notification::Notification::error(failure_message(error))
+            .title("File Dialog")
+            .autohide(false),
+        cx,
+    );
+}
+
 pub(crate) fn pick_paths<T: 'static>(
     options: PathPromptOptions,
     // Only the Linux portal opens at a starting folder.

@@ -1508,8 +1508,19 @@ impl Workspace {
             super::path_picker::preferred_directory(project_path, &self.recent, &home_directory());
         let picker = cx.prompt_for_new_path(&directory, Some(&name));
         let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await
+        cx.spawn(async move |this, cx| {
+            let path = match picker.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = this.update_in(cx, move |this, window, cx| {
+                        this.file_dialog_failed(error, window, cx)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(path) = path
                 && let Some(destination) = path.to_str()
             {
                 session.update(cx, |session, cx| {
@@ -1639,8 +1650,19 @@ impl Workspace {
             super::path_picker::preferred_directory(project_path, &self.recent, &home_directory());
         let picker = cx.prompt_for_new_path(&directory, Some("pbrt-export"));
         let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await
+        cx.spawn(async move |this, cx| {
+            let path = match picker.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = this.update_in(cx, move |this, window, cx| {
+                        this.file_dialog_failed(error, window, cx)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(path) = path
                 && let Some(destination) = path.to_str()
             {
                 session.update(cx, |session, cx| {
