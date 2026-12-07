@@ -83,6 +83,8 @@ impl EditorPanel {
                     this.fly_clock.reset();
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.follow_drag = false;
+                    this.follow_drag_moved = false;
                     cx.notify();
                 }
             })
@@ -115,6 +117,8 @@ impl EditorPanel {
             object_definition_drag: Rc::default(),
             last_mouse: None,
             navigation_drag: None,
+            follow_drag: false,
+            follow_drag_moved: false,
             fly_keys: scene::FlyKeys::default(),
             fly_clock: scene::FlyClock::default(),
             gizmo_hover: None,
@@ -129,6 +133,7 @@ impl EditorPanel {
             viewport_state_path: matches!(kind, PanelKind::Scene)
                 .then_some(viewport_state_path)
                 .flatten(),
+            render_frame_visible: true,
             job_times: Default::default(),
             timeline: super::timeline::TimelinePanel::new(),
             timeline_start_input: None,
@@ -238,7 +243,17 @@ impl Render for EditorPanel {
                     // with no drag in progress the same key retires the
                     // selection instead — the drag cancellation wins.
                     .on_action(cx.listener(|this, _: &super::CancelGizmo, _, cx| {
-                        if this.gizmo_cancel(cx) {
+                        let cancelled = this.gizmo_cancel(cx);
+                        // Esc also leaves camera follow, from either the
+                        // Scene panel or the gizmo it was dragging.
+                        if this.session.read(cx).follow_camera.is_some() {
+                            this.follow_drag = false;
+                            this.follow_drag_moved = false;
+                            this.session
+                                .update(cx, |session, cx| session.stop_follow_camera(cx));
+                            return;
+                        }
+                        if cancelled {
                             return;
                         }
                         this.session

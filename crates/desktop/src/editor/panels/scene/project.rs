@@ -1,6 +1,6 @@
 //! Native project viewport and controls.
 use super::Space;
-use super::coordinates::{image_coordinates_for_size, image_placement};
+use super::coordinates::{film_frame, image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
@@ -114,8 +114,10 @@ impl EditorPanel {
     ) {
         self.navigation_drag = Some(drag);
         self.last_mouse = Some(position);
-        self.session
-            .update(cx, |session, cx| session.stop_follow_camera(cx));
+        self.follow_drag = self
+            .session
+            .update(cx, |session, cx| session.begin_camera_navigation(cx));
+        self.follow_drag_moved = false;
         if start_fly {
             self.fly_keys.right_down();
             self.fly_clock.start_if_idle(Instant::now());
@@ -134,6 +136,16 @@ impl EditorPanel {
             }
         }
     }
+
+    /// End a follow-mode drag: write the view to the followed camera once.
+    fn finish_follow_drag(&mut self, cx: &mut Context<Self>) {
+        if self.follow_drag && self.follow_drag_moved {
+            self.session
+                .update(cx, |session, cx| session.commit_followed_camera(cx));
+        }
+        self.follow_drag = false;
+        self.follow_drag_moved = false;
+    }
 }
 impl EditorPanel {
     pub(super) fn project_scene(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -148,6 +160,12 @@ impl EditorPanel {
                 .update(cx, |s, cx| s.send(Command::Resize(size), cx));
         }
         let model = self.session.read(cx);
+        let follow_label = model.follow_camera.as_ref().map(|_| {
+            model
+                .follow_camera_label
+                .clone()
+                .unwrap_or_else(|| "Camera".to_owned())
+        });
         if model.project.active_scene.is_none() {
             return div()
                 .size_full()
@@ -347,6 +365,23 @@ impl EditorPanel {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
         );
+        toolbar = toolbar.child(
+            Button::new("scene-render-frame")
+                .icon(assets::IconName::Clapperboard)
+                .small()
+                .when(self.render_frame_visible, |button| button.primary())
+                .toggled(self.render_frame_visible)
+                .accessibility_label("Render frame")
+                .tooltip(if self.render_frame_visible {
+                    "Hide the film's aspect frame"
+                } else {
+                    "Show the film's aspect frame"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.render_frame_visible = !this.render_frame_visible;
+                    cx.notify();
+                })),
+        );
         // Scene-level settings live in the ⋯ menu at the toolbar's end.
         toolbar = toolbar.child(div().flex_1());
         toolbar = toolbar.child(
@@ -504,6 +539,7 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
@@ -511,39 +547,44 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_down(
@@ -561,6 +602,9 @@ impl EditorPanel {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
                         let dy = f64::from(f32::from(event.position.y - last.y));
+                        if this.follow_drag && (dx != 0. || dy != 0.) {
+                            this.follow_drag_moved = true;
+                        }
                         let command = match drag {
                             CameraDrag::Orbit => Command::Orbit(-dx * 0.008, -dy * 0.008),
                             CameraDrag::Pan => Command::Pan(-dx * 0.002, dy * 0.002),
@@ -592,17 +636,21 @@ impl EditorPanel {
                     ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)) * 0.005,
                     ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
                 };
-                this.session
+                this.session.update(cx, |s, cx| {
                     // Wheel up (positive y) moves closer, as in Unity and Blender.
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera_after_wheel(cx);
+                });
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 if this.gizmo_drag.is_some() || this.light_drag.is_some() || event.delta == 0. {
                     return;
                 }
                 let delta = pinch_dolly(event.delta);
-                this.session
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera_after_wheel(cx);
+                });
             }));
         if let Some(image) = image {
             viewport = viewport.child(
@@ -610,6 +658,26 @@ impl EditorPanel {
                     .absolute()
                     .size_full()
                     .object_fit(ObjectFit::Contain),
+            );
+        }
+        // Display-only film frame: the darkened matte and the border are
+        // painted below the gizmos and have no mouse handlers, so picking
+        // and drags are unchanged.
+        if self.render_frame_visible
+            && let Some(aspect) = model.film_aspect
+        {
+            // Through the followed camera the preview's vertical FOV is
+            // the film's, so the film's bounds are the full preview height.
+            let through_camera = model.follow_camera.is_some();
+            viewport = viewport.child(
+                canvas(
+                    |_, _, _| {},
+                    move |rect, _, window, _| {
+                        paint_render_frame(window, rect, aspect, through_camera)
+                    },
+                )
+                .absolute()
+                .size_full(),
             );
         }
         let gizmo = if !self.overlays_visible || stale_frame || updating {
@@ -690,12 +758,29 @@ impl EditorPanel {
             .absolute()
             .size_full(),
         );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x17191e))
-            .child(toolbar)
+        let mut root = div().size_full().flex().flex_col().bg(rgb(0x17191e));
+        if let Some(label) = follow_label {
+            let stop_session = session_entity.clone();
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(0xd8e6f2))
+                    .bg(rgb(0x2c4256))
+                    .child(format!("Viewing through {label}"))
+                    .child("·")
+                    .child(Button::new("follow-stop").label("Stop").small().on_click(
+                        move |_, _, cx| {
+                            stop_session.update(cx, |session, cx| session.stop_follow_camera(cx));
+                        },
+                    )),
+            );
+        }
+        root.child(toolbar)
             .child(
                 viewport.when(show_progress || stale_frame || preview_error.is_some(), |view| {
                 // Deferred draws the badge after the gizmo's paths,
@@ -847,6 +932,72 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
         (Some(LightKind::Spot), true) => Some(" · drag the cone to edit"),
         (Some(LightKind::Distant), true) => Some(" · drag the arrow to aim"),
         _ => None,
+    }
+}
+
+/// The film's aspect frame over the viewport: a translucent dark matte
+/// outside the frame and a thin border. Display only — the canvas has no
+/// mouse handlers, so picking and the gizmo are unchanged. Through the
+/// followed camera the frame can be wider than the viewport, so painting
+/// is clipped to the canvas.
+fn paint_render_frame(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    aspect: f64,
+    through_camera: bool,
+) {
+    let Some(frame) = film_frame(bounds, aspect, through_camera) else {
+        return;
+    };
+    let dark = rgba(0x00000088);
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+    let right = left + f32::from(bounds.size.width);
+    let bottom = top + f32::from(bounds.size.height);
+    let frame_left = f32::from(frame.origin.x);
+    let frame_top = f32::from(frame.origin.y);
+    let frame_right = frame_left + f32::from(frame.size.width);
+    let frame_bottom = frame_top + f32::from(frame.size.height);
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for rect in [
+            // left and right run the full height; top and bottom sit between
+            // them so the four never overlap.
+            (left, top, frame_left, bottom),
+            (frame_right, top, right, bottom),
+            (frame_left, top, frame_right, frame_top),
+            (frame_left, frame_bottom, frame_right, bottom),
+        ] {
+            paint_rect(window, rect, dark);
+        }
+        let mut border = PathBuilder::stroke(px(1.));
+        border.move_to(point(px(frame_left), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_bottom)));
+        border.line_to(point(px(frame_left), px(frame_bottom)));
+        border.close();
+        if let Ok(border) = border.build() {
+            window.paint_path(border, rgba(0xd8dee9cc));
+        }
+    });
+}
+
+fn paint_rect(window: &mut Window, rect: (f32, f32, f32, f32), color: Rgba) {
+    let (left, top, right, bottom) = rect;
+    if right <= left || bottom <= top {
+        return;
+    }
+    let mut path = PathBuilder::fill();
+    path.add_polygon(
+        &[
+            point(px(left), px(top)),
+            point(px(right), px(top)),
+            point(px(right), px(bottom)),
+            point(px(left), px(bottom)),
+        ],
+        true,
+    );
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
