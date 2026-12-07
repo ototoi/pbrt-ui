@@ -320,6 +320,16 @@ impl EditorPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.gizmo_toggle_pivot(cx))),
         );
         toolbar = toolbar.child(
+            Button::new("gizmo-snap")
+                .icon(assets::IconName::Grid3x3)
+                .small()
+                .when(self.snap_enabled, |button| button.primary())
+                .toggled(self.snap_enabled)
+                .tooltip("Snap: move 0.1, rotate 15°, scale 0.1 (Ctrl inverts)")
+                .accessibility_label("Snap")
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_snap(cx))),
+        );
+        toolbar = toolbar.child(
             Button::new("scene-overlays")
                 .icon(if self.overlays_visible {
                     assets::IconName::Eye
@@ -544,8 +554,9 @@ impl EditorPanel {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                // Ctrl snaps the drag to the grid.
-                let snap = window.modifiers().secondary();
+                // The toolbar toggle is the persistent state; Ctrl
+                // temporarily inverts it for this drag.
+                let snap = effective_snap(this.snap_enabled, window.modifiers().secondary());
                 if let Some(drag) = this.navigation_drag {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
@@ -761,8 +772,9 @@ impl EditorPanel {
                                 // verb so a narrow panel's ellipsis cuts
                                 // the generic keys, not it.
                                 let drag_hint = light_drag_hint(kind, editable).unwrap_or("");
+                                let snap = if self.snap_enabled { "on" } else { "off" };
                                 format!(
-                                    "{verb}{drag_hint} · Ctrl snap · X Local/World · Esc cancel · RMB/Alt+drag orbit · Shift+RMB pan · F focus"
+                                    "{verb}{drag_hint} · Snap {snap} (Ctrl inverts) · X Local/World · Esc cancel · RMB/Alt+drag orbit · Shift+RMB pan · F focus"
                                 )
                                 }
                             }
@@ -779,7 +791,7 @@ impl EditorPanel {
         self.gizmo_hover = None;
         self.light_hover = None;
         self.overlays_visible = !self.overlays_visible;
-        if let Some(path) = &self.overlays_path
+        if let Some(path) = &self.viewport_state_path
             && let Err(error) =
                 crate::editor::layout::save_overlays(path, self.kind.name(), self.overlays_visible)
         {
@@ -793,6 +805,25 @@ impl EditorPanel {
         });
         cx.notify();
     }
+
+    fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.snap_enabled = !self.snap_enabled;
+        if let Some(path) = &self.viewport_state_path
+            && let Err(error) =
+                crate::editor::layout::save_snapping(path, self.kind.name(), self.snap_enabled)
+        {
+            self.session.update(cx, |session, cx| {
+                session.status = format!("Could not save viewport preferences: {error}");
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+}
+
+/// Ctrl inverts the persistent snap toggle for one drag.
+fn effective_snap(enabled: bool, ctrl: bool) -> bool {
+    enabled ^ ctrl
 }
 
 /// The Local / World toggle's icon and tooltip follow the space it
@@ -850,12 +881,20 @@ fn paint_drop_marker(
 #[cfg(test)]
 mod tests {
     use super::{
-        FlyClock, FlyKeys, LightKind, debug_flag_enabled, gizmo_space_face, light_drag_hint,
-        preview_progress_visible,
+        FlyClock, FlyKeys, LightKind, debug_flag_enabled, effective_snap, gizmo_space_face,
+        light_drag_hint, preview_progress_visible,
     };
     use gpui_kit::assets;
     use std::ffi::OsStr;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn ctrl_temporarily_inverts_the_snap_toggle() {
+        assert!(!effective_snap(false, false));
+        assert!(effective_snap(false, true));
+        assert!(effective_snap(true, false));
+        assert!(!effective_snap(true, true));
+    }
 
     #[test]
     fn preview_progress_requires_debug_env_exactly_one() {
