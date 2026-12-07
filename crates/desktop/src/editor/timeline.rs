@@ -44,6 +44,34 @@ pub(super) fn drop_time_at_x(x: f32, duration: f64, width: f64, zoom: f32, fps: 
     snap_time_to_frame(x_to_time(x, duration, width, zoom), fps)
 }
 
+/// Why `binding` has no target in the current scene, from the core's
+/// animation state. `None` when the state does not know the binding or the
+/// binding resolves to at least one node.
+pub(super) fn unresolved_binding_reason(
+    state: Option<&protocol::commands::AnimationState>,
+    binding: &str,
+) -> Option<String> {
+    let state = state?;
+    let resolved = state
+        .bindings
+        .iter()
+        .find(|candidate| candidate.binding == binding)?;
+    if !resolved.nodes.is_empty() {
+        return None;
+    }
+    Some(
+        state
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == "animation_binding_unresolved"
+                    && diagnostic.binding.as_deref() == Some(binding)
+            })
+            .map(|diagnostic| diagnostic.message.clone())
+            .unwrap_or_else(|| format!("No scene node has Animator binding {binding:?}")),
+    )
+}
+
 /// Wheel-up zooms in and wheel-down zooms out, with the same factor curve in
 /// both directions.
 pub(super) fn zoom_after_wheel(zoom: f32, delta: f32) -> f32 {
@@ -350,6 +378,8 @@ pub(super) struct TimelineTrackContext<'a> {
     clip_payloads: &'a std::collections::BTreeMap<String, project::AnimationClip>,
     camera_track: bool,
     read_only: bool,
+    /// Why the track's binding has no scene target, when it has none.
+    unresolved: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -998,6 +1028,10 @@ impl EditorPanel {
                                 clip_payloads: &clip_payloads,
                                 camera_track: camera_tracks.contains(&track.binding),
                                 read_only,
+                                unresolved: unresolved_binding_reason(
+                                    state.as_ref(),
+                                    &track.binding,
+                                ),
                             },
                             cx,
                         )
@@ -1254,6 +1288,7 @@ impl EditorPanel {
             clip_payloads,
             camera_track,
             read_only,
+            unresolved,
         } = context;
         let TimelineMetrics {
             duration,
@@ -1262,7 +1297,8 @@ impl EditorPanel {
             zoom,
             pps,
         } = metrics;
-        let header = self.timeline_track_header(track, camera_track, read_only, cx);
+        let header =
+            self.timeline_track_header(track, camera_track, read_only, unresolved.clone(), cx);
         let ghost = {
             let preview = self
                 .timeline
@@ -1307,7 +1343,8 @@ impl EditorPanel {
             .drag_over::<PlacementDrag>(|style, _, _, _| style.bg(rgb(0x2b3b32)))
             .drag_over::<super::panels::contents::ContentsDrag>(|style, _, _, _| {
                 style.bg(rgb(0x2b3b32))
-            });
+            })
+            .when(unresolved.is_some(), |this| this.opacity(0.55));
         for placement in &track.placements {
             let clip_name = clip_label(clips, placement.clip);
             let preview = self
@@ -1710,10 +1747,25 @@ impl EditorPanel {
         track: &project::AnimationTrack,
         camera_track: bool,
         read_only: bool,
+        unresolved: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let binding = track.binding.clone();
         let name = track.name.clone().unwrap_or_else(|| binding.clone());
+        let has_warning = unresolved.is_some();
+        let warning = unresolved.map(|reason| {
+            div()
+                .id(SharedString::from(format!(
+                    "timeline-track-warning-{binding}"
+                )))
+                .flex_none()
+                .child(
+                    Icon::new(assets::IconName::TriangleAlert)
+                        .size(px(13.))
+                        .text_color(rgb(0xd0a060)),
+                )
+                .tooltip(super::components::text_tooltip(reason))
+        });
         let renaming = self
             .timeline
             .renaming
@@ -1738,6 +1790,7 @@ impl EditorPanel {
                 .when(track.name.is_some(), |this| {
                     this.child(div().text_color(rgb(0x7d8390)).child(binding.clone()))
                 })
+                .when(has_warning, |this| this.opacity(0.55))
                 .on_click(cx.listener({
                     let binding = binding.clone();
                     let name = name.clone();
@@ -1767,6 +1820,7 @@ impl EditorPanel {
         let rename_binding = binding.clone();
         let rename_name = name.clone();
         let delete_binding = binding.clone();
+        let can_retarget = self.session.read(cx).selected_project_node.is_some();
         let this = cx.entity().downgrade();
         div()
             .w(px(HEADER_WIDTH))
@@ -1779,6 +1833,7 @@ impl EditorPanel {
             .border_r_1()
             .border_color(rgb(0x30333a))
             .child(div().flex_1().overflow_hidden().child(content))
+            .children(warning)
             .children(key_button)
             .when(!read_only, |this| {
                 let track = binding.clone();
@@ -1796,9 +1851,11 @@ impl EditorPanel {
             .context_menu(move |menu, _, _| {
                 let this_rename = this.clone();
                 let this_delete = this.clone();
+                let this_retarget = this.clone();
                 let rename = rename_binding.clone();
                 let rename_name = rename_name.clone();
                 let delete = delete_binding.clone();
+                let retarget = binding.clone();
                 menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
                     let rename = rename.clone();
                     let rename_name = rename_name.clone();
@@ -1813,6 +1870,16 @@ impl EditorPanel {
                             this.remove_track(delete, cx);
                         });
                     }),
+                )
+                .item(
+                    PopupMenuItem::new("Retarget to Selected Node")
+                        .disabled(!can_retarget)
+                        .on_click(move |_, _, cx| {
+                            let track = retarget.clone();
+                            let _ = this_retarget.update(cx, |this, cx| {
+                                this.retarget_track_to_selected_node(track, cx);
+                            });
+                        }),
                 )
             })
             .into_any_element()
@@ -2087,6 +2154,28 @@ impl EditorPanel {
         }
         self.session.update(cx, |session, cx| {
             session.timeline_operation(json!({"kind":"remove_track","binding":binding}), cx);
+        });
+    }
+
+    fn retarget_track_to_selected_node(&mut self, track: String, cx: &mut Context<Self>) {
+        let (node, binding) = {
+            let session = self.session.read(cx);
+            let Some(node) = session.selected_project_node.clone() else {
+                return;
+            };
+            let binding = super::project_actions::node_binding(&session.project_tree, &node);
+            (node, binding)
+        };
+        let Some(binding) = binding else {
+            return;
+        };
+        self.session.update(cx, |session, cx| {
+            let drag = super::hierarchy::HierarchyDrag {
+                node,
+                binding: Some(binding),
+                movable: false,
+            };
+            session.bind_dropped_node(&drag, Some(track), &[], cx);
         });
     }
 

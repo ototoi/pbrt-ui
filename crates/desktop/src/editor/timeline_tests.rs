@@ -45,6 +45,59 @@ fn clip_drop_time_uses_the_pointer_and_frame_grid() {
     );
 }
 
+fn animation_state(value: serde_json::Value) -> protocol::commands::AnimationState {
+    serde_json::from_value(value).unwrap()
+}
+
+fn state_with_bindings() -> protocol::commands::AnimationState {
+    animation_state(serde_json::json!({
+        "project": {
+            "project_id": uuid::Uuid::nil(),
+            "revision": "1",
+            "activation": "1",
+        },
+        "time_seconds": 0.0,
+        "frame": 0,
+        "pose_generation": 0,
+        "playing": false,
+        "diagnostics": [{
+            "code": "animation_binding_unresolved",
+            "message": "no scene node has Animator binding \"Ghost\"",
+            "binding": "Ghost",
+        }],
+        "bindings": [
+            {"binding": "Ghost", "nodes": []},
+            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape"}]},
+        ],
+    }))
+}
+
+#[test]
+fn unresolved_tracks_use_the_core_reason_and_resolved_tracks_have_none() {
+    let state = state_with_bindings();
+    assert_eq!(
+        unresolved_binding_reason(Some(&state), "Ghost").as_deref(),
+        Some("no scene node has Animator binding \"Ghost\"")
+    );
+    assert_eq!(unresolved_binding_reason(Some(&state), "Ball"), None);
+    assert_eq!(unresolved_binding_reason(Some(&state), "Missing"), None);
+    assert_eq!(unresolved_binding_reason(None, "Ghost"), None);
+}
+
+#[test]
+fn a_selected_node_reuses_its_animator_binding_or_falls_back_to_its_label() {
+    use super::project_actions::node_binding;
+    let tree = serde_json::json!({"nodes": [
+        {"id": "n", "label": "Ball", "children": []},
+        {"id": "m", "label": "Cube", "animator": "Hero", "children": []},
+        {"id": "empty", "label": "", "children": []},
+    ]});
+    assert_eq!(node_binding(&tree, "n"), Some(("Ball".to_owned(), false)));
+    assert_eq!(node_binding(&tree, "m"), Some(("Hero".to_owned(), true)));
+    assert_eq!(node_binding(&tree, "empty"), None);
+    assert_eq!(node_binding(&tree, "missing"), None);
+}
+
 #[test]
 fn clip_start_field_accepts_nonnegative_seconds() {
     assert_eq!(parse_start_seconds("0"), Some(0.0));
