@@ -536,6 +536,71 @@ fn a_shape_preset_with_a_view_grounds_and_sizes_through_parameters() {
     }
 }
 
+/// A view-sized cube generates its own mesh asset. Undo must remove that
+/// asset with the folder the same transaction created, not leave a mesh
+/// whose parent folder no longer exists.
+#[test]
+fn undoing_a_view_sized_cube_removes_its_generated_asset_and_folder() {
+    let mut document = ProjectDocument::new("Cube undo");
+    document.folders.remove("Meshes");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let before_assets = session.document().assets.clone();
+    let before_folders = session.document().folders.clone();
+    create_with(
+        &mut session,
+        presets::SHAPE_CUBE.id,
+        world,
+        Some(PresetView {
+            position: [0., 0., 10.],
+            look_at: [0., 0., 0.],
+        }),
+    );
+    assert!(session.document().folders.contains("Meshes"));
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.location == "Meshes/Cube.mesh"),
+        "the generated cube mesh is in the document"
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets, before_assets);
+    assert_eq!(session.document().folders, before_folders);
+}
+
+/// When Meshes/ already exists, undo keeps the folder and removes only
+/// the generated cube asset.
+#[test]
+fn undoing_a_view_sized_cube_keeps_an_existing_meshes_folder() {
+    let document = ProjectDocument::new("Cube undo");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let before_assets = session.document().assets.clone();
+    assert!(session.document().folders.contains("Meshes"));
+    create_with(
+        &mut session,
+        presets::SHAPE_CUBE.id,
+        world,
+        Some(PresetView {
+            position: [0., 0., 10.],
+            look_at: [0., 0., 0.],
+        }),
+    );
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.location == "Meshes/Cube.mesh"),
+        "the generated cube mesh is in the document"
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets, before_assets);
+    assert!(session.document().folders.contains("Meshes"));
+}
+
 /// the view is in world space, so under a transformed parent the
 /// placement is converted into the parent's local space — the shape
 /// still lands under the look-at point, a tenth of the eye's distance

@@ -1910,6 +1910,7 @@ impl ProjectSession {
         size: f64,
         staged_payloads: &mut Vec<Arc<PayloadLease>>,
         folder_records: &mut bool,
+        asset_records: &mut BTreeSet<AssetId>,
     ) -> Result<AssetId> {
         let bytes = crate::presets::scaled_cube_bytes(size);
         let id = AssetId::new();
@@ -1964,6 +1965,7 @@ impl ProjectSession {
             staged_payloads.push(lease);
         }
         document.assets.insert(id, asset);
+        asset_records.insert(id);
         Ok(id)
     }
 
@@ -2771,6 +2773,7 @@ impl ProjectSession {
                             size,
                             &mut staged_payloads,
                             &mut folder_records,
+                            &mut asset_records,
                         )?)
                     } else {
                         None
