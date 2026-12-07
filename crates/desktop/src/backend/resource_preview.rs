@@ -197,7 +197,10 @@ impl Display {
             // Shown only once a render with this pose is published.
             self.animation_applied_frame = Some(shown_frame);
         }
-        let _ = self.tx.send(Update::ProjectPreview { key });
+        let _ = self.tx.send(Update::ProjectPreview {
+            key,
+            pose_only: resources.is_none(),
+        });
         if let (Some(resources), Some(manifest)) = (resources, &self.project_geometry) {
             let draws = manifest.draws.len();
             let unsupported = manifest.unsupported.len() + resources.warning_count;

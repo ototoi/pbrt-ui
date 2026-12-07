@@ -30,6 +30,64 @@ fn seek_clamps_to_a_valid_time_below_the_duration() {
 }
 
 #[test]
+fn fps_field_accepts_only_1_to_240() {
+    assert_eq!(parse_fps("24"), Some(24));
+    assert_eq!(parse_fps(" 240 "), Some(240));
+    assert_eq!(parse_fps("1"), Some(1));
+    assert_eq!(parse_fps("0"), None);
+    assert_eq!(parse_fps("241"), None);
+    assert_eq!(parse_fps("23.976"), None);
+    assert_eq!(parse_fps("abc"), None);
+}
+
+#[test]
+fn frame_transport_math_clamps_to_first_and_last_frame() {
+    assert_eq!(last_frame(1.0, 24), 23);
+    assert_eq!(last_frame(0.5, 24), 11);
+    assert_eq!(last_frame(0.0, 24), 0);
+    assert_eq!(frame_time(12, 24), 0.5);
+    assert_eq!(step_frame(5, -1, 1.0, 24), 4);
+    assert_eq!(step_frame(5, 1, 1.0, 24), 6);
+    assert_eq!(step_frame(0, -1, 1.0, 24), 0);
+    assert_eq!(step_frame(23, 1, 1.0, 24), 23);
+    assert_eq!(step_frame(23, 5, 1.0, 24), 23);
+    assert_eq!(step_frame(0, 1, 0.0, 24), 0);
+}
+
+#[test]
+fn frame_steps_accumulate_against_the_latest_requested_seek() {
+    let fps = 24;
+    let duration = 1.0;
+    // No seek outstanding: the step starts at the acknowledged frame.
+    assert_eq!(
+        step_frame(step_base_frame(None, 10, fps), 1, duration, fps),
+        11
+    );
+
+    // The previous step's seek is still outstanding: the next step starts
+    // at the requested frame, not the acknowledged one.
+    let requested = frame_time(11, fps);
+    assert_eq!(step_base_frame(Some(requested), 10, fps), 11);
+    assert_eq!(
+        step_frame(step_base_frame(Some(requested), 10, fps), 1, duration, fps),
+        12
+    );
+    // Right then Left returns to the acknowledged frame.
+    assert_eq!(
+        step_frame(step_base_frame(Some(requested), 10, fps), -1, duration, fps),
+        10
+    );
+}
+
+#[test]
+fn ruler_seek_snaps_to_frame_boundaries_and_stays_inside() {
+    assert_eq!(snap_seek_time(-1.0, 1.0, 24), 0.0);
+    assert_eq!(snap_seek_time(0.49, 1.0, 24), 0.5);
+    assert_eq!(snap_seek_time(9.0, 1.0, 24), frame_time(23, 24));
+    assert_eq!(snap_seek_time(0.5, 0.0, 24), 0.0);
+}
+
+#[test]
 fn new_track_names_use_the_requested_suffix_rule() {
     let existing = vec!["Track".into(), "Track_1".into(), "Walk".into()];
     assert_eq!(unique_track_name(&existing, "Track"), "Track_2");

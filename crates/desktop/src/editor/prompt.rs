@@ -2,6 +2,7 @@
 //! yes/no confirmation.
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     WindowExt as _, button::Button, button::ButtonVariants as _, checkbox::Checkbox,
 };
@@ -13,6 +14,8 @@ type OnText = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type OnConfirm = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnGltfImport = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type OnSequenceStart = Rc<dyn Fn(SequenceStart, &mut Window, &mut App)>;
+type OnPreviewClipping =
+    Rc<dyn Fn(crate::preview_clipping::PreviewClipping, &mut Window, &mut App)>;
 
 pub fn gltf_import(
     window: &mut Window,
@@ -111,6 +114,108 @@ pub fn text(
                             ok(value, window, cx);
                         },
                     )),
+            )
+    });
+}
+
+/// Preview clipping: Automatic (scene-derived) or explicit Manual near/far.
+/// Invalid manual values keep the dialog open and show an error.
+pub fn preview_clipping(
+    window: &mut Window,
+    cx: &mut App,
+    current: crate::preview_clipping::PreviewClipping,
+    on_ok: impl Fn(crate::preview_clipping::PreviewClipping, &mut Window, &mut App) + 'static,
+) {
+    use crate::preview_clipping::PreviewClipping;
+    let automatic = Rc::new(std::cell::Cell::new(matches!(
+        current,
+        PreviewClipping::Auto
+    )));
+    let (near, far) = match current {
+        PreviewClipping::Manual { near, far } => (near, far),
+        PreviewClipping::Auto => (0.001, 1000.),
+    };
+    let near = cx.new(|cx| InputState::new(window, cx).default_value(near.to_string()));
+    let far = cx.new(|cx| InputState::new(window, cx).default_value(far.to_string()));
+    let on_ok: OnPreviewClipping = Rc::new(on_ok);
+    window.open_dialog(cx, move |dialog, _window, _cx| {
+        let auto_checked = automatic.clone();
+        let auto_toggle = automatic.clone();
+        let near_state = near.clone();
+        let far_state = far.clone();
+        let ok_auto = automatic.clone();
+        let ok_near = near.clone();
+        let ok_far = far.clone();
+        let ok = on_ok.clone();
+        dialog
+            .title("Preview Clipping")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("preview-clipping-auto")
+                            .label("Automatic (from the scene bounds)")
+                            .checked(auto_checked.get())
+                            .on_click(move |checked, _, _| auto_toggle.set(*checked)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(44.)).child("Near"))
+                            .child(Input::new(&near_state).w_full()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(44.)).child("Far"))
+                            .child(Input::new(&far_state).w_full()),
+                    ),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("preview-clipping-cancel")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("preview-clipping-ok")
+                            .label("OK")
+                            .primary()
+                            .on_click(move |_, window, cx| {
+                                let clipping = if ok_auto.get() {
+                                    Ok(PreviewClipping::Auto)
+                                } else {
+                                    let parse = |input: &Entity<InputState>| {
+                                        input.read(cx).value().trim().parse::<f64>()
+                                    };
+                                    match (parse(&ok_near), parse(&ok_far)) {
+                                        (Ok(near), Ok(far)) => PreviewClipping::manual(near, far),
+                                        _ => Err("near and far must be finite numbers".to_owned()),
+                                    }
+                                };
+                                match clipping {
+                                    Ok(clipping) => {
+                                        window.close_dialog(cx);
+                                        ok(clipping, window, cx);
+                                    }
+                                    Err(error) => {
+                                        window.push_notification(
+                                            Notification::error(error).title("Preview Clipping"),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }),
+                    ),
             )
     });
 }

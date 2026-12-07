@@ -16,11 +16,11 @@ use super::menu::{
     DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
     OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
-    OpenTimeline, QuitApp, RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera,
-    RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem,
-    RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector,
-    SolidMode, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
-    UnsavedDiscard, UnsavedSave, WireframeMode,
+    OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
+    RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition,
+    RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint,
+    ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -1778,12 +1778,28 @@ impl Workspace {
         });
     }
 
+    fn shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title("Keyboard Shortcuts")
+                .description(shortcuts_description())
+        });
+    }
+
     fn endpoint_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .title("Control Endpoint")
                 .description(endpoint.clone())
+        });
+    }
+
+    fn preview_clipping_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let current = session.read(cx).preview_clipping;
+        prompt::preview_clipping(window, cx, current, move |clipping, _, cx| {
+            session.update(cx, |session, cx| session.set_preview_clipping(clipping, cx));
         });
     }
 
@@ -2230,9 +2246,17 @@ impl Render for Workspace {
                     cx,
                 );
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                    this.shortcuts_dialog(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.about_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &ShowControlEndpoint, window, cx| {
                 this.endpoint_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviewClippingDialog, window, cx| {
+                this.preview_clipping_dialog(window, cx)
             }))
             .size_full()
             .flex()
@@ -2396,6 +2420,29 @@ fn about_description(endpoint: &str) -> String {
     )
 }
 
+fn shortcuts_description() -> String {
+    [
+        "Transport (Scene or Timeline focus)",
+        "  Space       Play / pause",
+        "  Left        Previous frame",
+        "  Right       Next frame",
+        "  Home        First frame",
+        "  End         Last frame",
+        "",
+        "Scene",
+        "  F           Focus selected",
+        "  Shift+F     Frame all",
+        "  W / E / R   Move / rotate / scale",
+        "  Q           No tool",
+        "  X           Local / world space",
+        "  Z           Pivot center / selection",
+        "",
+        "Timeline",
+        "  Delete      Remove the selected clip or key",
+    ]
+    .join("\n")
+}
+
 #[cfg(test)]
 mod export_params_tests {
     use super::project_export_params;
@@ -2430,7 +2477,7 @@ mod export_params_tests {
 
 #[cfg(test)]
 mod about_tests {
-    use super::about_description;
+    use super::{about_description, shortcuts_description};
 
     #[test]
     fn about_names_the_application_version() {
@@ -2439,6 +2486,14 @@ mod about_tests {
             description.contains(env!("CARGO_PKG_VERSION")),
             "About must show the compiled package version: {description}"
         );
+    }
+
+    #[test]
+    fn shortcut_list_names_the_transport_keys() {
+        let shortcuts = shortcuts_description();
+        for key in ["Space", "Left", "Right", "Home", "End"] {
+            assert!(shortcuts.contains(key), "missing {key}: {shortcuts}");
+        }
     }
 }
 

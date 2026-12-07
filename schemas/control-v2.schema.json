@@ -670,6 +670,10 @@
             "activation"
           ],
           "additionalProperties": false
+        },
+        "loop": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [

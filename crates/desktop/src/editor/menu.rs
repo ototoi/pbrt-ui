@@ -36,10 +36,12 @@ actions!(
         ResetPanelLayout,
         ShowAbout,
         ShowControlEndpoint,
+        ShowShortcuts,
         SolidMode,
         NormalMode,
         WireframeMode,
         LitMode,
+        PreviewClippingDialog,
         UnsavedSave,
         UnsavedDiscard,
         UnsavedCancel,
@@ -464,6 +466,8 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 ),
             MenuItem::action("Focus Selected", FrameSelected).disabled(!state.document_action()),
             MenuItem::action("Frame All", FrameAll).disabled(!state.document_action()),
+            MenuItem::action("Preview Clipping…", PreviewClippingDialog)
+                .disabled(!state.document_action()),
             MenuItem::separator(),
             MenuItem::submenu(modes),
             MenuItem::separator(),
@@ -522,6 +526,7 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 ]),
         ),
         Menu::new("Help").items([
+            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
             MenuItem::action("About pbrt-ui", ShowAbout),
             MenuItem::action("Show Control Endpoint", ShowControlEndpoint),
         ]),
@@ -691,6 +696,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("q", super::NoTool, Some("SceneViewport")),
         KeyBinding::new("x", super::ToggleGizmoSpace, Some("SceneViewport")),
         KeyBinding::new("z", super::ToggleGizmoPivot, Some("SceneViewport")),
+        // Transport keys work with the Scene or Timeline focused.
+        KeyBinding::new("space", super::PlaybackPlayPause, Some("SceneViewport")),
+        KeyBinding::new("left", super::PlaybackFrameBack, Some("SceneViewport")),
+        KeyBinding::new("right", super::PlaybackFrameForward, Some("SceneViewport")),
+        KeyBinding::new("home", super::PlaybackStart, Some("SceneViewport")),
+        KeyBinding::new("end", super::PlaybackEnd, Some("SceneViewport")),
+        KeyBinding::new("space", super::PlaybackPlayPause, Some("Timeline")),
+        KeyBinding::new("left", super::PlaybackFrameBack, Some("Timeline")),
+        KeyBinding::new("right", super::PlaybackFrameForward, Some("Timeline")),
+        KeyBinding::new("home", super::PlaybackStart, Some("Timeline")),
+        KeyBinding::new("end", super::PlaybackEnd, Some("Timeline")),
     ]);
 }
 
@@ -966,9 +982,14 @@ mod tests {
         state.mode = PreviewMode::Wireframe;
         let menus = build_menus(&state);
         let view = menus.iter().find(|menu| menu.name == "View").unwrap();
-        let MenuItem::Submenu(modes) = &view.items[6] else {
-            panic!("expected the display-mode submenu");
-        };
+        let modes = view
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Display Mode" => Some(menu),
+                _ => None,
+            })
+            .expect("the display-mode submenu");
         let checked = modes.items.iter().filter(|item| item.is_checked()).count();
         assert_eq!(checked, 1);
         assert!(matches!(

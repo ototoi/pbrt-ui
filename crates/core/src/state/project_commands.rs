@@ -293,6 +293,7 @@ pub(crate) struct AnimationSession {
     pub(crate) time_seconds: f64,
     pub(crate) pose_generation: u64,
     pub(crate) playing: bool,
+    pub(crate) looping: bool,
     pub(crate) duration_seconds: Option<f64>,
     pub(crate) fps: Option<u32>,
     pub(crate) prepare_error: Option<project::AnimationDiagnostic>,

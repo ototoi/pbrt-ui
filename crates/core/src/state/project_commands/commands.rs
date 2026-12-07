@@ -904,7 +904,7 @@ impl CoreState {
             }
             Method::AnimationPlay => {
                 let p: protocol::commands::AnimationPlayParams = params(request)?;
-                Ok(json!(self.animation_play(&p.project)?))
+                Ok(json!(self.animation_play(&p.project, p.r#loop)?))
             }
             Method::AnimationPause => {
                 let p: protocol::commands::AnimationPauseParams = params(request)?;

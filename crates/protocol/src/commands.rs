@@ -181,6 +181,9 @@ pub struct AnimationState {
     pub duration_seconds: Option<f64>,
     pub pose_generation: u64,
     pub playing: bool,
+    /// Whether playback wraps to frame 0 at the end.
+    #[serde(default)]
+    pub looping: bool,
     pub diagnostics: Vec<AnimationDiagnostic>,
     /// Resolution of every track binding in the selected timeline.
     #[serde(default)]
@@ -265,6 +268,9 @@ pub struct AnimationStateParams {
 #[serde(deny_unknown_fields)]
 pub struct AnimationPlayParams {
     pub project: crate::project::ProjectRef,
+    /// Start (or continue) playback with wrap-around at the timeline end.
+    #[serde(default)]
+    pub r#loop: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -318,4 +324,21 @@ pub struct AnimationRenderSequence {
     pub job_id: JobId,
     pub frames: u64,
     pub motion_blur: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnimationPlayParams;
+    use serde_json::json;
+
+    #[test]
+    fn animation_play_loop_is_optional_and_defaults_to_false() {
+        let project = json!({"project_id": uuid::Uuid::nil(), "revision": "1", "activation": "1"});
+        let plain: AnimationPlayParams =
+            serde_json::from_value(json!({"project": project.clone()})).unwrap();
+        assert!(!plain.r#loop);
+        let looping: AnimationPlayParams =
+            serde_json::from_value(json!({"project": project, "loop": true})).unwrap();
+        assert!(looping.r#loop);
+    }
 }

@@ -1,4 +1,5 @@
 //! Serial display adapter. Parsing, package I/O and GPU readback stay off GPUI.
+use crate::preview_clipping::PreviewClipping;
 use app_core::CoreHandle;
 use protocol::{Method, Request};
 use scene_view::{PreviewFrame, PreviewMode, PreviewRenderer, ViewerCamera};
@@ -97,6 +98,8 @@ pub enum Command {
     Mode(PreviewMode),
     /// Show or hide Scene viewport gizmos, light guides and selection outline.
     Overlays(bool),
+    /// Auto (from the current eye and scene bounds) or explicit near/far.
+    PreviewClipping(PreviewClipping),
     FrameAll,
     FrameSelection,
     ViewSceneCamera,
@@ -576,6 +579,8 @@ pub enum Update {
     PreviewUnavailable(Option<String>),
     ProjectPreview {
         key: String,
+        /// Only the animation pose changed; no preview resources were rebuilt.
+        pose_only: bool,
     },
     /// World-space Bone gizmo lines for the current preview pose.
     BoneGizmos(Vec<protocol::preview_update::BoneSegment>),
@@ -776,6 +781,9 @@ struct Display {
     /// When the idle, read-only look at the shared view runs next.
     view_watch_due: Option<Instant>,
     mode: PreviewMode,
+    /// Auto follows the eye and scene bounds every frame; Manual keeps the
+    /// user's per-project near/far.
+    preview_clipping: PreviewClipping,
     size: [u32; 2],
     dirty: bool,
     frame_id: u64,

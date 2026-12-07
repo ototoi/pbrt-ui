@@ -42,6 +42,7 @@ pub(super) fn run(
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,

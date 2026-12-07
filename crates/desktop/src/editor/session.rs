@@ -29,6 +29,49 @@ fn same_project_activation(a: &serde_json::Value, b: &serde_json::Value) -> bool
     a["project_id"] == b["project_id"] && a["activation"] == b["activation"]
 }
 
+/// The document whose preview clipping is active, and the sidecar that
+/// persists it. Viewer documents have no sidecar, so the owner is what makes
+/// switching between two Viewer documents reset clipping.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PreviewClippingTarget {
+    owner: Option<uuid::Uuid>,
+    file: Option<std::path::PathBuf>,
+}
+
+impl PreviewClippingTarget {
+    pub(super) fn for_project(project: &protocol::project::ProjectState) -> Self {
+        let owner = project
+            .context
+            .project
+            .as_ref()
+            .map(|project| project.project_id);
+        let file = (project.mode == Some(protocol::project::ProjectMode::Project))
+            .then_some(project.path.as_deref())
+            .flatten()
+            .map(std::path::Path::new)
+            .map(crate::preview_clipping::file_path);
+        Self { owner, file }
+    }
+
+    pub(super) fn file(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
+    }
+
+    /// The clipping to push when this target replaces `previous`, or `None`
+    /// when the active document and its sidecar are unchanged.
+    pub(super) fn clipping_after(
+        &self,
+        previous: &Self,
+    ) -> Option<crate::preview_clipping::PreviewClipping> {
+        (self != previous).then(|| {
+            self.file
+                .as_deref()
+                .map(crate::preview_clipping::load)
+                .unwrap_or_default()
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -69,6 +112,17 @@ impl PreviewUpdate {
 
 pub(super) fn scene_geometry_interactive(updating: bool, stale_frame: bool) -> bool {
     !updating && !stale_frame
+}
+
+/// A completed preview update's effect on the viewport chrome. Pose-only
+/// updates (playback and scrubbing) keep the badge off and the gizmo visible;
+/// resource rebuilds show the badge and hide the stale frame's gizmo.
+pub(super) fn project_preview_state(pose_only: bool, has_image: bool) -> (PreviewUpdate, bool) {
+    if pose_only {
+        (PreviewUpdate::Idle, false)
+    } else {
+        (PreviewUpdate::Scene, has_image)
+    }
 }
 
 /// Whether a newly arrived animation state should re-frame the followed
@@ -520,6 +574,21 @@ impl Session {
                 eprintln!("pbrt-ui: could not save node editor positions: {error}");
             }
         }
+    }
+
+    /// Change preview clipping for this project and push it to the display.
+    pub(super) fn set_preview_clipping(
+        &mut self,
+        clipping: crate::preview_clipping::PreviewClipping,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_clipping = clipping;
+        if let Some(path) = self.preview_clipping_target.file()
+            && let Err(error) = crate::preview_clipping::save(path, clipping)
+        {
+            eprintln!("pbrt-ui: could not save preview clipping: {error}");
+        }
+        self.send(Command::PreviewClipping(clipping), cx);
     }
 
     /// Classify the current document for menus, panels and the Inspector.
@@ -1405,6 +1474,7 @@ impl Session {
                                     {
                                         this.animation_scrub_in_flight = false;
                                         this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
                                     }
                                     if let Some(reference) = project.context.project.clone() {
                                         let value = serde_json::to_value(reference).unwrap_or_default();
@@ -1420,6 +1490,7 @@ impl Session {
                                     } else {
                                         this.animation_scrub_in_flight = false;
                                         this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
                                         this.animation_state = None;
                                         this.animation_timelines.clear();
                                         this.animation_clip_names.clear();
@@ -1561,6 +1632,21 @@ impl Session {
                                             this.node_positions_loaded += 1;
                                         }
                                         this.node_positions_file = file;
+                                    }
+                                    // Preview clipping is per-project desktop UI
+                                    // state, kept in the project's `.pbrtui`
+                                    // sidecar rather than its format. Viewer
+                                    // documents have no sidecar, so the
+                                    // document owner decides when a different
+                                    // document starts with Auto.
+                                    let clipping_target =
+                                        PreviewClippingTarget::for_project(&this.project);
+                                    if let Some(clipping) = clipping_target
+                                        .clipping_after(&this.preview_clipping_target)
+                                    {
+                                        this.preview_clipping_target = clipping_target;
+                                        this.preview_clipping = clipping;
+                                        this.send(Command::PreviewClipping(clipping), cx);
                                     }
                                     if revision_changed && !activation_changed {
                                         // The search box survives the revision.
@@ -1905,10 +1991,12 @@ impl Session {
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;
                                 }
-                                Update::ProjectPreview { key } => {
+                                Update::ProjectPreview { key, pose_only } => {
                                     this.scene_key = key;
-                                    this.preview_update = PreviewUpdate::Scene;
-                                    this.stale_frame = this.image.is_some();
+                                    let (preview_update, stale_frame) =
+                                        project_preview_state(pose_only, this.image.is_some());
+                                    this.preview_update = preview_update;
+                                    this.stale_frame = stale_frame;
                                     this.preview_error = None;
                                 }
                                 Update::BoneGizmos(segments) => {
@@ -1987,6 +2075,8 @@ impl Session {
                                                     },
                                                     cx,
                                                 );
+                                            } else {
+                                                this.animation_seek_target = None;
                                             }
                                         }
                                     }
@@ -2473,6 +2563,8 @@ impl Session {
             image_size: [1280, 720],
             view_camera: None,
             preview_update: PreviewUpdate::Idle,
+            preview_clipping: crate::preview_clipping::PreviewClipping::Auto,
+            preview_clipping_target: PreviewClippingTarget::default(),
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,
@@ -2484,12 +2576,14 @@ impl Session {
             animation_timeline: None,
             animation_timeline_id: None,
             animation_timeline_error: None,
+            loop_enabled: false,
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
+            animation_seek_target: None,
             project_tree: serde_json::json!({"nodes":[]}),
             bone_segments: Vec::new(),
             tree_scope: String::new(),
@@ -2723,6 +2817,24 @@ mod preview_lifetime_tests {
         assert!(scene_geometry_interactive(false, false));
         assert!(!scene_geometry_interactive(true, false));
         assert!(!scene_geometry_interactive(false, true));
+    }
+
+    #[test]
+    fn pose_only_preview_completion_keeps_the_badge_and_gizmo_clear() {
+        use super::{PreviewUpdate, project_preview_state};
+
+        assert_eq!(
+            project_preview_state(true, true),
+            (PreviewUpdate::Idle, false)
+        );
+        assert_eq!(
+            project_preview_state(false, true),
+            (PreviewUpdate::Scene, true)
+        );
+        assert_eq!(
+            project_preview_state(false, false),
+            (PreviewUpdate::Scene, false)
+        );
     }
 }
 
@@ -3174,5 +3286,95 @@ mod deselect_tests {
         // page keeps the page it has.
         let item = json!({"item": {"id": "gold"}});
         assert_eq!(deselect_state(None, item.clone()), (None, item));
+    }
+}
+
+#[cfg(test)]
+mod preview_clipping_target_tests {
+    use super::PreviewClippingTarget;
+    use crate::preview_clipping::PreviewClipping;
+    use protocol::project::{ProjectMode, ProjectRef, ProjectState};
+
+    fn project_ref(id: u128, activation: u64) -> ProjectRef {
+        ProjectRef {
+            project_id: uuid::Uuid::from_u128(id),
+            revision: protocol::Revision::from_u64(1),
+            activation: protocol::Revision::from_u64(activation),
+        }
+    }
+
+    fn state(
+        mode: ProjectMode,
+        path: Option<&str>,
+        source_path: Option<&str>,
+        project: ProjectRef,
+    ) -> ProjectState {
+        let mut state = super::super::document::empty_project_state();
+        state.mode = Some(mode);
+        state.path = path.map(str::to_owned);
+        state.source_path = source_path.map(str::to_owned);
+        state.context.project = Some(project);
+        state
+    }
+
+    #[test]
+    fn switching_viewer_documents_reloads_auto_clipping() {
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("first.pbrt"),
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("second.pbrt"),
+            project_ref(2, 2),
+        ));
+        assert_eq!(first.file(), None);
+        assert_eq!(second.file(), None);
+        assert_eq!(
+            second.clipping_after(&first),
+            Some(PreviewClipping::Auto),
+            "a different Viewer document must start with Auto"
+        );
+    }
+
+    #[test]
+    fn the_same_viewer_document_keeps_manual_clipping_across_updates() {
+        let current = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 1),
+        ));
+        let revision = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 2),
+        ));
+        assert_eq!(revision.clipping_after(&current), None);
+    }
+
+    #[test]
+    fn project_documents_reload_their_sidecar_when_the_folder_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder_a = directory.path().join("A");
+        let folder_b = directory.path().join("B");
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_a.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_b.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        assert_ne!(first, second);
+        assert_eq!(second.clipping_after(&first), Some(PreviewClipping::Auto));
     }
 }

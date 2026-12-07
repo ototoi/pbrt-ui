@@ -2281,6 +2281,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2401,6 +2402,7 @@ fn a_settled_save_logs_one_console_line() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2554,6 +2556,7 @@ fn a_refused_job_submission_settles_its_form() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2668,6 +2671,7 @@ fn parallel_imports_each_deliver_their_reports() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2897,6 +2901,7 @@ pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiv
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -3604,8 +3609,9 @@ fn installed_applies_metadata_and_camera_owner() {
     let mut status = false;
     while let Ok(update) = updates.try_recv() {
         match update {
-            Update::ProjectPreview { key } => {
+            Update::ProjectPreview { key, pose_only } => {
                 assert_eq!(key, "k");
+                assert!(!pose_only);
                 preview = true;
             }
             Update::Status(text) => {
@@ -4271,6 +4277,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -4332,6 +4339,75 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         preview_queue: Default::default(),
         preview_flight: None,
     }
+}
+
+/// Auto clipping is recomputed for the eye of every preview render, not
+/// only when the camera is aligned or framed.
+#[test]
+fn every_preview_render_uses_clipping_for_its_current_eye() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (tx, _updates) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    let (requests, request_rx) = mpsc::channel();
+    display.gpu = gpu::GpuHandle::for_tests(requests);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        }),
+        ..Default::default()
+    });
+    display.preview_ready = true;
+    display.project_preview_key = Some("clipping-test".into());
+    display.camera.eye = [0.; 3];
+    display.camera.target = [0., 0., -1.];
+    display.dirty = true;
+
+    display.issue_gpu();
+
+    let request = request_rx.try_recv().expect("a preview render request");
+    let gpu::GpuRequest::Render { camera, .. } = request else {
+        panic!("expected a preview render request");
+    };
+    let floor = (camera.far * 1e-5).max(0.001);
+    assert!(camera.far >= 500_000. * 3f64.sqrt(), "far={}", camera.far);
+    assert!(
+        (camera.near - floor).abs() <= floor * 1e-12,
+        "near={} floor={floor} far={}",
+        camera.near,
+        camera.far
+    );
+}
+
+/// Manual clipping reaches the render request (and therefore the pick
+/// buffer and instance drop's camera).
+#[test]
+fn manual_preview_clipping_reaches_the_render_request() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (tx, _updates) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    let (requests, request_rx) = mpsc::channel();
+    display.gpu = gpu::GpuHandle::for_tests(requests);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(protocol::geometry::Bounds {
+            min: [-1.; 3],
+            max: [1.; 3],
+        }),
+        ..Default::default()
+    });
+    display.preview_ready = true;
+    display.project_preview_key = Some("manual-clipping-test".into());
+    let manual = PreviewClipping::manual(0.05, 42.).unwrap();
+    display.handle_commands([Command::PreviewClipping(manual)]);
+    display.dirty = true;
+
+    display.issue_gpu();
+
+    let request = request_rx.try_recv().expect("a preview render request");
+    let gpu::GpuRequest::Render { camera, .. } = request else {
+        panic!("expected a preview render request");
+    };
+    assert_eq!((camera.near, camera.far), (0.05, 42.));
 }
 
 /// A render the core refuses before any job starts (no renderer here)
@@ -5460,6 +5536,32 @@ fn an_edit_during_playback_stops_and_does_not_publish_the_late_frame() {
             .try_iter()
             .any(|update| matches!(update, Update::ProjectPreview { .. }))
     );
+}
+
+#[test]
+fn pose_updates_publish_a_pose_only_preview() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    while animation.updates.try_recv().is_ok() {}
+
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+
+    let updates = animation.updates.try_iter().collect::<Vec<_>>();
+    let pose_only = updates.iter().any(|update| {
+        matches!(
+            update,
+            Update::ProjectPreview {
+                pose_only: true,
+                ..
+            }
+        )
+    });
+    assert!(pose_only, "no pose-only ProjectPreview update");
 }
 
 #[test]
