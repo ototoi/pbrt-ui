@@ -87,6 +87,9 @@ pub enum Command {
         timeline: String,
         output_dir: String,
         format: String,
+        start_frame: Option<u64>,
+        end_frame: Option<u64>,
+        samples_per_pixel: Option<u32>,
     },
     CancelRender,
     /// Jobs panel: cancel one job by id.

@@ -794,6 +794,18 @@
             "png"
           ]
         },
+        "samples_per_pixel": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start_frame": {
           "type": "integer",
           "minimum": 0

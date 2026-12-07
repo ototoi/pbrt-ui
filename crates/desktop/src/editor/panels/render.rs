@@ -1,7 +1,9 @@
 //! Render controls and artifact display.
 use super::super::EditorPanel;
 use crate::backend::Command;
-use crate::editor::jobs::{JobRow, elapsed_label, project_job_rows, state_color, track_elapsed};
+use crate::editor::jobs::{
+    JobRow, elapsed_label, job_matches_project, project_job_rows, state_color, track_elapsed,
+};
 use crate::editor::menu::OpenRenderSettings;
 use gpui_kit::component::{
     Disableable, Sizable,
@@ -21,6 +23,9 @@ impl EditorPanel {
         let render_starting = session.render_start.active();
         let ipr_enabled = session.ipr["enabled"].as_bool().unwrap_or(false);
         let rendering = render_running(&session.jobs);
+        let sequence = active_sequence(&session.jobs);
+        let sequence_running = sequence.is_some();
+        let block_reason = sequence_block_reason(sequence_running);
         let render_artifact = session.render_artifact;
         let mut controls = div().flex().flex_wrap().items_center().gap_2().p_2();
         for (id, icon, label, tooltip, current_view) in [
@@ -49,8 +54,8 @@ impl EditorPanel {
                         label
                     })
                     .small()
-                    .disabled(!has_scene || render_starting)
-                    .tooltip(tooltip)
+                    .disabled(!has_scene || render_starting || sequence_running)
+                    .tooltip(block_reason.unwrap_or(tooltip))
                     .on_click(move |_, _, cx| {
                         session.update(cx, |s, cx| s.start_render(current_view, cx));
                     }),
@@ -87,8 +92,8 @@ impl EditorPanel {
                     .icon(assets::IconName::Square)
                     .label("Cancel")
                     .small()
-                    .disabled(!rendering)
-                    .tooltip("Cancel the running render (Ctrl+.)")
+                    .disabled(!(rendering || sequence_running))
+                    .tooltip("Cancel the running render or sequence (Ctrl+.)")
                     .on_click(move |_, _, cx| {
                         session.update(cx, |s, cx| s.send(Command::CancelRender, cx));
                     }),
@@ -176,6 +181,11 @@ impl EditorPanel {
             render_received,
             ipr_received,
         );
+        if let Some(sequence) = &sequence {
+            status_lines.insert(0, sequence_status_line(sequence));
+        } else if let Some(line) = finished_sequence_line(&session.jobs, &session.project_value()) {
+            status_lines.insert(0, line);
+        }
         if let Some(error) = &session.render_request_error {
             status_lines.push(RenderStatusLine {
                 text: format!("Render not started · {error}"),
@@ -294,6 +304,82 @@ pub(super) struct RenderStatusLine {
     pub text: String,
     pub color: Rgba,
     pub spinner: bool,
+}
+
+/// The active sequence job's progress, as the Render panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SequenceStatus {
+    pub state: String,
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+}
+
+/// The newest sequence job still queued, running or cancelling, if any.
+/// Sequence jobs are global: while one runs the core refuses normal
+/// renders, so the Render panel must say why its buttons are disabled.
+pub(super) fn active_sequence(jobs: &serde_json::Value) -> Option<SequenceStatus> {
+    let job = jobs["jobs"].as_array()?.iter().rev().find(|job| {
+        job["kind"] == "render_sequence"
+            && matches!(
+                job["state"].as_str(),
+                Some("queued" | "running" | "cancelling")
+            )
+    })?;
+    Some(SequenceStatus {
+        state: job["state"].as_str().unwrap_or_default().to_owned(),
+        done: job["done"].as_u64(),
+        total: job["total"].as_u64(),
+    })
+}
+
+/// How the newest sequence job of the current project activation ended, so
+/// a finished or cancelled sequence does not just silently re-enable the
+/// buttons. Jobs are retained across project changes, so the message must
+/// not leak from a previously open project.
+pub(super) fn finished_sequence_line(
+    jobs: &serde_json::Value,
+    project: &serde_json::Value,
+) -> Option<RenderStatusLine> {
+    if !project.is_object() {
+        return None;
+    }
+    let job = jobs["jobs"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|job| job["kind"] == "render_sequence" && job_matches_project(job, project))?;
+    let state = job["state"].as_str()?;
+    let done = job["done"].as_u64().unwrap_or(0);
+    let total = job["total"].as_u64().unwrap_or(done);
+    let text = match state {
+        "succeeded" => format!("Sequence finished: {done} frames"),
+        "cancelled" => format!("Sequence cancelled at {done}/{total}"),
+        "failed" => format!("Sequence failed at {done}/{total}"),
+        _ => return None,
+    };
+    Some(RenderStatusLine {
+        text,
+        color: state_color(state),
+        spinner: false,
+    })
+}
+
+/// Why Render Scene / Render View are disabled while a sequence runs.
+pub(super) fn sequence_block_reason(sequence_running: bool) -> Option<&'static str> {
+    sequence_running.then_some("Sequence rendering")
+}
+
+/// "Sequence 12/48" — the panel's sequence progress line.
+pub(super) fn sequence_status_line(sequence: &SequenceStatus) -> RenderStatusLine {
+    let text = match (sequence.done, sequence.total) {
+        (Some(done), Some(total)) => format!("Sequence {done}/{total}"),
+        _ => "Sequence starting…".to_owned(),
+    };
+    RenderStatusLine {
+        text,
+        color: state_color(&sequence.state),
+        spinner: true,
+    }
 }
 
 /// The Render panel's status lines: the shown result's revision (with its
@@ -419,8 +505,10 @@ fn render_running(jobs: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_ipr_fraction, ipr_status_label, latest_render_job, medium_dark_warning,
-        missing_render_camera, render_running, render_status_lines, running_render_fraction,
+        SequenceStatus, active_ipr_fraction, active_sequence, finished_sequence_line,
+        ipr_status_label, latest_render_job, medium_dark_warning, missing_render_camera,
+        render_running, render_status_lines, running_render_fraction, sequence_block_reason,
+        sequence_status_line,
     };
     use crate::editor::jobs::job_rows;
     use serde_json::json;
@@ -446,6 +534,88 @@ mod tests {
         assert!(render_running(&json!({"jobs": [
             {"kind": "render", "state": "queued"},
         ]})));
+    }
+
+    #[test]
+    fn a_finished_sequence_reports_how_it_ended() {
+        let project = json!({"project_id":"p","activation":"1"});
+        let job = |state: &str| {
+            json!({"jobs": [{"kind": "render_sequence", "state": state,
+            "done": 4, "total": 6, "project": project}]})
+        };
+        assert_eq!(
+            finished_sequence_line(&job("succeeded"), &project)
+                .unwrap()
+                .text,
+            "Sequence finished: 4 frames"
+        );
+        assert_eq!(
+            finished_sequence_line(&job("cancelled"), &project)
+                .unwrap()
+                .text,
+            "Sequence cancelled at 4/6"
+        );
+        assert!(finished_sequence_line(&job("running"), &project).is_none());
+        assert!(finished_sequence_line(&json!({"jobs": []}), &project).is_none());
+    }
+
+    #[test]
+    fn a_finished_sequence_is_scoped_to_the_current_project_activation() {
+        let project = json!({"project_id":"current","activation":"2"});
+        let jobs = json!({"jobs":[
+            {"kind":"render_sequence","state":"succeeded","done":3,"total":3,
+             "project":{"project_id":"current","activation":"2"}},
+            {"kind":"render_sequence","state":"failed","done":1,"total":9,
+             "project":{"project_id":"other","activation":"2"}},
+        ]});
+        // The newest sequence belongs to another project; only the current
+        // project's own finished sequence may be reported.
+        assert_eq!(
+            finished_sequence_line(&jobs, &project).unwrap().text,
+            "Sequence finished: 3 frames"
+        );
+
+        let previous_activation = json!({"jobs":[
+            {"kind":"render_sequence","state":"succeeded","done":9,"total":9,
+             "project":{"project_id":"current","activation":"1"}},
+        ]});
+        assert!(finished_sequence_line(&previous_activation, &project).is_none());
+        assert!(finished_sequence_line(&jobs, &json!(null)).is_none());
+    }
+
+    #[test]
+    fn an_active_sequence_drives_progress_cancel_and_the_disabled_reason() {
+        let idle = json!({"jobs": [
+            {"kind": "render", "state": "running"},
+            {"kind": "render_sequence", "state": "succeeded", "done": 3, "total": 3},
+        ]});
+        assert_eq!(active_sequence(&idle), None);
+        assert_eq!(sequence_block_reason(false), None);
+
+        let running = json!({"jobs": [
+            {"kind": "render", "state": "succeeded"},
+            {"kind": "render_sequence", "state": "running", "done": 2, "total": 5},
+        ]});
+        let status = active_sequence(&running).unwrap();
+        assert_eq!(
+            status,
+            SequenceStatus {
+                state: "running".into(),
+                done: Some(2),
+                total: Some(5),
+            }
+        );
+        assert_eq!(sequence_block_reason(true), Some("Sequence rendering"));
+        let line = sequence_status_line(&status);
+        assert_eq!(line.text, "Sequence 2/5");
+        assert!(line.spinner);
+
+        let queued = SequenceStatus {
+            state: "queued".into(),
+            done: None,
+            total: None,
+        };
+        assert_eq!(sequence_status_line(&queued).text, "Sequence starting…");
     }
 
     #[test]

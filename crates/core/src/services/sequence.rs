@@ -25,7 +25,20 @@ pub(super) fn execute(
     let mut done = (plan.start_frame..plan.end_frame)
         .filter(|index| completed.contains(index))
         .count() as u64;
-    send_status(&status, work.task.job_id, done, total);
+    // Resume may already have finished frames; the newest of them is what
+    // the Render panel shows before this run publishes its first frame.
+    let mut last_frame_file = (plan.start_frame..plan.end_frame)
+        .filter(|index| completed.contains(index))
+        .max()
+        .map(|index| plan.output_dir.join(plan.file_name(index)))
+        .map(|path| path.to_string_lossy().into_owned());
+    send_status(
+        &status,
+        work.task.job_id,
+        done,
+        total,
+        last_frame_file.clone(),
+    );
 
     for index in plan.start_frame..plan.end_frame {
         if completed.contains(&index) {
@@ -166,12 +179,20 @@ pub(super) fn execute(
         }
         completed.insert(index);
         done += 1;
-        send_status(&status, work.task.job_id, done, total);
+        last_frame_file = Some(final_path.to_string_lossy().into_owned());
+        send_status(
+            &status,
+            work.task.job_id,
+            done,
+            total,
+            last_frame_file.clone(),
+        );
     }
     Ok(json!({
         "frames": total,
         "output_dir": plan.output_dir,
         "manifest": sequence::manifest_path(&plan.output_dir),
+        "last_frame_file": last_frame_file,
     }))
 }
 
@@ -318,12 +339,14 @@ fn send_status(
     job_id: protocol::JobId,
     done: u64,
     total: u64,
+    last_frame_file: Option<String>,
 ) {
     let _ = status.send(StatusUpdate {
         job_id,
         done,
         total,
         phase: format!("frame {done} / {total}"),
+        last_frame_file,
     });
 }
 

@@ -604,6 +604,7 @@ impl CoreState {
                 result: None,
                 done: None,
                 total: None,
+                last_frame_file: None,
             },
             task: control.clone(),
             sequence_lock: None,

@@ -503,6 +503,105 @@ fn pending_resume_handles_completed_file_temp_file_and_missing_files() {
 }
 
 #[test]
+fn sequence_samples_override_is_validated_and_recorded() {
+    let fixture = fixture(false);
+    let output = fixture._temp.path().join("frames");
+    let state = call(&fixture.core, Method::AppGetState, json!({}));
+    let response = fixture.core.request(request(
+        Method::AnimationRenderSequence,
+        json!({
+            "project": fixture.project,
+            "timeline": fixture.timeline,
+            "output_dir": output,
+            "format": "exr",
+            "start_frame": 0,
+            "end_frame": 3,
+            "samples_per_pixel": 5,
+            "expected_settings_revision": state["settings_revision"],
+        }),
+    ));
+    if let Some(error) = response.error {
+        panic!("{error:?}");
+    }
+    let started = response.result.unwrap();
+    let job = wait(&fixture.core, &started);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(manifest(&output)["settings"]["samples_per_pixel"], 5);
+
+    for bad in [0, 1_048_577] {
+        let state = call(&fixture.core, Method::AppGetState, json!({}));
+        let response = fixture.core.request(request(
+            Method::AnimationRenderSequence,
+            json!({
+                "project": fixture.project,
+                "timeline": fixture.timeline,
+                "output_dir": fixture._temp.path().join(format!("bad-{bad}")),
+                "format": "exr",
+                "samples_per_pixel": bad,
+                "expected_settings_revision": state["settings_revision"],
+            }),
+        ));
+        let error = response.error.unwrap();
+        assert_eq!(
+            error.details.unwrap()["reason"],
+            "invalid_samples_per_pixel"
+        );
+    }
+}
+
+#[test]
+fn running_sequence_reports_progress_and_the_last_finished_frame_file() {
+    let fixture = fixture(false);
+    let output = fixture._temp.path().join("frames");
+    // Block the second frame so the first frame's published status can be
+    // inspected while the job is still running.
+    std::fs::write(sidecar(&fixture.renderer, "block_on"), "1").unwrap();
+    let started = start_sequence(&fixture, &output, "exr", Some((0, 3)));
+    let id = started["job_id"].as_str().unwrap().to_owned();
+    wait_calls(&fixture.renderer, 1);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let job = loop {
+        let job = call(&fixture.core, Method::JobGet, json!({"job_id": id}));
+        if job["done"] == 1 {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "{job}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(job["total"], 3);
+    assert_eq!(
+        job["last_frame_file"],
+        output
+            .join("frame_000000.exr")
+            .to_string_lossy()
+            .into_owned()
+    );
+    let events = call(
+        &fixture.core,
+        Method::EventsRead,
+        json!({"after":"0","limit":1000}),
+    );
+    assert!(events["events"].as_array().unwrap().iter().any(|event| {
+        event["kind"] == "job.changed"
+            && event["job_id"] == id.as_str()
+            && event["payload"]["last_frame_file"] == job["last_frame_file"]
+    }));
+
+    std::fs::write(sidecar(&fixture.renderer, "release"), "").unwrap();
+    let done = wait(&fixture.core, &started);
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(done["done"], 3);
+    assert_eq!(done["total"], 3);
+    assert_eq!(
+        done["last_frame_file"],
+        output
+            .join("frame_000002.exr")
+            .to_string_lossy()
+            .into_owned()
+    );
+}
+
+#[test]
 fn refuses_changed_input_nonempty_output_and_live_lock() {
     let fixture = fixture(false);
     let output = fixture._temp.path().join("frames");

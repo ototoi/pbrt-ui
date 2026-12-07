@@ -5826,3 +5826,75 @@ fn followed_camera_capture_matches_scene_capture_pixels() {
         "mean channel error exceeds 1: {total_error}"
     );
 }
+
+#[test]
+fn sequence_frame_loads_once_per_job_and_file() {
+    let first = json!({
+        "job_id":"sequence-a",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    let empty = json!({"jobs":[]});
+    assert_eq!(
+        super::results::sequence_frame_to_show(&first, &empty),
+        Some("/tmp/frames/frame_000000.exr")
+    );
+    // The same job and file is already on screen.
+    let shown = json!({"jobs":[first.clone()]});
+    assert_eq!(super::results::sequence_frame_to_show(&first, &shown), None);
+    // The next published frame of the same job loads.
+    let next = json!({
+        "job_id":"sequence-a",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000001.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&next, &shown),
+        Some("/tmp/frames/frame_000001.exr")
+    );
+    // A new run may reuse the same output path for its first frame.
+    let new_job = json!({
+        "job_id":"sequence-b",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&new_job, &shown),
+        Some("/tmp/frames/frame_000000.exr")
+    );
+    // No finished frame yet, and ordinary render jobs are not sequences.
+    let queued = json!({"job_id":"sequence-a","kind":"render_sequence"});
+    assert_eq!(
+        super::results::sequence_frame_to_show(&queued, &empty),
+        None
+    );
+    let render = json!({
+        "job_id":"render-a",
+        "kind":"render",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&render, &empty),
+        None
+    );
+}
+
+#[test]
+fn sequence_frames_decode_exr_and_png_for_the_render_panel() {
+    let exr = format!("{}/fixtures/viewer-hdr.exr", env!("CARGO_MANIFEST_DIR"));
+    let (width, height, rgba) = super::results::decode_sequence_frame(&exr).unwrap();
+    assert!(width >= 64 && height >= 1);
+    assert_eq!(rgba.len(), width as usize * height as usize * 4);
+    // The shared Reinhard tone map, as the Image Viewer uses.
+    assert_eq!(&rgba[..4], &[0, 124, 231, 255]);
+
+    let png = format!("{}/fixtures/viewer-ldr.png", env!("CARGO_MANIFEST_DIR"));
+    let (_, _, rgba) = super::results::decode_sequence_frame(&png).unwrap();
+    assert_eq!(&rgba[..4], &[0, 128, 255, 255]);
+
+    assert!(
+        super::results::decode_sequence_frame("/tmp/frame_000000.jpg")
+            .unwrap_err()
+            .contains("Unsupported")
+    );
+}

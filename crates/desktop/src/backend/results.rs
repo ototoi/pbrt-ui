@@ -11,6 +11,41 @@ fn received_fraction(artifact: &Value, job_id: &Value) -> Option<(String, f64)> 
     ))
 }
 
+/// The frame image a sequence job most recently finished, unless the
+/// previous job list already showed this exact job and file. Keying on the
+/// job id as well as the path means a new sequence that reuses an output
+/// directory still shows its first frame.
+pub(super) fn sequence_frame_to_show<'a>(job: &'a Value, previous_jobs: &Value) -> Option<&'a str> {
+    if job["kind"] != "render_sequence" {
+        return None;
+    }
+    let path = job["last_frame_file"].as_str()?;
+    let job_id = job["job_id"].as_str()?;
+    let already_shown = previous_jobs["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|previous| previous["job_id"].as_str() == Some(job_id))
+        .and_then(|previous| previous["last_frame_file"].as_str())
+        == Some(path);
+    (!already_shown).then_some(path)
+}
+
+/// Decode a published sequence frame for the Render panel. EXR carries
+/// linear light, so it goes through the same tone map as the Image Viewer;
+/// PNG is already display-referred.
+pub(super) fn decode_sequence_frame(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let media_type = if path.ends_with(".exr") {
+        "image/x-exr"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else {
+        return Err(format!("Unsupported sequence frame type: {path}"));
+    };
+    let (rgba, _) = crate::image_display::decode_to_rgba(path, media_type)?;
+    Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
 pub(super) fn foreground_job_row(job_id: &str, operation: &str, job: &Value) -> Option<Value> {
     let state = job["state"].as_str()?;
     if !matches!(state, "queued" | "running" | "cancelling") {
@@ -147,6 +182,32 @@ impl Display {
                                 break 'images;
                             }
                         }
+                    }
+                    if job["kind"] == "render_sequence" {
+                        // The newest job decides the image. A sequence
+                        // that has not published a frame yet keeps the
+                        // current image rather than falling back to an
+                        // older render.
+                        if let Some(path) = sequence_frame_to_show(job, &self.last_jobs) {
+                            match decode_sequence_frame(path) {
+                                Ok((width, height, rgba)) => {
+                                    let _ = self.tx.send(Update::RenderImage {
+                                        project: job["project"].clone(),
+                                        artifact_id: None,
+                                        width,
+                                        height,
+                                        rgba,
+                                        received: None,
+                                    });
+                                }
+                                Err(error) => {
+                                    let _ = self
+                                        .tx
+                                        .send(Update::Status(format!("Sequence frame: {error}")));
+                                }
+                            }
+                        }
+                        break 'images;
                     }
                     if (job["kind"] == "capture" || job["kind"] == "render")
                         && let Some(ids) = job["artifacts"].as_array()

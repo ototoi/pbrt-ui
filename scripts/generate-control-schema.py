@@ -83,6 +83,7 @@ def generate():
         'animation.advance': obj({'project': project_ref, 'from_frame': {'type': 'integer', 'minimum': 0}}, ['project', 'from_frame']),
         'animation.render_sequence': obj({'project': project_ref, 'scene': nullable(identifier), 'timeline': identifier,
                                           'output_dir': text, 'format': {'enum': ['exr', 'png']},
+                                          'samples_per_pixel': nullable({'type': 'integer', 'minimum': 1, 'maximum': 1048576}),
                                           'start_frame': {'type': 'integer', 'minimum': 0},
                                           'end_frame': {'type': 'integer', 'minimum': 0},
                                           'expected_settings_revision': ref('counter')},

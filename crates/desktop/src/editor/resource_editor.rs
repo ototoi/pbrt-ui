@@ -2,7 +2,7 @@
 //! decodes the asset file off the GPUI thread and shows it read-only; the
 //! Material / Texture Editor hosts the node editor.
 use super::editor_panels::{self, EditorKind};
-use super::image_display;
+use crate::image_display;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::{Sizable, spinner::Spinner};
 use gpui_kit::prelude::FluentBuilder as _;
