@@ -46,6 +46,20 @@ fn clip_drop_time_uses_the_pointer_and_frame_grid() {
 }
 
 #[test]
+fn wheel_zoom_direction_and_scroll_clamp_are_consistent() {
+    assert!(zoom_after_wheel(1.0, 0.12) > 1.0);
+    assert!(zoom_after_wheel(2.0, -0.12) < 2.0);
+    assert_eq!(zoom_after_wheel(1.0, 0.0), 1.0);
+    assert_eq!(zoom_after_wheel(1.0, 1000.0), MAX_ZOOM);
+    assert_eq!(zoom_after_wheel(1.0, -1000.0), MIN_ZOOM);
+
+    assert_eq!(scroll_after_wheel(0.0, -30.0, 100.0), -30.0);
+    assert_eq!(scroll_after_wheel(-90.0, -30.0, 100.0), -100.0);
+    assert_eq!(scroll_after_wheel(-10.0, 30.0, 100.0), 0.0);
+    assert_eq!(scroll_after_wheel(-10.0, 30.0, 0.0), 0.0);
+}
+
+#[test]
 fn fps_field_accepts_only_1_to_240() {
     assert_eq!(parse_fps("24"), Some(24));
     assert_eq!(parse_fps(" 240 "), Some(240));

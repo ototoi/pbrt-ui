@@ -4,6 +4,7 @@ use crate::backend::{Command, Follow};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,8 +15,8 @@ use std::{cell::Cell, rc::Rc};
 pub(super) const HEADER_WIDTH: f32 = 160.0;
 pub(super) const ROW_HEIGHT: f32 = 44.0;
 pub(super) const RULER_HEIGHT: f32 = 26.0;
-const MIN_ZOOM: f32 = 1.0;
-const MAX_ZOOM: f32 = 64.0;
+pub(super) const MIN_ZOOM: f32 = 1.0;
+pub(super) const MAX_ZOOM: f32 = 64.0;
 
 /// Horizontal scale: at zoom 1 the whole duration fits `width` pixels.
 pub(super) fn pixels_per_second(duration: f64, width: f64, zoom: f32) -> f64 {
@@ -40,6 +41,20 @@ pub(super) fn x_to_time(x: f32, duration: f64, width: f64, zoom: f32) -> f64 {
 /// the track header is already excluded.
 pub(super) fn drop_time_at_x(x: f32, duration: f64, width: f64, zoom: f32, fps: u32) -> f64 {
     snap_time_to_frame(x_to_time(x, duration, width, zoom), fps)
+}
+
+/// Wheel-up zooms in and wheel-down zooms out, with the same factor curve in
+/// both directions.
+pub(super) fn zoom_after_wheel(zoom: f32, delta: f32) -> f32 {
+    if delta == 0.0 {
+        return zoom;
+    }
+    (zoom * (1.0 + delta)).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+/// A scroll offset is zero at the top and negative into the content.
+pub(super) fn scroll_after_wheel(offset: f32, delta: f32, max_offset: f32) -> f32 {
+    (offset + delta).clamp(-max_offset.max(0.0), 0.0)
 }
 
 pub(super) fn snap_time_to_frame(time: f64, fps: u32) -> f64 {
@@ -820,7 +835,10 @@ impl EditorPanel {
             );
         }
         // The drop target is pinned below the scrolled track list so a short
-        // panel never hides it.
+        // panel never hides it. The wheel scrolls this area manually; the
+        // scrollbar overlays it, so Ctrl+wheel can zoom without also
+        // scrolling.
+        let scroll = self.timeline.scroll.clone();
         let body = div()
             .flex()
             .flex_col()
@@ -828,12 +846,19 @@ impl EditorPanel {
             .min_h_0()
             .child(
                 div()
-                    .id("timeline-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_scroll()
-                    .track_scroll(&self.timeline.scroll)
-                    .child(scroll_content),
+                    .child(
+                        div()
+                            .id("timeline-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .track_scroll(&scroll)
+                            .child(scroll_content),
+                    )
+                    .vertical_scrollbar(&scroll),
             )
             .child(self.timeline_empty_target(timeline.as_ref(), metrics, read_only, cx));
 
@@ -875,16 +900,40 @@ impl EditorPanel {
             .flex_col()
             .bg(rgb(0x202228))
             .text_color(rgb(0xd4d7dd))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let delta = match event.delta {
-                    ScrollDelta::Pixels(p) => f32::from(p.y) * 0.005,
-                    ScrollDelta::Lines(p) => p.y * 0.12,
-                };
-                if delta == 0.0 {
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                if event.modifiers.control {
+                    let delta = match event.delta {
+                        ScrollDelta::Pixels(p) => f32::from(p.y) * 0.005,
+                        ScrollDelta::Lines(p) => p.y * 0.12,
+                    };
+                    if delta == 0.0 {
+                        return;
+                    }
+                    this.timeline.zoom = zoom_after_wheel(this.timeline.zoom, delta);
+                    cx.notify();
                     return;
                 }
-                this.timeline.zoom = (this.timeline.zoom * (1.0 + delta)).clamp(MIN_ZOOM, MAX_ZOOM);
-                cx.notify();
+                // Plain wheel scrolls the track list in both directions.
+                let delta = event.delta.pixel_delta(window.line_height());
+                let scroll = this.timeline.scroll.clone();
+                let offset = scroll.offset();
+                let max_offset = scroll.max_offset();
+                let next = point(
+                    px(scroll_after_wheel(
+                        f32::from(offset.x),
+                        f32::from(delta.x),
+                        f32::from(max_offset.x),
+                    )),
+                    px(scroll_after_wheel(
+                        f32::from(offset.y),
+                        f32::from(delta.y),
+                        f32::from(max_offset.y),
+                    )),
+                );
+                if next != offset {
+                    scroll.set_offset(next);
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if !this.timeline.scrub_held {
