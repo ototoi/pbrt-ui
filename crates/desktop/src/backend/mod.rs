@@ -403,6 +403,9 @@ pub enum Update {
     },
     Mode(PreviewMode),
     Log(String),
+    /// Developer-only detail. The window records it only when
+    /// `PBRT_UI_DEBUG=1`; normal Consoles never see it.
+    Debug(String),
     Status(String),
     /// Why an open or import did not publish. Unlike a status, the editor
     /// keeps it on the Start screen until a document opens.

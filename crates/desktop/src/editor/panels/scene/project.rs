@@ -20,7 +20,7 @@ use std::time::Instant;
 
 /// `PBRT_UI_DEBUG=1` is the only value that enables debug-only viewport UI.
 fn debug_flag_enabled(value: Option<&std::ffi::OsStr>) -> bool {
-    value == Some(std::ffi::OsStr::new("1"))
+    crate::debug::enabled_from(value)
 }
 
 fn debug_preview_progress() -> bool {

@@ -12,6 +12,25 @@ pub(super) fn should_foreground_project_preview(
     activation_changed || scene_changed
 }
 
+/// The project status line in its user-facing form and its developer detail.
+/// Directive/resource counts and the preview backend are implementation
+/// details: users see the project title and whether it has unsaved changes.
+pub(super) fn project_status_lines(
+    mode: &str,
+    title: &str,
+    node_count: u64,
+    resource_count: u64,
+    dirty: bool,
+    preview: &str,
+) -> (String, String) {
+    let dirty = if dirty { " · unsaved changes" } else { "" };
+    let user = format!("{mode}: {title}{dirty}");
+    let debug = format!(
+        "{mode}: {title} · {node_count} directive nodes · {resource_count} resources{dirty} · native preview {preview}"
+    );
+    (user, debug)
+}
+
 pub(super) fn preview_slot_path(
     reference: &Value,
     project_folder: Option<&std::path::Path>,
@@ -440,26 +459,23 @@ impl Display {
                     } else {
                         "Project"
                     };
-                    format!(
-                        "{mode}: {} · {} directive nodes · {} resources{} · native preview {}",
+                    let preview = if self.preview_ready {
+                        "ready"
+                    } else if self.project_preview_job.is_some() || self.preview_update.is_some() {
+                        "updating"
+                    } else {
+                        "unavailable"
+                    };
+                    let (status, debug) = project_status_lines(
+                        mode,
                         state["project"]["title"].as_str().unwrap_or("Untitled"),
                         state["project"]["node_count"].as_u64().unwrap_or(0),
                         state["project"]["resource_count"].as_u64().unwrap_or(0),
-                        if state["project"]["dirty"] == true {
-                            " · unsaved changes"
-                        } else {
-                            ""
-                        },
-                        if self.preview_ready {
-                            "ready"
-                        } else if self.project_preview_job.is_some()
-                            || self.preview_update.is_some()
-                        {
-                            "updating"
-                        } else {
-                            "unavailable"
-                        }
-                    )
+                        state["project"]["dirty"] == true,
+                        preview,
+                    );
+                    let _ = self.tx.send(Update::Debug(format!("[debug] {debug}")));
+                    status
                 } else {
                     "Open a project or a PBRT scene to begin".into()
                 };
@@ -617,8 +633,23 @@ impl Display {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::node_selection_is_gone;
+    use super::{node_selection_is_gone, project_status_lines};
     use protocol::{ErrorCode, ErrorPayload};
+
+    #[test]
+    fn project_status_keeps_counts_and_preview_plumbing_out_of_the_user_line() {
+        let (user, debug) = project_status_lines("Project", "Cornell Box", 118, 7, true, "ready");
+        assert_eq!(user, "Project: Cornell Box · unsaved changes");
+        assert!(!user.contains("directive nodes"));
+        assert!(!user.contains("native preview"));
+        assert_eq!(
+            debug,
+            "Project: Cornell Box · 118 directive nodes · 7 resources · unsaved changes · native preview ready"
+        );
+
+        let (clean, _) = project_status_lines("Viewer", "Scene", 1, 0, false, "unavailable");
+        assert_eq!(clean, "Viewer: Scene");
+    }
 
     #[test]
     fn only_a_confirmed_missing_node_clears_inspector_selection() {

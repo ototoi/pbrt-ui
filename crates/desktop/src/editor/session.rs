@@ -218,6 +218,25 @@ pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, nex
     }
 }
 
+/// Developer detail reaches the Console only with `PBRT_UI_DEBUG=1`. Like
+/// status lines it is recorded once until the detail changes, so a value
+/// repeated by every state poll does not flood the log.
+pub(super) fn record_debug(
+    last: &mut String,
+    messages: &mut Vec<String>,
+    enabled: bool,
+    next: String,
+) {
+    if !enabled || *last == next {
+        return;
+    }
+    *last = next.clone();
+    messages.push(next);
+    if messages.len() > 200 {
+        messages.remove(0);
+    }
+}
+
 fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed: bool) {
     if changed {
         *tree = serde_json::json!({"nodes": []});
@@ -228,7 +247,7 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 mod status_tests {
     use super::{
         camera_command_stops_follow, clear_project_tree_on_activation_change,
-        follow_navigation_preserves_follow, follow_needs_query, record_status,
+        follow_navigation_preserves_follow, follow_needs_query, record_debug, record_status,
     };
     use crate::backend::Command;
 
@@ -319,6 +338,25 @@ mod status_tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn debug_detail_is_logged_only_when_enabled_and_only_once() {
+        let mut last = String::new();
+        let mut messages = Vec::new();
+
+        record_debug(&mut last, &mut messages, false, "[debug] detail".into());
+        assert!(
+            messages.is_empty(),
+            "disabled debug detail must stay hidden"
+        );
+
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        assert_eq!(messages, ["[debug] detail"]);
+
+        record_debug(&mut last, &mut messages, true, "[debug] changed".into());
+        assert_eq!(messages, ["[debug] detail", "[debug] changed"]);
     }
 
     #[test]
@@ -1618,6 +1656,14 @@ impl Session {
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
                                 }
+                                Update::Debug(message) => {
+                                    record_debug(
+                                        &mut this.last_debug_message,
+                                        &mut this.messages,
+                                        crate::debug::enabled(),
+                                        message,
+                                    );
+                                }
                                 Update::OpenFailed(message) => {
                                     record_status(
                                         &mut this.status,
@@ -2753,6 +2799,7 @@ impl Session {
             backend,
             scene_key: "empty".into(),
             messages: Vec::new(),
+            last_debug_message: String::new(),
             status: "Open a project or import a PBRT scene to begin".into(),
             open_failure: None,
             image: None,

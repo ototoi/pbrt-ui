@@ -118,6 +118,9 @@ struct Session {
     backend: Backend,
     scene_key: String,
     messages: Vec<String>,
+    /// Last developer-only Console line, so a debug detail that repeats on
+    /// every state poll is recorded once.
+    last_debug_message: String,
     status: String,
     /// Why the last open or import failed; the Start screen shows it until
     /// a document opens.
