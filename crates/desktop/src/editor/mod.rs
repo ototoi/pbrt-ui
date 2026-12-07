@@ -101,6 +101,8 @@ struct Session {
     render_image: Option<Arc<RenderImage>>,
     render_artifact: Option<protocol::ArtifactId>,
     render_camera_label: Option<String>,
+    /// Active Film aspect (width / height) for the Scene render frame.
+    film_aspect: Option<f64>,
     render_project: serde_json::Value,
     render_mean_luminance: Option<f64>,
     /// How much of the shown image a running render has published,
@@ -374,6 +376,8 @@ struct EditorPanel {
     gizmo_center: bool,
     overlays_visible: bool,
     overlays_path: Option<std::path::PathBuf>,
+    /// Scene toolbar: the render film's aspect frame over the viewport.
+    render_frame_visible: bool,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
     timeline: timeline::TimelinePanel,

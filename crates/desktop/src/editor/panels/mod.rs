@@ -123,6 +123,7 @@ impl EditorPanel {
             overlays_path: matches!(kind, PanelKind::Scene)
                 .then_some(overlays_path)
                 .flatten(),
+            render_frame_visible: true,
             job_times: Default::default(),
             timeline: super::timeline::TimelinePanel::new(),
             timeline_start_input: None,

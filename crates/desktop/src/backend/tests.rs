@@ -5354,6 +5354,28 @@ fn a_seek_during_an_appearance_update_publishes_only_the_latest_pose() {
 }
 
 #[test]
+fn sync_reports_the_active_film_aspect_for_the_render_frame() {
+    let (_temp, host, _project) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let core = host.handle();
+    let (mut display, updates, _gpu_results, _gpu_requests) =
+        display_with_gpu_channels(core.clone());
+    display.sync_state();
+    let aspect = updates
+        .try_iter()
+        .find_map(|update| match update {
+            Update::FilmAspect(aspect) => Some(aspect),
+            _ => None,
+        })
+        .expect("the project sync reports the film aspect");
+    let aspect = aspect.expect("the scene has a film");
+    assert!((aspect - 16. / 9.).abs() < 1e-12, "{aspect}");
+}
+
+#[test]
 fn follow_camera_frames_the_view_through_the_evaluated_camera() {
     let mut animation = animation_ready_display_from(
         "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\

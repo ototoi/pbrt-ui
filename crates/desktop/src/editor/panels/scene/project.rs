@@ -1,6 +1,6 @@
 //! Native project viewport and controls.
 use super::Space;
-use super::coordinates::{image_coordinates_for_size, image_placement};
+use super::coordinates::{aspect_frame, image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
@@ -337,6 +337,23 @@ impl EditorPanel {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
         );
+        toolbar = toolbar.child(
+            Button::new("scene-render-frame")
+                .icon(assets::IconName::Clapperboard)
+                .small()
+                .when(self.render_frame_visible, |button| button.primary())
+                .toggled(self.render_frame_visible)
+                .accessibility_label("Render frame")
+                .tooltip(if self.render_frame_visible {
+                    "Hide the film's aspect frame"
+                } else {
+                    "Show the film's aspect frame"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.render_frame_visible = !this.render_frame_visible;
+                    cx.notify();
+                })),
+        );
         // Scene-level settings live in the ⋯ menu at the toolbar's end.
         toolbar = toolbar.child(div().flex_1());
         toolbar = toolbar.child(
@@ -599,6 +616,21 @@ impl EditorPanel {
                     .object_fit(ObjectFit::Contain),
             );
         }
+        // Display-only film frame: the darkened matte and the border are
+        // painted below the gizmos and have no mouse handlers, so picking
+        // and drags are unchanged.
+        if self.render_frame_visible
+            && let Some(aspect) = model.film_aspect
+        {
+            viewport = viewport.child(
+                canvas(
+                    |_, _, _| {},
+                    move |rect, _, window, _| paint_render_frame(window, rect, aspect),
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         let gizmo = if !self.overlays_visible || stale_frame || updating {
             None
         } else {
@@ -814,6 +846,63 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
         (Some(LightKind::Spot), true) => Some(" · drag the cone to edit"),
         (Some(LightKind::Distant), true) => Some(" · drag the arrow to aim"),
         _ => None,
+    }
+}
+
+/// The film's aspect frame over the viewport: a translucent dark matte
+/// outside the frame and a thin border. Display only — the canvas has no
+/// mouse handlers, so picking and the gizmo are unchanged.
+fn paint_render_frame(window: &mut Window, bounds: Bounds<Pixels>, aspect: f64) {
+    let Some(frame) = aspect_frame(bounds, aspect) else {
+        return;
+    };
+    let dark = rgba(0x00000088);
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+    let right = left + f32::from(bounds.size.width);
+    let bottom = top + f32::from(bounds.size.height);
+    let frame_left = f32::from(frame.origin.x);
+    let frame_top = f32::from(frame.origin.y);
+    let frame_right = frame_left + f32::from(frame.size.width);
+    let frame_bottom = frame_top + f32::from(frame.size.height);
+    for rect in [
+        // left and right run the full height; top and bottom sit between
+        // them so the four never overlap.
+        (left, top, frame_left, bottom),
+        (frame_right, top, right, bottom),
+        (frame_left, top, frame_right, frame_top),
+        (frame_left, frame_bottom, frame_right, bottom),
+    ] {
+        paint_rect(window, rect, dark);
+    }
+    let mut border = PathBuilder::stroke(px(1.));
+    border.move_to(point(px(frame_left), px(frame_top)));
+    border.line_to(point(px(frame_right), px(frame_top)));
+    border.line_to(point(px(frame_right), px(frame_bottom)));
+    border.line_to(point(px(frame_left), px(frame_bottom)));
+    border.close();
+    if let Ok(border) = border.build() {
+        window.paint_path(border, rgba(0xd8dee9cc));
+    }
+}
+
+fn paint_rect(window: &mut Window, rect: (f32, f32, f32, f32), color: Rgba) {
+    let (left, top, right, bottom) = rect;
+    if right <= left || bottom <= top {
+        return;
+    }
+    let mut path = PathBuilder::fill();
+    path.add_polygon(
+        &[
+            point(px(left), px(top)),
+            point(px(right), px(top)),
+            point(px(right), px(bottom)),
+            point(px(left), px(bottom)),
+        ],
+        true,
+    );
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

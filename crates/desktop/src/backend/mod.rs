@@ -404,6 +404,8 @@ pub enum Update {
     RenderRequestFailed(String),
     Project(protocol::project::ProjectState),
     RenderCamera(Option<String>),
+    /// The active Film's width/height for the Scene render-frame overlay.
+    FilmAspect(Option<f64>),
     /// Lazy hierarchy: children of one node, one page at a time.
     ProjectChildren {
         parent: String,

@@ -1994,6 +1994,9 @@ impl Session {
                                 Update::RenderCamera(label) => {
                                     this.render_camera_label = label;
                                 }
+                                Update::FilmAspect(aspect) => {
+                                    this.film_aspect = aspect;
+                                }
                                 Update::PreviewUnavailable(reason) => {
                                     this.preview_update = PreviewUpdate::Idle;
                                     this.stale_frame = this.image.is_some();
@@ -2571,6 +2574,7 @@ impl Session {
             render_image: None,
             render_artifact: None,
             render_camera_label: None,
+            film_aspect: None,
             render_project: serde_json::Value::Null,
             render_mean_luminance: None,
             render_received: None,
