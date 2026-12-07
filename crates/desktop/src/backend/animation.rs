@@ -202,23 +202,24 @@ impl Display {
             // An advance answer already carries the fresh state, and a frame
             // response already on its way will carry the next one, so
             // playback does not need the old 33 ms poll. This slower poll
-            // only notices changes made by external ctl/MCP clients.
+            // only notices changes made by external ctl/MCP clients. It must
+            // keep running while a frame is outstanding: a pause does not
+            // move the pose generation, and a frame that never displays
+            // would otherwise leave the desktop reporting stale playback.
             self.animation_state_due = Some(now + Duration::from_millis(100));
-            if !(self.animation_playing && self.animation_awaiting_frame.is_some()) {
-                let project = self.last_project["context"]["project"].clone();
-                if project.is_object()
-                    && let Ok(state) = request(
-                        &self.core,
-                        Method::AnimationState,
-                        json!({"project":project}),
-                    )
-                {
-                    let generation_changed = self.apply_animation_state_value(&state, now);
-                    if generation_changed {
-                        self.sync_preview_pose();
-                    }
-                    self.publish_animation_state(project, state, false);
+            let project = self.last_project["context"]["project"].clone();
+            if project.is_object()
+                && let Ok(state) = request(
+                    &self.core,
+                    Method::AnimationState,
+                    json!({"project":project}),
+                )
+            {
+                let generation_changed = self.apply_animation_state_value(&state, now);
+                if generation_changed {
+                    self.sync_preview_pose();
                 }
+                self.publish_animation_state(project, state, false);
             }
         }
         if !self.animation_playing || self.animation_timeline.is_none() {

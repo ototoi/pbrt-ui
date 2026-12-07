@@ -5640,6 +5640,34 @@ fn single_frame_playback_reaches_the_stop_transition() {
     assert!(!animation.display.animation_playing);
 }
 
+#[test]
+fn external_pause_is_observed_while_a_frame_is_outstanding() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+
+    // ctl/MCP pauses without moving the pose generation.
+    let core = animation._host.handle();
+    let paused = request(
+        &core,
+        Method::AnimationPause,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap();
+    assert_eq!(paused["playing"], false);
+    assert_eq!(
+        paused["pose_generation"],
+        json!(animation.display.animation_pose_generation)
+    );
+
+    // The bounded state poll must still run while the frame is in flight.
+    animation.display.animation_state_due = None;
+    animation.display.poll_animation();
+    assert!(!animation.display.animation_playing);
+    assert_eq!(animation.display.animation_awaiting_frame, None);
+}
+
 fn ack_pending_frame(
     animation: &mut AnimationDisplay,
     key: String,
