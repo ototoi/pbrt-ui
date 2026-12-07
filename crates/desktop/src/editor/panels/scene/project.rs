@@ -626,7 +626,7 @@ impl EditorPanel {
                 this.session.update(cx, |s, cx| {
                     // Wheel up (positive y) moves closer, as in Unity and Blender.
                     s.send(Command::Dolly(delta), cx);
-                    s.commit_followed_camera(cx);
+                    s.commit_followed_camera_after_wheel(cx);
                 });
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
@@ -636,7 +636,7 @@ impl EditorPanel {
                 let delta = pinch_dolly(event.delta);
                 this.session.update(cx, |s, cx| {
                     s.send(Command::Dolly(delta), cx);
-                    s.commit_followed_camera(cx);
+                    s.commit_followed_camera_after_wheel(cx);
                 });
             }));
         if let Some(image) = image {

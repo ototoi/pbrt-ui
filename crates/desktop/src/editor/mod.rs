@@ -182,6 +182,8 @@ struct Session {
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
     /// Viewport-only camera follow state (never saved or sent on the wire).
     pub(super) follow_camera: Option<project::NodeId>,
+    /// Bumped per follow-mode wheel tick; the last tick commits.
+    pub(super) follow_wheel_generation: u64,
     pub(super) follow_camera_label: Option<String>,
     /// Latest-only ruler scrub: at most one seek is in flight.
     pub(super) animation_scrub_pending: Option<f64>,

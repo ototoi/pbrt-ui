@@ -1272,6 +1272,27 @@ impl Session {
         );
     }
 
+    /// A wheel or pinch moves the followed camera once it rests for 400 ms,
+    /// so one scroll is one undo step rather than one per tick.
+    pub(super) fn commit_followed_camera_after_wheel(&mut self, cx: &mut Context<Self>) {
+        if self.follow_camera.is_none() {
+            return;
+        }
+        self.follow_wheel_generation = self.follow_wheel_generation.wrapping_add(1);
+        let generation = self.follow_wheel_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.follow_wheel_generation == generation {
+                    this.commit_followed_camera(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Enter follow mode for a camera, or leave it when the same camera is
     /// chosen again. The first pose is read immediately.
     pub(super) fn start_follow_camera(&mut self, node: project::NodeId, cx: &mut Context<Self>) {
@@ -2717,6 +2738,7 @@ impl Session {
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
+            follow_wheel_generation: 0,
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
