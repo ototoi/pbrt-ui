@@ -30,6 +30,179 @@ fn seek_clamps_to_a_valid_time_below_the_duration() {
 }
 
 #[test]
+fn clip_drop_time_uses_the_pointer_and_frame_grid() {
+    // The pointer's x is in timeline content coordinates: the header is
+    // already subtracted by the caller.
+    assert_eq!(drop_time_at_x(-5.0, 2.0, 400.0, 1.0, 24), 0.0);
+    assert_eq!(drop_time_at_x(0.0, 2.0, 400.0, 1.0, 24), 0.0);
+    assert_eq!(
+        drop_time_at_x(100.0, 2.0, 400.0, 1.0, 24),
+        snap_time_to_frame(0.5, 24)
+    );
+    assert_eq!(
+        drop_time_at_x(100.0, 2.0, 400.0, 2.0, 24),
+        snap_time_to_frame(0.25, 24)
+    );
+}
+
+fn animation_state(value: serde_json::Value) -> protocol::commands::AnimationState {
+    serde_json::from_value(value).unwrap()
+}
+
+fn state_with_bindings() -> protocol::commands::AnimationState {
+    animation_state(serde_json::json!({
+        "project": {
+            "project_id": uuid::Uuid::nil(),
+            "revision": "1",
+            "activation": "1",
+        },
+        "time_seconds": 0.0,
+        "frame": 0,
+        "pose_generation": 0,
+        "playing": false,
+        "diagnostics": [{
+            "code": "animation_binding_unresolved",
+            "message": "no scene node has Animator binding \"Ghost\"",
+            "binding": "Ghost",
+        }],
+        "bindings": [
+            {"binding": "Ghost", "nodes": []},
+            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape"}]},
+        ],
+    }))
+}
+
+#[test]
+fn unresolved_tracks_use_the_core_reason_and_resolved_tracks_have_none() {
+    let state = state_with_bindings();
+    assert_eq!(
+        unresolved_binding_reason(Some(&state), "Ghost").as_deref(),
+        Some("no scene node has Animator binding \"Ghost\"")
+    );
+    assert_eq!(unresolved_binding_reason(Some(&state), "Ball"), None);
+    assert_eq!(unresolved_binding_reason(Some(&state), "Missing"), None);
+    assert_eq!(unresolved_binding_reason(None, "Ghost"), None);
+}
+
+#[test]
+fn a_selected_node_reuses_its_animator_binding_or_falls_back_to_its_label() {
+    use super::project_actions::node_binding;
+    let tree = serde_json::json!({"nodes": [
+        {"id": "n", "label": "Ball", "children": []},
+        {"id": "m", "label": "Cube", "animator": "Hero", "children": []},
+        {"id": "empty", "label": "", "children": []},
+    ]});
+    assert_eq!(node_binding(&tree, "n"), Some(("Ball".to_owned(), false)));
+    assert_eq!(node_binding(&tree, "m"), Some(("Hero".to_owned(), true)));
+    assert_eq!(node_binding(&tree, "empty"), None);
+    assert_eq!(node_binding(&tree, "missing"), None);
+}
+
+#[test]
+fn clip_start_field_accepts_nonnegative_seconds() {
+    assert_eq!(parse_start_seconds("0"), Some(0.0));
+    assert_eq!(parse_start_seconds(" 1.5 s"), Some(1.5));
+    assert_eq!(parse_start_seconds("2"), Some(2.0));
+    assert_eq!(parse_start_seconds("-0.1"), None);
+    assert_eq!(parse_start_seconds("nan"), None);
+    assert_eq!(parse_start_seconds("inf"), None);
+    assert_eq!(parse_start_seconds("abc"), None);
+}
+
+#[test]
+fn clip_start_field_submits_only_text_the_user_changed() {
+    // 1/24 s displays as 0.042; focusing and leaving the field must not
+    // submit that rounded value and move the clip off its frame.
+    let frame_aligned = format!("{:.3}", 1.0 / 24.0);
+    assert_eq!(frame_aligned, "0.042");
+    assert_eq!(edited_start_seconds(&frame_aligned, &frame_aligned), None);
+    assert_eq!(edited_start_seconds(&frame_aligned, " 0.042 "), None);
+    assert_eq!(edited_start_seconds(&frame_aligned, "0.5"), Some(0.5));
+    assert_eq!(edited_start_seconds("0.500", "0.500"), None);
+    assert_eq!(edited_start_seconds("0.500", "0.5"), Some(0.5));
+    assert_eq!(edited_start_seconds("0.500", "abc"), None);
+}
+
+fn track(binding: &str) -> project::AnimationTrack {
+    project::AnimationTrack {
+        binding: binding.to_owned(),
+        name: None,
+        placements: Vec::new(),
+    }
+}
+
+#[test]
+fn retarget_conflict_ignores_the_row_being_retargeted() {
+    let tracks = vec![track("Ball"), track("Cube")];
+    // An unresolved "Ball" track can be retargeted to a node whose binding
+    // is also "Ball": the bind flow adds the missing Animator and skips the
+    // rename, so the row's own track is not a conflict.
+    assert!(!retarget_binding_conflict(&tracks, 0, "Ball"));
+    assert!(!retarget_binding_conflict(&tracks, 1, "Cube"));
+    // A different row already uses the binding.
+    assert!(retarget_binding_conflict(&tracks, 0, "Cube"));
+    assert!(retarget_binding_conflict(&tracks, 1, "Ball"));
+    assert!(!retarget_binding_conflict(&tracks, 0, "Missing"));
+}
+
+#[test]
+fn duplicate_places_a_full_clip_at_the_end_on_the_same_track() {
+    let clip = project::AssetId::new();
+    let operation = duplicate_placement_operation("Ball", clip, 0.5, 1.25);
+    assert_eq!(operation["kind"], "place_clip");
+    assert_eq!(operation["binding"], "Ball");
+    assert_eq!(operation["clip"], serde_json::json!(clip));
+    assert_eq!(operation["start_seconds"], 1.75);
+    assert_eq!(placement_end(0.5, 1.25), 1.75);
+}
+
+#[test]
+fn clip_drag_snaps_to_frames_zero_playhead_and_clip_ends() {
+    let fps = 24;
+    let pps = 100.0;
+    let ends = [0.42];
+
+    // The nearest frame is the baseline.
+    assert_eq!(
+        snap_clip_drag_start(0.49, fps, pps, 5.0, &[], true),
+        snap_time_to_frame(0.49, fps)
+    );
+    // 0 is a snap target even when the frame grid would round past it.
+    assert_eq!(snap_clip_drag_start(0.004, 1, 1000.0, 5.0, &[], true), 0.0);
+    // The playhead wins when it is closer than the frame.
+    assert_eq!(snap_clip_drag_start(0.401, fps, pps, 0.4, &[], true), 0.4);
+    // Another clip's end wins when it is closer than the frame.
+    assert_eq!(
+        snap_clip_drag_start(0.421, fps, pps, 5.0, &ends, true),
+        0.42
+    );
+    // Outside the pixel threshold the frame remains.
+    assert_eq!(
+        snap_clip_drag_start(0.5, fps, pps, 5.0, &ends, true),
+        snap_time_to_frame(0.5, fps)
+    );
+    // Shift disables every snap target, including the frame grid.
+    assert_eq!(
+        snap_clip_drag_start(0.421, fps, pps, 0.4, &ends, false),
+        0.421
+    );
+}
+
+#[test]
+fn wheel_zoom_direction_and_scroll_clamp_are_consistent() {
+    assert!(zoom_after_wheel(1.0, 0.12) > 1.0);
+    assert!(zoom_after_wheel(2.0, -0.12) < 2.0);
+    assert_eq!(zoom_after_wheel(1.0, 0.0), 1.0);
+    assert_eq!(zoom_after_wheel(1.0, 1000.0), MAX_ZOOM);
+    assert_eq!(zoom_after_wheel(1.0, -1000.0), MIN_ZOOM);
+
+    assert_eq!(scroll_after_wheel(0.0, -30.0, 100.0), -30.0);
+    assert_eq!(scroll_after_wheel(-90.0, -30.0, 100.0), -100.0);
+    assert_eq!(scroll_after_wheel(-10.0, 30.0, 100.0), 0.0);
+    assert_eq!(scroll_after_wheel(-10.0, 30.0, 0.0), 0.0);
+}
+
+#[test]
 fn fps_field_accepts_only_1_to_240() {
     assert_eq!(parse_fps("24"), Some(24));
     assert_eq!(parse_fps(" 240 "), Some(240));

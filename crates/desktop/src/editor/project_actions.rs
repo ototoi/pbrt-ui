@@ -549,6 +549,34 @@ pub(super) fn node_label(tree: &Value, id: &str) -> Option<String> {
     find(tree["nodes"].as_array()?, id)
 }
 
+/// The Animator binding a Hierarchy node would drag with: its existing
+/// Animator's binding, or its label (the existing bind flow adds the
+/// Animator). `None` when the node has neither.
+pub(super) fn node_binding(tree: &Value, id: &str) -> Option<(String, bool)> {
+    fn find<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
+        nodes.iter().find_map(|node| {
+            if node["id"].as_str() == Some(id) {
+                return Some(node);
+            }
+            find(
+                node["children"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                id,
+            )
+        })
+    }
+    let node = find(tree["nodes"].as_array()?, id)?;
+    if let Some(binding) = node["animator"].as_str() {
+        return Some((binding.to_owned(), true));
+    }
+    node["label"]
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .map(|label| (label.to_owned(), false))
+}
+
 /// The one destructive confirmation shared by Contents and resource
 /// cards. Its where-used detail is the same cached source text Contents
 /// has historically shown.

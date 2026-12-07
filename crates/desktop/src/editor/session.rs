@@ -1071,6 +1071,7 @@ impl Session {
     ) {
         self.contents.select_entry(&entry);
         self.selected_project_node = None;
+        self.selected_timeline_placement = None;
         self.graph_value = None;
         self.inspect_asked = Some(entry.clone());
         self.send(Command::InspectContents { project, entry }, cx);
@@ -1094,6 +1095,7 @@ impl Session {
         );
         self.selected_project_node = node;
         self.project_inspector = page;
+        self.selected_timeline_placement = None;
         self.send(Command::ProjectDeselect, cx);
     }
 
@@ -1128,6 +1130,7 @@ impl Session {
             self.send(Command::ProjectDeselect, cx);
         }
         self.graph_value = Some(target);
+        self.selected_timeline_placement = None;
         cx.notify();
     }
 
@@ -1497,6 +1500,7 @@ impl Session {
                                         this.animation_clips.clear();
                                         this.animation_timeline = None;
                                         this.animation_timeline_id = None;
+                                        this.selected_timeline_placement = None;
                                         this.animation_timeline_error = None;
                                         this.animation_timeline_revision = None;
                                     }
@@ -1968,6 +1972,9 @@ impl Session {
                                     };
                                     if subject(&inspector) != subject(&this.project_inspector) {
                                         this.edit_feedback.clear();
+                                        // A different Inspector target takes
+                                        // over from the Timeline's clip.
+                                        this.selected_timeline_placement = None;
                                     }
                                     this.selected_project_node =
                                         inspector["node"]["node_id"].as_str().map(str::to_owned);
@@ -1982,6 +1989,7 @@ impl Session {
                                     );
                                     this.selected_project_node = node;
                                     this.project_inspector = page;
+                                    this.selected_timeline_placement = None;
                                 }
                                 Update::RenderCamera(label) => {
                                     this.render_camera_label = label;
@@ -2042,6 +2050,7 @@ impl Session {
                                                     this.animation_timeline = None;
                                                     this.animation_clip_names.clear();
                                                     this.animation_clips.clear();
+                                                    this.selected_timeline_placement = None;
                                                     this.animation_timeline_error = None;
                                                 }
                                                 this.animation_timeline_id = new_id.clone();
@@ -2102,6 +2111,16 @@ impl Session {
                                     {
                                         match payload {
                                             Ok((payload, names, clips)) => {
+                                                if let Some(selected) =
+                                                    this.selected_timeline_placement
+                                                    && !payload.tracks.iter().any(|track| {
+                                                        track.placements.iter().any(
+                                                            |placement| placement.id == selected,
+                                                        )
+                                                    })
+                                                {
+                                                    this.selected_timeline_placement = None;
+                                                }
                                                 this.animation_timeline = Some(payload);
                                                 this.animation_clip_names = names;
                                                 this.animation_clips = clips;
@@ -2110,6 +2129,7 @@ impl Session {
                                             Err(error) => {
                                                 this.animation_timeline = None;
                                                 this.animation_clips.clear();
+                                                this.selected_timeline_placement = None;
                                                 this.animation_timeline_error = Some(error);
                                             }
                                         }
@@ -2579,6 +2599,7 @@ impl Session {
             animation_clip_names: Default::default(),
             animation_timeline: None,
             animation_timeline_id: None,
+            selected_timeline_placement: None,
             animation_timeline_error: None,
             loop_enabled: false,
             animation_timeline_revision: None,

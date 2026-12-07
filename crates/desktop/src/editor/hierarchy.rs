@@ -257,6 +257,25 @@ fn definition_label_from_row(label: &str) -> String {
         .to_owned()
 }
 
+/// What a Hierarchy node row click means for the session selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NodeClick {
+    /// The node is already selected. Keep it (it is also the Retarget
+    /// target) and retire the Timeline's clip selection so the node's
+    /// Inspector returns.
+    RestoreInspector,
+    /// Select the node; the backend's Inspector answer follows.
+    Select,
+}
+
+pub(super) fn node_click(selected_node: Option<&str>, clicked_node: &str) -> NodeClick {
+    if selected_node == Some(clicked_node) {
+        NodeClick::RestoreInspector
+    } else {
+        NodeClick::Select
+    }
+}
+
 fn hierarchy_selected_item(
     selected_node: Option<&str>,
     selected_content: Option<&serde_json::Value>,
@@ -539,7 +558,14 @@ impl Hierarchy {
                     return;
                 }
                 if let Some(node_id) = id.strip_prefix("p:") {
-                    if this.session.read(cx).selected_project_node.as_deref() == Some(node_id) {
+                    if node_click(
+                        this.session.read(cx).selected_project_node.as_deref(),
+                        node_id,
+                    ) == NodeClick::RestoreInspector
+                    {
+                        this.session.update(cx, |session, cx| {
+                            session.select_timeline_placement(None, cx);
+                        });
                         return;
                     }
                     let project = this.session.read(cx).project_value();
@@ -2028,9 +2054,9 @@ fn row_is_dimmed(active: bool, ancestor_inactive: bool) -> bool {
 #[cfg(test)]
 mod lazy_tests {
     use super::{
-        definition_create_target, definition_entry, definition_root_drop_allowed,
+        NodeClick, definition_create_target, definition_entry, definition_root_drop_allowed,
         definition_scope_for_node, hierarchy_row_for_node, hierarchy_selected_item,
-        is_definition_descendant, project_items, row_is_dimmed,
+        is_definition_descendant, node_click, project_items, row_is_dimmed,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -2176,6 +2202,16 @@ mod lazy_tests {
             false,
         );
         assert!(item.is_expanded(), "the section stays open across rebuilds");
+    }
+
+    #[test]
+    fn reclicking_the_selected_node_restores_its_inspector() {
+        assert_eq!(
+            node_click(Some("Ball"), "Ball"),
+            NodeClick::RestoreInspector
+        );
+        assert_eq!(node_click(Some("Ball"), "Cube"), NodeClick::Select);
+        assert_eq!(node_click(None, "Ball"), NodeClick::Select);
     }
 
     #[test]

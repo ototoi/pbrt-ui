@@ -14,6 +14,7 @@ use gpui_kit::*;
 /// delete dialog's description.
 pub(in crate::editor) use project::reference_label;
 use serde_json::Value;
+use std::{cell::RefCell, rc::Rc};
 
 impl EditorPanel {
     pub(in crate::editor::panels) fn prepare_inspector(
@@ -24,8 +25,81 @@ impl EditorPanel {
         let document = self.session.read(cx).document();
         if !matches!(self.kind, PanelKind::Inspector) || document.project().is_none() {
             self.value_edit = None;
+            self.timeline_start_input = None;
             return;
         }
+        // The selected timeline clip's start field. Keep the mounted input
+        // while its placement and start are unchanged, so typing and focus
+        // survive unrelated session updates.
+        let selected_start = {
+            let session = self.session.read(cx);
+            session.selected_timeline_placement.and_then(|id| {
+                let timeline = session.animation_timeline.as_ref()?;
+                let (track, placement) = timeline.tracks.iter().find_map(|track| {
+                    track
+                        .placements
+                        .iter()
+                        .find(|placement| placement.id == id)
+                        .map(|placement| (track, placement))
+                })?;
+                Some((id, placement.start_seconds, track.binding.clone()))
+            })
+        };
+        self.timeline_start_input = match (self.timeline_start_input.take(), selected_start) {
+            (Some(existing), Some((placement, start, binding)))
+                if existing.placement == placement
+                    && existing.binding == binding
+                    && (existing.start_seconds - start).abs() < 1e-9 =>
+            {
+                Some(existing)
+            }
+            (_, Some((placement, start, binding))) => {
+                let initial = format!("{start:.3}");
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
+                let submitted = Rc::new(RefCell::new(None));
+                let session = self.session.clone();
+                let edit_binding = binding.clone();
+                cx.subscribe(&input, {
+                    let submitted = submitted.clone();
+                    let initial = initial.clone();
+                    move |_, input, event: &InputEvent, cx| {
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+                        let value = input.read(cx).value().trim().to_owned();
+                        if submitted.borrow().as_deref() == Some(value.as_str()) {
+                            return;
+                        }
+                        let Some(start) =
+                            crate::editor::timeline::edited_start_seconds(&initial, &value)
+                        else {
+                            return;
+                        };
+                        *submitted.borrow_mut() = Some(value);
+                        let binding = binding.clone();
+                        session.update(cx, |session, cx| {
+                            session.timeline_operation(
+                                serde_json::json!({
+                                    "kind": "move_placement",
+                                    "placement": placement,
+                                    "binding": binding,
+                                    "start_seconds": start,
+                                }),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+                Some(crate::editor::timeline::TimelineStartEdit {
+                    placement,
+                    binding: edit_binding,
+                    start_seconds: start,
+                    input,
+                })
+            }
+            _ => None,
+        };
         let details = self.session.read(cx).project_inspector.clone();
         let project = details["node"]["project"].clone();
         let project = if project.is_object() {
@@ -136,6 +210,7 @@ impl EditorPanel {
             self.parameter_forms.clear();
             self.transform_forms.clear();
             self.label_input = None;
+            self.timeline_start_input = None;
             return;
         }
 
@@ -453,9 +528,12 @@ impl EditorPanel {
             .graph_value()
             .filter(|_| document.project().is_some())
             .map(|(_, owner, parameter)| (owner.to_owned(), parameter.to_owned()));
-        let content = match value_target {
-            Some((owner, parameter)) => self.value_node_page(&owner, &parameter, cx),
-            None => self.project_inspector(&details, document.is_read_only(), cx),
+        let content = match self.timeline_clip_inspector(cx) {
+            Some(page) => page,
+            None => match value_target {
+                Some((owner, parameter)) => self.value_node_page(&owner, &parameter, cx),
+                None => self.project_inspector(&details, document.is_read_only(), cx),
+            },
         };
         div()
             .id("inspector-body")
