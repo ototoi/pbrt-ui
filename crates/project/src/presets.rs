@@ -259,12 +259,20 @@ pub(crate) fn make_body(
                 values: ParameterValues::Assets(vec![crate::builtin_assets::CUBE_MESH.id]),
             }],
         ),
-        "light.point" => (EntityKind::Light, "point", vec![rgb("I", [1., 1., 1.])]),
+        // A point/spot light's default is a 100 W lamp: `power` scales
+        // the white `I` (the colour stays white) to a useful room-scale
+        // intensity; the Lit preview and pbrt-r4 both read it.
+        "light.point" => (
+            EntityKind::Light,
+            "point",
+            vec![rgb("I", [1., 1., 1.]), Parameter::floats("power", [100.])],
+        ),
         "light.spot" => (
             EntityKind::Light,
             "spot",
             vec![
                 rgb("I", [1., 1., 1.]),
+                Parameter::floats("power", [100.]),
                 floats("from", "point3", [0., 0., 0.]),
                 // down, along −up.
                 floats(
@@ -276,11 +284,14 @@ pub(crate) fn make_body(
                 Parameter::floats("conedelta", [5.]),
             ],
         ),
+        // A distant light has no power normalization: L is its radiance,
+        // so match the default Environment Light's irradiance (π·0.5)
+        // with L = 1.5 rather than an `illuminance`.
         "light.distant" => (
             EntityKind::Light,
             "distant",
             vec![
-                rgb("L", [1., 1., 1.]),
+                rgb("L", [1.5, 1.5, 1.5]),
                 floats("from", "point3", [0., 0., 0.]),
                 floats(
                     "to",
@@ -312,6 +323,23 @@ pub(crate) fn make_body(
                     .collect(),
             );
         }
+    }
+    // A placed point/spot light sits d/3 above the target; give it the
+    // default Environment Light's irradiance there, as area lights do.
+    if let Some(view) = view
+        && let Some(power) = parameters
+            .iter_mut()
+            .find(|parameter| parameter.name == "power")
+    {
+        let up = coordinate_system.up_vector();
+        let position = raised_light_position(view, up);
+        let height_squared = (0..3)
+            .map(|axis| (position[axis] - view.look_at[axis]).powi(2))
+            .sum::<f64>();
+        power.values = ParameterValues::Floats(vec![FloatValue::Finite(placed_light_power(
+            preset.name,
+            height_squared,
+        ))]);
     }
     // the oriented parts turn by a rotation in the preset group; the
     // camera carries its pose directly and spot/distant aim by from/to.
@@ -432,6 +460,24 @@ fn area_light_scale(preset: &str) -> f64 {
         "area.sphere" => 100. / 9.,
         _ => 1.,
     }
+}
+
+/// `power` giving irradiance π·0.5 (the default Environment Light's) at
+/// `height²` below the light, by pbrt-v4's normalization: a point light's
+/// intensity is power/4π; a spot's (cone 30°, delta 5°) is power/k with
+/// k = 2π((1 − cos 25°) + (cos 25° − cos 30°)/2). Two significant digits.
+fn placed_light_power(preset: &str, height_squared: f64) -> f64 {
+    let irradiance = std::f64::consts::PI * 0.5;
+    let solid_angle = match preset {
+        "light.spot" => {
+            let (start, end) = (25f64.to_radians().cos(), 30f64.to_radians().cos());
+            2. * std::f64::consts::PI * ((1. - start) + (start - end) / 2.)
+        }
+        _ => 4. * std::f64::consts::PI,
+    };
+    let power = irradiance * height_squared * solid_angle;
+    let step = 10f64.powf(power.log10().floor() - 1.);
+    (power / step).round() * step
 }
 
 /// The document a `project.create` starts from: one scene
@@ -601,7 +647,25 @@ pub fn camera_pose(
     coordinate_system: CoordinateSystem,
     view: Option<PresetView>,
 ) -> Option<CameraPose> {
-    let up = coordinate_system.up_vector();
+    camera_pose_inner(coordinate_system, view, coordinate_system.up_vector())
+}
+
+/// A camera pose from an explicit view and up vector, so committing
+/// viewport navigation to a followed camera keeps the roll the viewport
+/// shows instead of re-rolling it around the scene's up axis.
+pub fn camera_pose_with_up(
+    coordinate_system: CoordinateSystem,
+    view: PresetView,
+    up: [f64; 3],
+) -> Option<CameraPose> {
+    camera_pose_inner(coordinate_system, Some(view), up)
+}
+
+fn camera_pose_inner(
+    coordinate_system: CoordinateSystem,
+    view: Option<PresetView>,
+    up: [f64; 3],
+) -> Option<CameraPose> {
     let (position, look_at) = match view {
         Some(view) => (view.position, view.look_at),
         None => {
@@ -777,6 +841,70 @@ mod tests {
                 } => Some(scale),
                 _ => None,
             })
+    }
+
+    fn entity_parameters<'a>(body: &'a [Node], implementation: &str) -> &'a [Parameter] {
+        body.iter()
+            .find_map(|node| match &node.data {
+                NodeKind::Entity {
+                    implementation: candidate,
+                    parameters,
+                    ..
+                } if candidate == implementation => Some(parameters.as_slice()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn floats(parameters: &[Parameter], name: &str) -> Option<Vec<f64>> {
+        let parameter = parameters.iter().find(|parameter| parameter.name == name)?;
+        match &parameter.values {
+            ParameterValues::Floats(values) => values
+                .iter()
+                .map(|value| match value {
+                    FloatValue::Finite(value) => Some(*value),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn placed_point_and_spot_lights_match_the_environment_at_the_target() {
+        // Viewed from 3 away, the light sits 1 above the target.
+        let view = PresetView {
+            position: [0., 0., 3.],
+            look_at: [0., 0., 0.],
+        };
+        let power = |preset: &BuiltinPreset| {
+            let body = make_body(preset, CoordinateSystem::default(), Some(view));
+            floats(entity_parameters(&body, preset.implementation), "power").unwrap()[0]
+        };
+        // E = π/2 at h = 1: point power/4π = E → 19.7; spot k ≈ 0.715 → 1.12.
+        assert_eq!(power(&LIGHT_POINT), 20.);
+        assert!((power(&LIGHT_SPOT) - 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn point_and_spot_default_to_100_watts_with_white_intensity() {
+        for preset in [&LIGHT_POINT, &LIGHT_SPOT] {
+            let body = make_body(preset, CoordinateSystem::default(), None);
+            let parameters = entity_parameters(&body, preset.implementation);
+            assert_eq!(floats(parameters, "power"), Some(vec![100.]));
+            assert_eq!(floats(parameters, "I"), Some(vec![1., 1., 1.]));
+        }
+    }
+
+    #[test]
+    fn distant_defaults_to_white_l_at_environment_strength() {
+        let body = make_body(&LIGHT_DISTANT, CoordinateSystem::default(), None);
+        let parameters = entity_parameters(&body, "distant");
+        assert_eq!(floats(parameters, "L"), Some(vec![1.5, 1.5, 1.5]));
+        assert_eq!(floats(parameters, "illuminance"), None);
+        // The default Environment Light's L = 0.5 gives irradiance π·0.5.
+        let environment_irradiance = 0.5 * std::f64::consts::PI;
+        assert!((1.5 - environment_irradiance).abs() < 0.1);
     }
 
     #[test]

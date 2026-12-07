@@ -7,7 +7,9 @@ mod components;
 mod contents_thumbnails;
 pub(crate) mod contents_tree;
 mod create_menu;
-pub(crate) use create_menu::{align_camera_edits_for_type, view_from_camera};
+pub(crate) use create_menu::{
+    align_camera_edit_with_up, align_camera_edits_for_type, view_from_camera,
+};
 pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
@@ -101,6 +103,8 @@ struct Session {
     render_image: Option<Arc<RenderImage>>,
     render_artifact: Option<protocol::ArtifactId>,
     render_camera_label: Option<String>,
+    /// Active Film aspect (width / height) for the Scene render frame.
+    film_aspect: Option<f64>,
     render_project: serde_json::Value,
     render_mean_luminance: Option<f64>,
     /// How much of the shown image a running render has published,
@@ -180,6 +184,8 @@ struct Session {
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
     /// Viewport-only camera follow state (never saved or sent on the wire).
     pub(super) follow_camera: Option<project::NodeId>,
+    /// Debounce for the follow-mode wheel/pinch commit.
+    pub(super) follow_wheel: session::FollowWheelCommit,
     pub(super) follow_camera_label: Option<String>,
     /// Latest-only ruler scrub: at most one seek is in flight.
     pub(super) animation_scrub_pending: Option<f64>,
@@ -356,6 +362,10 @@ struct EditorPanel {
     object_definition_drag: Rc<Cell<bool>>,
     last_mouse: Option<Point<Pixels>>,
     navigation_drag: Option<panels::scene::CameraDrag>,
+    /// A follow-mode orbit/pan drag in progress, and whether it moved.
+    /// Release commits one camera edit when both are true.
+    follow_drag: bool,
+    follow_drag_moved: bool,
     fly_keys: panels::scene::FlyKeys,
     fly_clock: panels::scene::FlyClock,
     /// The Scene gizmo's hovered handle, keyed by the node it was
@@ -374,6 +384,8 @@ struct EditorPanel {
     gizmo_center: bool,
     overlays_visible: bool,
     overlays_path: Option<std::path::PathBuf>,
+    /// Scene toolbar: the render film's aspect frame over the viewport.
+    render_frame_visible: bool,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
     timeline: timeline::TimelinePanel,

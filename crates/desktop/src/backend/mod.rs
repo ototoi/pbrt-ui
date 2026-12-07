@@ -151,6 +151,13 @@ pub enum Command {
         project: Value,
         node_id: String,
     },
+    /// Commit the current view to the followed camera as one
+    /// `set_local_matrix` edit: one drag is one undo step, fov untouched.
+    AlignFollowCamera {
+        project: Value,
+        node_id: String,
+        coordinate_system: project::CoordinateSystem,
+    },
     /// Re-import the Viewer's source and keep the current camera.
     ReloadViewer(String),
     ProjectSelect {
@@ -404,6 +411,8 @@ pub enum Update {
     RenderRequestFailed(String),
     Project(protocol::project::ProjectState),
     RenderCamera(Option<String>),
+    /// The active Film's width/height for the Scene render-frame overlay.
+    FilmAspect(Option<f64>),
     /// Lazy hierarchy: children of one node, one page at a time.
     ProjectChildren {
         parent: String,

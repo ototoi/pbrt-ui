@@ -61,11 +61,28 @@ pub fn align_camera_edit(
     view: project::presets::PresetView,
 ) -> Option<serde_json::Value> {
     let pose = project::presets::camera_pose(coordinate_system, Some(view))?;
-    Some(serde_json::json!({
+    Some(camera_matrix_edit(node_id, pose))
+}
+
+/// The follow-mode commit: the same matrix edit, but rolled with the
+/// viewport camera's own up vector so a pan or dolly keeps the followed
+/// camera's roll instead of the scene's up-axis convention.
+pub fn align_camera_edit_with_up(
+    node_id: &str,
+    coordinate_system: project::CoordinateSystem,
+    view: project::presets::PresetView,
+    up: [f64; 3],
+) -> Option<serde_json::Value> {
+    let pose = project::presets::camera_pose_with_up(coordinate_system, view, up)?;
+    Some(camera_matrix_edit(node_id, pose))
+}
+
+fn camera_matrix_edit(node_id: &str, pose: project::CameraPose) -> serde_json::Value {
+    serde_json::json!({
         "kind": "set_local_matrix",
         "node_id": node_id,
         "matrix": pose.start,
-    }))
+    })
 }
 
 /// pbrt perspective cameras express fov along the film's shorter axis.

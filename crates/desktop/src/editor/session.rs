@@ -72,6 +72,42 @@ impl PreviewClippingTarget {
     }
 }
 
+/// Follow-mode wheel/pinch commit debounce: a tick (re)starts the 400 ms
+/// timer, and only the latest tick's timer fires. Starting a camera drag
+/// flushes a pending tick so the wheel's pose lands as its own undo step
+/// before the drag, instead of the timer saving a half-finished drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FollowWheelCommit {
+    generation: u64,
+    pending: bool,
+}
+
+impl FollowWheelCommit {
+    /// A wheel/pinch tick; returns the generation its timer must present.
+    pub(super) fn tick(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.generation
+    }
+
+    /// The timer fired: true when this tick still owes its commit.
+    pub(super) fn fires(&mut self, generation: u64) -> bool {
+        if self.pending && self.generation == generation {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A camera drag is starting: cancel the pending timer and report
+    /// whether a wheel commit was owed, so the caller flushes it first.
+    pub(super) fn flush(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.pending)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -155,6 +191,23 @@ pub(super) fn camera_command_stops_follow(command: &Command) -> bool {
     )
 }
 
+/// Whether this command is one of the follow-mode viewport gestures
+/// (orbit, pan, zoom) that keeps following and writes its result back
+/// to the followed camera. While an animation plays, the same gestures
+/// keep their old behavior and stop following instead.
+pub(super) fn follow_navigation_preserves_follow(
+    command: &Command,
+    following: bool,
+    animation_playing: bool,
+) -> bool {
+    following
+        && !animation_playing
+        && matches!(
+            command,
+            Command::Orbit(..) | Command::Pan(..) | Command::Dolly(_)
+        )
+}
+
 pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, next: String) {
     if *status != next {
         *status = next.clone();
@@ -174,8 +227,8 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 #[cfg(test)]
 mod status_tests {
     use super::{
-        camera_command_stops_follow, clear_project_tree_on_activation_change, follow_needs_query,
-        record_status,
+        camera_command_stops_follow, clear_project_tree_on_activation_change,
+        follow_navigation_preserves_follow, follow_needs_query, record_status,
     };
     use crate::backend::Command;
 
@@ -232,6 +285,40 @@ mod status_tests {
             project: serde_json::Value::Null,
             node_id: String::new(),
         }));
+    }
+
+    #[test]
+    fn only_orbit_pan_and_zoom_keep_a_static_follow_alive() {
+        for command in [
+            Command::Orbit(1.0, 0.0),
+            Command::Pan(1.0, 0.0),
+            Command::Dolly(0.1),
+        ] {
+            assert!(follow_navigation_preserves_follow(&command, true, false));
+            assert!(
+                !follow_navigation_preserves_follow(&command, true, true),
+                "playback keeps the old stop-on-navigation behavior"
+            );
+            assert!(!follow_navigation_preserves_follow(&command, false, false));
+        }
+        assert!(!follow_navigation_preserves_follow(
+            &Command::Fly([0.0, 0.0, 1.0]),
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::FrameAll,
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::ViewSelectedCamera {
+                project: serde_json::Value::Null,
+                node_id: String::new(),
+            },
+            true,
+            false
+        ));
     }
 
     #[test]
@@ -1173,6 +1260,80 @@ impl Session {
         key
     }
 
+    /// Start a viewport camera drag. While an animation plays, the old
+    /// rule holds: any view operation drops follow. Otherwise orbit, pan
+    /// and zoom keep it and the caller commits the drag's result back to
+    /// the camera on release. Returns whether a follow drag is now live.
+    pub(super) fn begin_camera_navigation(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.follow_camera.is_none() {
+            return false;
+        }
+        if self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing)
+        {
+            self.stop_follow_camera(cx);
+            return false;
+        }
+        // A wheel/pinch commit may still be debouncing. Land it now, before
+        // the drag starts, so the timer cannot save a half-finished drag
+        // and the release is one undo step of its own.
+        if self.follow_wheel.flush() {
+            self.commit_followed_camera(cx);
+        }
+        true
+    }
+
+    /// Write the current viewport view to the followed camera as one
+    /// `set_local_matrix` edit, so one drag is one undo step. The camera's
+    /// fov is untouched; a dolly is a move, not a zoom of the lens.
+    pub(super) fn commit_followed_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        let coordinate_system: project::CoordinateSystem = serde_json::from_value(json!({
+            "up": self.project.active_up.unwrap_or(protocol::project::UpAxis::PosY),
+            "handedness": self
+                .project
+                .active_handedness
+                .unwrap_or(protocol::project::Handedness::Left),
+        }))
+        .expect("protocol and project coordinate systems share their wire representation");
+        self.send(
+            Command::AlignFollowCamera {
+                project,
+                node_id: node.to_string(),
+                coordinate_system,
+            },
+            cx,
+        );
+    }
+
+    /// A wheel or pinch moves the followed camera once it rests for 400 ms,
+    /// so one scroll is one undo step rather than one per tick.
+    pub(super) fn commit_followed_camera_after_wheel(&mut self, cx: &mut Context<Self>) {
+        if self.follow_camera.is_none() {
+            return;
+        }
+        let generation = self.follow_wheel.tick();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.follow_wheel.fires(generation) {
+                    this.commit_followed_camera(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Enter follow mode for a camera, or leave it when the same camera is
     /// chosen again. The first pose is read immediately.
     pub(super) fn start_follow_camera(&mut self, node: project::NodeId, cx: &mut Context<Self>) {
@@ -1280,7 +1441,16 @@ impl Session {
     }
 
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        if camera_command_stops_follow(&command) {
+        let animation_playing = self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing);
+        let keep_follow = follow_navigation_preserves_follow(
+            &command,
+            self.follow_camera.is_some(),
+            animation_playing,
+        );
+        if camera_command_stops_follow(&command) && !keep_follow {
             self.stop_follow_camera(cx);
         }
         let render_request = matches!(&command, Command::Render(_));
@@ -1994,6 +2164,9 @@ impl Session {
                                 Update::RenderCamera(label) => {
                                     this.render_camera_label = label;
                                 }
+                                Update::FilmAspect(aspect) => {
+                                    this.film_aspect = aspect;
+                                }
                                 Update::PreviewUnavailable(reason) => {
                                     this.preview_update = PreviewUpdate::Idle;
                                     this.stale_frame = this.image.is_some();
@@ -2571,6 +2744,7 @@ impl Session {
             render_image: None,
             render_artifact: None,
             render_camera_label: None,
+            film_aspect: None,
             render_project: serde_json::Value::Null,
             render_mean_luminance: None,
             render_received: None,
@@ -2605,6 +2779,7 @@ impl Session {
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
+            follow_wheel: FollowWheelCommit::default(),
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
@@ -2684,6 +2859,37 @@ impl Session {
         if let Some(path) = &self.folded_path {
             let _ = self.folded.save(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod follow_wheel_commit_tests {
+    use super::FollowWheelCommit;
+
+    #[test]
+    fn only_the_latest_wheel_tick_commits_when_its_timer_fires() {
+        let mut wheel = FollowWheelCommit::default();
+        let first = wheel.tick();
+        let second = wheel.tick();
+        assert!(
+            !wheel.fires(first),
+            "a newer tick supersedes the older timer"
+        );
+        assert!(wheel.fires(second), "the latest tick commits once");
+        assert!(!wheel.fires(second), "the same timer cannot commit twice");
+    }
+
+    #[test]
+    fn starting_a_drag_flushes_the_pending_wheel_commit_once() {
+        let mut wheel = FollowWheelCommit::default();
+        assert!(!wheel.flush(), "no wheel gesture, nothing to flush");
+        let tick = wheel.tick();
+        assert!(wheel.flush(), "the drag owes the wheel its commit");
+        assert!(
+            !wheel.fires(tick),
+            "the flushed timer must not fire mid-drag"
+        );
+        assert!(!wheel.flush(), "the flush cleared the pending commit");
     }
 }
 

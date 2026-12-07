@@ -111,6 +111,15 @@ impl Display {
                     self.last_project.clone(),
                 ) {
                     Ok(state) => {
+                        let film_aspect = state.active_scene.and_then(|scene| {
+                            super::core_client::film_aspect(
+                                &self.core,
+                                &self.last_project["context"]["project"],
+                                &scene.to_string(),
+                            )
+                            .ok()
+                        });
+                        let _ = self.tx.send(Update::FilmAspect(film_aspect));
                         let render_camera_label = state.active_scene.and_then(|scene| {
                             request(
                                 &self.core,
