@@ -55,6 +55,31 @@ fn frame_transport_math_clamps_to_first_and_last_frame() {
 }
 
 #[test]
+fn frame_steps_accumulate_against_the_latest_requested_seek() {
+    let fps = 24;
+    let duration = 1.0;
+    // No seek outstanding: the step starts at the acknowledged frame.
+    assert_eq!(
+        step_frame(step_base_frame(None, 10, fps), 1, duration, fps),
+        11
+    );
+
+    // The previous step's seek is still outstanding: the next step starts
+    // at the requested frame, not the acknowledged one.
+    let requested = frame_time(11, fps);
+    assert_eq!(step_base_frame(Some(requested), 10, fps), 11);
+    assert_eq!(
+        step_frame(step_base_frame(Some(requested), 10, fps), 1, duration, fps),
+        12
+    );
+    // Right then Left returns to the acknowledged frame.
+    assert_eq!(
+        step_frame(step_base_frame(Some(requested), 10, fps), -1, duration, fps),
+        10
+    );
+}
+
+#[test]
 fn ruler_seek_snaps_to_frame_boundaries_and_stays_inside() {
     assert_eq!(snap_seek_time(-1.0, 1.0, 24), 0.0);
     assert_eq!(snap_seek_time(0.49, 1.0, 24), 0.5);

@@ -57,6 +57,14 @@ pub(super) fn step_frame(frame: u64, delta: i64, duration: f64, fps: u32) -> u64
     (i128::from(frame) + i128::from(delta)).clamp(0, last) as u64
 }
 
+/// The frame a relative step starts from: the latest requested seek while
+/// one is outstanding, otherwise the acknowledged animation state frame.
+pub(super) fn step_base_frame(pending_seek: Option<f64>, state_frame: u64, fps: u32) -> u64 {
+    pending_seek.map_or(state_frame, |time| {
+        (time.max(0.0) * f64::from(fps.max(1))).round() as u64
+    })
+}
+
 /// A ruler seek lands on a frame boundary, never past the last frame.
 pub(super) fn snap_seek_time(time: f64, duration: f64, fps: u32) -> f64 {
     if duration <= 0.0 {
@@ -345,6 +353,7 @@ impl Session {
     pub(super) fn timeline_scrub(&mut self, time: f64, cx: &mut Context<Self>) {
         self.animation_scrub_pending = Some(time);
         if self.animation_scrub_in_flight {
+            self.animation_seek_target = Some(time);
             return;
         }
         let project = self.project_value();
@@ -355,6 +364,7 @@ impl Session {
             return;
         };
         self.animation_scrub_in_flight = true;
+        self.animation_seek_target = Some(time);
         self.send(
             Command::AnimationSeek {
                 project,
@@ -489,7 +499,8 @@ impl EditorPanel {
                 .animation_timeline
                 .as_ref()
                 .map_or(0.0, |timeline| timeline.duration_seconds);
-            step_frame(state.frame, delta, duration, fps)
+            let base = step_base_frame(session.animation_seek_target, state.frame, fps);
+            step_frame(base, delta, duration, fps)
         };
         self.timeline_seek_frame(frame, cx);
     }

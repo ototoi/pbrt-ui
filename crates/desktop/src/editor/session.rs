@@ -1416,6 +1416,7 @@ impl Session {
                                     {
                                         this.animation_scrub_in_flight = false;
                                         this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
                                     }
                                     if let Some(reference) = project.context.project.clone() {
                                         let value = serde_json::to_value(reference).unwrap_or_default();
@@ -1431,6 +1432,7 @@ impl Session {
                                     } else {
                                         this.animation_scrub_in_flight = false;
                                         this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
                                         this.animation_state = None;
                                         this.animation_timelines.clear();
                                         this.animation_clip_names.clear();
@@ -2000,6 +2002,8 @@ impl Session {
                                                     },
                                                     cx,
                                                 );
+                                            } else {
+                                                this.animation_seek_target = None;
                                             }
                                         }
                                     }
@@ -2504,6 +2508,7 @@ impl Session {
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
+            animation_seek_target: None,
             project_tree: serde_json::json!({"nodes":[]}),
             bone_segments: Vec::new(),
             tree_scope: String::new(),

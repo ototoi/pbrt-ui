@@ -177,6 +177,9 @@ struct Session {
     /// Latest-only ruler scrub: at most one seek is in flight.
     pub(super) animation_scrub_pending: Option<f64>,
     pub(super) animation_scrub_in_flight: bool,
+    /// Latest requested seek time, in flight or queued; relative frame
+    /// steps accumulate against it until the seek settles.
+    pub(super) animation_seek_target: Option<f64>,
     /// `project.list_scenes` for the current revision.
     project_scenes: serde_json::Value,
     /// `project.list_presets` for the current activation.
