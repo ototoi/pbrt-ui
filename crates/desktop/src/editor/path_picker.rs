@@ -25,6 +25,17 @@ pub(crate) fn preferred_directory(
         .unwrap_or_else(|| recent_directory(recent, RecentKind::Project, home))
 }
 
+/// User-facing text for a file dialog that could not be opened. The dialog
+/// error is already a readable sentence on platforms that report one.
+pub(crate) fn failure_message(error: &str) -> String {
+    let error = error.trim();
+    if error.is_empty() {
+        "The file dialog could not be opened.".to_owned()
+    } else {
+        format!("The file dialog could not be opened: {error}")
+    }
+}
+
 pub(crate) fn pick_paths<T: 'static>(
     options: PathPromptOptions,
     // Only the Linux portal opens at a starting folder.
@@ -46,17 +57,17 @@ pub(crate) fn pick_paths<T: 'static>(
                 .multiple(options.multiple)
                 .directory(options.directories)
                 .current_folder(&initial_dir)
-                .map_err(|error| format!("{error:?}"))?;
+                .map_err(|error| error.to_string())?;
             let response = match request
                 .send()
                 .await
-                .map_err(|error| format!("{error:?}"))?
+                .map_err(|error| error.to_string())?
                 .response()
             {
                 Ok(response) => response,
                 // Cancel and close arrive as a portal response, as in gpui.
                 Err(ashpd::Error::Response(_)) => return Ok(None),
-                Err(error) => return Err(format!("{error:?}")),
+                Err(error) => return Err(error.to_string()),
             };
             Ok(Some(
                 response
@@ -225,6 +236,18 @@ mod tests {
             root
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_dialog_failures_are_a_user_message() {
+        assert_eq!(
+            failure_message("A portal frontend was not found"),
+            "The file dialog could not be opened: A portal frontend was not found"
+        );
+        assert_eq!(
+            failure_message("  "),
+            "The file dialog could not be opened."
+        );
     }
 
     #[cfg(target_os = "linux")]

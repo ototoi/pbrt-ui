@@ -1051,6 +1051,20 @@ impl Workspace {
         });
     }
 
+    /// The OS file dialog could not open (no portal, or the dialog API
+    /// failed). A menu item that does nothing looks broken, so report it in
+    /// the Console/status line and as a notification.
+    fn file_dialog_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        let message = super::path_picker::failure_message(&error);
+        self.set_status(message.clone(), cx);
+        window.push_notification(
+            Notification::error(message)
+                .title("File Dialog")
+                .autohide(false),
+            cx,
+        );
+    }
+
     /// Open Project: the portal picker is folder-only, so project folders and
     /// PBRT scenes have separate entry points.
     fn open_project_picker(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1077,9 +1091,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1116,9 +1130,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1289,9 +1303,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1344,9 +1358,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1379,9 +1393,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
