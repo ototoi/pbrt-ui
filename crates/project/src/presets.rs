@@ -324,6 +324,23 @@ pub(crate) fn make_body(
             );
         }
     }
+    // A placed point/spot light sits d/3 above the target; give it the
+    // default Environment Light's irradiance there, as area lights do.
+    if let Some(view) = view
+        && let Some(power) = parameters
+            .iter_mut()
+            .find(|parameter| parameter.name == "power")
+    {
+        let up = coordinate_system.up_vector();
+        let position = raised_light_position(view, up);
+        let height_squared = (0..3)
+            .map(|axis| (position[axis] - view.look_at[axis]).powi(2))
+            .sum::<f64>();
+        power.values = ParameterValues::Floats(vec![FloatValue::Finite(placed_light_power(
+            preset.name,
+            height_squared,
+        ))]);
+    }
     // the oriented parts turn by a rotation in the preset group; the
     // camera carries its pose directly and spot/distant aim by from/to.
     let orientation = match preset.name {
@@ -443,6 +460,24 @@ fn area_light_scale(preset: &str) -> f64 {
         "area.sphere" => 100. / 9.,
         _ => 1.,
     }
+}
+
+/// `power` giving irradiance π·0.5 (the default Environment Light's) at
+/// `height²` below the light, by pbrt-v4's normalization: a point light's
+/// intensity is power/4π; a spot's (cone 30°, delta 5°) is power/k with
+/// k = 2π((1 − cos 25°) + (cos 25° − cos 30°)/2). Two significant digits.
+fn placed_light_power(preset: &str, height_squared: f64) -> f64 {
+    let irradiance = std::f64::consts::PI * 0.5;
+    let solid_angle = match preset {
+        "light.spot" => {
+            let (start, end) = (25f64.to_radians().cos(), 30f64.to_radians().cos());
+            2. * std::f64::consts::PI * ((1. - start) + (start - end) / 2.)
+        }
+        _ => 4. * std::f64::consts::PI,
+    };
+    let power = irradiance * height_squared * solid_angle;
+    let step = 10f64.powf(power.log10().floor() - 1.);
+    (power / step).round() * step
 }
 
 /// The document a `project.create` starts from: one scene
@@ -815,6 +850,22 @@ mod tests {
                 .collect(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn placed_point_and_spot_lights_match_the_environment_at_the_target() {
+        // Viewed from 3 away, the light sits 1 above the target.
+        let view = PresetView {
+            position: [0., 0., 3.],
+            look_at: [0., 0., 0.],
+        };
+        let power = |preset: &BuiltinPreset| {
+            let body = make_body(preset, CoordinateSystem::default(), Some(view));
+            floats(entity_parameters(&body, preset.implementation), "power").unwrap()[0]
+        };
+        // E = π/2 at h = 1: point power/4π = E → 19.7; spot k ≈ 0.715 → 1.12.
+        assert_eq!(power(&LIGHT_POINT), 20.);
+        assert!((power(&LIGHT_SPOT) - 1.1).abs() < 1e-12);
     }
 
     #[test]
