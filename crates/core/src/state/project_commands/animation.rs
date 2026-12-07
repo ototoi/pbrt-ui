@@ -66,6 +66,7 @@ impl CoreState {
             duration_seconds: duration,
             pose_generation: session.pose_generation,
             playing: session.playing,
+            looping: session.looping,
             diagnostics: diagnostics
                 .into_iter()
                 .chain(session.prepare_error.iter().map(wire_diagnostic))
@@ -262,6 +263,7 @@ impl CoreState {
             time_seconds: 0.0,
             pose_generation: previous_generation.saturating_add(1),
             playing: false,
+            looping: false,
             duration_seconds: Some(duration_seconds),
             fps: Some(fps),
             prepare_error: None,
@@ -299,6 +301,7 @@ impl CoreState {
     pub(crate) fn animation_play(
         &mut self,
         project: &dto::ProjectRef,
+        looping: bool,
     ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
         self.projects.check(project)?;
         let session = &mut self.projects.animation;
@@ -318,7 +321,8 @@ impl CoreState {
         let fps = session.fps.unwrap_or(24).max(1);
         let last_frame = Self::animation_last_frame(duration, fps);
         let current_frame = Self::animation_frame_at(session.time_seconds, fps);
-        let mut changed = false;
+        let mut changed = session.looping != looping;
+        session.looping = looping;
         if current_frame >= last_frame {
             if session.time_seconds != 0.0 {
                 session.time_seconds = 0.0;
@@ -374,11 +378,16 @@ impl CoreState {
         let last_frame = Self::animation_last_frame(duration, fps);
         let next_frame = from_frame.saturating_add(1);
         if next_frame > last_frame {
-            if current_frame != last_frame {
-                session.time_seconds = last_frame as f64 / f64::from(fps);
+            if session.looping {
+                session.time_seconds = 0.0;
                 session.pose_generation = session.pose_generation.saturating_add(1);
+            } else {
+                if current_frame != last_frame {
+                    session.time_seconds = last_frame as f64 / f64::from(fps);
+                    session.pose_generation = session.pose_generation.saturating_add(1);
+                }
+                session.playing = false;
             }
-            session.playing = false;
         } else {
             session.time_seconds = next_frame as f64 / f64::from(fps);
             session.pose_generation = session.pose_generation.saturating_add(1);

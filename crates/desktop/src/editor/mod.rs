@@ -74,6 +74,11 @@ actions!(
         NoTool,
         ToggleGizmoSpace,
         ToggleGizmoPivot,
+        PlaybackPlayPause,
+        PlaybackFrameBack,
+        PlaybackFrameForward,
+        PlaybackStart,
+        PlaybackEnd,
     ]
 );
 
@@ -164,6 +169,9 @@ struct Session {
     pub(super) animation_timeline: Option<project::AnimationTimeline>,
     pub(super) animation_timeline_id: Option<String>,
     pub(super) animation_timeline_error: Option<String>,
+    /// Transport loop preference shared by the Scene and Timeline panels;
+    /// the Loop button and the next play request use this value.
+    pub(super) loop_enabled: bool,
     pub(super) animation_timeline_revision: Option<protocol::Revision>,
     /// Clip payloads for the selected timeline's camera key markers.
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
@@ -173,6 +181,9 @@ struct Session {
     /// Latest-only ruler scrub: at most one seek is in flight.
     pub(super) animation_scrub_pending: Option<f64>,
     pub(super) animation_scrub_in_flight: bool,
+    /// Latest requested seek time, in flight or queued; relative frame
+    /// steps accumulate against it until the seek settles.
+    pub(super) animation_seek_target: Option<f64>,
     /// `project.list_scenes` for the current revision.
     project_scenes: serde_json::Value,
     /// `project.list_presets` for the current activation.

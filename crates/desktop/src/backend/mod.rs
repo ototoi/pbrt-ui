@@ -576,6 +576,8 @@ pub enum Update {
     PreviewUnavailable(Option<String>),
     ProjectPreview {
         key: String,
+        /// Only the animation pose changed; no preview resources were rebuilt.
+        pose_only: bool,
     },
     /// World-space Bone gizmo lines for the current preview pose.
     BoneGizmos(Vec<protocol::preview_update::BoneSegment>),

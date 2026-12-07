@@ -40,6 +40,40 @@ pub(super) fn snap_time_to_frame(time: f64, fps: u32) -> f64 {
     (time.max(0.0) * fps).round() / fps
 }
 
+pub(super) fn frame_time(frame: u64, fps: u32) -> f64 {
+    frame as f64 / f64::from(fps.max(1))
+}
+
+/// The last whole frame that starts before the timeline duration.
+pub(super) fn last_frame(duration: f64, fps: u32) -> u64 {
+    ((duration.max(0.0) * f64::from(fps.max(1)) - 1e-6)
+        .ceil()
+        .max(0.0) as u64)
+        .saturating_sub(1)
+}
+
+pub(super) fn step_frame(frame: u64, delta: i64, duration: f64, fps: u32) -> u64 {
+    let last = i128::from(last_frame(duration, fps));
+    (i128::from(frame) + i128::from(delta)).clamp(0, last) as u64
+}
+
+/// The frame a relative step starts from: the latest requested seek while
+/// one is outstanding, otherwise the acknowledged animation state frame.
+pub(super) fn step_base_frame(pending_seek: Option<f64>, state_frame: u64, fps: u32) -> u64 {
+    pending_seek.map_or(state_frame, |time| {
+        (time.max(0.0) * f64::from(fps.max(1))).round() as u64
+    })
+}
+
+/// A ruler seek lands on a frame boundary, never past the last frame.
+pub(super) fn snap_seek_time(time: f64, duration: f64, fps: u32) -> f64 {
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    let last = frame_time(last_frame(duration, fps), fps);
+    snap_time_to_frame(time, fps).clamp(0.0, last)
+}
+
 /// The distinct key times of a camera clip, across the TRS and fov channels.
 pub(super) fn camera_key_times(clip: &project::AnimationClip) -> Vec<f64> {
     let mut times = std::collections::BTreeSet::new();
@@ -74,6 +108,11 @@ pub(super) fn parse_duration(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()?;
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
+pub(super) fn parse_fps(text: &str) -> Option<u32> {
+    let fps = text.trim().parse::<u32>().ok()?;
+    (1..=240).contains(&fps).then_some(fps)
 }
 
 /// The edits a node drop sends, in one transaction: an Animator named by the
@@ -139,6 +178,7 @@ pub(super) fn frame_at_time(time: f64, fps: u32) -> u64 {
     (time.max(0.0) * f64::from(fps.max(1))).floor() as u64
 }
 
+#[cfg(test)]
 pub(super) fn clamp_seek_time(time: f64, duration: f64) -> f64 {
     if duration <= 0.0 {
         return 0.0;
@@ -261,6 +301,7 @@ pub(super) struct TimelinePanel {
     pub scrub_held: bool,
     pub renaming: Option<TrackRename>,
     pub duration_edit: Option<Entity<InputState>>,
+    pub fps_edit: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
     pub panel_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub content_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -279,6 +320,7 @@ impl TimelinePanel {
             scrub_held: false,
             renaming: None,
             duration_edit: None,
+            fps_edit: None,
             scroll: ScrollHandle::new(),
             panel_bounds: Rc::new(Cell::new(Bounds::default())),
             content_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -311,6 +353,7 @@ impl Session {
     pub(super) fn timeline_scrub(&mut self, time: f64, cx: &mut Context<Self>) {
         self.animation_scrub_pending = Some(time);
         if self.animation_scrub_in_flight {
+            self.animation_seek_target = Some(time);
             return;
         }
         let project = self.project_value();
@@ -321,6 +364,7 @@ impl Session {
             return;
         };
         self.animation_scrub_in_flight = true;
+        self.animation_seek_target = Some(time);
         self.send(
             Command::AnimationSeek {
                 project,
@@ -427,11 +471,137 @@ impl EditorPanel {
         }
     }
 
+    pub(super) fn timeline_go_to_start(&mut self, cx: &mut Context<Self>) {
+        self.timeline_seek_frame(0, cx);
+    }
+
+    pub(super) fn timeline_go_to_end(&mut self, cx: &mut Context<Self>) {
+        let frame = {
+            let session = self.session.read(cx);
+            let fps = Self::session_fps(session);
+            let duration = session
+                .animation_timeline
+                .as_ref()
+                .map_or(0.0, |timeline| timeline.duration_seconds);
+            last_frame(duration, fps)
+        };
+        self.timeline_seek_frame(frame, cx);
+    }
+
+    pub(super) fn timeline_step_frame(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let frame = {
+            let session = self.session.read(cx);
+            let Some(state) = session.animation_state.as_ref() else {
+                return;
+            };
+            let fps = Self::session_fps(session);
+            let duration = session
+                .animation_timeline
+                .as_ref()
+                .map_or(0.0, |timeline| timeline.duration_seconds);
+            let base = step_base_frame(session.animation_seek_target, state.frame, fps);
+            step_frame(base, delta, duration, fps)
+        };
+        self.timeline_seek_frame(frame, cx);
+    }
+
+    fn timeline_seek_frame(&mut self, frame: u64, cx: &mut Context<Self>) {
+        let time = {
+            let session = self.session.read(cx);
+            frame_time(frame, Self::session_fps(session))
+        };
+        self.session
+            .update(cx, |session, cx| session.timeline_scrub(time, cx));
+    }
+
+    pub(super) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        let (method, params) = {
+            let session = self.session.read(cx);
+            if session.animation_timeline_id.is_none() {
+                return;
+            }
+            let project = session.project_value();
+            if !project.is_object() {
+                return;
+            }
+            if session
+                .animation_state
+                .as_ref()
+                .is_some_and(|state| state.playing)
+            {
+                (Method::AnimationPause, json!({"project": project}))
+            } else {
+                (
+                    Method::AnimationPlay,
+                    json!({"project": project, "loop": session.loop_enabled}),
+                )
+            }
+        };
+        self.session.update(cx, |session, cx| {
+            session.send(Command::Animation { method, params }, cx);
+        });
+    }
+
+    pub(super) fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        let (looping, playing, project) = self.session.update(cx, |session, _| {
+            session.loop_enabled = !session.loop_enabled;
+            (
+                session.loop_enabled,
+                session
+                    .animation_state
+                    .as_ref()
+                    .is_some_and(|state| state.playing),
+                session.project_value(),
+            )
+        });
+        if playing && project.is_object() {
+            self.session.update(cx, |session, cx| {
+                session.send(
+                    Command::Animation {
+                        method: Method::AnimationPlay,
+                        params: json!({"project": project, "loop": looping}),
+                    },
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    fn session_fps(session: &Session) -> u32 {
+        session
+            .animation_state
+            .as_ref()
+            .and_then(|state| state.fps)
+            .or_else(|| {
+                session
+                    .animation_timeline
+                    .as_ref()
+                    .map(|timeline| timeline.fps)
+            })
+            .unwrap_or(24)
+            .max(1)
+    }
+
     pub(super) fn timeline_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !cx.has_active_drag() {
             self.timeline.drag_preview = None;
             self.timeline.drop_target = None;
             self.timeline.key_drag_preview = None;
+        }
+        // While playing, the backend's looping state is what the Loop button
+        // shows; keep the shared preference in step so both panels agree.
+        let state_loop = {
+            let session = self.session.read(cx);
+            session
+                .animation_state
+                .as_ref()
+                .filter(|state| state.playing)
+                .map(|state| state.looping)
+        };
+        if let Some(looping) = state_loop {
+            self.session
+                .update(cx, |session, _| session.loop_enabled = looping);
         }
         let session = self.session.read(cx);
         let state = session.animation_state.clone();
@@ -454,6 +624,7 @@ impl EditorPanel {
         let read_only = session.document().is_read_only();
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
+        let looping = session.loop_enabled;
         let time = state.as_ref().map_or(0.0, |state| state.time_seconds);
         let frame = state.as_ref().map_or(0, |state| state.frame);
         let fps = state
@@ -503,35 +674,58 @@ impl EditorPanel {
         // Timelines become current by double-clicking them in Contents.
         let picker = div().text_xs().child(picker_label);
 
-        let play_session = self.session.clone();
-        let play_label = if playing { "Pause" } else { "Play" };
-        let play_button = Button::new("timeline-play")
-            .label(play_label)
+        let no_timeline = selected_timeline.is_none();
+        let start_button = Button::new("timeline-start")
+            .icon(assets::IconName::SkipBack)
             .xsmall()
-            .disabled(selected_timeline.is_none())
-            .on_click(move |_, _, cx| {
-                let session = play_session.clone();
-                let method = if playing {
-                    Method::AnimationPause
-                } else {
-                    Method::AnimationPlay
-                };
-                session.update(cx, |session, cx| {
-                    let project = session.project_value();
-                    session.send(
-                        Command::Animation {
-                            method,
-                            params: json!({"project":project}),
-                        },
-                        cx,
-                    );
-                });
-            });
+            .disabled(no_timeline)
+            .tooltip("Go to the first frame (Home)")
+            .on_click(cx.listener(|this, _, _, cx| this.timeline_go_to_start(cx)));
+        let back_button = Button::new("timeline-back")
+            .icon(assets::IconName::StepBack)
+            .xsmall()
+            .disabled(no_timeline)
+            .tooltip("Previous frame (Left)")
+            .on_click(cx.listener(|this, _, _, cx| this.timeline_step_frame(-1, cx)));
+        let play_button = Button::new("timeline-play")
+            .icon(if playing {
+                assets::IconName::Pause
+            } else {
+                assets::IconName::Play
+            })
+            .xsmall()
+            .disabled(no_timeline)
+            .tooltip(if playing {
+                "Pause (Space)"
+            } else {
+                "Play (Space)"
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx)));
+        let forward_button = Button::new("timeline-forward")
+            .icon(assets::IconName::StepForward)
+            .xsmall()
+            .disabled(no_timeline)
+            .tooltip("Next frame (Right)")
+            .on_click(cx.listener(|this, _, _, cx| this.timeline_step_frame(1, cx)));
+        let end_button = Button::new("timeline-end")
+            .icon(assets::IconName::SkipForward)
+            .xsmall()
+            .disabled(no_timeline)
+            .tooltip("Go to the last frame (End)")
+            .on_click(cx.listener(|this, _, _, cx| this.timeline_go_to_end(cx)));
+        let loop_button = Button::new("timeline-loop")
+            .icon(assets::IconName::Repeat)
+            .xsmall()
+            .toggled(looping)
+            .disabled(no_timeline)
+            .tooltip("Loop playback")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
 
-        let time_label = format!("{time:.3} s   frame {frame}   {fps} fps");
+        let time_label = format!("{time:.3} s   frame {frame}");
         // The length is edited here: keys and clips past the end need a longer timeline.
         let duration_control = if let Some(input) = self.timeline.duration_edit.clone() {
             div()
+                .flex_none()
                 .w(px(72.0))
                 .child(Input::new(&input).xsmall())
                 .into_any_element()
@@ -539,14 +733,32 @@ impl EditorPanel {
             Button::new("timeline-duration")
                 .label(format!("{duration:.3} s"))
                 .xsmall()
-                .disabled(selected_timeline.is_none() || read_only)
+                .disabled(no_timeline || read_only)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.begin_duration_edit(duration, window, cx);
                 }))
                 .into_any_element()
         };
+        let fps_control = if let Some(input) = self.timeline.fps_edit.clone() {
+            div()
+                .flex_none()
+                .w(px(52.0))
+                .child(Input::new(&input).xsmall())
+                .into_any_element()
+        } else {
+            Button::new("timeline-fps")
+                .label(format!("{fps} fps"))
+                .xsmall()
+                .disabled(no_timeline || read_only)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.begin_fps_edit(fps, window, cx);
+                }))
+                .into_any_element()
+        };
         let header = div()
             .flex()
+            // Wrap instead of squeezing the edit fields when the panel is narrow.
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_2()
@@ -554,8 +766,14 @@ impl EditorPanel {
             .border_b_1()
             .border_color(rgb(0x353943))
             .child(picker)
+            .child(start_button)
+            .child(back_button)
             .child(play_button)
+            .child(forward_button)
+            .child(end_button)
+            .child(loop_button)
             .child(div().text_xs().text_color(rgb(0x8d93a1)).child(time_label))
+            .child(fps_control)
             .child(duration_control);
 
         let metrics = TimelineMetrics {
@@ -666,7 +884,7 @@ impl EditorPanel {
                 if !this.timeline.scrub_held {
                     return;
                 }
-                this.timeline_scrub_at(event.position, duration, available, zoom, cx);
+                this.timeline_scrub_at(event.position, duration, available, zoom, fps, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -763,13 +981,15 @@ impl EditorPanel {
             .child(div().w(px(HEADER_WIDTH)).h(px(RULER_HEIGHT)))
             .child(ticks.id("timeline-ruler").on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
                     this.timeline.scrub_held = true;
                     let bounds = down_bounds.get();
                     let x = f32::from(event.position.x - bounds.origin.x);
-                    let time = clamp_seek_time(
+                    let time = snap_seek_time(
                         x_to_time(x, duration, f64::from(available), zoom),
                         duration,
+                        fps,
                     );
                     this.session
                         .update(cx, |session, cx| session.timeline_scrub(time, cx));
@@ -1024,6 +1244,12 @@ impl EditorPanel {
         let key_drop_placements = row_placements.clone();
         let drop_session = self.session.clone();
         let row = row
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                }),
+            )
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<PlacementDrag>, _, cx| {
                     let bounds = this.timeline.content_bounds.get();
@@ -1323,6 +1549,12 @@ impl EditorPanel {
             .flex()
             .h(px(ROW_HEIGHT * 2.0))
             .w(px(HEADER_WIDTH + available * zoom))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                }),
+            )
             .child(div().w(px(HEADER_WIDTH)))
             .child(
                 div()
@@ -1410,11 +1642,16 @@ impl EditorPanel {
         duration: f64,
         available: f32,
         zoom: f32,
+        fps: u32,
         cx: &mut Context<Self>,
     ) {
         let bounds = self.timeline.content_bounds.get();
         let x = f32::from(position.x - bounds.origin.x);
-        let time = clamp_seek_time(x_to_time(x, duration, f64::from(available), zoom), duration);
+        let time = snap_seek_time(
+            x_to_time(x, duration, f64::from(available), zoom),
+            duration,
+            fps,
+        );
         self.session
             .update(cx, |session, cx| session.timeline_scrub(time, cx));
     }
@@ -1472,6 +1709,35 @@ impl EditorPanel {
         };
         self.session.update(cx, |session, cx| {
             session.timeline_operation(json!({"kind":"set_timing","duration_seconds":seconds}), cx);
+        });
+    }
+
+    fn begin_fps_edit(&mut self, fps: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(fps.max(1).to_string()));
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_fps_edit(cx);
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+        });
+        self.timeline.fps_edit = Some(input);
+        cx.notify();
+    }
+
+    fn finish_fps_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.timeline.fps_edit.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(fps) = parse_fps(input.read(cx).value().as_ref()) else {
+            return;
+        };
+        self.session.update(cx, |session, cx| {
+            session.timeline_operation(json!({"kind":"set_timing","fps":fps}), cx);
         });
     }
 

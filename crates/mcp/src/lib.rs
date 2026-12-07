@@ -239,7 +239,7 @@ fn describe(method: &str) -> String {
         }
         "workspace.reset_layout" => "Resets the desktop dock layout to default.",
         "animation.state" => {
-            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing flag, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
+            "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing and looping flags, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
         }
         "animation.camera" => {
             "Returns one camera node's current camera-to-world matrix and fov in degrees at the session playhead, with the pose generation and time. Static when no timeline is selected. Read-only."
@@ -251,13 +251,13 @@ fn describe(method: &str) -> String {
             "Moves the selected timeline playhead to finite seconds 0 <= time_seconds < duration (only 0 when duration=0). No timeline selection is an error. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
         }
         "animation.play" => {
-            "Starts sequential playback on the active scene's selected timeline; from the last frame it restarts at 0. Refuses an unselected or zero-length timeline. Session-only; no project revision, Undo/Redo or dirty changes."
+            "Starts sequential playback on the active scene's selected timeline; from the last frame it restarts at 0. Optional loop (default false) makes playback wrap to frame 0 at the end and is reported as looping in animation.state. Refuses an unselected or zero-length timeline. Session-only; no project revision, Undo/Redo or dirty changes."
         }
         "animation.pause" => {
             "Stops playback, keeping the current playhead. Session-only; no project revision, Undo/Redo or dirty changes."
         }
         "animation.advance" => {
-            "Advances exactly one frame when playing and from_frame is the current frame. Returns details.reason=stale_frame or not_playing without changing state; stops at the last frame without looping. Session-only; no project revision, Undo/Redo or dirty changes."
+            "Advances exactly one frame when playing and from_frame is the current frame. Returns details.reason=stale_frame or not_playing without changing state; stops at the last frame, or wraps to frame 0 when looping. Session-only; no project revision, Undo/Redo or dirty changes."
         }
         "animation.render_sequence" => {
             "Renders the timeline frame range as a sequence job. format is exr or png; start_frame defaults to 0 and end_frame is exclusive, defaulting to the last timeline frame + 1. output_dir is absolute. The response is {job_id, frames, motion_blur}; poll job_get for done/total and phase 'frame N / M'. Resumes when called again with the same input and output directory; refuses a changed input, existing untracked images, or a live output lock. Mutating: supply current revisions from app_get_state."
