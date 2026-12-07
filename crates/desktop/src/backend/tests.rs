@@ -5554,6 +5554,64 @@ fn looping_playback_wraps_on_the_wall_clock_and_keeps_the_dropped_count() {
     assert_eq!(animation.display.animation_dropped_frames, dropped + 1);
 }
 
+#[test]
+fn disabling_loop_reanchors_playback_to_the_current_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+
+    // Reach frame 22, then wrap once while looping so the absolute anchor
+    // sits past the last timeline frame.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(22.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 22);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(22));
+
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":true}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.animation_play_start_frame = 22;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(2.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    assert_eq!(animation.display.animation_play_start_frame, 24);
+
+    // The Timeline's Loop toggle sends AnimationPlay without moving the
+    // playhead.
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":false}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    assert!(!animation.display.animation_looping);
+    assert_eq!(animation.display.animation_play_start_frame, 0);
+
+    // One frame later playback continues with frame 1 instead of
+    // clamping the stale absolute anchor to the last frame.
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / 24.0));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 1);
+    assert_eq!(state["playing"], true);
+}
+
 fn ack_pending_frame(
     animation: &mut AnimationDisplay,
     key: String,

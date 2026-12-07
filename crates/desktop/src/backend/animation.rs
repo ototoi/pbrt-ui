@@ -346,6 +346,7 @@ impl Display {
     /// the matrix-only preview update.
     pub(super) fn apply_animation_state_value(&mut self, state: &Value, now: Instant) -> bool {
         let was_playing = self.animation_playing;
+        let was_looping = self.animation_looping;
         let previous_frame = self.animation_frame;
         let previous_timeline = self.animation_timeline.clone();
         self.animation_timeline = state["timeline"].as_str().map(str::to_owned);
@@ -389,6 +390,11 @@ impl Display {
         }
         let started = !was_playing && self.animation_playing;
         let stopped = was_playing && !self.animation_playing;
+        // Disabling Loop after a wrap leaves the absolute anchor past the
+        // last frame. Re-anchor to the current timeline frame so the rest
+        // of this pass still plays instead of clamping to the end.
+        let loop_disabled =
+            was_looping && !self.animation_looping && was_playing && self.animation_playing;
         // A frame changed by someone else's command (ctl/MCP) starts a new
         // wall-clock anchor. Our own advance answers carry the pending
         // absolute frame, so they are not mistaken for an outside seek.
@@ -415,6 +421,14 @@ impl Display {
             self.animation_play_start_frame = self.animation_frame;
             self.animation_pending_absolute = None;
             self.animation_shown_absolute = None;
+        }
+        if loop_disabled {
+            self.animation_play_started_at = Some(now);
+            self.animation_play_start_frame = self.animation_frame;
+            self.animation_pending_absolute = None;
+            self.animation_shown_absolute = (self.animation_shown_frame
+                == Some(self.animation_frame))
+            .then_some(self.animation_frame);
         }
         if !self.animation_playing {
             self.animation_play_started_at = None;
