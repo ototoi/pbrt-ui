@@ -1288,23 +1288,12 @@ impl EditorPanel {
             }
             "skin" => {
                 let count = component["joint_count"].as_u64().unwrap_or(0);
-                body.push(
-                    row(
-                        "Joints",
-                        div().child(format!(
-                            "{count} joint{}",
-                            if count == 1 { "" } else { "s" }
-                        )),
-                    )
-                    .into_any_element(),
-                );
-                for (index, label) in component["joint_labels"]
+                let joints = component["joint_labels"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .enumerate()
-                {
-                    body.push(
+                    .map(|(index, label)| {
                         row(
                             format!("Joint {index}"),
                             div().child(
@@ -1315,9 +1304,17 @@ impl EditorPanel {
                                     .to_owned(),
                             ),
                         )
-                        .into_any_element(),
-                    );
-                }
+                        .into_any_element()
+                    })
+                    .collect::<Vec<_>>();
+                // The joint list is folded away by default; the header
+                // only says how many joints there are.
+                body.push(self.collapsible_section(
+                    format!("{node_id}:skin-joints"),
+                    components::joint_count_label(count),
+                    joints,
+                    cx,
+                ));
             }
             "bone" => {
                 body.push(

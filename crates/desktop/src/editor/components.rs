@@ -211,6 +211,11 @@ pub fn is_main_parameter(
     }
 }
 
+/// The Skin component's collapsed header: only how many joints it has.
+pub fn joint_count_label(count: u64) -> String {
+    format!("{count} joint{}", if count == 1 { "" } else { "s" })
+}
+
 /// A friendlier Inspector label for a PBRT parameter, when the raw name
 /// is not what a person would call it. `None` keeps the raw name.
 pub fn parameter_label(kind: &str, name: &str) -> Option<&'static str> {
@@ -728,6 +733,13 @@ mod tests {
             "lightsamplestrategy",
             false
         ));
+    }
+
+    #[test]
+    fn skin_header_counts_joints_without_listing_them() {
+        assert_eq!(joint_count_label(0), "0 joints");
+        assert_eq!(joint_count_label(1), "1 joint");
+        assert_eq!(joint_count_label(12), "12 joints");
     }
 
     #[test]
