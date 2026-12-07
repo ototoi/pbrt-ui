@@ -3062,6 +3062,22 @@ fn new_preview_bindings_move_the_selection_outline() {
     assert_eq!(display.highlight, BTreeSet::from([2]));
 }
 
+/// The Scene root is the whole scene, not an object in it: selecting it
+/// outlines nothing (it used to light the Floor).
+#[test]
+fn the_scene_root_has_no_selection_outline() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _rx) = bare_display(host.handle());
+    display.last_project = json!({"active_scene":"scene-root"});
+    display.selected_project_node = Some("scene-root".into());
+    display.install_pick_nodes(BTreeMap::from([
+        (1, "scene-root".to_owned()),
+        (2, "child".to_owned()),
+    ]));
+    display.issue_gpu();
+    assert!(display.highlight.is_empty());
+}
+
 /// The node editor selecting one of its value nodes retires a scene
 /// node selected before: the backend refreshes a selected node's
 /// inspector on every revision the selection survives (state_sync's

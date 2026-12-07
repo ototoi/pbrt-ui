@@ -14,13 +14,18 @@ impl Display {
         self.highlight_key = Some(key);
         let mut nodes = BTreeSet::new();
         if let Some(id) = self.selected_project_node.clone() {
-            // A group outlines everything under it.
-            if let Ok(descendants) =
-                project_descendants(&self.core, &self.last_project["context"]["project"], &id)
-            {
-                nodes.extend(descendants);
+            // The Scene root is the whole scene, not an object in it: it
+            // has no outline. (Selecting it used to light the Floor.)
+            let scene_root = self.last_project["active_scene"].as_str();
+            if scene_root != Some(id.as_str()) {
+                // A group outlines everything under it.
+                if let Ok(descendants) =
+                    project_descendants(&self.core, &self.last_project["context"]["project"], &id)
+                {
+                    nodes.extend(descendants);
+                }
+                nodes.insert(id);
             }
-            nodes.insert(id);
         }
         let bounds = self.project_geometry.as_ref().and_then(|geometry| {
             crate::project_preview::selected_bounds(
