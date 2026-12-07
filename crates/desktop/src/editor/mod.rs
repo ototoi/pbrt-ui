@@ -123,7 +123,7 @@ struct Session {
     /// Near/far mode for the Scene preview. Persisted per project in the
     /// `.pbrtui/preview-clipping.json` desktop UI sidecar.
     pub(super) preview_clipping: crate::preview_clipping::PreviewClipping,
-    preview_clipping_file: Option<std::path::PathBuf>,
+    preview_clipping_target: session::PreviewClippingTarget,
     /// The retained image belongs to the previous revision and is display-only.
     stale_frame: bool,
     preview_error: Option<String>,
