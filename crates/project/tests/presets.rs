@@ -430,18 +430,17 @@ fn the_camera_becomes_the_render_camera_only_when_none_is_set() {
     assert_ne!(change.created[0], existing_id);
 }
 
-/// with a viewport view, a shape preset's scope opens with the
-/// placement states — a Translate to the view's look-at point and a
-/// uniform Scale of a tenth of the eye's distance to it — ahead of the
-/// preset's own rotation, so the shape lands where the user is
-/// looking, sized to stay in frame.
+/// with a viewport view, a shape preset's scope opens with a Translate
+/// that puts its own bottom on the zero plane, and its size lives in the
+/// shape's parameters — no Scale node.
 #[test]
-fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
+fn a_shape_preset_with_a_view_grounds_and_sizes_through_parameters() {
     let view = PresetView {
         position: [10., 2., 3.],
         look_at: [4., 0.5, -2.],
     };
     let distance: f64 = (6.0f64 * 6.0 + 1.5 * 1.5 + 5.0 * 5.0).sqrt();
+    let size = distance / 10.;
     let document = ProjectDocument::new("Placed shape");
     let world = scene(&document).world;
     let mut session = ProjectSession::new(document).unwrap();
@@ -458,79 +457,89 @@ fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
             "{}: the scope holds its members in creation order",
             preset.name
         );
+        let expected_translation = if preset.id == presets::SHAPE_CUBE.id {
+            [
+                view.look_at[0],
+                view.look_at[1] + size / 2.,
+                view.look_at[2],
+            ]
+        } else {
+            view.look_at
+        };
         assert_eq!(
             scene(session.document()).nodes[&change.created[1]].data,
             NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Translate(view.look_at)),
-            },
-            "{}: the Translate opens the preset's own scope",
-            preset.name
-        );
-        assert_eq!(
-            scene(session.document()).nodes[&change.created[2]].data,
-            NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Scale(
-                    [distance / 10.; 3]
+                operation: StateOperation::Transform(TransformOperation::Translate(
+                    expected_translation
                 )),
             },
-            "{}: the Scale follows the Translate, a tenth of the eye's distance",
+            "{}: the Translate grounds the shape on the zero plane",
             preset.name
         );
-        if preset.id == presets::SHAPE_DISK.id {
-            assert!(
-                matches!(
-                    &scene(session.document()).nodes[&change.created[3]].data,
-                    NodeKind::State {
-                        operation: StateOperation::Transform(TransformOperation::Rotate { .. })
-                    }
-                ),
-                "{}: the preset's own rotation keeps its place after the placement",
-                preset.name
-            );
-        }
         assert!(
-            matches!(
-                &scene(session.document()).nodes[change.created.last().unwrap()].data,
-                NodeKind::Entity {
-                    entity: EntityKind::Shape,
-                    ..
+            !change.created.iter().any(|id| matches!(
+                scene(session.document()).nodes[id].data,
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Scale(_))
                 }
-            ),
-            "{}: the shape still closes the members",
+            )),
+            "{}: no Scale node carries the size",
             preset.name
         );
-        // The evaluated body sits at the look-at point, sized by the view.
         let shape = *change.created.last().unwrap();
+        let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&shape].data
+        else {
+            panic!("{}: the shape closes the members", preset.name);
+        };
+        if preset.id == presets::SHAPE_CUBE.id {
+            let ParameterValues::Assets(ids) = &parameters
+                .iter()
+                .find(|parameter| parameter.name == "filename")
+                .unwrap()
+                .values
+            else {
+                panic!("cube filename")
+            };
+            assert_ne!(ids[0], builtin_assets::CUBE_MESH.id);
+            let asset = &session.document().assets[&ids[0]];
+            assert_eq!(asset.media_type, mesh::MEDIA_TYPE);
+            assert!(asset.location.starts_with("Meshes/"));
+        } else {
+            let radius = parameters
+                .iter()
+                .find(|parameter| parameter.name == "radius")
+                .and_then(|parameter| match &parameter.values {
+                    ParameterValues::Floats(values) => match values.as_slice() {
+                        [FloatValue::Finite(value)] => Some(*value),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap();
+            assert!((radius - size).abs() < 1e-9);
+            assert!(matches!(
+                scene(session.document()).nodes[&change.created[2]].data,
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Rotate { .. })
+                }
+            ));
+        }
         let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
         let origin = evaluated.nodes[&shape]
             .transform
             .transform_point([0., 0., 0.]);
         assert!(
-            (origin[0] - view.look_at[0]).abs() < 1e-9
-                && (origin[1] - view.look_at[1]).abs() < 1e-9
-                && (origin[2] - view.look_at[2]).abs() < 1e-9,
-            "{} sits at {origin:?}, not the look-at point",
+            (0..3).all(|axis| (origin[axis] - expected_translation[axis]).abs() < 1e-9),
+            "{} sits at {origin:?}, not {expected_translation:?}",
             preset.name
         );
-        if preset.id == presets::SHAPE_CUBE.id {
-            let edge = evaluated.nodes[&shape]
-                .transform
-                .transform_point([1., 0., 0.]);
-            let span = ((edge[0] - origin[0]) * (edge[0] - origin[0])
-                + (edge[1] - origin[1]) * (edge[1] - origin[1])
-                + (edge[2] - origin[2]) * (edge[2] - origin[2]))
-                .sqrt();
-            assert!(
-                (span - distance / 10.).abs() < 1e-9,
-                "the unit edge scales to a tenth of the eye's distance: {span}"
-            );
-        }
     }
 }
 
 /// the view is in world space, so under a transformed parent the
 /// placement is converted into the parent's local space — the shape
-/// still lands at the look-at point, a tenth of the eye's distance big.
+/// still lands under the look-at point, a tenth of the eye's distance
+/// big, with its bottom on the parent's zero plane.
 #[test]
 fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let view = PresetView {
@@ -543,6 +552,9 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let mut session = ProjectSession::new(document).unwrap();
     // An empty group moved and scaled: a transformed parent.
     let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    let parent_transform = project::math::Mat4::translation(100., 0., 0.)
+        .compose(project::math::Mat4::rotation(30., 0., 1., 0.))
+        .compose(project::math::Mat4::scale(3., 3., 3.));
     session
         .apply(
             &session.revision(),
@@ -565,22 +577,42 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let edge = evaluated.nodes[&shape]
         .transform
         .transform_point([1., 0., 0.]);
+    let inverse = project::math::inverse(parent_transform).unwrap();
+    let local_view = PresetView {
+        position: inverse.transform_point(view.position),
+        look_at: inverse.transform_point(view.look_at),
+    };
+    let local_size = ((0..3)
+        .map(|axis| (local_view.position[axis] - local_view.look_at[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt())
+        / 10.;
+    let expected_local = [
+        local_view.look_at[0],
+        local_view.look_at[1] + local_size / 2.,
+        local_view.look_at[2],
+    ];
+    let expected = parent_transform.transform_point(expected_local);
     assert!(
-        (0..3).all(|i| (origin[i] - view.look_at[i]).abs() < 1e-9),
-        "the cube sits at {origin:?}, not the look-at point"
+        (0..3).all(|i| (origin[i] - expected[i]).abs() < 1e-9),
+        "the cube sits at {origin:?}, not {expected:?}"
     );
     let span = (0..3)
         .map(|i| (edge[i] - origin[i]).powi(2))
         .sum::<f64>()
         .sqrt();
+    // The node transform stays scale 1; the view size is in the cube's
+    // generated vertices, so a local unit edge only carries the parent's
+    // scale 3.
     assert!(
-        (span - distance / 10.).abs() < 1e-9,
-        "the unit edge spans a tenth of the eye's distance in world space: {span}"
+        (span - 3.).abs() < 1e-9,
+        "the node transform keeps scale 1: {span}"
     );
+    let _ = distance;
 }
 
 /// point and directional lights rise without scaling; area-light
-/// bodies also rise and scale to one tenth of the view distance.
+/// bodies rise too, and their shape parameters carry the view size.
 #[test]
 fn light_and_area_presets_with_a_view_use_their_expected_scale() {
     let view = PresetView {
@@ -593,7 +625,7 @@ fn light_and_area_presets_with_a_view_use_their_expected_scale() {
     let up = [0., 1., 0.];
     let raised = presets::raised_light_position(view, up);
     let delta = std::array::from_fn::<_, 3, _>(|axis| view.position[axis] - view.look_at[axis]);
-    let expected_scale = delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.;
+    let expected_size = delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.;
     for preset in [
         presets::LIGHT_POINT,
         presets::LIGHT_SPOT,
@@ -610,23 +642,46 @@ fn light_and_area_presets_with_a_view_use_their_expected_scale() {
             "{}: the Translate opens the preset's own scope",
             preset.name
         );
-        let scale = change.created[2..].iter().find_map(|member| {
-            match &scene(session.document()).nodes[member].data {
+        assert!(
+            !change.created.iter().any(|member| matches!(
+                scene(session.document()).nodes[member].data,
                 NodeKind::State {
-                    operation: StateOperation::Transform(TransformOperation::Scale(scale)),
-                } => Some(*scale),
-                _ => None,
-            }
-        });
+                    operation: StateOperation::Transform(TransformOperation::Scale(_))
+                }
+            )),
+            "{}: no Scale node carries the size",
+            preset.name
+        );
         if matches!(preset.name, "area.quad" | "area.sphere") {
-            let scale = scale.expect("area-light bodies scale with the view distance");
-            assert!(
-                scale
+            let shape = change
+                .created
+                .iter()
+                .find_map(|id| match &scene(session.document()).nodes[id].data {
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        parameters,
+                        ..
+                    } => Some(parameters),
+                    _ => None,
+                })
+                .unwrap();
+            if preset.name == "area.sphere" {
+                let radius = shape
                     .iter()
-                    .all(|value| (value - expected_scale).abs() < 1e-9)
-            );
-        } else {
-            assert_eq!(scale, None, "{} keeps its own reach", preset.name);
+                    .find(|parameter| parameter.name == "radius")
+                    .and_then(|parameter| match &parameter.values {
+                        ParameterValues::Floats(values) => match values.as_slice() {
+                            [FloatValue::Finite(value)] => Some(*value),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!((radius - expected_size).abs() < 1e-9);
+            } else {
+                let p = points(shape);
+                assert!((p[0][0] + expected_size / 2.).abs() < 1e-9);
+            }
         }
     }
 }

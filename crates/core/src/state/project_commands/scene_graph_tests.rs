@@ -1054,6 +1054,56 @@ fn create_preset_returns_created_ids() {
 }
 
 #[test]
+fn a_created_shape_rests_on_the_scene_bounds_bottom() {
+    // A unit sphere two units up: the scene's bottom is y = 1.
+    let ball = entity("Ball", EntityKind::Shape, "sphere");
+    let moved = state(
+        "Move",
+        StateOperation::Transform(TransformOperation::Translate([0., 2., 0.])),
+    );
+    let group = group("Ball group", &[&moved, &ball]);
+    let document = document(
+        &[],
+        &[&group],
+        vec![moved.clone(), ball.clone(), group.clone()],
+    );
+    let mut core = loaded(document);
+    let scene = core
+        .projects
+        .active
+        .as_ref()
+        .unwrap()
+        .session
+        .active_scene()
+        .unwrap();
+    let view = json!({"position":[0.,5.,5.],"look_at":[0.,0.,0.]});
+    let result = ok(
+        &mut core,
+        Method::ProjectApply,
+        json!({"edits":[{"kind":"create_preset","preset":project::presets::SHAPE_CUBE.id.0,"parent":scene.0,"view":view}]}),
+    );
+    let created = result["created"].as_array().unwrap();
+    let translate = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":created[1]["id"]}),
+    );
+    let size = 50f64.sqrt() / 10.;
+    let expected = json!([0., 1. + size / 2., 0.]);
+    assert_eq!(translate["data"]["operation"]["value"]["value"], expected);
+    // No Scale node: the size is in the generated cube's vertices, so the
+    // group holds Translate then the shape.
+    assert_eq!(created.len(), 3);
+    let shape = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":created[2]["id"]}),
+    );
+    assert_eq!(shape["data"]["kind"], "entity");
+    assert_eq!(shape["data"]["entity"], "shape");
+}
+
+#[test]
 fn apply_rejects_edits_that_leave_the_project_non_exportable() {
     let sphere = entity("Sphere", EntityKind::Shape, "sphere");
     let mut doc = document(&[], &[&sphere], vec![sphere.clone()]);

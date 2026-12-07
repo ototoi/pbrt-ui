@@ -204,7 +204,9 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 } => Some(*position),
                 _ => None,
             });
-    assert_eq!(local_translation, Some([0., 0., 0.]));
+    // The sphere's radius is a tenth of the 10-unit view distance, and
+    // its bottom rests on the look-at point's plane.
+    assert_eq!(local_translation, Some([0., 1., 0.]));
 
     let snapshot = session.snapshot();
     let bundle = temp.path().join("preview");

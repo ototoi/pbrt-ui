@@ -1902,6 +1902,71 @@ impl ProjectSession {
         Ok(())
     }
 
+    /// A cube whose vertices carry `size`, staged for the transaction's
+    /// history. Returns the asset the new shape's `filename` names.
+    fn stage_scaled_cube(
+        &self,
+        document: &mut ProjectDocument,
+        size: f64,
+        staged_payloads: &mut Vec<Arc<PayloadLease>>,
+        folder_records: &mut bool,
+    ) -> Result<AssetId> {
+        let bytes = crate::presets::scaled_cube_bytes(size);
+        let id = AssetId::new();
+        let mut namer = crate::layout::LocationNamer::new();
+        for location in document
+            .scenes
+            .values()
+            .map(|scene| scene.location.as_str())
+            .chain(
+                document
+                    .resources
+                    .values()
+                    .map(|resource| resource.location.as_str()),
+            )
+            .chain(
+                document
+                    .assets
+                    .values()
+                    .map(|asset| asset.location.as_str()),
+            )
+            .chain(document.folders.iter().map(String::as_str))
+        {
+            namer.reserve(location);
+        }
+        if document.folders.insert("Meshes".to_owned()) {
+            *folder_records = true;
+        }
+        let location = namer.take("Meshes", "Cube", "mesh");
+        let asset = Asset {
+            id,
+            location,
+            media_type: mesh::MEDIA_TYPE.into(),
+            sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+            size: bytes.len() as u64,
+            origin: None,
+            references: Vec::new(),
+        };
+        if let Some(grounds) = &self.payloads {
+            let mut temp = tempfile::NamedTempFile::new_in(&grounds.staging)?;
+            std::io::Write::write_all(&mut temp, &bytes)?;
+            let lease = PayloadLease::stage_cancellable(
+                &grounds.staging,
+                id,
+                &asset.sha256,
+                asset.size,
+                temp.path(),
+                None,
+                grounds.owner.clone(),
+                false,
+                || false,
+            )?;
+            staged_payloads.push(lease);
+        }
+        document.assets.insert(id, asset);
+        Ok(id)
+    }
+
     pub fn apply(&mut self, expected: &Revision, edits: &[Edit]) -> Result<ChangeSet> {
         self.check(expected)?;
         let mut document = (*self.document).clone();
@@ -2694,6 +2759,22 @@ impl ProjectSession {
                         },
                     );
                     let group_id = group.id;
+                    // A view-sized cube carries its size in its vertices, so
+                    // it needs its own mesh asset. Everything else keeps
+                    // scale 1 and uses its shape parameters.
+                    let cube_mesh = if preset.name == "shape.cube"
+                        && let Some(view) = view
+                    {
+                        let size = crate::presets::view_scale(view);
+                        Some(self.stage_scaled_cube(
+                            &mut document,
+                            size,
+                            &mut staged_payloads,
+                            &mut folder_records,
+                        )?)
+                    } else {
+                        None
+                    };
                     // No `Identity`: the preset inherits its parent's transform.
                     let mut members = Vec::new();
                     if preset.name == "instance.object" {
@@ -2703,10 +2784,11 @@ impl ProjectSession {
                             view,
                         ));
                     } else {
-                        members.extend(crate::presets::make_body(
+                        members.extend(crate::presets::make_body_with_cube(
                             preset,
                             scene_coordinate_system,
                             view,
+                            cube_mesh,
                         ));
                     }
                     if let Some(node_id) = node_id {
