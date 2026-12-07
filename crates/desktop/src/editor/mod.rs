@@ -7,7 +7,7 @@ mod components;
 mod contents_thumbnails;
 pub(crate) mod contents_tree;
 mod create_menu;
-pub(crate) use create_menu::{align_camera_edits_for_type, view_from_camera};
+pub(crate) use create_menu::{align_camera_edit, align_camera_edits_for_type, view_from_camera};
 pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
@@ -358,6 +358,10 @@ struct EditorPanel {
     object_definition_drag: Rc<Cell<bool>>,
     last_mouse: Option<Point<Pixels>>,
     navigation_drag: Option<panels::scene::CameraDrag>,
+    /// A follow-mode orbit/pan drag in progress, and whether it moved.
+    /// Release commits one camera edit when both are true.
+    follow_drag: bool,
+    follow_drag_moved: bool,
     fly_keys: panels::scene::FlyKeys,
     fly_clock: panels::scene::FlyClock,
     /// The Scene gizmo's hovered handle, keyed by the node it was

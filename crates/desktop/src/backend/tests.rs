@@ -5376,6 +5376,88 @@ fn sync_reports_the_active_film_aspect_for_the_render_frame() {
 }
 
 #[test]
+fn follow_drag_commits_one_undoable_matrix_edit_without_changing_fov() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project: project.clone(),
+        node_id: camera_id.to_string(),
+    }]);
+    let before = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+
+    animation
+        .display
+        .handle_commands([Command::Orbit(0.3, 0.1)]);
+    let project = current_reference(&core);
+    animation
+        .display
+        .handle_commands([Command::AlignFollowCamera {
+            project,
+            node_id: camera_id.to_string(),
+            coordinate_system: project::CoordinateSystem::default(),
+        }]);
+    let after = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    assert_eq!(after["fov_degrees"], before["fov_degrees"]);
+    assert_ne!(after["camera_to_world"], before["camera_to_world"]);
+
+    // Exactly one undo returns the camera to its pre-drag pose.
+    let project = current_reference(&core);
+    request(&core, Method::ProjectUndo, json!({"project":project})).unwrap();
+    let undone = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let before_matrix: [f64; 16] =
+        serde_json::from_value(before["camera_to_world"].clone()).unwrap();
+    let undone_matrix: [f64; 16] =
+        serde_json::from_value(undone["camera_to_world"].clone()).unwrap();
+    for axis in 0..16 {
+        assert!(
+            (undone_matrix[axis] - before_matrix[axis]).abs() < 1e-9,
+            "{undone_matrix:?} vs {before_matrix:?}"
+        );
+    }
+}
+
+#[test]
+fn following_a_missing_camera_reports_it_lost() {
+    let mut animation = animation_ready_display();
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project,
+        node_id: uuid::Uuid::new_v4().to_string(),
+    }]);
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::FollowCameraLost { .. })),
+        "a deleted camera ends follow"
+    );
+}
+
+#[test]
 fn follow_camera_frames_the_view_through_the_evaluated_camera() {
     let mut animation = animation_ready_display_from(
         "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\

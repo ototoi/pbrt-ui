@@ -151,6 +151,13 @@ pub enum Command {
         project: Value,
         node_id: String,
     },
+    /// Commit the current view to the followed camera as one
+    /// `set_local_matrix` edit: one drag is one undo step, fov untouched.
+    AlignFollowCamera {
+        project: Value,
+        node_id: String,
+        coordinate_system: project::CoordinateSystem,
+    },
     /// Re-import the Viewer's source and keep the current camera.
     ReloadViewer(String),
     ProjectSelect {

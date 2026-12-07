@@ -155,6 +155,23 @@ pub(super) fn camera_command_stops_follow(command: &Command) -> bool {
     )
 }
 
+/// Whether this command is one of the follow-mode viewport gestures
+/// (orbit, pan, zoom) that keeps following and writes its result back
+/// to the followed camera. While an animation plays, the same gestures
+/// keep their old behavior and stop following instead.
+pub(super) fn follow_navigation_preserves_follow(
+    command: &Command,
+    following: bool,
+    animation_playing: bool,
+) -> bool {
+    following
+        && !animation_playing
+        && matches!(
+            command,
+            Command::Orbit(..) | Command::Pan(..) | Command::Dolly(_)
+        )
+}
+
 pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, next: String) {
     if *status != next {
         *status = next.clone();
@@ -174,8 +191,8 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 #[cfg(test)]
 mod status_tests {
     use super::{
-        camera_command_stops_follow, clear_project_tree_on_activation_change, follow_needs_query,
-        record_status,
+        camera_command_stops_follow, clear_project_tree_on_activation_change,
+        follow_navigation_preserves_follow, follow_needs_query, record_status,
     };
     use crate::backend::Command;
 
@@ -232,6 +249,40 @@ mod status_tests {
             project: serde_json::Value::Null,
             node_id: String::new(),
         }));
+    }
+
+    #[test]
+    fn only_orbit_pan_and_zoom_keep_a_static_follow_alive() {
+        for command in [
+            Command::Orbit(1.0, 0.0),
+            Command::Pan(1.0, 0.0),
+            Command::Dolly(0.1),
+        ] {
+            assert!(follow_navigation_preserves_follow(&command, true, false));
+            assert!(
+                !follow_navigation_preserves_follow(&command, true, true),
+                "playback keeps the old stop-on-navigation behavior"
+            );
+            assert!(!follow_navigation_preserves_follow(&command, false, false));
+        }
+        assert!(!follow_navigation_preserves_follow(
+            &Command::Fly([0.0, 0.0, 1.0]),
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::FrameAll,
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::ViewSelectedCamera {
+                project: serde_json::Value::Null,
+                node_id: String::new(),
+            },
+            true,
+            false
+        ));
     }
 
     #[test]
@@ -1173,6 +1224,54 @@ impl Session {
         key
     }
 
+    /// Start a viewport camera drag. While an animation plays, the old
+    /// rule holds: any view operation drops follow. Otherwise orbit, pan
+    /// and zoom keep it and the caller commits the drag's result back to
+    /// the camera on release. Returns whether a follow drag is now live.
+    pub(super) fn begin_camera_navigation(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.follow_camera.is_none() {
+            return false;
+        }
+        if self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing)
+        {
+            self.stop_follow_camera(cx);
+            return false;
+        }
+        true
+    }
+
+    /// Write the current viewport view to the followed camera as one
+    /// `set_local_matrix` edit, so one drag is one undo step. The camera's
+    /// fov is untouched; a dolly is a move, not a zoom of the lens.
+    pub(super) fn commit_followed_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        let coordinate_system: project::CoordinateSystem = serde_json::from_value(json!({
+            "up": self.project.active_up.unwrap_or(protocol::project::UpAxis::PosY),
+            "handedness": self
+                .project
+                .active_handedness
+                .unwrap_or(protocol::project::Handedness::Left),
+        }))
+        .expect("protocol and project coordinate systems share their wire representation");
+        self.send(
+            Command::AlignFollowCamera {
+                project,
+                node_id: node.to_string(),
+                coordinate_system,
+            },
+            cx,
+        );
+    }
+
     /// Enter follow mode for a camera, or leave it when the same camera is
     /// chosen again. The first pose is read immediately.
     pub(super) fn start_follow_camera(&mut self, node: project::NodeId, cx: &mut Context<Self>) {
@@ -1280,7 +1379,16 @@ impl Session {
     }
 
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        if camera_command_stops_follow(&command) {
+        let animation_playing = self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing);
+        let keep_follow = follow_navigation_preserves_follow(
+            &command,
+            self.follow_camera.is_some(),
+            animation_playing,
+        );
+        if camera_command_stops_follow(&command) && !keep_follow {
             self.stop_follow_camera(cx);
         }
         let render_request = matches!(&command, Command::Render(_));

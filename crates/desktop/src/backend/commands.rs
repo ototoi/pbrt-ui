@@ -471,6 +471,26 @@ impl Display {
                     }
                     result
                 }
+                Command::AlignFollowCamera { project, node_id, coordinate_system } => {
+                    let view = project::presets::PresetView {
+                        position: self.camera.eye,
+                        look_at: self.camera.target,
+                    };
+                    match crate::editor::align_camera_edit(&node_id, coordinate_system, view) {
+                        Some(edit) => {
+                            // Reuse the normal Apply path (revision check,
+                            // inspector refresh, one undo step).
+                            self.handle_commands([Command::Apply {
+                                project,
+                                edits: vec![edit],
+                                follow: Follow::Nothing,
+                                form: None,
+                            }]);
+                            Ok(())
+                        }
+                        None => Err("The current view cannot orient a camera".into()),
+                    }
+                }
                 Command::ReloadViewer(source) => {
                     let source_owner =
                         camera_preservation::ProjectOwner::from_ref(

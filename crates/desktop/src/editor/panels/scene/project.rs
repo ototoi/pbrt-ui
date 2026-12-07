@@ -114,8 +114,10 @@ impl EditorPanel {
     ) {
         self.navigation_drag = Some(drag);
         self.last_mouse = Some(position);
-        self.session
-            .update(cx, |session, cx| session.stop_follow_camera(cx));
+        self.follow_drag = self
+            .session
+            .update(cx, |session, cx| session.begin_camera_navigation(cx));
+        self.follow_drag_moved = false;
         if start_fly {
             self.fly_keys.right_down();
             self.fly_clock.start_if_idle(Instant::now());
@@ -134,6 +136,16 @@ impl EditorPanel {
             }
         }
     }
+
+    /// End a follow-mode drag: write the view to the followed camera once.
+    fn finish_follow_drag(&mut self, cx: &mut Context<Self>) {
+        if self.follow_drag && self.follow_drag_moved {
+            self.session
+                .update(cx, |session, cx| session.commit_followed_camera(cx));
+        }
+        self.follow_drag = false;
+        self.follow_drag_moved = false;
+    }
 }
 impl EditorPanel {
     pub(super) fn project_scene(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -148,6 +160,12 @@ impl EditorPanel {
                 .update(cx, |s, cx| s.send(Command::Resize(size), cx));
         }
         let model = self.session.read(cx);
+        let follow_label = model.follow_camera.as_ref().map(|_| {
+            model
+                .follow_camera_label
+                .clone()
+                .unwrap_or_else(|| "Camera".to_owned())
+        });
         if model.project.active_scene.is_none() {
             return div()
                 .size_full()
@@ -509,6 +527,7 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
@@ -516,39 +535,44 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_down(
@@ -565,6 +589,9 @@ impl EditorPanel {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
                         let dy = f64::from(f32::from(event.position.y - last.y));
+                        if this.follow_drag && (dx != 0. || dy != 0.) {
+                            this.follow_drag_moved = true;
+                        }
                         let command = match drag {
                             CameraDrag::Orbit => Command::Orbit(-dx * 0.008, -dy * 0.008),
                             CameraDrag::Pan => Command::Pan(-dx * 0.002, dy * 0.002),
@@ -596,17 +623,21 @@ impl EditorPanel {
                     ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)) * 0.005,
                     ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
                 };
-                this.session
+                this.session.update(cx, |s, cx| {
                     // Wheel up (positive y) moves closer, as in Unity and Blender.
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera(cx);
+                });
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 if this.gizmo_drag.is_some() || this.light_drag.is_some() || event.delta == 0. {
                     return;
                 }
                 let delta = pinch_dolly(event.delta);
-                this.session
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera(cx);
+                });
             }));
         if let Some(image) = image {
             viewport = viewport.child(
@@ -709,12 +740,29 @@ impl EditorPanel {
             .absolute()
             .size_full(),
         );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x17191e))
-            .child(toolbar)
+        let mut root = div().size_full().flex().flex_col().bg(rgb(0x17191e));
+        if let Some(label) = follow_label {
+            let stop_session = session_entity.clone();
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(0xd8e6f2))
+                    .bg(rgb(0x2c4256))
+                    .child(format!("Viewing through {label}"))
+                    .child("·")
+                    .child(Button::new("follow-stop").label("Stop").small().on_click(
+                        move |_, _, cx| {
+                            stop_session.update(cx, |session, cx| session.stop_follow_camera(cx));
+                        },
+                    )),
+            );
+        }
+        root.child(toolbar)
             .child(
                 viewport.when(show_progress || stale_frame || preview_error.is_some(), |view| {
                 // Deferred draws the badge after the gizmo's paths,
