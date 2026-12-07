@@ -294,8 +294,6 @@ pub(super) struct TimelinePanel {
     pub renaming: Option<TrackRename>,
     pub duration_edit: Option<Entity<InputState>>,
     pub fps_edit: Option<Entity<InputState>>,
-    /// Playback option shown by the transport; applied on the next play.
-    pub loop_enabled: bool,
     pub scroll: ScrollHandle,
     pub panel_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub content_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -315,7 +313,6 @@ impl TimelinePanel {
             renaming: None,
             duration_edit: None,
             fps_edit: None,
-            loop_enabled: false,
             scroll: ScrollHandle::new(),
             panel_bounds: Rc::new(Cell::new(Bounds::default())),
             content_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -525,7 +522,7 @@ impl EditorPanel {
             } else {
                 (
                     Method::AnimationPlay,
-                    json!({"project": project, "loop": self.timeline.loop_enabled}),
+                    json!({"project": project, "loop": session.loop_enabled}),
                 )
             }
         };
@@ -535,27 +532,27 @@ impl EditorPanel {
     }
 
     pub(super) fn toggle_loop(&mut self, cx: &mut Context<Self>) {
-        self.timeline.loop_enabled = !self.timeline.loop_enabled;
-        let looping = self.timeline.loop_enabled;
-        let playing = self
-            .session
-            .read(cx)
-            .animation_state
-            .as_ref()
-            .is_some_and(|state| state.playing);
-        if playing {
-            let project = self.session.read(cx).project_value();
-            if project.is_object() {
-                self.session.update(cx, |session, cx| {
-                    session.send(
-                        Command::Animation {
-                            method: Method::AnimationPlay,
-                            params: json!({"project": project, "loop": looping}),
-                        },
-                        cx,
-                    );
-                });
-            }
+        let (looping, playing, project) = self.session.update(cx, |session, _| {
+            session.loop_enabled = !session.loop_enabled;
+            (
+                session.loop_enabled,
+                session
+                    .animation_state
+                    .as_ref()
+                    .is_some_and(|state| state.playing),
+                session.project_value(),
+            )
+        });
+        if playing && project.is_object() {
+            self.session.update(cx, |session, cx| {
+                session.send(
+                    Command::Animation {
+                        method: Method::AnimationPlay,
+                        params: json!({"project": project, "loop": looping}),
+                    },
+                    cx,
+                );
+            });
         }
         cx.notify();
     }
@@ -581,6 +578,20 @@ impl EditorPanel {
             self.timeline.drop_target = None;
             self.timeline.key_drag_preview = None;
         }
+        // While playing, the backend's looping state is what the Loop button
+        // shows; keep the shared preference in step so both panels agree.
+        let state_loop = {
+            let session = self.session.read(cx);
+            session
+                .animation_state
+                .as_ref()
+                .filter(|state| state.playing)
+                .map(|state| state.looping)
+        };
+        if let Some(looping) = state_loop {
+            self.session
+                .update(cx, |session, _| session.loop_enabled = looping);
+        }
         let session = self.session.read(cx);
         let state = session.animation_state.clone();
         let timeline = session.animation_timeline.clone();
@@ -602,10 +613,7 @@ impl EditorPanel {
         let read_only = session.document().is_read_only();
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
-        if playing {
-            self.timeline.loop_enabled = state.as_ref().is_some_and(|state| state.looping);
-        }
-        let looping = self.timeline.loop_enabled;
+        let looping = session.loop_enabled;
         let time = state.as_ref().map_or(0.0, |state| state.time_seconds);
         let frame = state.as_ref().map_or(0, |state| state.frame);
         let fps = state

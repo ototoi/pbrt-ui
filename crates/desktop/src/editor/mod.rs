@@ -165,6 +165,9 @@ struct Session {
     pub(super) animation_timeline: Option<project::AnimationTimeline>,
     pub(super) animation_timeline_id: Option<String>,
     pub(super) animation_timeline_error: Option<String>,
+    /// Transport loop preference shared by the Scene and Timeline panels;
+    /// the Loop button and the next play request use this value.
+    pub(super) loop_enabled: bool,
     pub(super) animation_timeline_revision: Option<protocol::Revision>,
     /// Clip payloads for the selected timeline's camera key markers.
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,

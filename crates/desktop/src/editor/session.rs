@@ -2497,6 +2497,7 @@ impl Session {
             animation_timeline: None,
             animation_timeline_id: None,
             animation_timeline_error: None,
+            loop_enabled: false,
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
