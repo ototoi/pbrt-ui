@@ -46,6 +46,38 @@ fn clip_drop_time_uses_the_pointer_and_frame_grid() {
 }
 
 #[test]
+fn clip_drag_snaps_to_frames_zero_playhead_and_clip_ends() {
+    let fps = 24;
+    let pps = 100.0;
+    let ends = [0.42];
+
+    // The nearest frame is the baseline.
+    assert_eq!(
+        snap_clip_drag_start(0.49, fps, pps, 5.0, &[], true),
+        snap_time_to_frame(0.49, fps)
+    );
+    // 0 is a snap target even when the frame grid would round past it.
+    assert_eq!(snap_clip_drag_start(0.004, 1, 1000.0, 5.0, &[], true), 0.0);
+    // The playhead wins when it is closer than the frame.
+    assert_eq!(snap_clip_drag_start(0.401, fps, pps, 0.4, &[], true), 0.4);
+    // Another clip's end wins when it is closer than the frame.
+    assert_eq!(
+        snap_clip_drag_start(0.421, fps, pps, 5.0, &ends, true),
+        0.42
+    );
+    // Outside the pixel threshold the frame remains.
+    assert_eq!(
+        snap_clip_drag_start(0.5, fps, pps, 5.0, &ends, true),
+        snap_time_to_frame(0.5, fps)
+    );
+    // Shift disables every snap target, including the frame grid.
+    assert_eq!(
+        snap_clip_drag_start(0.421, fps, pps, 0.4, &ends, false),
+        0.421
+    );
+}
+
+#[test]
 fn wheel_zoom_direction_and_scroll_clamp_are_consistent() {
     assert!(zoom_after_wheel(1.0, 0.12) > 1.0);
     assert!(zoom_after_wheel(2.0, -0.12) < 2.0);

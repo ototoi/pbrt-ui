@@ -57,6 +57,45 @@ pub(super) fn scroll_after_wheel(offset: f32, delta: f32, max_offset: f32) -> f3
     (offset + delta).clamp(-max_offset.max(0.0), 0.0)
 }
 
+/// Within this many pixels a clip drag prefers 0, the playhead, or another
+/// clip's end over the frame grid.
+pub(super) const CLIP_SNAP_PIXELS: f32 = 6.0;
+
+/// Where a dragged clip starts: the nearest frame, unless 0, the playhead,
+/// or another clip's end on the same track is closer and within
+/// [`CLIP_SNAP_PIXELS`]. `snapping` false (Shift) returns the raw time.
+pub(super) fn snap_clip_drag_start(
+    raw_start: f64,
+    fps: u32,
+    pixels_per_second: f64,
+    playhead_seconds: f64,
+    other_clip_ends: &[f64],
+    snapping: bool,
+) -> f64 {
+    let raw_start = raw_start.max(0.0);
+    if !snapping {
+        return raw_start;
+    }
+    let frame = snap_time_to_frame(raw_start, fps);
+    let threshold = f64::from(CLIP_SNAP_PIXELS) / pixels_per_second.max(0.0001);
+    let mut best = frame;
+    let mut best_distance = (frame - raw_start).abs();
+    for candidate in std::iter::once(0.0)
+        .chain(std::iter::once(playhead_seconds))
+        .chain(other_clip_ends.iter().copied())
+    {
+        if !candidate.is_finite() || candidate < 0.0 {
+            continue;
+        }
+        let distance = (candidate - raw_start).abs();
+        if distance <= threshold && distance < best_distance {
+            best = candidate;
+            best_distance = distance;
+        }
+    }
+    best
+}
+
 pub(super) fn snap_time_to_frame(time: f64, fps: u32) -> f64 {
     let fps = f64::from(fps.max(1));
     (time.max(0.0) * fps).round() / fps
@@ -1309,12 +1348,46 @@ impl EditorPanel {
                     let bounds = this.timeline.content_bounds.get();
                     let x = f32::from(event.event.position.x - bounds.origin.x);
                     let pointer = x_to_time(x, duration, f64::from(available), zoom);
-                    let start = snap_time_to_frame(
-                        (pointer - this.timeline.drag_grab_offset).max(0.0),
+                    let placement = event.drag(cx).placement;
+                    let raw = (pointer - this.timeline.drag_grab_offset).max(0.0);
+                    let (playhead, other_ends) = {
+                        let session = this.session.read(cx);
+                        let playhead = session
+                            .animation_state
+                            .as_ref()
+                            .map_or(0.0, |state| state.time_seconds);
+                        let ends = session
+                            .animation_timeline
+                            .as_ref()
+                            .and_then(|timeline| {
+                                timeline
+                                    .tracks
+                                    .iter()
+                                    .find(|track| track.binding == drag_binding)
+                            })
+                            .map(|track| {
+                                track
+                                    .placements
+                                    .iter()
+                                    .filter(|candidate| candidate.id != placement)
+                                    .map(|candidate| {
+                                        candidate.start_seconds + candidate.duration_seconds
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        (playhead, ends)
+                    };
+                    let start = snap_clip_drag_start(
+                        raw,
                         fps,
+                        pps,
+                        playhead,
+                        &other_ends,
+                        !event.event.modifiers.shift,
                     );
                     this.timeline.drag_preview = Some(PlacementPreview {
-                        placement: event.drag(cx).placement,
+                        placement,
                         binding: drag_binding.clone(),
                         start_seconds: start,
                     });
