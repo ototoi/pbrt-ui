@@ -213,7 +213,7 @@ pub struct AnimationStateDetails {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationDiagnostic {
     pub code: String,
@@ -226,6 +226,12 @@ pub struct AnimationDiagnostic {
     pub target_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property: Option<String>,
+    /// The timeline track's display name, when the problem belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// The clip's display name, when the problem belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -242,5 +242,7 @@ fn diagnostic(code: &str, message: impl Into<String>, node: Option<NodeId>) -> A
         binding: None,
         target_path: Vec::new(),
         property: None,
+        track: None,
+        clip: None,
     }
 }
