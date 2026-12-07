@@ -28,10 +28,15 @@ pub fn project_job_rows(jobs: &serde_json::Value, project: &serde_json::Value) -
     if !project.is_object() {
         return Vec::new();
     }
-    job_rows_matching(jobs, |job| {
-        job["project"]["project_id"] == project["project_id"]
-            && job["project"]["activation"] == project["activation"]
-    })
+    job_rows_matching(jobs, |job| job_matches_project(job, project))
+}
+
+/// Whether a job belongs to the given project activation. Callers with no
+/// active project must skip the query: a null project would otherwise match
+/// jobs that carry no project reference.
+pub(crate) fn job_matches_project(job: &serde_json::Value, project: &serde_json::Value) -> bool {
+    job["project"]["project_id"] == project["project_id"]
+        && job["project"]["activation"] == project["activation"]
 }
 
 fn job_rows_matching(

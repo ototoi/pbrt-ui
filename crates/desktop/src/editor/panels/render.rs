@@ -1,7 +1,9 @@
 //! Render controls and artifact display.
 use super::super::EditorPanel;
 use crate::backend::Command;
-use crate::editor::jobs::{JobRow, elapsed_label, project_job_rows, state_color, track_elapsed};
+use crate::editor::jobs::{
+    JobRow, elapsed_label, job_matches_project, project_job_rows, state_color, track_elapsed,
+};
 use crate::editor::menu::OpenRenderSettings;
 use gpui_kit::component::{
     Disableable, Sizable,
@@ -181,7 +183,7 @@ impl EditorPanel {
         );
         if let Some(sequence) = &sequence {
             status_lines.insert(0, sequence_status_line(sequence));
-        } else if let Some(line) = finished_sequence_line(&session.jobs) {
+        } else if let Some(line) = finished_sequence_line(&session.jobs, &session.project_value()) {
             status_lines.insert(0, line);
         }
         if let Some(error) = &session.render_request_error {
@@ -330,14 +332,22 @@ pub(super) fn active_sequence(jobs: &serde_json::Value) -> Option<SequenceStatus
     })
 }
 
-/// How the newest sequence job ended, so a finished or cancelled sequence
-/// does not just silently re-enable the buttons.
-pub(super) fn finished_sequence_line(jobs: &serde_json::Value) -> Option<RenderStatusLine> {
+/// How the newest sequence job of the current project activation ended, so
+/// a finished or cancelled sequence does not just silently re-enable the
+/// buttons. Jobs are retained across project changes, so the message must
+/// not leak from a previously open project.
+pub(super) fn finished_sequence_line(
+    jobs: &serde_json::Value,
+    project: &serde_json::Value,
+) -> Option<RenderStatusLine> {
+    if !project.is_object() {
+        return None;
+    }
     let job = jobs["jobs"]
         .as_array()?
         .iter()
         .rev()
-        .find(|job| job["kind"] == "render_sequence")?;
+        .find(|job| job["kind"] == "render_sequence" && job_matches_project(job, project))?;
     let state = job["state"].as_str()?;
     let done = job["done"].as_u64().unwrap_or(0);
     let total = job["total"].as_u64().unwrap_or(done);
@@ -528,17 +538,49 @@ mod tests {
 
     #[test]
     fn a_finished_sequence_reports_how_it_ended() {
-        let job = |state: &str| json!({"jobs": [{"kind": "render_sequence", "state": state, "done": 4, "total": 6}]});
+        let project = json!({"project_id":"p","activation":"1"});
+        let job = |state: &str| {
+            json!({"jobs": [{"kind": "render_sequence", "state": state,
+            "done": 4, "total": 6, "project": project}]})
+        };
         assert_eq!(
-            finished_sequence_line(&job("succeeded")).unwrap().text,
+            finished_sequence_line(&job("succeeded"), &project)
+                .unwrap()
+                .text,
             "Sequence finished: 4 frames"
         );
         assert_eq!(
-            finished_sequence_line(&job("cancelled")).unwrap().text,
+            finished_sequence_line(&job("cancelled"), &project)
+                .unwrap()
+                .text,
             "Sequence cancelled at 4/6"
         );
-        assert!(finished_sequence_line(&job("running")).is_none());
-        assert!(finished_sequence_line(&json!({"jobs": []})).is_none());
+        assert!(finished_sequence_line(&job("running"), &project).is_none());
+        assert!(finished_sequence_line(&json!({"jobs": []}), &project).is_none());
+    }
+
+    #[test]
+    fn a_finished_sequence_is_scoped_to_the_current_project_activation() {
+        let project = json!({"project_id":"current","activation":"2"});
+        let jobs = json!({"jobs":[
+            {"kind":"render_sequence","state":"succeeded","done":3,"total":3,
+             "project":{"project_id":"current","activation":"2"}},
+            {"kind":"render_sequence","state":"failed","done":1,"total":9,
+             "project":{"project_id":"other","activation":"2"}},
+        ]});
+        // The newest sequence belongs to another project; only the current
+        // project's own finished sequence may be reported.
+        assert_eq!(
+            finished_sequence_line(&jobs, &project).unwrap().text,
+            "Sequence finished: 3 frames"
+        );
+
+        let previous_activation = json!({"jobs":[
+            {"kind":"render_sequence","state":"succeeded","done":9,"total":9,
+             "project":{"project_id":"current","activation":"1"}},
+        ]});
+        assert!(finished_sequence_line(&previous_activation, &project).is_none());
+        assert!(finished_sequence_line(&jobs, &json!(null)).is_none());
     }
 
     #[test]
