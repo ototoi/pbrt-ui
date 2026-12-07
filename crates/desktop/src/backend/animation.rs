@@ -241,19 +241,25 @@ impl Display {
         let Some((raw_frame, wanted)) = self.playback_wanted(now, fps, last_frame) else {
             return;
         };
+        let finishing_non_looping = !self.animation_looping && wanted >= last_frame;
         if wanted == shown {
-            // The clock reached the same pose again (a whole loop). Count
-            // the frames in between, and treat this pose as current so the
-            // next request does not count it twice.
-            if let Some(shown_absolute) = self.animation_shown_absolute
-                && raw_frame > shown_absolute
-            {
-                self.add_dropped_frames(dropped_frames(shown_absolute, raw_frame));
-                self.animation_shown_absolute = Some(raw_frame);
+            if !finishing_non_looping {
+                // The clock reached the same pose again (a whole loop).
+                // Count the frames in between, and treat this pose as
+                // current so the next request does not count it twice.
+                if let Some(shown_absolute) = self.animation_shown_absolute
+                    && raw_frame > shown_absolute
+                {
+                    self.add_dropped_frames(dropped_frames(shown_absolute, raw_frame));
+                    self.animation_shown_absolute = Some(raw_frame);
+                }
+                return;
             }
-            return;
-        }
-        if let Some(shown_absolute) = self.animation_shown_absolute
+            // The final pose of a non-looping run is already on screen
+            // (a one-frame timeline, or the clock reached the end between
+            // polls). Core clears `playing` when it sees an advance at the
+            // last frame, so send it even though the pose does not change.
+        } else if let Some(shown_absolute) = self.animation_shown_absolute
             && raw_frame > shown_absolute
         {
             self.add_dropped_frames(dropped_frames(shown_absolute, raw_frame));

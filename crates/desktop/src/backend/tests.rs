@@ -4489,6 +4489,14 @@ fn animation_ready_display() -> AnimationDisplay {
 }
 
 fn animation_ready_display_from(source: &str) -> AnimationDisplay {
+    animation_ready_display_with_timing(source, 24, 1.0)
+}
+
+fn animation_ready_display_with_timing(
+    source: &str,
+    fps: u32,
+    duration_seconds: f64,
+) -> AnimationDisplay {
     let (temp, host, project) = native_project(source);
     let core = host.handle();
     request(
@@ -4574,7 +4582,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
     let clip = project::AnimationClip {
         default_binding: None,
         format: 1,
-        duration_seconds: 1.0,
+        duration_seconds,
         channels: vec![project::AnimationChannel {
             target_path: vec![],
             property: project::AnimationProperty::Translation,
@@ -4587,7 +4595,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
                     out_tangent: None,
                 },
                 project::AnimationKey {
-                    time_seconds: 1.0,
+                    time_seconds: duration_seconds,
                     value: vec![5.0, 0.0, 0.0],
                     in_tangent: None,
                     out_tangent: None,
@@ -4597,8 +4605,8 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
     };
     let timeline = project::AnimationTimeline {
         format: 1,
-        fps: 24,
-        duration_seconds: 1.0,
+        fps,
+        duration_seconds,
         tracks: vec![project::AnimationTrack {
             name: None,
             binding: "Actor".into(),
@@ -4607,7 +4615,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
                 clip: clip_id,
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
-                duration_seconds: 1.0,
+                duration_seconds,
             }],
         }],
     };
@@ -5610,6 +5618,26 @@ fn disabling_loop_reanchors_playback_to_the_current_frame() {
     let state = animation_core_state(&animation);
     assert_eq!(state["frame"], 1);
     assert_eq!(state["playing"], true);
+}
+
+#[test]
+fn single_frame_playback_reaches_the_stop_transition() {
+    let mut animation = animation_ready_display_with_timing(
+        "WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+        24,
+        1.0 / 24.0,
+    );
+    start_animation_playback(&mut animation);
+    assert_eq!(animation.display.animation_fps, Some(24));
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+
+    // The only frame is already shown, but core still has to see the
+    // advance that ends a non-looping run.
+    request_next_playback_frame(&mut animation);
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 0);
+    assert_eq!(state["playing"], false);
+    assert!(!animation.display.animation_playing);
 }
 
 fn ack_pending_frame(
