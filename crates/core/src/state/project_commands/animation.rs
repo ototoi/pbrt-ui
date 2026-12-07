@@ -359,6 +359,7 @@ impl CoreState {
         &mut self,
         project: &dto::ProjectRef,
         from_frame: u64,
+        to_frame: Option<u64>,
     ) -> Result<protocol::commands::AnimationState, ErrorPayload> {
         self.projects.check(project)?;
         let session = &mut self.projects.animation;
@@ -376,20 +377,45 @@ impl CoreState {
         }
         let duration = session.duration_seconds.unwrap_or(0.0);
         let last_frame = Self::animation_last_frame(duration, fps);
-        let next_frame = from_frame.saturating_add(1);
-        if next_frame > last_frame {
-            if session.looping {
-                session.time_seconds = 0.0;
-                session.pose_generation = session.pose_generation.saturating_add(1);
-            } else {
-                if current_frame != last_frame {
-                    session.time_seconds = last_frame as f64 / f64::from(fps);
+        let Some(target) = to_frame else {
+            let next_frame = from_frame.saturating_add(1);
+            if next_frame > last_frame {
+                if session.looping {
+                    session.time_seconds = 0.0;
                     session.pose_generation = session.pose_generation.saturating_add(1);
+                } else {
+                    if current_frame != last_frame {
+                        session.time_seconds = last_frame as f64 / f64::from(fps);
+                        session.pose_generation = session.pose_generation.saturating_add(1);
+                    }
+                    session.playing = false;
                 }
-                session.playing = false;
+            } else {
+                session.time_seconds = next_frame as f64 / f64::from(fps);
+                session.pose_generation = session.pose_generation.saturating_add(1);
             }
+            let state = self.animation_state(project)?;
+            self.emit_animation_changed(&state);
+            return Ok(state);
+        };
+        // Wall-clock playback asks for the frame the clock wants. It may
+        // skip frames; the target is clamped to the end, or wrapped when
+        // looping, exactly like the one-frame advance above.
+        let target = if session.looping {
+            target % last_frame.saturating_add(1).max(1)
         } else {
-            session.time_seconds = next_frame as f64 / f64::from(fps);
+            target.min(last_frame)
+        };
+        if !session.looping && target >= last_frame {
+            if current_frame != last_frame {
+                session.time_seconds = last_frame as f64 / f64::from(fps);
+                session.pose_generation = session.pose_generation.saturating_add(1);
+            }
+            session.playing = false;
+        } else if target == current_frame {
+            return self.animation_state(project);
+        } else {
+            session.time_seconds = target as f64 / f64::from(fps);
             session.pose_generation = session.pose_generation.saturating_add(1);
         }
         let state = self.animation_state(project)?;

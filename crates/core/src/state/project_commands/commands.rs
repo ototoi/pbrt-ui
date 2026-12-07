@@ -912,7 +912,11 @@ impl CoreState {
             }
             Method::AnimationAdvance => {
                 let p: protocol::commands::AnimationAdvanceParams = params(request)?;
-                Ok(json!(self.animation_advance(&p.project, p.from_frame)?))
+                Ok(json!(self.animation_advance(
+                    &p.project,
+                    p.from_frame,
+                    p.to_frame
+                )?))
             }
             Method::ProjectGetView => {
                 let p: dto::GetProjectViewParams = params(request)?;

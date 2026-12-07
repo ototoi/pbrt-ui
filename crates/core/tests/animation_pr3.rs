@@ -123,6 +123,15 @@ fn advance(fixture: &Fixture, from_frame: u64) -> Value {
     )
 }
 
+fn advance_to(fixture: &Fixture, from_frame: u64, to_frame: u64) -> Value {
+    call(
+        &fixture.core,
+        Method::AnimationAdvance,
+        json!({"project":current_project(&fixture.core),
+            "from_frame":from_frame,"to_frame":to_frame}),
+    )
+}
+
 fn current_project(core: &CoreHandle) -> Value {
     call(core, Method::ProjectGetState, json!({}))["context"]["project"].clone()
 }
@@ -299,6 +308,43 @@ fn looping_play_wraps_to_zero_and_reports_looping() {
     let last = (0..24).fold(stopped, |_, frame| advance(&fixture, frame));
     assert_eq!(last["frame"], 23);
     assert_eq!(last["playing"], false);
+}
+
+#[test]
+fn advance_can_jump_to_a_wall_clock_frame_and_clamps_or_wraps() {
+    let fixture = fixture();
+    playable(&fixture);
+    let state = play(&fixture);
+    let mut generation = state["pose_generation"].as_u64().unwrap();
+
+    let jumped = advance_to(&fixture, 0, 10);
+    assert_eq!(jumped["frame"], 10);
+    assert_eq!(jumped["time_seconds"], 10.0 / 24.0);
+    assert_eq!(jumped["playing"], true);
+    generation += 1;
+    assert_eq!(jumped["pose_generation"], generation);
+
+    // A target past the end clamps to the last frame and stops.
+    let clamped = advance_to(&fixture, 10, 99);
+    assert_eq!(clamped["frame"], 23);
+    assert_eq!(clamped["time_seconds"], 23.0 / 24.0);
+    assert_eq!(clamped["playing"], false);
+    generation += 1;
+    assert_eq!(clamped["pose_generation"], generation);
+
+    let state = play_with_loop(&fixture, Some(true));
+    assert_eq!(state["frame"], 0);
+    let mut generation = state["pose_generation"].as_u64().unwrap();
+    let wrapped = advance_to(&fixture, 0, 25);
+    assert_eq!(wrapped["frame"], 1);
+    assert_eq!(wrapped["playing"], true);
+    generation += 1;
+    assert_eq!(wrapped["pose_generation"], generation);
+    let wrapped = advance_to(&fixture, 1, 48);
+    assert_eq!(wrapped["frame"], 0);
+    assert_eq!(wrapped["playing"], true);
+    generation += 1;
+    assert_eq!(wrapped["pose_generation"], generation);
 }
 
 #[test]
