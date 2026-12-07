@@ -296,6 +296,34 @@ pub(super) fn node_binding_edits(
     edits
 }
 
+/// The new timeline a clip drop creates when none is open: beside the clip,
+/// with the same unique-name rule as Contents ▸ New ▸ Animation ▸ Timeline.
+pub(super) fn timeline_drop_location(clip_location: &str, taken: &[String]) -> String {
+    let folder = super::contents_tree::parent(clip_location);
+    super::contents_tree::join(
+        folder,
+        &super::contents_tree::unique_name(taken, "Timeline", ".timeline"),
+    )
+}
+
+/// A timeline drop's create edit followed by its first track/placement edit,
+/// so the whole drop is one undo step. The caller supplies the id because the
+/// timeline does not exist until the apply runs.
+pub(super) fn timeline_creation_edits(
+    timeline: &str,
+    location: String,
+    mut edits: Vec<Value>,
+) -> Vec<Value> {
+    let mut all = Vec::with_capacity(edits.len() + 1);
+    all.push(json!({
+        "kind":"create_animation_timeline",
+        "id":timeline,
+        "location":location,
+    }));
+    all.append(&mut edits);
+    all
+}
+
 pub(super) fn key_timeline_time(placement: &project::AnimationPlacement, clip_time: f64) -> f64 {
     placement.start_seconds + (clip_time - placement.source_start_seconds)
 }
@@ -574,8 +602,74 @@ impl Session {
         );
     }
 
+    /// A free timeline location in `folder`, using Contents' naming rule.
+    fn new_timeline_location(&self, folder: &str) -> String {
+        let taken = self.contents.names_in(folder);
+        super::contents_tree::join(
+            folder,
+            &super::contents_tree::unique_name(&taken, "Timeline", ".timeline"),
+        )
+    }
+
+    /// Create a timeline and apply its first edits as one undo step, then
+    /// select it in the Timeline panel.
+    fn apply_new_timeline(
+        &mut self,
+        timeline: String,
+        location: String,
+        edits: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        let edits = timeline_creation_edits(&timeline, location, edits);
+        self.send(
+            Command::Apply {
+                project,
+                edits,
+                follow: Follow::SelectTimeline { timeline },
+                form: None,
+            },
+            cx,
+        );
+    }
+
+    /// A clip dropped on the empty Timeline target with no timeline open:
+    /// create one beside the clip, select it, and place the clip at the drop
+    /// time. One apply, so one undo step.
+    pub(super) fn drop_clip_without_timeline(
+        &mut self,
+        entry: &Value,
+        clip: String,
+        time: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = entry["location"]
+            .as_str()
+            .map(super::contents_tree::parent)
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::contents_tree::target_folder(self.contents.selected()));
+        let timeline = uuid::Uuid::new_v4().to_string();
+        let location = match entry["location"].as_str() {
+            Some(clip_location) => {
+                let taken = self.contents.names_in(&folder);
+                timeline_drop_location(clip_location, &taken)
+            }
+            None => self.new_timeline_location(&folder),
+        };
+        let edits = vec![json!({
+            "kind":"edit_animation_timeline",
+            "timeline":timeline,
+            "operation":{"kind":"place_clip","clip":clip,"start_seconds":time},
+        })];
+        self.apply_new_timeline(timeline, location, edits, cx);
+    }
+
     /// A Hierarchy node dropped on a track header (`track`) or the empty
-    /// area binds that track, or a new one, to the node.
+    /// area binds that track, or a new one, to the node. With no timeline open,
+    /// the same apply creates one first and selects it.
     pub(super) fn bind_dropped_node(
         &mut self,
         drag: &super::hierarchy::HierarchyDrag,
@@ -583,9 +677,10 @@ impl Session {
         existing: &[String],
         cx: &mut Context<Self>,
     ) {
-        let Some(timeline) = self.animation_timeline_id.clone() else {
-            return;
-        };
+        let open_timeline = self.animation_timeline_id.clone();
+        let timeline = open_timeline
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let project = self.project_value();
         if !project.is_object() {
             return;
@@ -600,15 +695,21 @@ impl Session {
         if edits.is_empty() {
             return;
         }
-        self.send(
-            Command::Apply {
-                project,
-                edits,
-                follow: Follow::Nothing,
-                form: None,
-            },
-            cx,
-        );
+        if open_timeline.is_some() {
+            self.send(
+                Command::Apply {
+                    project,
+                    edits,
+                    follow: Follow::Nothing,
+                    form: None,
+                },
+                cx,
+            );
+        } else {
+            let folder = super::contents_tree::target_folder(self.contents.selected());
+            let location = self.new_timeline_location(&folder);
+            self.apply_new_timeline(timeline, location, edits, cx);
+        }
     }
 }
 
@@ -2034,14 +2135,23 @@ impl EditorPanel {
                                 // its file name) and adds that track when it is missing.
                                 let clip = clip.to_owned();
                                 session.update(cx, |session, cx| {
-                                    session.timeline_operation(
-                                        json!({
-                                            "kind":"place_clip",
-                                            "clip":clip,
-                                            "start_seconds":time,
-                                        }),
-                                        cx,
-                                    );
+                                    if session.animation_timeline_id.is_none() {
+                                        session.drop_clip_without_timeline(
+                                            &drag.entry,
+                                            clip,
+                                            time,
+                                            cx,
+                                        );
+                                    } else {
+                                        session.timeline_operation(
+                                            json!({
+                                                "kind":"place_clip",
+                                                "clip":clip,
+                                                "start_seconds":time,
+                                            }),
+                                            cx,
+                                        );
+                                    }
                                 });
                             },
                         ))
@@ -2337,6 +2447,26 @@ mod tests {
         assert_eq!(parse_duration("0"), None);
         assert_eq!(parse_duration("-1"), None);
         assert_eq!(parse_duration("abc"), None);
+    }
+
+    #[test]
+    fn a_dropped_clip_creates_its_timeline_beside_it_with_a_unique_name() {
+        use super::timeline_drop_location;
+        assert_eq!(
+            timeline_drop_location("Animations/Walk.animclip", &[]),
+            "Animations/Timeline.timeline"
+        );
+        assert_eq!(
+            timeline_drop_location(
+                "Animations/Walk.animclip",
+                &["Timeline.timeline".to_owned()]
+            ),
+            "Animations/Timeline (1).timeline"
+        );
+        assert_eq!(
+            timeline_drop_location("Walk.animclip", &[]),
+            "Timeline.timeline"
+        );
     }
 
     #[test]

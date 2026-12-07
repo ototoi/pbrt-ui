@@ -223,6 +223,9 @@ pub enum Edit {
     /// Create an empty, editable format-1 timeline asset at an explicit
     /// project-relative location (normally the user-selected Animations folder).
     CreateAnimationTimeline {
+        /// The new timeline's id; None picks a fresh one. Callers that also
+        /// edit the timeline in the same transaction pass one.
+        id: Option<AssetId>,
         location: String,
     },
     CreatePreset {
@@ -2512,9 +2515,16 @@ impl ProjectSession {
                     }
                     node_ids.insert(*node, location);
                 }
-                Edit::CreateAnimationTimeline { location } => {
+                Edit::CreateAnimationTimeline {
+                    id: requested_id,
+                    location,
+                } => {
                     if !location.ends_with(".timeline") {
                         return Err(invalid("animation timeline location must use .timeline"));
+                    }
+                    let id = (*requested_id).unwrap_or_else(AssetId::new);
+                    if document.assets.contains_key(&id) {
+                        return Err(invalid("timeline id already exists"));
                     }
                     let timeline = AnimationTimeline {
                         format: 1,
@@ -2528,7 +2538,6 @@ impl ProjectSession {
                         .as_ref()
                         .ok_or_else(|| invalid("creating a timeline needs a project folder"))?;
                     let bytes = serde_json::to_vec_pretty(&timeline)?;
-                    let id = AssetId::new();
                     let asset = Asset {
                         id,
                         location: location.clone(),

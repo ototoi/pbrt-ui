@@ -2159,6 +2159,53 @@ fn a_created_resource_arrives_with_the_revision_that_holds_it() {
     assert_eq!(editor_ask, None, "the Contents ▸ New flow enters rename");
 }
 
+#[test]
+fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let backend = Backend::start(core.clone(), None);
+    let timeline = uuid::Uuid::new_v4();
+    backend
+        .commands
+        .send(Command::Apply {
+            project: reference.clone(),
+            edits: vec![
+                json!({"kind":"create_animation_timeline","id":timeline,
+                    "location":"Shot.timeline"}),
+                json!({"kind":"edit_animation_timeline","timeline":timeline,
+                    "operation":{"kind":"add_track","binding":"Hero"}}),
+            ],
+            follow: Follow::SelectTimeline {
+                timeline: timeline.to_string(),
+            },
+            form: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        if let Ok(Update::AnimationState { state, .. }) =
+            backend.updates.recv_timeout(Duration::from_millis(100))
+            && state["timeline"] == json!(timeline.to_string())
+        {
+            break state;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeline was not selected"
+        );
+    };
+    assert_eq!(state["timeline"], json!(timeline.to_string()));
+    let current =
+        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    let asset = request(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":current,"asset_id":timeline}),
+    )
+    .unwrap();
+    assert_eq!(asset["media_type"], json!(project::TIMELINE_MEDIA_TYPE));
+}
+
 /// The node editor's background create asks for the same
 /// selection but no rename — the response identifies the selection, and the update the
 /// session hands to the editor carries it.
