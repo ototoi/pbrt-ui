@@ -1243,11 +1243,12 @@ fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<Str
     }
 }
 
-pub(super) fn clipping_for_eye(
+pub(super) fn clipping_for_view(
     eye: [f64; 3],
+    target: [f64; 3],
     bounds: Option<&protocol::geometry::Bounds>,
 ) -> (f64, f64) {
-    crate::preview_clipping::auto_for_eye(eye, bounds)
+    crate::preview_clipping::auto_for_view(eye, target, bounds)
 }
 
 impl Display {
@@ -1259,8 +1260,8 @@ impl Display {
             .as_ref()
             .and_then(|geometry| geometry.bounds.as_ref());
         let (near, far) = match self.preview_clipping {
-            PreviewClipping::Auto => clipping_for_eye(self.camera.eye, bounds),
-            manual => manual.resolve(self.camera.eye, bounds),
+            PreviewClipping::Auto => clipping_for_view(self.camera.eye, self.camera.target, bounds),
+            manual => manual.resolve(self.camera.eye, self.camera.target, bounds),
         };
         self.camera.near = near;
         self.camera.far = far;
@@ -1294,7 +1295,7 @@ fn up_for_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{clipping_for_eye, reveal_candidate, up_for_view};
+    use super::{clipping_for_view, reveal_candidate, up_for_view};
     use serde_json::json;
 
     #[test]
@@ -1337,7 +1338,7 @@ mod tests {
             min: [-1., -1., -1.],
             max: [1., 1., 1.],
         };
-        let (near, far) = clipping_for_eye([0., 0., 1000.], Some(&bounds));
+        let (near, far) = clipping_for_view([0., 0., 1000.], [0., 0., 0.], Some(&bounds));
         assert!(near > 990.);
         assert!(far > 1000.);
         assert!(near < far);
@@ -1349,7 +1350,7 @@ mod tests {
             min: [-500_000.; 3],
             max: [500_000.; 3],
         };
-        let (near, far) = clipping_for_eye([0.; 3], Some(&bounds));
+        let (near, far) = clipping_for_view([0.; 3], [0., 0., -1.], Some(&bounds));
         let floor = (far * 1e-5).max(0.001);
         assert!(far >= 500_000. * 3f64.sqrt(), "far={far}");
         assert!(
@@ -1370,7 +1371,7 @@ mod tests {
         // to the scene changes, so clipping must be recomputed for the new eye.
         camera.target = [1.5, 0., 0.];
         camera.orbit(0.9, -0.4).unwrap();
-        let (near, far) = clipping_for_eye(camera.eye, Some(&bounds));
+        let (near, far) = clipping_for_view(camera.eye, camera.target, Some(&bounds));
         let mut nearest = f64::INFINITY;
         let mut farthest = 0f64;
         for x in [bounds.min[0], bounds.max[0]] {

@@ -36,34 +36,54 @@ impl PreviewClipping {
 
     /// The near/far for this setting. Invalid manual values (only reachable
     /// by constructing the enum directly) fall back to Auto.
-    pub fn resolve(self, eye: [f64; 3], bounds: Option<&Bounds>) -> (f64, f64) {
+    pub fn resolve(self, eye: [f64; 3], target: [f64; 3], bounds: Option<&Bounds>) -> (f64, f64) {
         match self {
-            Self::Auto => auto_for_eye(eye, bounds),
+            Self::Auto => auto_for_view(eye, target, bounds),
             Self::Manual { near, far } if valid_manual(near, far) => (near, far),
-            Self::Manual { .. } => auto_for_eye(eye, bounds),
+            Self::Manual { .. } => auto_for_view(eye, target, bounds),
         }
     }
 }
 
-/// Auto clipping for the eye and scene bounds.
-pub fn auto_for_eye(eye: [f64; 3], bounds: Option<&Bounds>) -> (f64, f64) {
+/// Auto clipping for a camera at `eye` looking at `target`.
+///
+/// Depths are measured along the camera's forward direction rather than as
+/// Euclidean eye-to-center distance: after a pan the eye can be far off to
+/// the side of the bounds, and that distance would push the near plane into
+/// geometry that is still in front of the camera.
+pub fn auto_for_view(eye: [f64; 3], target: [f64; 3], bounds: Option<&Bounds>) -> (f64, f64) {
     let (center, radius) = bounds
         .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
         .unwrap_or(([0.; 3], 1.));
-    let distance = (0..3)
-        .map(|axis| (eye[axis] - center[axis]).powi(2))
+    let forward: [f64; 3] = std::array::from_fn(|axis| target[axis] - eye[axis]);
+    let forward_length = forward
+        .iter()
+        .map(|value| value * value)
         .sum::<f64>()
         .sqrt();
+    let center_depth = if forward_length.is_finite() && forward_length > 0. {
+        (0..3)
+            .map(|axis| (center[axis] - eye[axis]) * forward[axis])
+            .sum::<f64>()
+            / forward_length
+    } else {
+        // No usable view direction: the eye-to-center distance is the depth
+        // when the camera looks at the bounds centre.
+        (0..3)
+            .map(|axis| (eye[axis] - center[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
     // The bounds' bounding sphere contains every scene point, so the near
-    // and far planes bracket it from any eye. The margin keeps the bounds
-    // inside the depth range after f32 projection rounding as well.
-    let far = (distance + radius * 2.).max(radius * 2.);
+    // and far planes bracket its view-space depth from any eye. The margin
+    // keeps the bounds inside the depth range after f32 projection rounding.
+    let far = (center_depth + radius * 2.).max(radius * 2.);
     // Reversed-Z with a 32-bit float depth buffer stays precise at a 1e5
     // near/far ratio; the 0.001 floor keeps very small scenes usable. When
-    // the eye is inside the bounds the distance term is negative and this
-    // floor is the near plane.
+    // the eye is inside the bounds the depth term is negative and this floor
+    // is the near plane.
     let near_floor = (far * 1e-5).max(0.001);
-    ((distance - radius * 2.).max(near_floor), far)
+    ((center_depth - radius * 2.).max(near_floor), far)
 }
 
 /// The per-project desktop UI sidecar path.
@@ -150,7 +170,22 @@ mod tests {
     #[test]
     fn manual_clipping_resolves_to_its_exact_values() {
         let clipping = PreviewClipping::manual(0.05, 42.).unwrap();
-        assert_eq!(clipping.resolve([0.; 3], None), (0.05, 42.));
+        assert_eq!(clipping.resolve([0.; 3], [0., 0., -1.], None), (0.05, 42.));
+    }
+
+    #[test]
+    fn auto_clipping_uses_view_depth_when_the_scene_is_off_axis() {
+        let bounds = Bounds {
+            min: [-1., -1., -1.],
+            max: [1., 1., 1.],
+        };
+        // Panning keeps the view direction but moves the eye off to the side
+        // of the bounds. The eye is ~107.7 from the bounds centre, while the
+        // scene's view-space depths are 99..=101.
+        let (near, far) = auto_for_view([40., 0., 100.], [40., 0., 0.], Some(&bounds));
+        assert!(near <= 99., "near={near}");
+        assert!(far >= 101., "far={far}");
+        assert!(near > 0. && near < far);
     }
 
     #[test]
