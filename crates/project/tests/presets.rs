@@ -1588,3 +1588,78 @@ fn two_digits(value: f64) -> f64 {
     let step = 10f64.powf(value.log10().floor() - 1.);
     (value / step).round() * step
 }
+
+/// A light under an upside-down parent still rises along world up, aims
+/// down in world space, and gets the same power as one placed at the root.
+#[test]
+fn a_placed_spot_light_under_a_rotated_parent_rises_and_aims_in_world_space() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Rotated light parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 180.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let rotated = *create_with(&mut session, presets::LIGHT_SPOT.id, parent, Some(view))
+        .created
+        .last()
+        .unwrap();
+    let root = *create_with(&mut session, presets::LIGHT_SPOT.id, world, Some(view))
+        .created
+        .last()
+        .unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let floats = |node, name: &str| {
+        let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&node].data
+        else {
+            panic!("the preset creates a light");
+        };
+        match &parameters.iter().find(|p| p.name == name).unwrap().values {
+            ParameterValues::Floats(values) => values
+                .iter()
+                .map(|value| match value {
+                    FloatValue::Finite(value) => *value,
+                    _ => f64::NAN,
+                })
+                .collect::<Vec<_>>(),
+            _ => panic!("{name} is floats"),
+        }
+    };
+    let at = |node| {
+        let transform = evaluated.nodes[&node].transform;
+        let from = floats(node, "from");
+        let to = floats(node, "to");
+        (
+            transform.transform_point([from[0], from[1], from[2]]),
+            transform.transform_point([to[0], to[1], to[2]]),
+        )
+    };
+    let (rotated_from, rotated_to) = at(rotated);
+    let (root_from, root_to) = at(root);
+    for axis in 0..3 {
+        assert!(
+            (rotated_from[axis] - root_from[axis]).abs() < 1e-9
+                && (rotated_to[axis] - root_to[axis]).abs() < 1e-9,
+            "the light under the rotated parent sits at {rotated_from:?} aiming at {rotated_to:?}, not {root_from:?} → {root_to:?}"
+        );
+    }
+    assert!(
+        rotated_from[1] > view.look_at[1],
+        "the light rises above the target"
+    );
+    assert_eq!(floats(rotated, "power"), floats(root, "power"));
+}

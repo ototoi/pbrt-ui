@@ -244,6 +244,9 @@ pub(crate) fn make_body_with_cube_at(
     // The view-sized body keeps the old world size: the shape's own
     // parameters carry it instead of a Scale node.
     let size = view.map(view_scale).unwrap_or(1.);
+    // Lights rise and aim along world up, expressed in the local space
+    // under a rotated or scaled parent.
+    let light_up = local_up(inherited, coordinate_system.up_vector());
     let (entity, implementation, mut parameters) = match preset.name {
         "camera.perspective" => (
             EntityKind::Camera,
@@ -306,11 +309,7 @@ pub(crate) fn make_body_with_cube_at(
                 Parameter::floats("power", [100.]),
                 floats("from", "point3", [0., 0., 0.]),
                 // down, along −up.
-                floats(
-                    "to",
-                    "point3",
-                    coordinate_system.up_vector().map(|value| -value),
-                ),
+                floats("to", "point3", light_up.map(|value| -value)),
                 Parameter::floats("coneangle", [30.]),
                 Parameter::floats("conedelta", [5.]),
             ],
@@ -324,11 +323,7 @@ pub(crate) fn make_body_with_cube_at(
             vec![
                 rgb("L", [1.5, 1.5, 1.5]),
                 floats("from", "point3", [0., 0., 0.]),
-                floats(
-                    "to",
-                    "point3",
-                    coordinate_system.up_vector().map(|value| -value),
-                ),
+                floats("to", "point3", light_up.map(|value| -value)),
             ],
         ),
         "light.infinite" => (
@@ -341,7 +336,7 @@ pub(crate) fn make_body_with_cube_at(
     if let Some(view) = view
         && matches!(preset.name, "light.spot" | "light.distant")
     {
-        let position = raised_light_position(view, coordinate_system.up_vector());
+        let position = raised_light_position(view, light_up);
         if let Some(to) = parameters
             .iter_mut()
             .find(|parameter| parameter.name == "to")
@@ -362,11 +357,13 @@ pub(crate) fn make_body_with_cube_at(
             .iter_mut()
             .find(|parameter| parameter.name == "power")
     {
-        let up = coordinate_system.up_vector();
-        let position = raised_light_position(view, up);
-        let height_squared = (0..3)
-            .map(|axis| (position[axis] - view.look_at[axis]).powi(2))
-            .sum::<f64>();
+        let position = raised_light_position(view, light_up);
+        // The irradiance falls off with the world-space height.
+        let rise = transform_direction(
+            inherited,
+            std::array::from_fn(|axis| position[axis] - view.look_at[axis]),
+        );
+        let height_squared = dot(rise, rise);
         power.values = ParameterValues::Floats(vec![FloatValue::Finite(placed_light_power(
             preset.name,
             height_squared,
@@ -404,7 +401,7 @@ pub(crate) fn make_body_with_cube_at(
             preset.name,
             "light.point" | "light.spot" | "light.distant" | "area.quad" | "area.sphere"
         ) {
-            raised_light_position(view, coordinate_system.up_vector())
+            raised_light_position(view, light_up)
         } else if preset.category == "shape" {
             // The caller (core) has moved the view so its look-at point
             // sits on the scene floor. The view is in the parent's local
@@ -565,6 +562,21 @@ fn shape_lowest_point(preset: &str, size: f64, direction: [f64; 3]) -> [f64; 3] 
             lowest(direction[2], 0.5 * size),
         ],
         _ => [0.; 3],
+    }
+}
+
+/// World `up` as a unit direction in the local space `inherited` maps to
+/// world; the world value when the transform is singular.
+fn local_up(inherited: Mat4, up: [f64; 3]) -> [f64; 3] {
+    let Some(world_to_local) = inverse(inherited) else {
+        return up;
+    };
+    let local = transform_direction(world_to_local, up);
+    let length = dot(local, local).sqrt();
+    if length > 1e-12 {
+        local.map(|value| value / length)
+    } else {
+        up
     }
 }
 
