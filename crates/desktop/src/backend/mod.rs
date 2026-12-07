@@ -590,6 +590,8 @@ pub enum Update {
         /// This answer completes a Timeline-panel scrub.
         seek: bool,
     },
+    /// Frames wall-clock playback skipped during the current play run.
+    AnimationDropped(u64),
     AnimationTimelines {
         project: Value,
         timelines: Vec<Value>,
@@ -851,6 +853,7 @@ struct Display {
     animation_fps: Option<u32>,
     animation_duration_seconds: Option<f64>,
     animation_playing: bool,
+    animation_looping: bool,
     /// The frame whose GPU apply completed most recently, the frame an
     /// advance is waiting to display, and when the shown frame landed.
     animation_shown_frame: Option<u64>,
@@ -860,6 +863,17 @@ struct Display {
     render_animation_frame: Option<u64>,
     animation_awaiting_frame: Option<u64>,
     animation_frame_shown_at: Option<Instant>,
+    /// Wall-clock playback anchor. `animation_play_start_frame` is an
+    /// absolute frame index (it keeps growing across loop wraps), so the
+    /// wanted frame is this frame plus the elapsed frame periods.
+    animation_play_started_at: Option<Instant>,
+    animation_play_start_frame: u64,
+    /// Absolute frame index of the requested frame and of the frame most
+    /// recently shown, for the dropped-frame count.
+    animation_pending_absolute: Option<u64>,
+    animation_shown_absolute: Option<u64>,
+    /// Frames skipped to keep playback on the wall clock this play run.
+    animation_dropped_frames: u64,
     /// When the next animation.state poll follows external ctl/MCP control.
     animation_state_due: Option<Instant>,
     /// Last state sent to the window, so idle polling does not repaint it.

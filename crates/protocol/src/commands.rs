@@ -284,6 +284,10 @@ pub struct AnimationPauseParams {
 pub struct AnimationAdvanceParams {
     pub project: crate::project::ProjectRef,
     pub from_frame: u64,
+    /// Jump straight to this frame instead of advancing one frame. The
+    /// target is clamped to the last frame, or wrapped when looping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_frame: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

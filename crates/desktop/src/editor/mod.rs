@@ -162,6 +162,8 @@ struct Session {
     /// Session-only animation state, timeline list and the selected payload
     /// the Timeline panel draws.
     pub(super) animation_state: Option<protocol::commands::AnimationState>,
+    /// Frames skipped by wall-clock playback during the current play run.
+    pub(super) animation_dropped_frames: u64,
     pub(super) animation_timelines: Vec<serde_json::Value>,
     /// Clip id → file name for the selected timeline's bands.
     pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,

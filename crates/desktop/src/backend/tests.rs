@@ -2321,11 +2321,17 @@ fn an_export_puts_its_warnings_in_the_console() {
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -2442,11 +2448,17 @@ fn a_settled_save_logs_one_console_line() {
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -2596,11 +2608,17 @@ fn a_refused_job_submission_settles_its_form() {
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -2711,11 +2729,17 @@ fn parallel_imports_each_deliver_their_reports() {
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -2941,11 +2965,17 @@ pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiv
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -4317,11 +4347,17 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         animation_fps: None,
         animation_duration_seconds: None,
         animation_playing: false,
+        animation_looping: false,
         animation_shown_frame: None,
         animation_applied_frame: None,
         render_animation_frame: None,
         animation_awaiting_frame: None,
         animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
         animation_state_due: None,
         animation_state_cache: Value::Null,
         pose_needs_sync: false,
@@ -4453,6 +4489,14 @@ fn animation_ready_display() -> AnimationDisplay {
 }
 
 fn animation_ready_display_from(source: &str) -> AnimationDisplay {
+    animation_ready_display_with_timing(source, 24, 1.0)
+}
+
+fn animation_ready_display_with_timing(
+    source: &str,
+    fps: u32,
+    duration_seconds: f64,
+) -> AnimationDisplay {
     let (temp, host, project) = native_project(source);
     let core = host.handle();
     request(
@@ -4538,7 +4582,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
     let clip = project::AnimationClip {
         default_binding: None,
         format: 1,
-        duration_seconds: 1.0,
+        duration_seconds,
         channels: vec![project::AnimationChannel {
             target_path: vec![],
             property: project::AnimationProperty::Translation,
@@ -4551,7 +4595,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
                     out_tangent: None,
                 },
                 project::AnimationKey {
-                    time_seconds: 1.0,
+                    time_seconds: duration_seconds,
                     value: vec![5.0, 0.0, 0.0],
                     in_tangent: None,
                     out_tangent: None,
@@ -4561,8 +4605,8 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
     };
     let timeline = project::AnimationTimeline {
         format: 1,
-        fps: 24,
-        duration_seconds: 1.0,
+        fps,
+        duration_seconds,
         tracks: vec![project::AnimationTrack {
             name: None,
             binding: "Actor".into(),
@@ -4571,7 +4615,7 @@ fn animation_ready_display_from(source: &str) -> AnimationDisplay {
                 clip: clip_id,
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
-                duration_seconds: 1.0,
+                duration_seconds,
             }],
         }],
     };
@@ -5385,7 +5429,16 @@ fn start_animation_playback(animation: &mut AnimationDisplay) {
 }
 
 fn request_next_playback_frame(animation: &mut AnimationDisplay) {
-    animation.display.animation_frame_shown_at = Some(Instant::now() - Duration::from_millis(100));
+    // Put the wall-clock anchor exactly one frame behind the shown frame,
+    // so this request asks for the next frame without skipping.
+    let fps = animation.display.animation_fps.unwrap_or(24).max(1);
+    let shown = animation
+        .display
+        .animation_shown_frame
+        .unwrap_or(animation.display.animation_frame);
+    animation.display.animation_play_start_frame = shown;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / f64::from(fps)));
     animation.display.poll_animation();
 }
 
@@ -5403,26 +5456,216 @@ fn pending_frame_ids(
 }
 
 #[test]
-fn playback_advances_every_displayed_frame_and_stops_at_the_end() {
+fn playback_requests_wall_clock_frames_and_stops_at_the_end() {
     let mut animation = animation_ready_display();
     start_animation_playback(&mut animation);
-    for expected in 1..=24u64 {
+    for expected in 1..=23u64 {
         request_next_playback_frame(&mut animation);
         let state = animation_core_state(&animation);
-        if expected < 24 {
-            assert_eq!(state["frame"], expected);
-            assert_eq!(state["playing"], true);
-            assert_eq!(animation.display.animation_awaiting_frame, Some(expected));
-            // Completion is delayed: another poll must not skip ahead.
-            request_next_playback_frame(&mut animation);
-            assert_eq!(animation_core_state(&animation)["frame"], expected);
-            accept_animation_update(&mut animation);
-            assert_eq!(animation.display.animation_shown_frame, Some(expected));
-        } else {
-            assert_eq!(state["frame"], 23);
-            assert_eq!(state["playing"], false);
-        }
+        assert_eq!(state["frame"], expected);
+        // Reaching the last frame ends a non-looping play run.
+        assert_eq!(state["playing"], expected < 23);
+        assert_eq!(animation.display.animation_awaiting_frame, Some(expected));
+        // Completion is delayed: another poll must not queue a second
+        // request while this frame is outstanding.
+        request_next_playback_frame(&mut animation);
+        assert_eq!(animation_core_state(&animation)["frame"], expected);
+        accept_animation_update(&mut animation);
+        assert_eq!(animation.display.animation_shown_frame, Some(expected));
     }
+    request_next_playback_frame(&mut animation);
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 23);
+    assert_eq!(state["playing"], false);
+}
+
+#[test]
+fn playback_skips_to_the_wall_clock_frame_and_counts_dropped_frames() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    while animation.updates.try_recv().is_ok() {}
+
+    // 100 ms at 24 fps is frame 2: frame 1 is skipped.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at = Some(Instant::now() - Duration::from_millis(100));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 2);
+    assert_eq!(state["playing"], true);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(2));
+    assert_eq!(animation.display.animation_dropped_frames, 1);
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::AnimationDropped(1))),
+        "the dropped count reaches the window"
+    );
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(2));
+
+    // 250 ms is frame 6: frames 3, 4 and 5 are skipped.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at = Some(Instant::now() - Duration::from_millis(250));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 6);
+    assert_eq!(animation.display.animation_dropped_frames, 4);
+}
+
+#[test]
+fn looping_playback_wraps_on_the_wall_clock_and_keeps_the_dropped_count() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+
+    // Reach frame 22 with one request.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(22.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 22);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(22));
+
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":true}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    let dropped = animation.display.animation_dropped_frames;
+
+    // Two frames later the clock is at absolute frame 24, which wraps to
+    // timeline frame 0 and skips frame 23.
+    animation.display.animation_play_start_frame = 22;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(2.0 / 24.0));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 0);
+    assert_eq!(state["playing"], true);
+    assert_eq!(state["looping"], true);
+    assert_eq!(animation.display.animation_dropped_frames, dropped + 1);
+    assert_eq!(animation.display.animation_play_start_frame, 24);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+
+    // The next frame follows from the rebased anchor.
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    assert_eq!(animation.display.animation_dropped_frames, dropped + 1);
+}
+
+#[test]
+fn disabling_loop_reanchors_playback_to_the_current_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+
+    // Reach frame 22, then wrap once while looping so the absolute anchor
+    // sits past the last timeline frame.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(22.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 22);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(22));
+
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":true}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.animation_play_start_frame = 22;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(2.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    assert_eq!(animation.display.animation_play_start_frame, 24);
+
+    // The Timeline's Loop toggle sends AnimationPlay without moving the
+    // playhead.
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":false}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    assert!(!animation.display.animation_looping);
+    assert_eq!(animation.display.animation_play_start_frame, 0);
+
+    // One frame later playback continues with frame 1 instead of
+    // clamping the stale absolute anchor to the last frame.
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / 24.0));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 1);
+    assert_eq!(state["playing"], true);
+}
+
+#[test]
+fn single_frame_playback_reaches_the_stop_transition() {
+    let mut animation = animation_ready_display_with_timing(
+        "WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+        24,
+        1.0 / 24.0,
+    );
+    start_animation_playback(&mut animation);
+    assert_eq!(animation.display.animation_fps, Some(24));
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+
+    // The only frame is already shown, but core still has to see the
+    // advance that ends a non-looping run.
+    request_next_playback_frame(&mut animation);
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 0);
+    assert_eq!(state["playing"], false);
+    assert!(!animation.display.animation_playing);
+}
+
+#[test]
+fn external_pause_is_observed_while_a_frame_is_outstanding() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+
+    // ctl/MCP pauses without moving the pose generation.
+    let core = animation._host.handle();
+    let paused = request(
+        &core,
+        Method::AnimationPause,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap();
+    assert_eq!(paused["playing"], false);
+    assert_eq!(
+        paused["pose_generation"],
+        json!(animation.display.animation_pose_generation)
+    );
+
+    // The bounded state poll must still run while the frame is in flight.
+    animation.display.animation_state_due = None;
+    animation.display.poll_animation();
+    assert!(!animation.display.animation_playing);
+    assert_eq!(animation.display.animation_awaiting_frame, None);
 }
 
 fn ack_pending_frame(

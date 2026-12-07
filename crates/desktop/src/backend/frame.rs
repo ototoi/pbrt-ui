@@ -123,6 +123,8 @@ impl Display {
                 } => {
                     self.render_in_flight = false;
                     let shows_frame = self.render_animation_frame.take();
+                    let shows_absolute =
+                        shows_frame.and_then(|_| self.animation_pending_absolute.take());
                     if Some(&key) != self.project_preview_key.as_ref()
                         || self.preview_update.is_some()
                         || self.render_pose_generation != self.animation_pose_generation
@@ -135,6 +137,7 @@ impl Display {
                         // Playback's frame period starts when the frame is
                         // on screen, not when its pose reached the GPU.
                         self.animation_shown_frame = Some(shown);
+                        self.animation_shown_absolute = Some(shows_absolute.unwrap_or(shown));
                         self.animation_awaiting_frame = None;
                         self.animation_frame_shown_at = Some(Instant::now());
                     }
@@ -164,6 +167,8 @@ impl Display {
                         && self.animation_timeline.is_some()
                     {
                         self.animation_shown_frame = Some(shown);
+                        self.animation_shown_absolute =
+                            Some(self.animation_pending_absolute.take().unwrap_or(shown));
                         self.animation_awaiting_frame = None;
                         self.animation_frame_shown_at = Some(Instant::now());
                     }

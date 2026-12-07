@@ -624,6 +624,7 @@ impl EditorPanel {
         let read_only = session.document().is_read_only();
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
+        let dropped = session.animation_dropped_frames;
         let looping = session.loop_enabled;
         let time = state.as_ref().map_or(0.0, |state| state.time_seconds);
         let frame = state.as_ref().map_or(0, |state| state.frame);
@@ -721,7 +722,11 @@ impl EditorPanel {
             .tooltip("Loop playback")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
 
-        let time_label = format!("{time:.3} s   frame {frame}");
+        let time_label = if playing && dropped > 0 {
+            format!("{time:.3} s   frame {frame}   dropped {dropped}")
+        } else {
+            format!("{time:.3} s   frame {frame}")
+        };
         // The length is edited here: keys and clips past the end need a longer timeline.
         let duration_control = if let Some(input) = self.timeline.duration_edit.clone() {
             div()
