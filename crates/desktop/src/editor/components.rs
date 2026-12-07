@@ -204,6 +204,9 @@ pub fn is_main_parameter(
                 || (implementation == "spot" && matches!(name, "coneangle" | "conedelta"))
         }
         "camera" => matches!(name, "fov" | "lensradius" | "focaldistance"),
+        "film" => matches!(name, "filename" | "xresolution" | "yresolution"),
+        "sampler" => name == "pixelsamples",
+        "integrator" => false,
         _ => true,
     }
 }
@@ -677,6 +680,54 @@ mod tests {
         );
         assert_eq!(parameter_label("camera", "fov"), None);
         assert_eq!(parameter_label("light", "lensradius"), None);
+    }
+
+    /// Render Settings keeps resolution, sample count and the output name
+    /// on the first screen; every other Film, Sampler and Integrator row
+    /// folds into Details.
+    #[test]
+    fn render_settings_main_rows_are_resolution_samples_and_output() {
+        for name in ["filename", "xresolution", "yresolution"] {
+            assert!(is_main_parameter("film", "rgb", name, false), "{name}");
+        }
+        for name in [
+            "pixelbounds",
+            "cropwindow",
+            "scale",
+            "diagonal",
+            "maxcomponentvalue",
+            "iso",
+            "whitebalance",
+            "sensor",
+        ] {
+            assert!(!is_main_parameter("film", "rgb", name, false), "{name}");
+        }
+        assert!(is_main_parameter(
+            "sampler",
+            "zsobol",
+            "pixelsamples",
+            false
+        ));
+        for name in ["randomization", "seed"] {
+            assert!(
+                !is_main_parameter("sampler", "zsobol", name, false),
+                "{name}"
+            );
+        }
+        // The stratified sampler's own counts are Details too.
+        assert!(!is_main_parameter(
+            "sampler",
+            "stratified",
+            "xsamples",
+            false
+        ));
+        assert!(!is_main_parameter("integrator", "path", "maxdepth", false));
+        assert!(!is_main_parameter(
+            "integrator",
+            "path",
+            "lightsamplestrategy",
+            false
+        ));
     }
 
     #[test]
