@@ -476,7 +476,14 @@ impl Display {
                         position: self.camera.eye,
                         look_at: self.camera.target,
                     };
-                    match crate::editor::align_camera_edit(&node_id, coordinate_system, view) {
+                    // The viewport camera carries the followed camera's
+                    // roll; the preset's scene-up convention would remove it.
+                    match crate::editor::align_camera_edit_with_up(
+                        &node_id,
+                        coordinate_system,
+                        view,
+                        self.camera.up,
+                    ) {
                         Some(edit) => {
                             // Reuse the normal Apply path (revision check,
                             // inspector refresh, one undo step).

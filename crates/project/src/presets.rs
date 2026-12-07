@@ -647,7 +647,25 @@ pub fn camera_pose(
     coordinate_system: CoordinateSystem,
     view: Option<PresetView>,
 ) -> Option<CameraPose> {
-    let up = coordinate_system.up_vector();
+    camera_pose_inner(coordinate_system, view, coordinate_system.up_vector())
+}
+
+/// A camera pose from an explicit view and up vector, so committing
+/// viewport navigation to a followed camera keeps the roll the viewport
+/// shows instead of re-rolling it around the scene's up axis.
+pub fn camera_pose_with_up(
+    coordinate_system: CoordinateSystem,
+    view: PresetView,
+    up: [f64; 3],
+) -> Option<CameraPose> {
+    camera_pose_inner(coordinate_system, Some(view), up)
+}
+
+fn camera_pose_inner(
+    coordinate_system: CoordinateSystem,
+    view: Option<PresetView>,
+    up: [f64; 3],
+) -> Option<CameraPose> {
     let (position, look_at) = match view {
         Some(view) => (view.position, view.look_at),
         None => {

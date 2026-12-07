@@ -5440,6 +5440,61 @@ fn follow_drag_commits_one_undoable_matrix_edit_without_changing_fov() {
 }
 
 #[test]
+fn follow_drag_preserves_the_cameras_rolled_up_vector() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 1 0 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project: project.clone(),
+        node_id: camera_id.to_string(),
+    }]);
+    let before = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+    let before_matrix: [f64; 16] =
+        serde_json::from_value(before["camera_to_world"].clone()).unwrap();
+    let before_up = [before_matrix[1], before_matrix[5], before_matrix[9]];
+    assert!(
+        before_up[0] > 0.9,
+        "the followed camera is rolled onto its side: {before_up:?}"
+    );
+
+    animation.display.handle_commands([Command::Pan(0.1, 0.05)]);
+    let project = current_reference(&core);
+    animation
+        .display
+        .handle_commands([Command::AlignFollowCamera {
+            project,
+            node_id: camera_id.to_string(),
+            coordinate_system: project::CoordinateSystem::default(),
+        }]);
+    let after = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let after_matrix: [f64; 16] = serde_json::from_value(after["camera_to_world"].clone()).unwrap();
+    let after_up = [after_matrix[1], after_matrix[5], after_matrix[9]];
+    for axis in 0..3 {
+        assert!(
+            (after_up[axis] - before_up[axis]).abs() < 1e-9,
+            "pan must keep the followed camera's up: {after_up:?} vs {before_up:?}"
+        );
+    }
+}
+
+#[test]
 fn following_a_missing_camera_reports_it_lost() {
     let mut animation = animation_ready_display();
     let core = animation._host.handle();
