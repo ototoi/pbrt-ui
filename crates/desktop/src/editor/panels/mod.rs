@@ -125,6 +125,7 @@ impl EditorPanel {
                 .flatten(),
             job_times: Default::default(),
             timeline: super::timeline::TimelinePanel::new(),
+            timeline_start_input: None,
         }
     }
 }

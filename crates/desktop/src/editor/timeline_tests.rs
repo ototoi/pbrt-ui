@@ -46,6 +46,28 @@ fn clip_drop_time_uses_the_pointer_and_frame_grid() {
 }
 
 #[test]
+fn clip_start_field_accepts_nonnegative_seconds() {
+    assert_eq!(parse_start_seconds("0"), Some(0.0));
+    assert_eq!(parse_start_seconds(" 1.5 s"), Some(1.5));
+    assert_eq!(parse_start_seconds("2"), Some(2.0));
+    assert_eq!(parse_start_seconds("-0.1"), None);
+    assert_eq!(parse_start_seconds("nan"), None);
+    assert_eq!(parse_start_seconds("inf"), None);
+    assert_eq!(parse_start_seconds("abc"), None);
+}
+
+#[test]
+fn duplicate_places_a_full_clip_at_the_end_on_the_same_track() {
+    let clip = project::AssetId::new();
+    let operation = duplicate_placement_operation("Ball", clip, 0.5, 1.25);
+    assert_eq!(operation["kind"], "place_clip");
+    assert_eq!(operation["binding"], "Ball");
+    assert_eq!(operation["clip"], serde_json::json!(clip));
+    assert_eq!(operation["start_seconds"], 1.75);
+    assert_eq!(placement_end(0.5, 1.25), 1.75);
+}
+
+#[test]
 fn clip_drag_snaps_to_frames_zero_playhead_and_clip_ends() {
     let fps = 24;
     let pps = 100.0;

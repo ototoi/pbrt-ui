@@ -167,6 +167,8 @@ struct Session {
     pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,
     pub(super) animation_timeline: Option<project::AnimationTimeline>,
     pub(super) animation_timeline_id: Option<String>,
+    /// The clip selected in the Timeline; the Inspector shows and edits it.
+    pub(super) selected_timeline_placement: Option<uuid::Uuid>,
     pub(super) animation_timeline_error: Option<String>,
     /// Transport loop preference shared by the Scene and Timeline panels;
     /// the Loop button and the next play request use this value.
@@ -373,6 +375,8 @@ struct EditorPanel {
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
     timeline: timeline::TimelinePanel,
+    /// The Inspector's editable start field for the selected clip.
+    timeline_start_input: Option<timeline::TimelineStartEdit>,
 }
 struct Workspace {
     layout_revision: u64,

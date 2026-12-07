@@ -1,6 +1,7 @@
 //! Timeline panel: playback, scrubbing, track and placement editing.
 use super::{EditorPanel, Session};
 use crate::backend::{Command, Follow};
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -176,6 +177,39 @@ pub(super) fn parse_fps(text: &str) -> Option<u32> {
     (1..=240).contains(&fps).then_some(fps)
 }
 
+/// The start field accepts zero and any finite nonnegative number of
+/// seconds, with an optional trailing "s".
+pub(super) fn parse_start_seconds(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let seconds = text
+        .strip_suffix('s')
+        .unwrap_or(text)
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
+}
+
+pub(super) fn placement_end(start_seconds: f64, duration_seconds: f64) -> f64 {
+    start_seconds + duration_seconds
+}
+
+/// Duplicate places a full clip at the end of the source placement on the
+/// same track. The core assigns the new placement its own id.
+pub(super) fn duplicate_placement_operation(
+    binding: &str,
+    clip: project::AssetId,
+    start_seconds: f64,
+    duration_seconds: f64,
+) -> Value {
+    json!({
+        "kind": "place_clip",
+        "binding": binding,
+        "clip": clip,
+        "start_seconds": placement_end(start_seconds, duration_seconds),
+    })
+}
+
 /// The edits a node drop sends, in one transaction: an Animator named by the
 /// node's label when it has none, then the track rename or a new track.
 pub(super) fn node_binding_edits(
@@ -234,7 +268,6 @@ pub(super) fn key_hit(x: f32, marker_x: f32) -> bool {
 
 /// Convert a pointer timeline time to a frame-snapped clip time and back to
 /// the timeline time the edit should send.
-#[cfg(test)]
 pub(super) fn frame_at_time(time: f64, fps: u32) -> u64 {
     (time.max(0.0) * f64::from(fps.max(1))).floor() as u64
 }
@@ -247,6 +280,21 @@ pub(super) fn clamp_seek_time(time: f64, duration: f64) -> f64 {
     // Seek requires 0 <= time < duration.
     let last = f64::from_bits(duration.to_bits() - 1);
     time.clamp(0.0, last)
+}
+
+fn inspector_clip_row(label: &str, value: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .py(px(2.))
+        .child(
+            div()
+                .w(px(92.))
+                .flex_shrink_0()
+                .text_color(rgb(0x9098a6))
+                .child(label.to_owned()),
+        )
+        .child(div().flex_1().min_w_0().child(value))
 }
 
 /// A band's label: the clip's file name, or a short id while unknown.
@@ -345,9 +393,15 @@ struct TimelineMetrics {
     pps: f64,
 }
 
+pub(super) struct TimelineStartEdit {
+    pub placement: uuid::Uuid,
+    pub binding: String,
+    pub start_seconds: f64,
+    pub input: Entity<InputState>,
+}
+
 pub(super) struct TimelinePanel {
     pub zoom: f32,
-    pub selected_placement: Option<uuid::Uuid>,
     pub drag_preview: Option<PlacementPreview>,
     pub drag_grab_offset: f64,
     pub selected_key: Option<SelectedCameraKey>,
@@ -365,7 +419,6 @@ impl TimelinePanel {
     pub(super) fn new() -> Self {
         Self {
             zoom: 1.0,
-            selected_placement: None,
             drag_preview: None,
             drag_grab_offset: 0.0,
             selected_key: None,
@@ -402,6 +455,19 @@ impl Render for DragLabel {
 }
 
 impl Session {
+    /// Select the clip the Inspector shows. Selection is session state, not
+    /// an edit, so it never enters the Undo history.
+    pub(super) fn select_timeline_placement(
+        &mut self,
+        placement: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_timeline_placement != placement {
+            self.selected_timeline_placement = placement;
+            cx.notify();
+        }
+    }
+
     /// Latest-only scrub: one seek in flight, replaced by the newest position.
     pub(super) fn timeline_scrub(&mut self, time: f64, cx: &mut Context<Self>) {
         self.animation_scrub_pending = Some(time);
@@ -509,6 +575,86 @@ impl EditorPanel {
         });
     }
 
+    /// The Inspector page for the clip selected in the Timeline. Returns
+    /// `None` when there is no valid selection, so the normal Inspector
+    /// target shows instead.
+    pub(super) fn timeline_clip_inspector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.session.read(cx);
+        let id = session.selected_timeline_placement?;
+        let timeline = session.animation_timeline.as_ref()?;
+        let (track, placement) = timeline.tracks.iter().find_map(|track| {
+            track
+                .placements
+                .iter()
+                .find(|placement| placement.id == id)
+                .map(|placement| (track, placement))
+        })?;
+        let clip_name = clip_label(&session.animation_clip_names, placement.clip);
+        let fps = Self::session_fps(session);
+        let frame = frame_at_time(placement.start_seconds, fps);
+        let start_input = self
+            .timeline_start_input
+            .as_ref()
+            .filter(|edit| {
+                edit.placement == id
+                    && edit.binding == track.binding
+                    && (edit.start_seconds - placement.start_seconds).abs() < 1e-9
+            })
+            .map(|edit| edit.input.clone());
+        let start_value = if let Some(input) = start_input {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(88.)).child(Input::new(&input).xsmall()))
+                .child(
+                    div()
+                        .text_color(rgb(0x9098a6))
+                        .child(format!("s · frame {frame}")),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .child(format!("{:.3} s · frame {frame}", placement.start_seconds))
+                .into_any_element()
+        };
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_2()
+                    .child(Icon::new(assets::IconName::Clapperboard).size(px(18.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(clip_name),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x9098a6))
+                                    .truncate()
+                                    .child(format!("clip on track {}", track.binding)),
+                            ),
+                    ),
+            )
+            .child(inspector_clip_row("Start", start_value))
+            .child(inspector_clip_row(
+                "Length",
+                div().child(format!("{:.3} s", placement.duration_seconds)),
+            ));
+        Some(page.into_any_element())
+    }
+
     /// Delete removes the selected band. Bound on the panel wrapper because
     /// that element holds the panel's focus handle.
     pub(super) fn timeline_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -518,7 +664,7 @@ impl EditorPanel {
         if matches!(event.keystroke.key.as_str(), "delete" | "backspace") {
             if let Some(key) = self.timeline.selected_key.clone() {
                 self.delete_camera_key(key.placement, key.clip_time, cx);
-            } else if let Some(placement) = self.timeline.selected_placement {
+            } else if let Some(placement) = self.session.read(cx).selected_timeline_placement {
                 self.remove_placement(placement, cx);
             }
         }
@@ -674,6 +820,7 @@ impl EditorPanel {
             })
             .unwrap_or_default();
         let read_only = session.document().is_read_only();
+        let selected_placement = session.selected_timeline_placement;
         let selected_timeline = session.animation_timeline_id.clone();
         let playing = state.as_ref().is_some_and(|state| state.playing);
         let looping = session.loop_enabled;
@@ -845,6 +992,7 @@ impl EditorPanel {
                         self.timeline_track(
                             track,
                             metrics,
+                            selected_placement,
                             TimelineTrackContext {
                                 clips: &clips,
                                 clip_payloads: &clip_payloads,
@@ -1097,6 +1245,7 @@ impl EditorPanel {
         &mut self,
         track: &project::AnimationTrack,
         metrics: TimelineMetrics,
+        selected_placement: Option<uuid::Uuid>,
         context: TimelineTrackContext<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1172,9 +1321,12 @@ impl EditorPanel {
             let start = preview.unwrap_or(placement.start_seconds);
             let x = time_to_x(start, duration, f64::from(available), zoom);
             let width = (placement.duration_seconds * pps).max(6.0) as f32;
-            let selected = self.timeline.selected_placement == Some(placement.id);
+            let selected = selected_placement == Some(placement.id);
             let placement_id = placement.id;
             let placement_start = placement.start_seconds;
+            let menu_binding = track.binding.clone();
+            let menu_clip = placement.clip;
+            let menu_duration = placement.duration_seconds;
             let band = div()
                 .id(SharedString::from(format!(
                     "timeline-placement-{placement_id}"
@@ -1205,7 +1357,9 @@ impl EditorPanel {
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         // Delete reaches the panel only while it holds focus.
                         this.focus.focus(window, cx);
-                        this.timeline.selected_placement = Some(placement_id);
+                        this.session.update(cx, |session, cx| {
+                            session.select_timeline_placement(Some(placement_id), cx)
+                        });
                         this.timeline.selected_key = None;
                         let bounds = this.timeline.content_bounds.get();
                         let x = f32::from(event.position.x - bounds.origin.x);
@@ -1222,11 +1376,42 @@ impl EditorPanel {
                 )
                 .context_menu({
                     let this = cx.entity().downgrade();
+                    let menu_binding = menu_binding.clone();
                     move |menu, _, _| {
-                        let this = this.clone();
+                        let this_delete = this.clone();
+                        let this_move = this.clone();
+                        let this_duplicate = this.clone();
+                        let move_binding = menu_binding.clone();
+                        let duplicate_binding = menu_binding.clone();
                         menu.item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| {
+                            let _ = this_delete.update(cx, |this, cx| {
                                 this.remove_placement(placement_id, cx);
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new("Move to Playhead").on_click(move |_, _, cx| {
+                                let _ = this_move.update(cx, |this, cx| {
+                                    let time = this
+                                        .session
+                                        .read(cx)
+                                        .animation_state
+                                        .as_ref()
+                                        .map_or(0.0, |state| state.time_seconds);
+                                    this.move_placement(placement_id, &move_binding, time, cx);
+                                });
+                            }),
+                        )
+                        .item(PopupMenuItem::new("Duplicate").on_click(move |_, _, cx| {
+                            let _ = this_duplicate.update(cx, |this, cx| {
+                                let operation = duplicate_placement_operation(
+                                    &duplicate_binding,
+                                    menu_clip,
+                                    placement_start,
+                                    menu_duration,
+                                );
+                                this.session.update(cx, |session, cx| {
+                                    session.timeline_operation(operation, cx);
+                                });
                             });
                         }))
                     }
@@ -1276,7 +1461,9 @@ impl EditorPanel {
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 this.focus.focus(window, cx);
-                                this.timeline.selected_placement = None;
+                                this.session.update(cx, |session, cx| {
+                                    session.select_timeline_placement(None, cx)
+                                });
                                 this.timeline.selected_key = Some(SelectedCameraKey {
                                     placement: placement_id,
                                     clip_time: key_time,
@@ -1404,7 +1591,9 @@ impl EditorPanel {
                     })
                     .map(|preview| preview.start_seconds);
                 this.timeline.drag_preview = None;
-                this.timeline.selected_placement = Some(drag.placement);
+                this.session.update(cx, |session, cx| {
+                    session.select_timeline_placement(Some(drag.placement), cx)
+                });
                 if let Some(start) = start {
                     this.move_placement(drag.placement, &move_binding, start, cx);
                 }
@@ -1885,8 +2074,8 @@ impl EditorPanel {
         if self.session.read(cx).document().is_read_only() {
             return;
         }
-        self.timeline.selected_placement = None;
         self.session.update(cx, |session, cx| {
+            session.select_timeline_placement(None, cx);
             session
                 .timeline_operation(json!({"kind":"remove_placement","placement":placement}), cx);
         });
