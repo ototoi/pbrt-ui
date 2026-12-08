@@ -275,16 +275,20 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
     scene.nodes.get_mut(&shape_id).unwrap().animator = Some(Animator {
         binding: "Actor".into(),
     });
+    let wrapper = Node::new(
+        "Shape wrapper",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, shape_id],
+            owned_object: Some(shape_id),
+            parent_camera: None,
+        },
+    );
     scene.nodes.insert(transform.id, transform);
-    let state_id = scene
-        .nodes
-        .keys()
-        .find(|id| **id != scene.world && **id != shape_id)
-        .copied()
-        .unwrap();
+    let wrapper_id = wrapper.id;
+    scene.nodes.insert(wrapper_id, wrapper);
     if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
-        children.push(state_id);
-        children.push(shape_id);
+        children.push(wrapper_id);
     }
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
 

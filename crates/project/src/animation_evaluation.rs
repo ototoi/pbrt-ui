@@ -531,8 +531,9 @@ impl PreparedAnimation {
     }
 
     /// Track bindings and the scene nodes each one resolves to, for the
-    /// Timeline panel's key controls.
-    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String)>)> {
+    /// Timeline panel's key controls. The bool reports whether the node carries
+    /// the binding itself rather than inheriting it from a definition.
+    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String, bool)>)> {
         let Some(scene) = self.document.scene(Some(self.scene_id)) else {
             return Vec::new();
         };
@@ -557,7 +558,11 @@ impl PreparedAnimation {
                             NodeKind::Instance { .. } => "instance",
                             _ => return None,
                         };
-                        Some((id, kind.to_owned()))
+                        let own_animator = node
+                            .animator
+                            .as_ref()
+                            .is_some_and(|animator| animator.binding == track.binding);
+                        Some((id, kind.to_owned(), own_animator))
                     })
                     .collect();
                 (track.binding.clone(), nodes)
@@ -1537,57 +1542,71 @@ fn prepare_target(
     } else {
         let (parent, index) =
             find_parent(scene, target).ok_or("object has no local transform scope")?;
-        let children = scope_children(scene, parent);
-        let run_end = index;
-        let mut transform_ids = Vec::new();
-        let mut state_ops = Vec::new();
-        for id in &children[..run_end] {
-            match scene.nodes.get(id).map(|n| &n.data) {
-                Some(NodeKind::State {
-                    operation: StateOperation::Transform(op),
-                }) => {
-                    transform_ids.push(*id);
-                    state_ops.push(op.clone());
+        if !object_owns_parent_run(scene, parent, target) {
+            // The run before a non-dedicated object belongs to its parent
+            // scope, just as the scene graph's local-transform editor treats
+            // it. The object adds its own local transform at its position.
+            (
+                parent,
+                index,
+                Vec::new(),
+                Mat4::identity(),
+                Mat4::identity(),
+                None,
+            )
+        } else {
+            let children = scope_children(scene, parent);
+            let run_end = index;
+            let mut transform_ids = Vec::new();
+            let mut state_ops = Vec::new();
+            for id in &children[..run_end] {
+                match scene.nodes.get(id).map(|n| &n.data) {
+                    Some(NodeKind::State {
+                        operation: StateOperation::Transform(op),
+                    }) => {
+                        transform_ids.push(*id);
+                        state_ops.push(op.clone());
+                    }
+                    Some(NodeKind::State {
+                        operation:
+                            StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
+                    }) => {
+                        return Err(
+                            "named coordinate system reset cannot be isolated for timeline evaluation"
+                                .into(),
+                        );
+                    }
+                    _ => {}
                 }
-                Some(NodeKind::State {
-                    operation:
-                        StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
-                }) => {
-                    return Err(
-                        "named coordinate system reset cannot be isolated for timeline evaluation"
-                            .into(),
-                    );
-                }
-                _ => {}
             }
+            // Only transforms in the contiguous placement run may be replaced.
+            let contiguous = contiguous_transform_run(scene, parent, run_end);
+            transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
+            let first_transform = transform_ids.first().copied();
+            let entry = first_transform
+                .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
+                .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
+                .unwrap_or(Mat4::identity());
+            let exit = evaluated
+                .nodes
+                .get(&target)
+                .map(|s| s.transform)
+                .unwrap_or(entry);
+            let local = inverse(entry)
+                .ok_or("singular parent transform")?
+                .compose(exit);
+            (
+                parent,
+                scope_children(scene, parent)[..run_end]
+                    .iter()
+                    .position(|id| transform_ids.contains(id))
+                    .unwrap_or(run_end.saturating_sub(transform_ids.len())),
+                transform_ids.clone(),
+                entry,
+                local,
+                base_hint(scene, target, &transform_ids),
+            )
         }
-        // Only transforms in the contiguous placement run may be replaced.
-        let contiguous = contiguous_transform_run(scene, parent, run_end);
-        transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
-        let first_transform = transform_ids.first().copied();
-        let entry = first_transform
-            .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
-            .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
-            .unwrap_or(Mat4::identity());
-        let exit = evaluated
-            .nodes
-            .get(&target)
-            .map(|s| s.transform)
-            .unwrap_or(entry);
-        let local = inverse(entry)
-            .ok_or("singular parent transform")?
-            .compose(exit);
-        (
-            parent,
-            scope_children(scene, parent)[..run_end]
-                .iter()
-                .position(|id| transform_ids.contains(id))
-                .unwrap_or(run_end.saturating_sub(transform_ids.len())),
-            transform_ids.clone(),
-            entry,
-            local,
-            base_hint(scene, target, &transform_ids),
-        )
     };
     let _ = entry;
     let base_trs = base_trs_from_local(local, base_hint);
@@ -1686,6 +1705,19 @@ fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)>
         }
     }
     None
+}
+
+/// Whether the run before `target` is the object's own local transform: the
+/// same dedicated-group rule the scene graph's local-transform editor uses.
+fn object_owns_parent_run(scene: &SceneDocument, parent: NodeId, target: NodeId) -> bool {
+    parent != scene.world
+        && matches!(
+            scene.nodes.get(&parent).map(|node| &node.data),
+            Some(NodeKind::Scope {
+                owned_object: Some(owner),
+                ..
+            }) if *owner == target
+        )
 }
 
 fn is_object_node(node: &Node) -> bool {
