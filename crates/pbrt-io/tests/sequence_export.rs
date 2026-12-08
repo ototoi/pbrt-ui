@@ -737,6 +737,7 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
             local: Mat4::translation(1.0, 0.0, 0.0),
             node: shape_id,
             run_start: 1,
+            isolate_local: true,
         }],
         camera_to_world: Mat4::identity(),
         fov_degrees: 45.0,
@@ -764,6 +765,10 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
     assert!(text.contains("ActiveTransform EndTime"), "{text}");
     assert!(text.contains("TransformTimes 0 1"), "{text}");
     assert!(!text.contains("0.2"), "{text}");
+    let begin = text.find("AttributeBegin").unwrap();
+    let transform = text.find("ConcatTransform [").unwrap();
+    let end = text.find("AttributeEnd").unwrap();
+    assert!(begin < transform && transform < end, "{text}");
 }
 
 #[test]

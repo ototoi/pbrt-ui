@@ -79,6 +79,9 @@ pub struct ExportTarget {
     /// writer handle targets that have no transform run to replace.
     pub node: NodeId,
     pub run_start: usize,
+    /// Whether `local` belongs to the node alone and must be emitted in an
+    /// attribute scope, so it does not leak into following siblings.
+    pub isolate_local: bool,
 }
 
 /// The exportable pose of one frame: every target's local replacement plus
@@ -163,6 +166,8 @@ pub struct PreparedAnimation {
     timeline_duration: f64,
     fps: u32,
 }
+
+pub type BindingNodeInfo = (NodeId, String, bool);
 
 impl PreparedAnimation {
     pub fn prepare(
@@ -530,9 +535,10 @@ impl PreparedAnimation {
         &self.base_frame
     }
 
-    /// Track bindings and the scene nodes each one resolves to. Used by the
-    /// Timeline panel to tell a camera track from the other tracks.
-    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String)>)> {
+    /// Track bindings and the scene nodes each one resolves to, for the
+    /// Timeline panel's key controls. The bool reports whether the node carries
+    /// the binding itself rather than inheriting it from a definition.
+    pub fn binding_nodes(&self) -> Vec<(String, Vec<BindingNodeInfo>)> {
         let Some(scene) = self.document.scene(Some(self.scene_id)) else {
             return Vec::new();
         };
@@ -557,7 +563,11 @@ impl PreparedAnimation {
                             NodeKind::Instance { .. } => "instance",
                             _ => return None,
                         };
-                        Some((id, kind.to_owned()))
+                        let own_animator = node
+                            .animator
+                            .as_ref()
+                            .is_some_and(|animator| animator.binding == track.binding);
+                        Some((id, kind.to_owned(), own_animator))
                     })
                     .collect();
                 (track.binding.clone(), nodes)
@@ -678,6 +688,19 @@ impl PreparedAnimation {
                     .unwrap_or(target.base_local),
                 node: target.node,
                 run_start: target.run_start,
+                isolate_local: target.transform_ids.is_empty()
+                    && scene
+                        .and_then(|scene| scene.nodes.get(&target.node))
+                        .is_some_and(|node| {
+                            !matches!(
+                                node.data,
+                                NodeKind::Scope { .. }
+                                    | NodeKind::Entity {
+                                        entity: EntityKind::AreaLight,
+                                        ..
+                                    }
+                            )
+                        }),
             })
             .collect();
         let camera = self.render_camera();
@@ -887,6 +910,23 @@ fn evaluate_pose(
         ) {
             continue;
         }
+        // A non-dedicated object's local transform belongs to the object
+        // alone, so apply it at the object instead of leaving it in the
+        // parent scope for following siblings.
+        if target.transform_ids.is_empty()
+            && !matches!(
+                scene.nodes.get(&target.node).map(|n| &n.data),
+                Some(
+                    NodeKind::Scope { .. }
+                        | NodeKind::Entity {
+                            entity: EntityKind::AreaLight,
+                            ..
+                        }
+                )
+            )
+        {
+            continue;
+        }
         removed_transforms.extend(target.transform_ids.iter().copied());
         injections
             .entry(target.scope)
@@ -945,6 +985,31 @@ fn apply_pose_node(
         .nodes
         .get(&id)
         .ok_or_else(|| invalid("missing node"))?;
+    let isolated_local = if matches!(
+        node.data,
+        NodeKind::Scope { .. }
+            | NodeKind::Entity {
+                entity: EntityKind::Camera | EntityKind::AreaLight,
+                ..
+            }
+    ) {
+        None
+    } else {
+        overrides
+            .targets
+            .iter()
+            .find(|target| target.node == id && target.transform_ids.is_empty())
+            .and_then(|target| {
+                overrides
+                    .replacements
+                    .get(&id)
+                    .map(|replacement| prepared_local(target, replacement))
+            })
+    };
+    let inherited_transform = state.transform;
+    if let Some(local) = isolated_local {
+        state.apply(&crate::TransformOperation::Concat(local.0))?;
+    }
     match &node.data {
         NodeKind::Scope {
             scope,
@@ -1062,6 +1127,9 @@ fn apply_pose_node(
         _ => {}
     }
     eval.nodes.insert(id, state.clone());
+    if isolated_local.is_some() {
+        state.transform = inherited_transform;
+    }
     Ok(())
 }
 
@@ -1526,9 +1594,13 @@ fn prepare_target(
         let local = inverse(entry)
             .ok_or("singular parent transform")?
             .compose(local);
+        let run_start = transform_ids
+            .first()
+            .and_then(|first| run.iter().position(|id| id == first))
+            .unwrap_or(0);
         (
             scope,
-            0,
+            run_start,
             transform_ids.clone(),
             entry,
             local,
@@ -1537,57 +1609,71 @@ fn prepare_target(
     } else {
         let (parent, index) =
             find_parent(scene, target).ok_or("object has no local transform scope")?;
-        let children = scope_children(scene, parent);
-        let run_end = index;
-        let mut transform_ids = Vec::new();
-        let mut state_ops = Vec::new();
-        for id in &children[..run_end] {
-            match scene.nodes.get(id).map(|n| &n.data) {
-                Some(NodeKind::State {
-                    operation: StateOperation::Transform(op),
-                }) => {
-                    transform_ids.push(*id);
-                    state_ops.push(op.clone());
+        if !object_owns_parent_run(scene, parent, target) {
+            // The run before a non-dedicated object belongs to its parent
+            // scope, just as the scene graph's local-transform editor treats
+            // it. The object adds its own local transform at its position.
+            (
+                parent,
+                index,
+                Vec::new(),
+                Mat4::identity(),
+                Mat4::identity(),
+                None,
+            )
+        } else {
+            let children = scope_children(scene, parent);
+            let run_end = index;
+            let mut transform_ids = Vec::new();
+            let mut state_ops = Vec::new();
+            for id in &children[..run_end] {
+                match scene.nodes.get(id).map(|n| &n.data) {
+                    Some(NodeKind::State {
+                        operation: StateOperation::Transform(op),
+                    }) => {
+                        transform_ids.push(*id);
+                        state_ops.push(op.clone());
+                    }
+                    Some(NodeKind::State {
+                        operation:
+                            StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
+                    }) => {
+                        return Err(
+                            "named coordinate system reset cannot be isolated for timeline evaluation"
+                                .into(),
+                        );
+                    }
+                    _ => {}
                 }
-                Some(NodeKind::State {
-                    operation:
-                        StateOperation::DefineCoordinates(_) | StateOperation::UseCoordinates(_),
-                }) => {
-                    return Err(
-                        "named coordinate system reset cannot be isolated for timeline evaluation"
-                            .into(),
-                    );
-                }
-                _ => {}
             }
+            // Only transforms in the contiguous placement run may be replaced.
+            let contiguous = contiguous_transform_run(scene, parent, run_end);
+            transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
+            let first_transform = transform_ids.first().copied();
+            let entry = first_transform
+                .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
+                .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
+                .unwrap_or(Mat4::identity());
+            let exit = evaluated
+                .nodes
+                .get(&target)
+                .map(|s| s.transform)
+                .unwrap_or(entry);
+            let local = inverse(entry)
+                .ok_or("singular parent transform")?
+                .compose(exit);
+            (
+                parent,
+                scope_children(scene, parent)[..run_end]
+                    .iter()
+                    .position(|id| transform_ids.contains(id))
+                    .unwrap_or(run_end.saturating_sub(transform_ids.len())),
+                transform_ids.clone(),
+                entry,
+                local,
+                base_hint(scene, target, &transform_ids),
+            )
         }
-        // Only transforms in the contiguous placement run may be replaced.
-        let contiguous = contiguous_transform_run(scene, parent, run_end);
-        transform_ids = contiguous.iter().map(|(id, _)| *id).collect();
-        let first_transform = transform_ids.first().copied();
-        let entry = first_transform
-            .and_then(|id| evaluated.transform_before.get(&id).map(|s| s.transform))
-            .or_else(|| evaluated.nodes.get(&target).map(|s| s.transform))
-            .unwrap_or(Mat4::identity());
-        let exit = evaluated
-            .nodes
-            .get(&target)
-            .map(|s| s.transform)
-            .unwrap_or(entry);
-        let local = inverse(entry)
-            .ok_or("singular parent transform")?
-            .compose(exit);
-        (
-            parent,
-            scope_children(scene, parent)[..run_end]
-                .iter()
-                .position(|id| transform_ids.contains(id))
-                .unwrap_or(run_end.saturating_sub(transform_ids.len())),
-            transform_ids.clone(),
-            entry,
-            local,
-            base_hint(scene, target, &transform_ids),
-        )
     };
     let _ = entry;
     let base_trs = base_trs_from_local(local, base_hint);
@@ -1603,6 +1689,31 @@ fn prepare_target(
         base_trs,
         invalid_rotation_scale,
         sources: Vec::new(),
+    })
+}
+
+pub(crate) struct KeyTrs {
+    pub(crate) translation: [f64; 3],
+    pub(crate) rotation: [f64; 4],
+    pub(crate) scale: [f64; 3],
+}
+
+/// The local TRS a key edit records for the node `node`: the same base
+/// transform playback uses for an empty target path from `binding`.
+pub(crate) fn key_base_trs(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    node: NodeId,
+    binding: &str,
+) -> std::result::Result<KeyTrs, String> {
+    let target = prepare_target(view.scene, evaluated, node, node, binding, &[])?;
+    let trs = target
+        .base_trs
+        .ok_or_else(|| "the node's base transform has no TRS".to_owned())?;
+    Ok(KeyTrs {
+        translation: trs.translation,
+        rotation: trs.rotation,
+        scale: trs.scale,
     })
 }
 
@@ -1626,6 +1737,10 @@ fn contiguous_transform_run(
                     | StateOperation::Medium { .. }
                     | StateOperation::ReverseOrientation
                     | StateOperation::ColorSpace(_),
+            })
+            | Some(NodeKind::Entity {
+                entity: EntityKind::AreaLight,
+                ..
             }) => continue,
             _ => break,
         }
@@ -1663,14 +1778,24 @@ fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)>
     None
 }
 
+/// Whether the run before `target` is the object's own local transform: the
+/// same dedicated-group rule the scene graph's local-transform editor uses.
+fn object_owns_parent_run(scene: &SceneDocument, parent: NodeId, target: NodeId) -> bool {
+    parent != scene.world
+        && matches!(
+            scene.nodes.get(&parent).map(|node| &node.data),
+            Some(NodeKind::Scope {
+                owned_object: Some(owner),
+                ..
+            }) if *owner == target
+        )
+}
+
 fn is_object_node(node: &Node) -> bool {
     matches!(
         &node.data,
         NodeKind::Entity {
-            entity: EntityKind::Shape
-                | EntityKind::Light
-                | EntityKind::AreaLight
-                | EntityKind::Camera,
+            entity: EntityKind::Shape | EntityKind::Light | EntityKind::Camera,
             ..
         } | NodeKind::Instance { .. }
             | NodeKind::Scope {
@@ -1711,7 +1836,7 @@ fn base_trs_from_local(local: Mat4, hint: Option<BaseTrs>) -> Option<LocalTrs> {
     }
     // A camera's pose is the authoritative local matrix; imported glTF
     // nodes carry a hint. For a pose without one, the same TRS
-    // decomposition the camera key editor records is the fallback.
+    // decomposition the key editor records is the fallback.
     let trs = transform_trs::decompose(&local).ok()?;
     Some(LocalTrs {
         translation: trs.translation,

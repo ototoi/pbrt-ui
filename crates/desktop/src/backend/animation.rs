@@ -74,8 +74,8 @@ pub(super) fn animation_timeline_payload(
     Ok(payload)
 }
 
-/// The payloads of every clip a timeline places, for the camera key
-/// markers. A clip that cannot be read is left out.
+/// The payloads of every clip a timeline places, for the key markers. A
+/// clip that cannot be read is left out.
 pub(super) fn animation_clip_payloads(
     core: &CoreHandle,
     project: &Value,

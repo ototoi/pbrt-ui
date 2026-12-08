@@ -183,7 +183,7 @@ struct Session {
     /// the Loop button and the next play request use this value.
     pub(super) loop_enabled: bool,
     pub(super) animation_timeline_revision: Option<protocol::Revision>,
-    /// Clip payloads for the selected timeline's camera key markers.
+    /// Clip payloads for the selected timeline's key markers.
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
     /// Viewport-only camera follow state (never saved or sent on the wire).
     pub(super) follow_camera: Option<project::NodeId>,

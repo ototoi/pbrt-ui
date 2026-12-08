@@ -702,8 +702,9 @@ pub enum AnimationTimelineOperation {
     },
 }
 
-/// One operation of `edit_camera_keys`: record the camera's base pose and
-/// fov, delete the keys at a time, or move them to another time.
+/// One operation of `edit_camera_keys` (the historical wire name): record
+/// the node's base TRS and, for a camera, its fov; delete the keys at a time;
+/// or move them to another time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {

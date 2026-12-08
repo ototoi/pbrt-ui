@@ -315,6 +315,9 @@ pub(crate) struct SequenceOverrides {
     pub transforms: BTreeMap<NodeId, Vec<SequenceTransform>>,
     /// Replacements for targets with no transform run, keyed by target node.
     pub injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    /// Object-local replacements that must be scoped so they do not leak
+    /// into following siblings.
+    pub scoped_injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
     pub skip_transforms: BTreeSet<NodeId>,
     pub camera: Option<SequenceCamera>,
 }
@@ -1143,6 +1146,21 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         {
             return Ok(());
         }
+        let isolated = !matches!(source.data, NodeKind::Scope { .. })
+            && self
+                .sequence
+                .is_some_and(|sequence| sequence.scoped_injections.contains_key(&id));
+        if isolated {
+            sink.begin("AttributeBegin", false)?;
+            sink.end_directive()?;
+            if let Some(sequence) = self.sequence
+                && let Some(injections) = sequence.scoped_injections.get(&id)
+            {
+                for injection in injections {
+                    self.sequence_transform(sink, injection)?;
+                }
+            }
+        }
         if !matches!(source.data, NodeKind::Scope { .. })
             && let Some(sequence) = self.sequence
             && let Some(injections) = sequence.injections.get(&id)
@@ -1572,6 +1590,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 })?;
                 sink.end_directive()?;
             }
+        }
+        if isolated {
+            sink.begin("AttributeEnd", false)?;
+            sink.end_directive()?;
         }
         Ok(())
     }

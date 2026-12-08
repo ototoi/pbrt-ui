@@ -1617,8 +1617,8 @@ impl Session {
         );
     }
 
-    /// One camera key edit against the selected timeline.
-    pub(super) fn camera_key_operation(
+    /// One node key edit against the selected timeline.
+    pub(super) fn key_operation(
         &mut self,
         binding: String,
         operation: serde_json::Value,
@@ -1647,7 +1647,7 @@ impl Session {
         );
     }
 
-    pub(super) fn record_camera_key(&mut self, binding: String, cx: &mut Context<Self>) {
+    pub(super) fn record_key(&mut self, binding: String, cx: &mut Context<Self>) {
         let Some(state) = self.animation_state.as_ref() else {
             return;
         };
@@ -1662,7 +1662,7 @@ impl Session {
                 cx,
             );
         }
-        self.camera_key_operation(
+        self.key_operation(
             binding,
             json!({"kind":"record","time_seconds":time_seconds}),
             cx,

@@ -60,6 +60,10 @@ struct Fixture {
 }
 
 fn fixture_with_camera(camera: Node) -> Fixture {
+    fixture_with_extra_nodes(camera, Vec::new())
+}
+
+fn fixture_with_extra_nodes(camera: Node, extra_nodes: Vec<Node>) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let timeline = AssetId::new();
     let mut document = ProjectDocument::new("Camera keys");
@@ -81,6 +85,9 @@ fn fixture_with_camera(camera: Node) -> Fixture {
         children.push(camera_id);
     }
     scene.nodes.insert(camera_id, camera);
+    for node in extra_nodes {
+        scene.nodes.insert(node.id, node);
+    }
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
     document.folders.insert("Animations".into());
     document.assets.insert(
@@ -226,7 +233,8 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     assert_eq!(key(fov, 0.5).value, vec![40.0]);
 
     let timeline_value = timeline_payload(&mut session, timeline);
-    assert_eq!(timeline_value.duration_seconds, clip.duration_seconds);
+    // The empty timeline gets room for more keys, not a single frame.
+    assert_eq!(timeline_value.duration_seconds, 5.0);
     assert_eq!(timeline_value.tracks[0].placements.len(), 1);
     let placement = &timeline_value.tracks[0].placements[0];
     assert_eq!(placement.clip, clip_id);
@@ -295,7 +303,7 @@ fn recording_twice_uses_the_same_clip_and_extends_the_durations() {
     assert_eq!(translation.keys[1].time_seconds, 1.5);
     assert_eq!(clip.duration_seconds, 1.5 + 1.0 / f64::from(FPS));
     let timeline_value = timeline_payload(&mut session, timeline);
-    assert_eq!(timeline_value.duration_seconds, clip.duration_seconds);
+    assert_eq!(timeline_value.duration_seconds, 5.0);
     assert_eq!(
         timeline_value.tracks[0].placements[0].duration_seconds,
         clip.duration_seconds
@@ -465,7 +473,7 @@ fn fixture_camera_id(session: &ProjectSession) -> NodeId {
 }
 
 #[test]
-fn bindings_that_do_not_resolve_to_one_camera_are_refused_without_changes() {
+fn keying_a_group_at_two_times_interpolates_its_translation() {
     let mut group = Node::new(
         "Group",
         NodeKind::Scope {
@@ -482,30 +490,651 @@ fn bindings_that_do_not_resolve_to_one_camera_are_refused_without_changes() {
         _temp,
         mut session,
         timeline,
+        camera: group,
         scene,
         ..
     } = fixture_with_camera(group);
-    let revision = session.revision();
-    assert!(
-        apply_camera(
-            &mut session,
-            timeline,
-            "Camera",
-            CameraKeyOperation::Record { time_seconds: 0.0 },
-        )
-        .is_err()
-    );
-    assert_eq!(session.revision(), revision);
-    assert!(
-        !session
-            .document()
-            .assets
-            .values()
-            .any(|asset| asset.media_type == CLIP_MEDIA_TYPE)
-    );
-    let _ = scene;
 
-    // Two cameras on one binding are ambiguous.
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: group,
+                value: LocalTransform::Matrix(Mat4::translation(4.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert_eq!(key(translation, 0.0).value, vec![0.0, 0.0, 0.0]);
+    assert_eq!(key(translation, 1.0).value, vec![4.0, 0.0, 0.0]);
+    for property in [AnimationProperty::Rotation, AnimationProperty::Scale] {
+        let channel = clip
+            .channels
+            .iter()
+            .find(|channel| channel.property == property)
+            .unwrap();
+        assert!(channel.keys.iter().any(|key| key.time_seconds == 0.0));
+        assert!(channel.keys.iter().any(|key| key.time_seconds == 1.0));
+    }
+    assert!(
+        !clip
+            .channels
+            .iter()
+            .any(|channel| channel.property == AnimationProperty::Fov),
+        "non-camera keys must not create an fov channel"
+    );
+
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(0.5);
+    assert!(
+        (frame.world_from_node[&group].0[3] - 2.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn keying_an_object_before_its_first_move_keeps_the_parent_transform() {
+    let transform = Node::new(
+        "Group placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10.0, 0.0, 0.0])),
+        },
+    );
+    let mut shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    shape.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let shape_id = shape.id;
+    let group = Node::new(
+        "Group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, shape_id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![transform, shape]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: shape_id,
+                value: LocalTransform::Matrix(Mat4::translation(2.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(0.5);
+    assert!(
+        (frame.world_from_node[&shape_id].0[3] - 11.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn keying_a_group_and_its_first_child_does_not_apply_the_group_run_twice() {
+    let transform = Node::new(
+        "Group placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10.0, 0.0, 0.0])),
+        },
+    );
+    let mut shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    shape.animator = Some(Animator {
+        binding: "Shape".into(),
+    });
+    let shape_id = shape.id;
+    let mut group = Node::new(
+        "Group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, shape_id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    group.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![transform, shape]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::AddTrack {
+                    binding: "Shape".into(),
+                    name: None,
+                },
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Shape",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let clip_ids = timeline_value
+        .tracks
+        .iter()
+        .flat_map(|track| track.placements.iter().map(|placement| placement.clip))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(clip_ids.len(), 2);
+    let clips = clip_ids
+        .into_iter()
+        .map(|clip| (clip, clip_payload(&mut session, clip)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline_value, &clips);
+    let frame = prepared.sample(0.0);
+    assert!(
+        (frame.world_from_node[&shape_id].0[3] - 10.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn keying_a_shape_with_an_area_light_keeps_its_local_transform() {
+    let transform = Node::new(
+        "Placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10.0, 0.0, 0.0])),
+        },
+    );
+    let area = Node::new(
+        "Area light",
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation: "diffuse".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let area_id = area.id;
+    let mut shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    shape.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let shape_id = shape.id;
+    let group = Node::new(
+        "Shape group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, area_id, shape_id],
+            owned_object: Some(shape_id),
+            parent_camera: None,
+        },
+    );
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![transform, area, shape]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert_eq!(key(translation, 0.0).value, vec![10.0, 0.0, 0.0]);
+
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: shape_id,
+                value: LocalTransform::Matrix(Mat4::translation(2.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    let clip = clip_payload(&mut session, clip_id);
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(0.5);
+    assert!(
+        (frame.world_from_node[&shape_id].0[3] - 6.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+    assert!(
+        (frame.world_from_light[&area_id].0[3] - 6.0).abs() < 1e-9,
+        "the area light left the shape: {frame:?}"
+    );
+    let exported = prepared.sample_export(0.5);
+    let target = exported
+        .targets
+        .iter()
+        .find(|target| target.node == shape_id)
+        .unwrap();
+    assert!(!target.isolate_local, "{target:?}");
+    assert!((target.local.0[3] - 6.0).abs() < 1e-9, "{target:?}");
+}
+
+#[test]
+fn an_objects_local_key_does_not_leak_to_following_siblings() {
+    let transform = Node::new(
+        "Group placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([10.0, 0.0, 0.0])),
+        },
+    );
+    let mut first = Node::new(
+        "First",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    first.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let first_id = first.id;
+    let second = Node::new(
+        "Second",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let second_id = second.id;
+    let group = Node::new(
+        "Group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![transform.id, first_id, second_id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![transform, first, second]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: first_id,
+                value: LocalTransform::Matrix(Mat4::translation(2.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: first_id,
+                value: LocalTransform::Matrix(Mat4::identity().0),
+            }],
+        )
+        .unwrap();
+
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(1.0);
+    assert!(
+        (frame.world_from_node[&first_id].0[3] - 12.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+    assert!(
+        (frame.world_from_node[&second_id].0[3] - 10.0).abs() < 1e-9,
+        "the local transform leaked to a sibling: {frame:?}"
+    );
+}
+
+#[test]
+fn a_group_key_includes_transforms_after_its_area_light() {
+    let area = Node::new(
+        "Area light",
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation: "diffuse".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let transform = Node::new(
+        "Placement",
+        NodeKind::State {
+            operation: StateOperation::Transform(TransformOperation::Translate([1.0, 0.0, 0.0])),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let shape_id = shape.id;
+    let area_id = area.id;
+    let mut group = Node::new(
+        "Group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![area_id, transform.id, shape_id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    group.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let group_id = group.id;
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![area, transform, shape]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert_eq!(key(translation, 0.0).value, vec![1.0, 0.0, 0.0]);
+
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: group_id,
+                value: LocalTransform::Matrix(Mat4::translation(3.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    // Back to a transform-less group: the key must still apply at the
+    // group head, including the area light, in preview and export.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: group_id,
+                value: LocalTransform::Matrix(Mat4::identity().0),
+            }],
+        )
+        .unwrap();
+    let clip = clip_payload(&mut session, clip_id);
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(0.5);
+    assert!(
+        (frame.world_from_node[&shape_id].0[3] - 2.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+    assert!(
+        (frame.world_from_light[&area_id].0[3] - 2.0).abs() < 1e-9,
+        "the head area light must follow the group key: {frame:?}"
+    );
+    let exported = prepared.sample_export(0.5);
+    let target = exported
+        .targets
+        .iter()
+        .find(|target| target.node == group_id)
+        .unwrap();
+    assert_eq!(target.run_start, 0, "{target:?}");
+    assert!((target.local.0[3] - 2.0).abs() < 1e-9, "{target:?}");
+}
+
+#[test]
+fn an_area_light_key_stays_in_its_shapes_attribute_scope() {
+    let mut area = Node::new(
+        "Area light",
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation: "diffuse".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    area.animator = Some(Animator {
+        binding: "Camera".into(),
+    });
+    let area_id = area.id;
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let group = Node::new(
+        "Shared light",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![area_id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        scene,
+        ..
+    } = fixture_with_extra_nodes(group, vec![area, shape]);
+
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let exported = prepared.sample_export(0.0);
+    let target = exported
+        .targets
+        .iter()
+        .find(|target| target.node == area_id)
+        .unwrap();
+    assert!(!target.isolate_local, "{target:?}");
+}
+
+#[test]
+fn a_binding_with_two_nodes_is_refused_without_changes() {
     let Fixture {
         _temp,
         mut session,

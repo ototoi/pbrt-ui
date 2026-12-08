@@ -67,7 +67,7 @@ fn state_with_bindings() -> protocol::commands::AnimationState {
         }],
         "bindings": [
             {"binding": "Ghost", "nodes": []},
-            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape"}]},
+            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape", "own_animator": true}]},
         ],
     }))
 }
@@ -82,6 +82,51 @@ fn unresolved_tracks_use_the_core_reason_and_resolved_tracks_have_none() {
     assert_eq!(unresolved_binding_reason(Some(&state), "Ball"), None);
     assert_eq!(unresolved_binding_reason(Some(&state), "Missing"), None);
     assert_eq!(unresolved_binding_reason(None, "Ghost"), None);
+}
+
+#[test]
+fn only_bindings_resolving_to_exactly_one_node_are_keyable() {
+    let mut state = state_with_bindings();
+    state.bindings.extend([
+        protocol::commands::AnimationBinding {
+            binding: "Camera".into(),
+            nodes: vec![protocol::commands::AnimationBindingNode {
+                id: "c".into(),
+                kind: "camera".into(),
+                own_animator: true,
+            }],
+        },
+        protocol::commands::AnimationBinding {
+            binding: "Inherited".into(),
+            nodes: vec![protocol::commands::AnimationBindingNode {
+                id: "i".into(),
+                kind: "instance".into(),
+                own_animator: false,
+            }],
+        },
+        protocol::commands::AnimationBinding {
+            binding: "Duo".into(),
+            nodes: vec![
+                protocol::commands::AnimationBindingNode {
+                    id: "a".into(),
+                    kind: "shape".into(),
+                    own_animator: true,
+                },
+                protocol::commands::AnimationBindingNode {
+                    id: "b".into(),
+                    kind: "group".into(),
+                    own_animator: true,
+                },
+            ],
+        },
+    ]);
+    assert!(is_keyable_binding(Some(&state), "Ball"));
+    assert!(is_keyable_binding(Some(&state), "Camera"));
+    assert!(!is_keyable_binding(Some(&state), "Ghost"));
+    assert!(!is_keyable_binding(Some(&state), "Inherited"));
+    assert!(!is_keyable_binding(Some(&state), "Duo"));
+    assert!(!is_keyable_binding(Some(&state), "Missing"));
+    assert!(!is_keyable_binding(None, "Ball"));
 }
 
 #[test]

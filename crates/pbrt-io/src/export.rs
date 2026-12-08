@@ -202,6 +202,12 @@ fn sequence_overrides(
             overrides
                 .skip_transforms
                 .extend(target.transform_ids.iter().skip(1).copied());
+        } else if target.isolate_local {
+            overrides
+                .scoped_injections
+                .entry(target.node)
+                .or_default()
+                .push(replacement);
         } else {
             overrides
                 .injections
