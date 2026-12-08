@@ -1606,6 +1606,31 @@ fn prepare_target(
     })
 }
 
+pub(crate) struct KeyTrs {
+    pub(crate) translation: [f64; 3],
+    pub(crate) rotation: [f64; 4],
+    pub(crate) scale: [f64; 3],
+}
+
+/// The local TRS a key edit records for the node `node`: the same base
+/// transform playback uses for an empty target path from `binding`.
+pub(crate) fn key_base_trs(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    node: NodeId,
+    binding: &str,
+) -> std::result::Result<KeyTrs, String> {
+    let target = prepare_target(view.scene, evaluated, node, node, binding, &[])?;
+    let trs = target
+        .base_trs
+        .ok_or_else(|| "the node's base transform has no TRS".to_owned())?;
+    Ok(KeyTrs {
+        translation: trs.translation,
+        rotation: trs.rotation,
+        scale: trs.scale,
+    })
+}
+
 fn contiguous_transform_run(
     scene: &SceneDocument,
     parent: NodeId,

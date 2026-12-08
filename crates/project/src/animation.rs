@@ -106,8 +106,8 @@ pub struct AnimationTimeline {
     pub tracks: Vec<AnimationTrack>,
 }
 
-/// One camera key edit: record, delete or move the three TRS keys and the
-/// fov key together.
+/// One node key edit: record, delete or move the three TRS keys and, for a
+/// camera, the fov key together.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {

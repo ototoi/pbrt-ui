@@ -465,7 +465,7 @@ fn fixture_camera_id(session: &ProjectSession) -> NodeId {
 }
 
 #[test]
-fn bindings_that_do_not_resolve_to_one_camera_are_refused_without_changes() {
+fn keying_a_group_at_two_times_interpolates_its_translation() {
     let mut group = Node::new(
         "Group",
         NodeKind::Scope {
@@ -482,30 +482,70 @@ fn bindings_that_do_not_resolve_to_one_camera_are_refused_without_changes() {
         _temp,
         mut session,
         timeline,
+        camera: group,
         scene,
         ..
     } = fixture_with_camera(group);
-    let revision = session.revision();
-    assert!(
-        apply_camera(
-            &mut session,
-            timeline,
-            "Camera",
-            CameraKeyOperation::Record { time_seconds: 0.0 },
-        )
-        .is_err()
-    );
-    assert_eq!(session.revision(), revision);
-    assert!(
-        !session
-            .document()
-            .assets
-            .values()
-            .any(|asset| asset.media_type == CLIP_MEDIA_TYPE)
-    );
-    let _ = scene;
 
-    // Two cameras on one binding are ambiguous.
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::SetLocalTransform {
+                node: group,
+                value: LocalTransform::Matrix(Mat4::translation(4.0, 0.0, 0.0).0),
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+
+    let clip_id = only_clip(&session);
+    let clip = clip_payload(&mut session, clip_id);
+    let translation = clip
+        .channels
+        .iter()
+        .find(|channel| channel.property == AnimationProperty::Translation)
+        .unwrap();
+    assert_eq!(key(translation, 0.0).value, vec![0.0, 0.0, 0.0]);
+    assert_eq!(key(translation, 1.0).value, vec![4.0, 0.0, 0.0]);
+    assert!(
+        !clip
+            .channels
+            .iter()
+            .any(|channel| channel.property == AnimationProperty::Fov),
+        "non-camera keys must not create an fov channel"
+    );
+
+    let timeline_value = timeline_payload(&mut session, timeline);
+    let document = session.document();
+    let view = document.scene_view(Some(scene)).unwrap();
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline_value,
+        &std::collections::BTreeMap::from([(clip_id, clip)]),
+    );
+    let frame = prepared.sample(0.5);
+    assert!(
+        (frame.world_from_node[&group].0[3] - 2.0).abs() < 1e-9,
+        "{frame:?}"
+    );
+}
+
+#[test]
+fn a_binding_with_two_nodes_is_refused_without_changes() {
     let Fixture {
         _temp,
         mut session,

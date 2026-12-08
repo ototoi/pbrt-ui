@@ -207,8 +207,8 @@ pub enum Edit {
         timeline: AssetId,
         operation: AnimationTimelineOperation,
     },
-    /// Record, delete or move a camera's keys in one clip, creating the clip
-    /// and its placement on the first record.
+    /// Record, delete or move a node's keys in one clip, creating the clip
+    /// and its placement on the first record. Cameras also key fov.
     EditCameraKeys {
         timeline: AssetId,
         binding: String,
@@ -1535,7 +1535,7 @@ impl ProjectSession {
     /// Load the clip a camera edit will change. A clip another placement
     /// uses is copied first, so the edit does not change the other users.
     #[allow(clippy::too_many_arguments)]
-    fn camera_clip_for_edit(
+    fn clip_for_edit(
         &self,
         document: &mut ProjectDocument,
         timeline_id: AssetId,
@@ -1574,7 +1574,7 @@ impl ProjectSession {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_camera_key_edit(
+    fn apply_key_edit(
         &self,
         document: &mut ProjectDocument,
         timeline_id: AssetId,
@@ -1593,8 +1593,7 @@ impl ProjectSession {
         if current_timeline.media_type != TIMELINE_MEDIA_TYPE {
             return Err(invalid("asset is not an animation timeline"));
         }
-        let needs_fov = matches!(operation, CameraKeyOperation::Record { .. });
-        let camera = camera_key_target(document, scene_id, binding, needs_fov)?;
+        let keyed_node = node_key_target(document, scene_id, binding)?;
         let mut timeline = self.timeline_for_edit(&current_timeline, staged_payloads)?;
         let track_index = timeline
             .tracks
@@ -1604,14 +1603,14 @@ impl ProjectSession {
         let fps = timeline.fps.max(1);
         match operation {
             CameraKeyOperation::Record { time_seconds } => {
-                let time = snap_camera_key_time(*time_seconds, fps)?;
+                let time = snap_key_time(*time_seconds, fps)?;
                 let placement_index = {
                     let track = &timeline.tracks[track_index];
                     if track.placements.is_empty() {
                         None
                     } else if track.placements.len() == 1 {
                         if time < track.placements[0].start_seconds {
-                            return Err(invalid("camera key time is before the clip"));
+                            return Err(invalid("key time is before the clip"));
                         }
                         Some(0)
                     } else {
@@ -1625,7 +1624,7 @@ impl ProjectSession {
                                             < placement.start_seconds + placement.duration_seconds
                                 })
                                 .ok_or_else(|| {
-                                    invalid("no camera clip placement contains the key time")
+                                    invalid("no clip placement contains the key time")
                                 })?,
                         )
                     }
@@ -1636,11 +1635,11 @@ impl ProjectSession {
                 let (clip_time, mut clip, clip_id, is_new, duplicated) =
                     if let Some(index) = placement_index {
                         let placement = &timeline.tracks[track_index].placements[index];
-                        let clip_time = camera_clip_time(placement, time);
+                        let clip_time = key_clip_time(placement, time);
                         if clip_time < 0.0 {
-                            return Err(invalid("camera key time is before the clip"));
+                            return Err(invalid("key time is before the clip"));
                         }
-                        let (clip_id, mut clip, duplicated) = self.camera_clip_for_edit(
+                        let (clip_id, mut clip, duplicated) = self.clip_for_edit(
                             document,
                             timeline_id,
                             &mut timeline,
@@ -1650,22 +1649,18 @@ impl ProjectSession {
                             asset_records,
                             created_items,
                         )?;
-                        let (translation, rotation, scale, fov) =
-                            camera_key_values(document, scene_id, camera)?;
+                        let values = node_key_values(document, scene_id, keyed_node, binding)?;
                         if clip.channels.iter().any(|channel| {
                             channel.target_path.is_empty()
-                                && is_camera_key_property(channel.property)
+                                && values.properties().contains(&channel.property)
                                 && channel.interpolation != AnimationInterpolation::Linear
                         }) {
-                            return Err(invalid(
-                                "camera keys can only be recorded into linear channels",
-                            ));
+                            return Err(invalid("keys can only be recorded into linear channels"));
                         }
-                        set_camera_keys(&mut clip, clip_time, translation, rotation, scale, fov);
+                        set_node_keys(&mut clip, clip_time, values);
                         (clip_time, clip, Some(clip_id), false, duplicated)
                     } else {
-                        let (translation, rotation, scale, fov) =
-                            camera_key_values(document, scene_id, camera)?;
+                        let values = node_key_values(document, scene_id, keyed_node, binding)?;
                         let clip_time = time;
                         let mut clip = AnimationClip {
                             default_binding: Some(binding.to_owned()),
@@ -1673,7 +1668,7 @@ impl ProjectSession {
                             duration_seconds: 0.0,
                             channels: Vec::new(),
                         };
-                        set_camera_keys(&mut clip, clip_time, translation, rotation, scale, fov);
+                        set_node_keys(&mut clip, clip_time, values);
                         (clip_time, clip, None, true, false)
                     };
                 let mut placement = match original_placement.clone() {
@@ -1686,7 +1681,7 @@ impl ProjectSession {
                         duration_seconds: 0.0,
                     },
                 };
-                extend_camera_key_clip(
+                extend_key_clip(
                     &mut clip,
                     &mut placement,
                     &mut timeline.duration_seconds,
@@ -1747,7 +1742,7 @@ impl ProjectSession {
                 }
             }
             CameraKeyOperation::Delete { time_seconds } => {
-                let time = checked_camera_key_time(*time_seconds)?;
+                let time = checked_key_time(*time_seconds)?;
                 let placement_index = timeline.tracks[track_index]
                     .placements
                     .iter()
@@ -1755,9 +1750,9 @@ impl ProjectSession {
                         time >= placement.start_seconds
                             && time < placement.start_seconds + placement.duration_seconds
                     })
-                    .ok_or_else(|| invalid("no camera clip placement contains the key time"))?;
+                    .ok_or_else(|| invalid("no clip placement contains the key time"))?;
                 let placement = timeline.tracks[track_index].placements[placement_index].clone();
-                let clip_time = camera_clip_time(&placement, time);
+                let clip_time = key_clip_time(&placement, time);
                 let asset = document
                     .assets
                     .get(&placement.clip)
@@ -1774,9 +1769,9 @@ impl ProjectSession {
                 let clip = clips
                     .remove(&placement.clip)
                     .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
-                let clip_time = existing_camera_key_time(&clip, clip_time, fps)
-                    .ok_or_else(|| invalid("camera key not found"))?;
-                let (clip_id, mut clip, duplicated) = self.camera_clip_for_edit(
+                let clip_time = existing_key_time(&clip, clip_time, fps)
+                    .ok_or_else(|| invalid("key not found"))?;
+                let (clip_id, mut clip, duplicated) = self.clip_for_edit(
                     document,
                     timeline_id,
                     &mut timeline,
@@ -1786,7 +1781,7 @@ impl ProjectSession {
                     asset_records,
                     created_items,
                 )?;
-                if remove_camera_keys(&mut clip, clip_time) {
+                if remove_keys(&mut clip, clip_time) {
                     let asset = document
                         .assets
                         .get(&clip_id)
@@ -1811,8 +1806,8 @@ impl ProjectSession {
                 from_seconds,
                 to_seconds,
             } => {
-                let from = checked_camera_key_time(*from_seconds)?;
-                let to = snap_camera_key_time(*to_seconds, fps)?;
+                let from = checked_key_time(*from_seconds)?;
+                let to = snap_key_time(*to_seconds, fps)?;
                 let track = &timeline.tracks[track_index];
                 let placement_index = track
                     .placements
@@ -1821,15 +1816,15 @@ impl ProjectSession {
                         from >= placement.start_seconds
                             && from < placement.start_seconds + placement.duration_seconds
                     })
-                    .ok_or_else(|| invalid("no camera clip placement contains the key time"))?;
+                    .ok_or_else(|| invalid("no clip placement contains the key time"))?;
                 let placement = track.placements[placement_index].clone();
                 if to < placement.start_seconds
                     || (track.placements.len() > 1
                         && to >= placement.start_seconds + placement.duration_seconds)
                 {
-                    return Err(invalid("destination key time is outside the camera clip"));
+                    return Err(invalid("destination key time is outside the clip"));
                 }
-                let to_clip_time = camera_clip_time(&placement, to);
+                let to_clip_time = key_clip_time(&placement, to);
                 let asset = document
                     .assets
                     .get(&placement.clip)
@@ -1848,16 +1843,15 @@ impl ProjectSession {
                     .ok_or_else(|| invalid("animation clip bytes are unavailable"))?;
                 // Existing keys may sit off the grid (after an fps change): find
                 // them by nearest frame; only the destination snaps.
-                let from_clip_time =
-                    existing_camera_key_time(&clip, camera_clip_time(&placement, from), fps)
-                        .ok_or_else(|| invalid("camera key not found"))?;
+                let from_clip_time = existing_key_time(&clip, key_clip_time(&placement, from), fps)
+                    .ok_or_else(|| invalid("key not found"))?;
                 if (from_clip_time - to_clip_time).abs() < 1e-9 {
                     return Ok(());
                 }
-                if has_camera_key(&clip, to_clip_time) {
-                    return Err(invalid("a camera key already exists at the destination"));
+                if has_key(&clip, to_clip_time) {
+                    return Err(invalid("a key already exists at the destination"));
                 }
-                let (clip_id, mut clip, duplicated) = self.camera_clip_for_edit(
+                let (clip_id, mut clip, duplicated) = self.clip_for_edit(
                     document,
                     timeline_id,
                     &mut timeline,
@@ -1867,11 +1861,11 @@ impl ProjectSession {
                     asset_records,
                     created_items,
                 )?;
-                move_camera_keys(&mut clip, from_clip_time, to_clip_time);
+                move_keys(&mut clip, from_clip_time, to_clip_time);
                 let mut moved_placement = placement.clone();
                 moved_placement.clip = clip_id;
                 let original_duration = timeline.duration_seconds;
-                extend_camera_key_clip(
+                extend_key_clip(
                     &mut clip,
                     &mut moved_placement,
                     &mut timeline.duration_seconds,
@@ -2492,7 +2486,7 @@ impl ProjectSession {
                     operation,
                 } => {
                     let scene = active.ok_or_else(|| invalid("no active scene"))?;
-                    self.apply_camera_key_edit(
+                    self.apply_key_edit(
                         &mut document,
                         *timeline,
                         binding,
@@ -7066,16 +7060,11 @@ fn operation_kind(operation: &StateOperation) -> u8 {
         _ => 2,
     }
 }
-fn camera_key_target(
-    document: &ProjectDocument,
-    scene_id: SceneId,
-    binding: &str,
-    needs_fov: bool,
-) -> Result<NodeId> {
+fn node_key_target(document: &ProjectDocument, scene_id: SceneId, binding: &str) -> Result<NodeId> {
     let view = document.scene_view(Some(scene_id))?;
     let matching =
         crate::animation_evaluation::matching_animators_from_scene(view.scene, document, binding);
-    let [camera] = matching.as_slice() else {
+    let [target] = matching.as_slice() else {
         return Err(invalid(if matching.is_empty() {
             "binding does not resolve to an Animator"
         } else {
@@ -7085,78 +7074,91 @@ fn camera_key_target(
     let node = view
         .scene
         .nodes
-        .get(camera)
-        .ok_or_else(|| invalid("camera node is missing"))?;
+        .get(target)
+        .ok_or_else(|| invalid("keyed node is missing"))?;
     if node
         .animator
         .as_ref()
         .is_none_or(|animator| animator.binding != binding)
     {
         return Err(invalid(
-            "binding does not resolve to a camera with its own Animator",
+            "binding does not resolve to a node with its own Animator",
         ));
     }
-    let NodeKind::Entity {
-        entity: EntityKind::Camera,
-        implementation,
-        ..
-    } = &node.data
-    else {
-        return Err(invalid("binding resolves to a node that is not a camera"));
-    };
-    if needs_fov && implementation != "perspective" {
-        return Err(invalid("camera fov keys need a perspective camera"));
-    }
-    Ok(*camera)
+    Ok(*target)
 }
 
-type CameraKeyValues = ([f64; 3], [f64; 4], [f64; 3], f64);
+#[derive(Clone, Copy)]
+struct NodeKeyValues {
+    translation: [f64; 3],
+    rotation: [f64; 4],
+    scale: [f64; 3],
+    fov: Option<f64>,
+}
 
-fn camera_key_values(
+impl NodeKeyValues {
+    fn properties(self) -> &'static [AnimationProperty] {
+        const TRS: &[AnimationProperty] = &[
+            AnimationProperty::Translation,
+            AnimationProperty::Rotation,
+            AnimationProperty::Scale,
+        ];
+        const TRS_FOV: &[AnimationProperty] = &[
+            AnimationProperty::Translation,
+            AnimationProperty::Rotation,
+            AnimationProperty::Scale,
+            AnimationProperty::Fov,
+        ];
+        if self.fov.is_some() { TRS_FOV } else { TRS }
+    }
+}
+
+fn node_key_values(
     document: &ProjectDocument,
     scene_id: SceneId,
-    camera: NodeId,
-) -> Result<CameraKeyValues> {
+    target: NodeId,
+    binding: &str,
+) -> Result<NodeKeyValues> {
     let view = document.scene_view(Some(scene_id))?;
     let node = view
         .scene
         .nodes
-        .get(&camera)
-        .ok_or_else(|| invalid("camera node is missing"))?;
-    let NodeKind::Entity {
-        entity: EntityKind::Camera,
-        implementation,
-        parameters,
-        ..
-    } = &node.data
-    else {
-        return Err(invalid("binding resolves to a node that is not a camera"));
+        .get(&target)
+        .ok_or_else(|| invalid("keyed node is missing"))?;
+    let fov = match &node.data {
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation,
+            parameters,
+            ..
+        } => {
+            if implementation != "perspective" {
+                return Err(invalid("camera fov keys need a perspective camera"));
+            }
+            let fov = crate::animation_evaluation::camera_fov(implementation, parameters, None);
+            if !fov.is_finite() || fov <= 0.0 || fov >= 180.0 {
+                return Err(invalid(
+                    "camera fov must be finite and between 0 and 180 degrees",
+                ));
+            }
+            Some(fov)
+        }
+        _ => None,
     };
-    if implementation != "perspective" {
-        return Err(invalid("camera fov keys need a perspective camera"));
-    }
     let evaluated = crate::evaluate(&view)?;
-    let local = crate::animation_evaluation::camera_local_matrix(view.scene, &evaluated, camera)
-        .ok_or_else(|| invalid("the camera has no stored base pose"))?;
-    let trs = crate::transform_trs::decompose(&local)
-        .map_err(|error| invalid(format!("camera base transform has no TRS: {error:?}")))?;
-    let fov = crate::animation_evaluation::camera_fov(implementation, parameters, None);
-    if !fov.is_finite() || fov <= 0.0 || fov >= 180.0 {
-        return Err(invalid(
-            "camera fov must be finite and between 0 and 180 degrees",
-        ));
-    }
-    Ok((
-        trs.translation,
-        crate::animation::quaternion_from_euler_degrees(trs.rotation_euler_degrees),
-        trs.scale,
+    let trs = crate::animation_evaluation::key_base_trs(&view, &evaluated, target, binding)
+        .map_err(invalid)?;
+    Ok(NodeKeyValues {
+        translation: trs.translation,
+        rotation: trs.rotation,
+        scale: trs.scale,
         fov,
-    ))
+    })
 }
 
-fn checked_camera_key_time(time: f64) -> Result<f64> {
+fn checked_key_time(time: f64) -> Result<f64> {
     if !time.is_finite() || time < 0.0 {
-        return Err(invalid("camera key time must be finite and nonnegative"));
+        return Err(invalid("key time must be finite and nonnegative"));
     }
     Ok(time)
 }
@@ -7189,21 +7191,21 @@ fn default_clip_binding(
     Ok(if stem.is_empty() { "Track" } else { stem }.to_owned())
 }
 
-fn snap_camera_key_time(time: f64, fps: u32) -> Result<f64> {
-    let time = checked_camera_key_time(time)?;
+fn snap_key_time(time: f64, fps: u32) -> Result<f64> {
+    let time = checked_key_time(time)?;
     let fps = f64::from(fps.max(1));
     let snapped = (time * fps).round() / fps;
     if !snapped.is_finite() {
-        return Err(invalid("camera key time must be finite"));
+        return Err(invalid("key time must be finite"));
     }
     Ok(snapped)
 }
 
-fn camera_clip_time(placement: &AnimationPlacement, timeline_time: f64) -> f64 {
+fn key_clip_time(placement: &AnimationPlacement, timeline_time: f64) -> f64 {
     placement.source_start_seconds + (timeline_time - placement.start_seconds)
 }
 
-fn is_camera_key_property(property: AnimationProperty) -> bool {
+fn is_key_property(property: AnimationProperty) -> bool {
     matches!(
         property,
         AnimationProperty::Translation
@@ -7213,12 +7215,7 @@ fn is_camera_key_property(property: AnimationProperty) -> bool {
     )
 }
 
-fn upsert_camera_key(
-    clip: &mut AnimationClip,
-    property: AnimationProperty,
-    time: f64,
-    value: Vec<f64>,
-) {
+fn upsert_key(clip: &mut AnimationClip, property: AnimationProperty, time: f64, value: Vec<f64>) {
     let channel = match clip
         .channels
         .iter_mut()
@@ -7257,42 +7254,40 @@ fn upsert_camera_key(
     );
 }
 
-fn set_camera_keys(
-    clip: &mut AnimationClip,
-    time: f64,
-    translation: [f64; 3],
-    rotation: [f64; 4],
-    scale: [f64; 3],
-    fov: f64,
-) {
-    upsert_camera_key(
+fn set_node_keys(clip: &mut AnimationClip, time: f64, values: NodeKeyValues) {
+    upsert_key(
         clip,
         AnimationProperty::Translation,
         time,
-        translation.to_vec(),
+        values.translation.to_vec(),
     );
-    upsert_camera_key(clip, AnimationProperty::Rotation, time, rotation.to_vec());
-    upsert_camera_key(clip, AnimationProperty::Scale, time, scale.to_vec());
-    upsert_camera_key(clip, AnimationProperty::Fov, time, vec![fov]);
+    upsert_key(
+        clip,
+        AnimationProperty::Rotation,
+        time,
+        values.rotation.to_vec(),
+    );
+    upsert_key(clip, AnimationProperty::Scale, time, values.scale.to_vec());
+    if let Some(fov) = values.fov {
+        upsert_key(clip, AnimationProperty::Fov, time, vec![fov]);
+    }
 }
 
-/// The camera key nearest `time`, if one lies within half a frame.
-fn existing_camera_key_time(clip: &AnimationClip, time: f64, fps: u32) -> Option<f64> {
+/// The key nearest `time`, if one lies within half a frame.
+fn existing_key_time(clip: &AnimationClip, time: f64, fps: u32) -> Option<f64> {
     let tolerance = 0.5 / f64::from(fps.max(1)) + 1e-9;
     clip.channels
         .iter()
-        .filter(|channel| {
-            channel.target_path.is_empty() && is_camera_key_property(channel.property)
-        })
+        .filter(|channel| channel.target_path.is_empty() && is_key_property(channel.property))
         .flat_map(|channel| channel.keys.iter().map(|key| key.time_seconds))
         .filter(|key| (key - time).abs() <= tolerance)
         .min_by(|a, b| (a - time).abs().total_cmp(&(b - time).abs()))
 }
 
-fn has_camera_key(clip: &AnimationClip, time: f64) -> bool {
+fn has_key(clip: &AnimationClip, time: f64) -> bool {
     clip.channels.iter().any(|channel| {
         channel.target_path.is_empty()
-            && is_camera_key_property(channel.property)
+            && is_key_property(channel.property)
             && channel
                 .keys
                 .iter()
@@ -7300,10 +7295,10 @@ fn has_camera_key(clip: &AnimationClip, time: f64) -> bool {
     })
 }
 
-fn remove_camera_keys(clip: &mut AnimationClip, time: f64) -> bool {
+fn remove_keys(clip: &mut AnimationClip, time: f64) -> bool {
     let mut changed = false;
     for channel in &mut clip.channels {
-        if channel.target_path.is_empty() && is_camera_key_property(channel.property) {
+        if channel.target_path.is_empty() && is_key_property(channel.property) {
             let before = channel.keys.len();
             channel
                 .keys
@@ -7317,9 +7312,9 @@ fn remove_camera_keys(clip: &mut AnimationClip, time: f64) -> bool {
     changed
 }
 
-fn move_camera_keys(clip: &mut AnimationClip, from: f64, to: f64) {
+fn move_keys(clip: &mut AnimationClip, from: f64, to: f64) {
     for channel in &mut clip.channels {
-        if !channel.target_path.is_empty() || !is_camera_key_property(channel.property) {
+        if !channel.target_path.is_empty() || !is_key_property(channel.property) {
             continue;
         }
         let Some(index) = channel
@@ -7338,7 +7333,7 @@ fn move_camera_keys(clip: &mut AnimationClip, from: f64, to: f64) {
     }
 }
 
-fn extend_camera_key_clip(
+fn extend_key_clip(
     clip: &mut AnimationClip,
     placement: &mut AnimationPlacement,
     timeline_duration: &mut f64,
