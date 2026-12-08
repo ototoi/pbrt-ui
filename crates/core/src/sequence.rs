@@ -178,8 +178,8 @@ pub(crate) fn input_sha256(plan: &SequencePlan, components: &SequenceInputCompon
         "end_frame": plan.end_frame,
         "format": plan.format,
         "policy": plan.policy(),
-        // Bumped when frames render differently (4.6.0: GPU motion blur).
-        "export_version": 2,
+        // Bumped when frames render differently (4.6.0: GPU motion blur; 4.6.1: nested GPU motion).
+        "export_version": 3,
     });
     format!(
         "{:x}",
