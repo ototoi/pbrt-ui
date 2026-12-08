@@ -233,7 +233,8 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     assert_eq!(key(fov, 0.5).value, vec![40.0]);
 
     let timeline_value = timeline_payload(&mut session, timeline);
-    assert_eq!(timeline_value.duration_seconds, clip.duration_seconds);
+    // The empty timeline gets room for more keys, not a single frame.
+    assert_eq!(timeline_value.duration_seconds, 5.0);
     assert_eq!(timeline_value.tracks[0].placements.len(), 1);
     let placement = &timeline_value.tracks[0].placements[0];
     assert_eq!(placement.clip, clip_id);
@@ -302,7 +303,7 @@ fn recording_twice_uses_the_same_clip_and_extends_the_durations() {
     assert_eq!(translation.keys[1].time_seconds, 1.5);
     assert_eq!(clip.duration_seconds, 1.5 + 1.0 / f64::from(FPS));
     let timeline_value = timeline_payload(&mut session, timeline);
-    assert_eq!(timeline_value.duration_seconds, clip.duration_seconds);
+    assert_eq!(timeline_value.duration_seconds, 5.0);
     assert_eq!(
         timeline_value.tracks[0].placements[0].duration_seconds,
         clip.duration_seconds

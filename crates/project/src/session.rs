@@ -7349,10 +7349,17 @@ fn extend_key_clip(
         placement.duration_seconds = needed;
     }
     let end = placement.start_seconds + placement.duration_seconds;
-    if end > *timeline_duration {
-        *timeline_duration = end;
-    }
+    // An empty timeline gets room for more keys instead of a single frame.
+    let floor = if *timeline_duration > 0.0 {
+        *timeline_duration
+    } else {
+        EMPTY_TIMELINE_KEY_SECONDS
+    };
+    *timeline_duration = floor.max(end);
 }
+
+/// The length an empty timeline gets from its first key.
+const EMPTY_TIMELINE_KEY_SECONDS: f64 = 5.0;
 
 fn changes(delta: &Delta, revision: u64, forward: bool) -> ChangeSet {
     ChangeSet {
