@@ -85,6 +85,39 @@ fn unresolved_tracks_use_the_core_reason_and_resolved_tracks_have_none() {
 }
 
 #[test]
+fn only_bindings_resolving_to_exactly_one_node_are_keyable() {
+    let mut state = state_with_bindings();
+    state.bindings.extend([
+        protocol::commands::AnimationBinding {
+            binding: "Camera".into(),
+            nodes: vec![protocol::commands::AnimationBindingNode {
+                id: "c".into(),
+                kind: "camera".into(),
+            }],
+        },
+        protocol::commands::AnimationBinding {
+            binding: "Duo".into(),
+            nodes: vec![
+                protocol::commands::AnimationBindingNode {
+                    id: "a".into(),
+                    kind: "shape".into(),
+                },
+                protocol::commands::AnimationBindingNode {
+                    id: "b".into(),
+                    kind: "group".into(),
+                },
+            ],
+        },
+    ]);
+    assert!(is_keyable_binding(Some(&state), "Ball"));
+    assert!(is_keyable_binding(Some(&state), "Camera"));
+    assert!(!is_keyable_binding(Some(&state), "Ghost"));
+    assert!(!is_keyable_binding(Some(&state), "Duo"));
+    assert!(!is_keyable_binding(Some(&state), "Missing"));
+    assert!(!is_keyable_binding(None, "Ball"));
+}
+
+#[test]
 fn a_selected_node_reuses_its_animator_binding_or_falls_back_to_its_label() {
     use super::project_actions::node_binding;
     let tree = serde_json::json!({"nodes": [
