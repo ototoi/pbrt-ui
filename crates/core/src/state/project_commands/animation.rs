@@ -44,9 +44,12 @@ impl CoreState {
                         binding,
                         nodes: nodes
                             .into_iter()
-                            .map(|(id, kind)| protocol::commands::AnimationBindingNode {
-                                id: id.to_string(),
-                                kind,
+                            .map(|(id, kind, own_animator)| {
+                                protocol::commands::AnimationBindingNode {
+                                    id: id.to_string(),
+                                    kind,
+                                    own_animator,
+                                }
                             })
                             .collect(),
                     })

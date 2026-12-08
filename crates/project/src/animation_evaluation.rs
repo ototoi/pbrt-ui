@@ -164,6 +164,8 @@ pub struct PreparedAnimation {
     fps: u32,
 }
 
+pub type BindingNodeInfo = (NodeId, String, bool);
+
 impl PreparedAnimation {
     pub fn prepare(
         view: &SceneView<'_>,
@@ -533,7 +535,7 @@ impl PreparedAnimation {
     /// Track bindings and the scene nodes each one resolves to, for the
     /// Timeline panel's key controls. The bool reports whether the node carries
     /// the binding itself rather than inheriting it from a definition.
-    pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String, bool)>)> {
+    pub fn binding_nodes(&self) -> Vec<(String, Vec<BindingNodeInfo>)> {
         let Some(scene) = self.document.scene(Some(self.scene_id)) else {
             return Vec::new();
         };

@@ -257,6 +257,7 @@ fn animation_camera_reports_the_pose_and_state_reports_bindings() {
         fixture.camera.to_string()
     );
     assert_eq!(selected["bindings"][0]["nodes"][0]["kind"], "camera");
+    assert_eq!(selected["bindings"][0]["nodes"][0]["own_animator"], true);
 
     call(
         &fixture.core,
@@ -404,6 +405,10 @@ fn set_animator_crosses_the_wire_and_rebinds_the_camera() {
     assert_eq!(
         state["bindings"][0]["nodes"][0]["id"],
         fixture.camera.to_string(),
+        "{state}"
+    );
+    assert_eq!(
+        state["bindings"][0]["nodes"][0]["own_animator"], true,
         "{state}"
     );
 }

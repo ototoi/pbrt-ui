@@ -165,7 +165,7 @@ pub(super) fn snap_seek_time(time: f64, duration: f64, fps: u32) -> f64 {
 }
 
 /// Whether the Timeline can key `binding`: it must resolve to exactly one
-/// node. The core still validates that the node has its own Animator.
+/// node, and that node must carry the Animator itself.
 pub(super) fn is_keyable_binding(
     state: Option<&protocol::commands::AnimationState>,
     binding: &str,
@@ -177,7 +177,7 @@ pub(super) fn is_keyable_binding(
                 .iter()
                 .find(|candidate| candidate.binding == binding)
         })
-        .is_some_and(|resolved| resolved.nodes.len() == 1)
+        .is_some_and(|resolved| resolved.nodes.len() == 1 && resolved.nodes[0].own_animator)
 }
 
 /// The distinct key times of a clip, across its TRS and fov channels.

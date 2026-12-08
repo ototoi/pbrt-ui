@@ -205,6 +205,10 @@ pub struct AnimationBinding {
 pub struct AnimationBindingNode {
     pub id: String,
     pub kind: String,
+    /// Whether the node carries this binding itself, rather than inheriting
+    /// it from an object definition.
+    #[serde(default)]
+    pub own_animator: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

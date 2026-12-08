@@ -67,7 +67,7 @@ fn state_with_bindings() -> protocol::commands::AnimationState {
         }],
         "bindings": [
             {"binding": "Ghost", "nodes": []},
-            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape"}]},
+            {"binding": "Ball", "nodes": [{"id": "n", "kind": "shape", "own_animator": true}]},
         ],
     }))
 }
@@ -93,6 +93,15 @@ fn only_bindings_resolving_to_exactly_one_node_are_keyable() {
             nodes: vec![protocol::commands::AnimationBindingNode {
                 id: "c".into(),
                 kind: "camera".into(),
+                own_animator: true,
+            }],
+        },
+        protocol::commands::AnimationBinding {
+            binding: "Inherited".into(),
+            nodes: vec![protocol::commands::AnimationBindingNode {
+                id: "i".into(),
+                kind: "instance".into(),
+                own_animator: false,
             }],
         },
         protocol::commands::AnimationBinding {
@@ -101,10 +110,12 @@ fn only_bindings_resolving_to_exactly_one_node_are_keyable() {
                 protocol::commands::AnimationBindingNode {
                     id: "a".into(),
                     kind: "shape".into(),
+                    own_animator: true,
                 },
                 protocol::commands::AnimationBindingNode {
                     id: "b".into(),
                     kind: "group".into(),
+                    own_animator: true,
                 },
             ],
         },
@@ -112,6 +123,7 @@ fn only_bindings_resolving_to_exactly_one_node_are_keyable() {
     assert!(is_keyable_binding(Some(&state), "Ball"));
     assert!(is_keyable_binding(Some(&state), "Camera"));
     assert!(!is_keyable_binding(Some(&state), "Ghost"));
+    assert!(!is_keyable_binding(Some(&state), "Inherited"));
     assert!(!is_keyable_binding(Some(&state), "Duo"));
     assert!(!is_keyable_binding(Some(&state), "Missing"));
     assert!(!is_keyable_binding(None, "Ball"));
