@@ -143,6 +143,8 @@ fn activation_change_retires_the_previous_preview_slot_and_store() {
     let (mut display, _updates, _gpu_results, _gpu_requests) =
         display_with_gpu_channels(core.clone());
     display.sync_state();
+    display.preview_update = None;
+    display.fallback_preview_package();
     let first_job = display.project_preview_job.as_ref().unwrap().0.clone();
     assert_eq!(
         wait_job(&core, json!({"job_id":first_job}))["state"],
@@ -210,6 +212,8 @@ fn closing_a_project_releases_its_preview_base_lock() {
     let core = host.handle();
     let (mut display, _updates) = bare_display(core.clone());
     display.sync_state();
+    display.preview_update = None;
+    display.fallback_preview_package();
     let job = display.project_preview_job.as_ref().unwrap().0.clone();
     assert_eq!(wait_job(&core, json!({"job_id":job}))["state"], "succeeded");
     display.poll_project_preview();
@@ -245,6 +249,8 @@ fn a_parked_refresh_on_the_same_slot_keeps_the_store() {
     let (mut display, _updates, _gpu_results, _gpu_requests) =
         display_with_gpu_channels(core.clone());
     display.sync_state();
+    display.preview_update = None;
+    display.fallback_preview_package();
     let first_job = display.project_preview_job.as_ref().unwrap().0.clone();
     assert_eq!(
         wait_job(&core, json!({"job_id":first_job}))["state"],
@@ -2153,6 +2159,53 @@ fn a_created_resource_arrives_with_the_revision_that_holds_it() {
     assert_eq!(editor_ask, None, "the Contents ▸ New flow enters rename");
 }
 
+#[test]
+fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let backend = Backend::start(core.clone(), None);
+    let timeline = uuid::Uuid::new_v4();
+    backend
+        .commands
+        .send(Command::Apply {
+            project: reference.clone(),
+            edits: vec![
+                json!({"kind":"create_animation_timeline","id":timeline,
+                    "location":"Shot.timeline"}),
+                json!({"kind":"edit_animation_timeline","timeline":timeline,
+                    "operation":{"kind":"add_track","binding":"Hero"}}),
+            ],
+            follow: Follow::SelectTimeline {
+                timeline: timeline.to_string(),
+            },
+            form: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        if let Ok(Update::AnimationState { state, .. }) =
+            backend.updates.recv_timeout(Duration::from_millis(100))
+            && state["timeline"] == json!(timeline.to_string())
+        {
+            break state;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeline was not selected"
+        );
+    };
+    assert_eq!(state["timeline"], json!(timeline.to_string()));
+    let current =
+        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    let asset = request(
+        &core,
+        Method::ProjectGetAsset,
+        json!({"project":current,"asset_id":timeline}),
+    )
+    .unwrap();
+    assert_eq!(asset["media_type"], json!(project::TIMELINE_MEDIA_TYPE));
+}
+
 /// The node editor's background create asks for the same
 /// selection but no rename — the response identifies the selection, and the update the
 /// session hands to the editor carries it.
@@ -2254,12 +2307,16 @@ fn an_export_puts_its_warnings_in_the_console() {
         .clone();
     let (tx, rx) = mpsc::channel();
     let mut display = Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core: host.handle(),
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2271,6 +2328,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2301,7 +2359,29 @@ fn an_export_puts_its_warnings_in_the_console() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2354,12 +2434,16 @@ fn a_settled_save_logs_one_console_line() {
     let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
     let (tx, rx) = mpsc::channel();
     let mut display = Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core: host.handle(),
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2371,6 +2455,7 @@ fn a_settled_save_logs_one_console_line() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2401,7 +2486,29 @@ fn a_settled_save_logs_one_console_line() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2487,12 +2594,16 @@ fn a_refused_job_submission_settles_its_form() {
     .unwrap();
     let (tx, rx) = mpsc::channel();
     let mut display = Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core: host.handle(),
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2504,6 +2615,7 @@ fn a_refused_job_submission_settles_its_form() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2534,7 +2646,29 @@ fn a_refused_job_submission_settles_its_form() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2581,12 +2715,16 @@ fn parallel_imports_each_deliver_their_reports() {
     std::fs::write(&source_b, "WorldBegin\nShape \"disk\"\nWorldEnd\n").unwrap();
     let (tx, rx) = mpsc::channel();
     let mut display = Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core: host.handle(),
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2598,6 +2736,7 @@ fn parallel_imports_each_deliver_their_reports() {
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2628,7 +2767,29 @@ fn parallel_imports_each_deliver_their_reports() {
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2787,15 +2948,19 @@ fn import_failure_messages_name_the_file_and_keep_the_project() {
 }
 
 /// A Display with no renderer or jobs, for driving its state by hand.
-fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>) {
+pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>) {
     let (tx, rx) = mpsc::channel();
     let display = Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core,
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -2807,6 +2972,7 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -2837,7 +3003,29 @@ fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiver<Update>)
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -2919,6 +3107,22 @@ fn new_preview_bindings_move_the_selection_outline() {
     display.install_pick_nodes(BTreeMap::from([(1, "a".to_owned()), (2, "b".to_owned())]));
     display.issue_gpu();
     assert_eq!(display.highlight, BTreeSet::from([2]));
+}
+
+/// The Scene root is the whole scene, not an object in it: selecting it
+/// outlines nothing (it used to light the Floor).
+#[test]
+fn the_scene_root_has_no_selection_outline() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _rx) = bare_display(host.handle());
+    display.last_project = json!({"active_scene":"scene-root"});
+    display.selected_project_node = Some("scene-root".into());
+    display.install_pick_nodes(BTreeMap::from([
+        (1, "scene-root".to_owned()),
+        (2, "child".to_owned()),
+    ]));
+    display.issue_gpu();
+    assert!(display.highlight.is_empty());
 }
 
 /// The node editor selecting one of its value nodes retires a scene
@@ -3161,7 +3365,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
             .fold((Vec::new(), Vec::new()), |mut both, update| {
                 match update {
                     Update::Log(line) => both.0.push(line),
-                    Update::Status(text) => both.1.push(text),
+                    Update::Debug(text) => both.1.push(text),
                     _ => {}
                 }
                 both
@@ -3177,7 +3381,10 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
         ["Preview: geometry_failed: cannot read broken.ply: no such file".to_owned()],
         "a duplicated warning within one package prints once: {first_logs:?}"
     );
-    assert_eq!(first_statuses, ["Project preview: 0 draws · 2 unsupported"]);
+    assert_eq!(
+        first_statuses,
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
+    );
     // The next edit produces the same warnings: said once, not repeated.
     gpu_results
         .send(gpu::GpuResult::Installed(Box::new(installed(2))))
@@ -3187,7 +3394,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
     assert!(repeat_logs.is_empty(), "the same warning repeated");
     assert_eq!(
         repeat_statuses,
-        ["Project preview: 0 draws · 2 unsupported"]
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
     );
     // A warning that goes away and comes back is reported again.
     gpu_results
@@ -3198,7 +3405,7 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
     assert!(healthy_logs.is_empty(), "a clean preview must stay quiet");
     assert_eq!(
         healthy_statuses,
-        ["Project preview: 0 draws · 0 unsupported"]
+        ["[debug] Project preview: 0 draws · 0 unsupported"]
     );
     gpu_results
         .send(gpu::GpuResult::Installed(Box::new(installed(2))))
@@ -3210,7 +3417,10 @@ fn preview_warnings_reach_the_console_once_and_count_as_unsupported() {
         1,
         "a returning warning is news: {back_logs:?}"
     );
-    assert_eq!(back_statuses, ["Project preview: 0 draws · 2 unsupported"]);
+    assert_eq!(
+        back_statuses,
+        ["[debug] Project preview: 0 draws · 2 unsupported"]
+    );
 }
 
 /// An informational `media_not_previewed` diagnostic (retained data the
@@ -3254,7 +3464,7 @@ fn preview_info_notes_reach_the_console_without_counting_as_unsupported() {
     for update in updates.try_iter() {
         match update {
             Update::Log(line) => logs.push(line),
-            Update::Status(text) => statuses.push(text),
+            Update::Debug(text) => statuses.push(text),
             _ => {}
         }
     }
@@ -3265,7 +3475,10 @@ fn preview_info_notes_reach_the_console_without_counting_as_unsupported() {
         logs.contains(&"Preview: geometry_failed: cannot read broken.ply: no such file".to_owned()),
         "{logs:?}"
     );
-    assert_eq!(statuses, ["Project preview: 0 draws · 1 unsupported"]);
+    assert_eq!(
+        statuses,
+        ["[debug] Project preview: 0 draws · 1 unsupported"]
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -3498,21 +3711,20 @@ fn installed_applies_metadata_and_camera_owner() {
     let mut status = false;
     while let Ok(update) = updates.try_recv() {
         match update {
-            Update::ProjectPreview { key, times, time } => {
+            Update::ProjectPreview { key, pose_only } => {
                 assert_eq!(key, "k");
-                assert_eq!(times, vec![0.]);
-                assert_eq!(time, 0.);
+                assert!(!pose_only);
                 preview = true;
             }
-            Update::Status(text) => {
-                assert!(text.starts_with("Project preview: "), "{text}");
+            Update::Debug(text) => {
+                assert!(text.starts_with("[debug] Project preview: "), "{text}");
                 status = true;
             }
             _ => {}
         }
     }
     assert!(preview, "the ProjectPreview update is missing");
-    assert!(status, "the status update is missing");
+    assert!(status, "the preview detail update is missing");
 }
 
 #[test]
@@ -3605,6 +3817,17 @@ fn stale_rendered_result_is_dropped_and_in_flight_clears() {
     );
     assert_eq!(display.frame_id, 0);
     assert!(display.frames.lock().unwrap().is_none());
+
+    display.render_in_flight = true;
+    gpu_results
+        .send(gpu::GpuResult::RenderSkipped {
+            key: "other".into(),
+        })
+        .unwrap();
+    display.poll_gpu();
+    assert!(!display.render_in_flight);
+    assert!(display.preview_ready);
+    assert!(display.project_preview_job.is_none());
 }
 
 #[test]
@@ -3805,296 +4028,116 @@ fn poll_results_updates_cards_without_gpu_results() {
 // ----------------------------------------------------------------------
 // Transform-only changes use the fast path.
 
-/// A transform-only edit answers `project.preview_transforms` first: a
-/// fast answer retargets the installed draws through the gizmo's
-/// `UpdateDraws` path and adopts the new preview key without a preview
-/// job, an install, or a slot write, clearing a committed gizmo delta in
-/// the same update. The retargeted draws equal a real full preview's at
-/// the moved revision — and each move applies to the BASE draws, so two
-/// moves in a row land exactly. A later fast:false (here: the display's
-/// base revision no longer matches the core's, because the referee
-/// preview advanced it) takes the unchanged full rebuild, which then
-/// advances the base.
 #[test]
-fn a_fast_transform_answer_updates_draws_without_a_preview_job() {
+fn transform_edits_apply_absolute_poses_to_the_installed_base() {
     let (temp, host, project) = native_project(
-        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
-         Film \"rgb\" \"integer xresolution\" [16]\n\
-         WorldBegin\nAttributeBegin\nTranslate 1 2 3\n\
-         Shape \"sphere\" \"float radius\" [1]\nAttributeEnd\n",
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nShape \"sphere\"\nAttributeEnd\n",
     );
     let core = host.handle();
-    let hits = request(
-        &core,
-        Method::ProjectSearchNodes,
-        json!({"project":project,"query":"translate"}),
-    )
-    .expect("the translate node is searchable");
-    let translate = hits["nodes"][0]["node_id"].clone();
-    let active_scene = request(&core, Method::ProjectGetState, json!({}))
-        .expect("the project state answers")["active_scene"]
-        .clone();
-    let key_of = |reference: &Value| project_preview_key(reference, &active_scene);
-
-    // The installed preview the fast path diff against: state_sync starts
-    // the real export job, the test plays the GPU worker.
-    let (mut display, updates, gpu_results, gpu_requests) = display_with_gpu_channels(core.clone());
+    let translate = searched_hit(&core, &project, "translate")["node_id"].clone();
+    let (mut display, _updates, gpu_results, gpu_requests) =
+        display_with_gpu_channels(core.clone());
     display.sync_state();
-    let job_id = display
-        .project_preview_job
-        .as_ref()
-        .map(|(job, _)| job.clone())
-        .expect("the first sync prepares the preview");
-    assert_eq!(
-        wait_job(&core, json!({"job_id": job_id}))["state"],
-        "succeeded"
-    );
-    display.poll_project_preview();
-    // The very first sync also clears the activation.
-    let (installed_key, slot) = loop {
-        match gpu_requests.try_recv() {
-            Ok(gpu::GpuRequest::Install { key, slot, .. }) => break (key, slot),
-            Ok(gpu::GpuRequest::Clear) => continue,
-            _ => panic!("the finished preview job installs its package"),
-        }
+    let initial = accept_resource_update(&mut display, &gpu_requests, &gpu_results);
+    let protocol::preview_update::PreviewUpdate::InstallBase {
+        ids: initial_ids,
+        frame,
+        ..
+    } = initial
+    else {
+        panic!("initial synchronization installs the base");
     };
-    let install_from_slot = |slot: &std::path::Path, key: String| {
-        let manifest =
-            scene_parse::read_preview_manifest(slot).expect("the exported package parses");
-        let bindings = manifest
-            .draws
-            .iter()
-            .filter_map(|draw| {
-                draw.entity_id
-                    .as_ref()
-                    .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        gpu::InstalledData {
-            key,
-            bindings,
-            bounds: BTreeMap::new(),
-            lit_notes: vec![],
-            diagnostics: vec![],
-            keeps_transform_base: false,
-            slot: slot.to_owned(),
-            manifest,
-        }
-    };
-    let geometry_on_disk = std::fs::read(slot.join("geometry.json")).unwrap();
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(install_from_slot(
-            &slot,
-            installed_key.clone(),
-        ))))
-        .unwrap();
-    display.poll_gpu();
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&project).as_str())
-    );
-    let base = display
-        .project_preview_base
-        .clone()
-        .expect("the install records the fast path's base");
-    assert_eq!(base.revision, project["revision"]);
-    assert_eq!(base.draws, display.project_geometry.as_ref().unwrap().draws);
+    let initial_draw = frame.draws[0].world_from_object[0];
+    assert!(display.project_preview_job.is_none());
 
-    // One move, with a gizmo delta committed just before it.
-    let reference_now = || {
-        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone()
-    };
-    let apply_move = |to: [f64; 3]| {
+    for to in [[4., 5., 6.], [7., 8., 9.], [1., 2., 3.]] {
         request(
             &core,
             Method::ProjectApply,
-            json!({"project":reference_now(),"edits":[
-                {"kind":"set_transform","node_id":translate,
-                 "value":{"kind":"translate","value":to}}]}),
+            json!({"project":current_reference(&core),"edits":[
+            {"kind":"set_transform","node_id":translate,
+             "value":{"kind":"translate","value":to}}]}),
         )
-        .expect("the move applies");
-    };
-    let drain_fast_path = |gpu_requests: &mpsc::Receiver<gpu::GpuRequest>,
-                           expected_key: &str|
-     -> Option<Vec<protocol::geometry::DrawRecord>> {
-        let mut retargeted = None;
-        let mut installs = 0;
-        for request in gpu_requests.try_iter() {
-            match request {
-                gpu::GpuRequest::UpdateDraws { key, draws, adopt } => {
-                    assert_eq!(key, expected_key, "keyed to the installed scene");
-                    assert!(adopt.is_some(), "a fast answer adopts the new key");
-                    retargeted = Some(draws);
-                }
-                gpu::GpuRequest::Install { .. } => installs += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(installs, 0, "a fast answer must not rebuild");
-        retargeted
-    };
-    // The install itself reported a status line and the base key's
-    // ProjectPreview — move 1's loop sees only its own messages.
-    for _ in updates.try_iter() {}
-    apply_move([4., 5., 6.]);
-    display.gizmo_delta = Some([
-        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 42., 0., 0., 0., 1.,
-    ]);
-    display.sync_state();
-    let first_draws = drain_fast_path(&gpu_requests, &key_of(&project))
-        .expect("a fast answer retargets the draws");
-    let moved = reference_now();
-    assert_eq!(first_draws.len(), base.draws.len());
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&moved).as_str()),
-        "the fast path advances the preview key without a job"
-    );
-    assert!(display.project_preview_job.is_none());
-    assert!(display.preview_ready);
-    assert!(display.project_geometry.is_some());
-    assert_eq!(
-        display.project_geometry.as_ref().unwrap().draws,
-        first_draws,
-        "the manifest the UI uses follows the draws"
-    );
-    assert_eq!(
-        display.gizmo_delta, None,
-        "a committed drag does not jump back"
-    );
-    assert!(display.dirty, "the retargeted scene repaints");
-    let mut saw_new_key = false;
-    for update in updates.try_iter() {
-        match update {
-            Update::ProjectPreview { key, .. } => {
-                saw_new_key = saw_new_key || key == key_of(&moved);
-            }
-            Update::Status(text) => assert!(
-                !text.starts_with("Preparing native project preview"),
-                "the fast path announces no export: {text}"
-            ),
-            _ => {}
-        }
-    }
-    assert!(saw_new_key, "the window learns the fast path's new key");
-    assert_eq!(
-        std::fs::read(slot.join("geometry.json")).unwrap(),
-        geometry_on_disk,
-        "the fast path never writes the slot"
-    );
-
-    // A second move before any rebuild: still applied to the BASE draws.
-    apply_move([7., 8., 9.]);
-    let twice_moved = reference_now();
-    display.sync_state();
-    let second_draws = drain_fast_path(&gpu_requests, &key_of(&moved))
-        .expect("the second move is answered from the same base");
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&twice_moved).as_str())
-    );
-    for update in updates.try_iter() {
-        match update {
-            Update::ProjectPreview { key, .. } => {
-                assert_eq!(key, key_of(&twice_moved));
-            }
-            Update::Status(text) => assert!(
-                !text.starts_with("Preparing native project preview"),
-                "the second fast answer announces no export: {text}"
-            ),
-            _ => {}
-        }
+        .unwrap();
+        display.sync_state();
+        let update = accept_resource_update(&mut display, &gpu_requests, &gpu_results);
+        let protocol::preview_update::PreviewUpdate::ApplyFrame { ids, frame } = update else {
+            panic!("transform edits should reuse the base and appearance resources");
+        };
+        assert_eq!(ids.base, initial_ids.base);
+        assert_eq!(ids.appearance_gen, initial_ids.appearance_gen);
+        assert!(translations_match(
+            frame.draws[0].world_from_object[0],
+            translated_draw(initial_draw, [1., 2., 3.], to)
+        ));
+        assert!(display.project_preview_job.is_none());
     }
 
-    // The referee: a real full preview at the twice-moved revision. Its
-    // draws equal the delta-retargeted ones, matrix for matrix — which a
-    // second move wrongly composed onto the first answer's draws would
-    // not match.
-    let referee_slot = temp.path().join("preview-referee");
+    let slot = temp.path().join("preview-referee");
+    let project = current_reference(&core);
     let job = request(
         &core,
         Method::ProjectPreview,
-        json!({"project":twice_moved,"destination":referee_slot.display().to_string()}),
+        json!({"project":project,"destination":slot.display().to_string()}),
     )
     .unwrap();
     assert_eq!(wait_job(&core, job)["state"], "succeeded");
-    let referee = scene_parse::read_preview_manifest(&referee_slot).unwrap();
-    assert_eq!(referee.draws.len(), second_draws.len());
-    for (full, retargeted) in referee.draws.iter().zip(&second_draws) {
-        assert_eq!(full.entity_id, retargeted.entity_id);
-        assert_eq!(
-            full.world_from_object.len(),
-            retargeted.world_from_object.len()
-        );
-        for (expected, moved) in full
-            .world_from_object
-            .iter()
-            .zip(&retargeted.world_from_object)
-        {
-            for (a, b) in expected.iter().zip(moved) {
+    let packaged = scene_parse::read_preview_manifest(&slot).unwrap();
+    let displayed = display.project_geometry.as_ref().unwrap();
+    assert_eq!(packaged.draws, displayed.draws);
+}
+
+fn wait_for_resource_update(
+    display: &mut Display,
+    requests: &mpsc::Receiver<gpu::GpuRequest>,
+) -> (String, protocol::preview_update::PreviewUpdate) {
+    let started = Instant::now();
+    loop {
+        display.poll_preview_update();
+        match requests.try_recv() {
+            Ok(gpu::GpuRequest::ApplyUpdate { adopt, update, .. }) => return (adopt, *update),
+            Ok(gpu::GpuRequest::Clear | gpu::GpuRequest::UpdateDraws { .. }) => continue,
+            Ok(_) => panic!("expected an in-memory preview update"),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("GPU request channel closed"),
+            Err(mpsc::TryRecvError::Empty) => {
                 assert!(
-                    (a - b).abs() < 1e-9,
-                    "delta · base draw {b:?} != the full preview's {a:?}"
+                    display.preview_update.is_some(),
+                    "in-memory preparation ended without an update"
                 );
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "timed out waiting for preview resources"
+                );
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
-
-    // The referee advanced the core's preview base past the display's, so
-    // the next move answers fast:false and the unchanged full rebuild
-    // runs: a job, an install — and the base moves with it.
-    apply_move([10., 11., 12.]);
-    let third = reference_now();
-    display.sync_state();
-    assert!(
-        display.project_preview_job.is_some(),
-        "a refused fast answer rebuilds the preview in full"
-    );
-    let job_id = display
-        .project_preview_job
-        .as_ref()
-        .map(|(job, _)| job.clone())
-        .unwrap();
-    assert_eq!(
-        wait_job(&core, json!({"job_id": job_id}))["state"],
-        "succeeded"
-    );
-    // The refused answer retargeted nothing: no UpdateDraws was sent.
-    let mut stray = None;
-    for request in gpu_requests.try_iter() {
-        if matches!(request, gpu::GpuRequest::UpdateDraws { .. }) {
-            stray = Some(request);
-        }
-    }
-    assert!(stray.is_none(), "a refused fast answer retargets nothing");
-    display.poll_project_preview();
-    let (rebuilt_key, rebuilt_slot) = match gpu_requests.try_recv() {
-        Ok(gpu::GpuRequest::Install { key, slot, .. }) => (key, slot),
-        _ => panic!("the full rebuild installs its package"),
-    };
-    assert_eq!(rebuilt_key, key_of(&third));
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(install_from_slot(
-            &rebuilt_slot,
-            rebuilt_key.clone(),
-        ))))
-        .unwrap();
-    display.poll_gpu();
-    assert!(display.project_preview_job.is_none());
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&third).as_str())
-    );
-    let base = display
-        .project_preview_base
-        .as_ref()
-        .expect("the rebuilt install records a new base");
-    assert_eq!(base.revision, third["revision"]);
-    assert_eq!(base.draws, display.project_geometry.as_ref().unwrap().draws);
 }
 
-// ----------------------------------------------------------------------
-// Light deltas use the transform fast path.
+fn accept_resource_update(
+    display: &mut Display,
+    requests: &mpsc::Receiver<gpu::GpuRequest>,
+    results: &mpsc::Sender<gpu::GpuResult>,
+) -> protocol::preview_update::PreviewUpdate {
+    use protocol::preview_update::PreviewUpdate;
+    let (key, update) = wait_for_resource_update(display, requests);
+    let ids = match &update {
+        PreviewUpdate::InstallBase { ids, .. }
+        | PreviewUpdate::UpdateAppearance { ids, .. }
+        | PreviewUpdate::ApplyFrame { ids, .. }
+        | PreviewUpdate::UpToDate { ids } => *ids,
+        PreviewUpdate::Waiting { .. } => panic!("an incomplete resource update reached the worker"),
+    };
+    results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    display.poll_gpu();
+    update
+}
 
 /// The project reference at the current revision.
 fn current_reference(core: &app_core::CoreHandle) -> Value {
@@ -4111,6 +4154,12 @@ fn translations_match(matrix: [f64; 16], at: [f64; 3]) -> bool {
         .iter()
         .zip(at)
         .all(|(moved, expected)| (moved - expected).abs() < 1e-9)
+}
+
+/// Preview mesh coordinates retain a local origin offset from tessellation.
+fn translated_draw(initial: [f64; 16], from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let initial = translation_column(initial);
+    std::array::from_fn(|axis| initial[axis] + (to[axis] - from[axis]))
 }
 
 /// The first search hit for one query, with its ancestor path.
@@ -4143,473 +4192,79 @@ fn translate_beside(core: &app_core::CoreHandle, reference: &Value, sibling: &Va
         .unwrap_or_else(|| panic!("no Translate beside the hit {sibling}"))
 }
 
-/// A fast answer naming a light moves something
-/// `UpdateDraws` cannot carry — Lit assembles every light from the
-/// manifest — so the fast path re-installs the base package with the
-/// moved lights (and draws) as a manifest override, without a preview
-/// job: no badge, no slot write, the window gets the new key directly,
-/// and a committed gizmo delta clears in the same update. The install
-/// applies normally (geometry, bounds, bindings) but KEEPS the base —
-/// the override's own manifest is the pre-move base retargeted — so a
-/// second move still applies to the base lights exactly, matrix for
-/// matrix like a real full preview's at the same revision. A shape-only
-/// move afterwards still takes the `UpdateDraws` path.
 #[test]
-fn a_light_transform_answer_reinstalls_the_base_package_without_a_preview_job() {
+fn light_and_shape_edits_apply_together_without_reinstalling_resources() {
     let (temp, host, project) = native_project(
-        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
-         Film \"rgb\" \"integer xresolution\" [16] \"integer yresolution\" [16]\n\
-         WorldBegin\nAttributeBegin\nTranslate 1 2 3\n\
-         LightSource \"point\" \"rgb I\" [10 10 10]\nAttributeEnd\n\
-         AttributeBegin\nTranslate -1 0 0\nShape \"sphere\" \"float radius\" [1]\nAttributeEnd\n",
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nLightSource \"point\"\nAttributeEnd\n\
+         AttributeBegin\nTranslate -1 0 0\nShape \"sphere\"\nAttributeEnd\n",
     );
     let core = host.handle();
-    let active_scene = request(&core, Method::ProjectGetState, json!({}))
-        .expect("the project state answers")["active_scene"]
-        .clone();
-    let key_of = |reference: &Value| project_preview_key(reference, &active_scene);
     let light = searched_hit(&core, &project, "lightsource");
-    let shape = searched_hit(&core, &project, "shape");
-    let light_id = light["node_id"].as_str().unwrap().to_owned();
     let light_translate = translate_beside(&core, &project, &light);
+    let shape = searched_hit(&core, &project, "shape");
     let shape_translate = translate_beside(&core, &project, &shape);
-
-    // The installed preview the fast path diffs against: state_sync starts
-    // the real export job, the test plays the GPU worker.
-    let (mut display, updates, gpu_results, gpu_requests) = display_with_gpu_channels(core.clone());
+    let (mut display, updates, results, requests) = display_with_gpu_channels(core.clone());
     display.sync_state();
-    let job_id = display
-        .project_preview_job
-        .as_ref()
-        .map(|(job, _)| job.clone())
-        .expect("the first sync prepares the preview");
-    assert_eq!(
-        wait_job(&core, json!({"job_id": job_id}))["state"],
-        "succeeded"
-    );
-    display.poll_project_preview();
-    let (installed_key, slot) = loop {
-        match gpu_requests.try_recv() {
-            Ok(gpu::GpuRequest::Install { key, slot, .. }) => break (key, slot),
-            Ok(gpu::GpuRequest::Clear) => continue,
-            _ => panic!("the finished preview job installs its package"),
-        }
-    };
-    let installed_from_trace = |manifest: protocol::geometry::GeometryManifest,
-                                key: String,
-                                keeps_base: bool,
-                                slot: &std::path::Path| {
-        let bindings = manifest
-            .draws
-            .iter()
-            .filter_map(|draw| {
-                draw.entity_id
-                    .as_ref()
-                    .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        gpu::InstalledData {
-            key,
-            bindings,
-            bounds: BTreeMap::new(),
-            lit_notes: vec![],
-            diagnostics: vec![],
-            keeps_transform_base: keeps_base,
-            slot: slot.to_owned(),
-            manifest,
-        }
-    };
-    let install_from_slot = |slot: &std::path::Path, key: String| {
-        let manifest =
-            scene_parse::read_preview_manifest(slot).expect("the exported package parses");
-        installed_from_trace(manifest, key, false, slot)
-    };
-    let geometry_on_disk = std::fs::read(slot.join("geometry.json")).unwrap();
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(install_from_slot(
-            &slot,
-            installed_key.clone(),
-        ))))
-        .unwrap();
-    display.poll_gpu();
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&project).as_str())
-    );
-    let base = display
-        .project_preview_base
-        .clone()
-        .expect("the install records the fast path's base");
-    assert_eq!(base.revision, project["revision"]);
-    assert_eq!(
-        base.slot, slot,
-        "the base remembers the package slot to re-install from"
-    );
-    // The project's export pins the light record to its light node —
-    // the join the light delta needs.
-    assert_eq!(
-        base.lights
-            .iter()
-            .map(|light| light.entity_id.as_ref().map(|id| id.as_str().to_owned()))
-            .collect::<Vec<_>>(),
-        vec![Some(light_id.clone())],
-        "the base carries the pinned light record: {:?}",
-        base.lights
-    );
-    assert!(
-        translations_match(base.lights[0].world_from_light, [1., 2., 3.]),
-        "the base light sits at the declaration's transform: {:?}",
-        base.lights[0].world_from_light
-    );
-    assert_eq!(base.draws.len(), 1, "the sphere draws: {:?}", base.draws);
-
-    let reference_now = || {
-        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone()
-    };
-    let apply_translate = |node: String, to: [f64; 3]| {
+    accept_resource_update(&mut display, &requests, &results);
+    let initial_draw = display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0];
+    for (light_translation, shape_translation) in [
+        ([4., 5., 6.], [-1., 0., 0.]),
+        ([7., 8., 9.], [2., 3., 4.]),
+        ([1., 2., 3.], [-1., 0., 0.]),
+    ] {
         request(
             &core,
             Method::ProjectApply,
-            json!({"project":reference_now(),"edits":[
-                {"kind":"set_transform","node_id":node,
-                 "value":{"kind":"translate","value":to}}]}),
+            json!({"project":current_reference(&core),"edits":[
+            {"kind":"set_transform","node_id":light_translate,
+             "value":{"kind":"translate","value":light_translation}},
+            {"kind":"set_transform","node_id":shape_translate,
+             "value":{"kind":"translate","value":shape_translation}}]}),
         )
-        .expect("the move applies");
-    };
-    // The install's own status lines do not leak into the move's look.
-    for _ in updates.try_iter() {}
-
-    // A light move retargets through an override install, not UpdateDraws.
-    apply_translate(light_translate.clone(), [4., 5., 6.]);
-    display.gizmo_delta = Some([
-        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 42., 0., 0., 0., 1.,
-    ]);
-    display.sync_state();
-    let moved_once = reference_now();
-    let mut override_manifest = None;
-    let mut update_draws = 0;
-    let mut other_requests = 0;
-    for request in gpu_requests.try_iter() {
-        match request {
-            gpu::GpuRequest::Clear => continue,
-            gpu::GpuRequest::Install {
-                key,
-                job_id,
-                slot: requested_slot,
-                manifest,
-            } => {
-                assert_eq!(
-                    key,
-                    key_of(&moved_once),
-                    "the override install adopts the moved revision"
-                );
-                assert_eq!(
-                    job_id, "transform-fast-path",
-                    "the fast path owns this install: {job_id}"
-                );
-                assert_eq!(
-                    requested_slot, slot,
-                    "the override installs from the base package slot"
-                );
-                override_manifest = manifest.map(|manifest| *manifest);
-            }
-            gpu::GpuRequest::UpdateDraws { .. } => update_draws += 1,
-            _ => other_requests += 1,
-        }
-    }
-    assert_eq!(
-        update_draws, 0,
-        "a light move must not go through UpdateDraws"
-    );
-    assert_eq!(
-        other_requests, 0,
-        "a light move reaches the GPU with exactly one request"
-    );
-    let moved_manifest = override_manifest.expect("a light move re-installs the base package");
-    assert_eq!(moved_manifest.lights.len(), 1);
-    assert_eq!(
-        moved_manifest.lights[0]
-            .entity_id
-            .as_ref()
-            .map(|id| id.as_str().to_owned()),
-        Some(light_id.clone()),
-        "the moved light record keeps its pin"
-    );
-    assert!(
-        translations_match(moved_manifest.lights[0].world_from_light, [4., 5., 6.]),
-        "the manifest the fast path installs carries the moved light: {:?}",
-        moved_manifest.lights[0].world_from_light
-    );
-    assert_eq!(
-        moved_manifest.draws, base.draws,
-        "only the light moved — the draws stay the base's"
-    );
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&moved_once).as_str()),
-        "the key advances without a job"
-    );
-    assert!(
-        display.project_preview_job.is_none(),
-        "a light move starts no preview job"
-    );
-    assert!(display.preview_ready);
-    assert_eq!(
-        display.gizmo_delta, None,
-        "a committed drag does not jump back"
-    );
-    assert!(display.dirty, "the moved scene repaints");
-    // The UI manifest shows the move immediately, before the worker replies.
-    assert!(translations_match(
-        display.project_geometry.as_ref().unwrap().lights[0].world_from_light,
-        [4., 5., 6.],
-    ));
-    let mut saw_new_key = false;
-    for update in updates.try_iter() {
-        match update {
-            Update::ProjectPreview { key, .. } => {
-                saw_new_key = saw_new_key || key == key_of(&moved_once);
-            }
-            Update::Status(text) => assert!(
-                !text.starts_with("Preparing native project preview"),
-                "no badge for a fast answer: {text}"
-            ),
-            _ => {}
-        }
-    }
-    assert!(saw_new_key, "the window learns the fast path's new key");
-
-    // The worker's reply applies normally but keeps the base.
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(installed_from_trace(
-            moved_manifest.clone(),
-            key_of(&moved_once),
-            true,
-            &slot,
-        ))))
         .unwrap();
-    display.poll_gpu();
-    let kept = display
-        .project_preview_base
-        .as_ref()
-        .expect("the override install keeps the base");
-    assert_eq!(kept.revision, project["revision"], "the base stays R0");
-    assert_eq!(kept.draws, base.draws, "the base draws stay untouched");
-    assert!(
-        translations_match(kept.lights[0].world_from_light, [1., 2., 3.]),
-        "the base light stays unmoved: {:?}",
-        kept.lights[0].world_from_light
-    );
-    assert_eq!(kept.slot, slot);
-    assert!(translations_match(
-        display.project_geometry.as_ref().unwrap().lights[0].world_from_light,
-        [4., 5., 6.],
-    ));
-
-    // A second light move: applied to the SAME base lights, so the answer
-    // is the base moved once more, not a compounding onto the displayed.
-    apply_translate(light_translate.clone(), [7., 8., 9.]);
-    display.sync_state();
-    let moved_twice = reference_now();
-    let mut twice_moved_manifest = None;
-    let mut update_draws = 0;
-    let mut other_requests = 0;
-    for request in gpu_requests.try_iter() {
-        match request {
-            gpu::GpuRequest::Clear => continue,
-            gpu::GpuRequest::Install {
-                key,
-                slot: requested_slot,
-                manifest,
-                ..
-            } => {
-                assert_eq!(key, key_of(&moved_twice));
-                assert_eq!(requested_slot, slot);
-                twice_moved_manifest = manifest.map(|manifest| *manifest);
-            }
-            gpu::GpuRequest::UpdateDraws { .. } => update_draws += 1,
-            _ => other_requests += 1,
-        }
+        display.sync_state();
+        assert!(display.project_preview_job.is_none());
+        let update = accept_resource_update(&mut display, &requests, &results);
+        let protocol::preview_update::PreviewUpdate::ApplyFrame { frame, .. } = update else {
+            panic!("shape and light transforms share one placement update");
+        };
+        assert!(translations_match(
+            frame.lights[0].world_from_light,
+            light_translation
+        ));
+        assert!(translations_match(
+            frame.draws[0].world_from_object[0],
+            translated_draw(initial_draw, [-1., 0., 0.], shape_translation)
+        ));
+        assert_eq!(
+            frame.lights[0].entity_id.as_ref().unwrap().as_str(),
+            light["node_id"]
+        );
+        let key = display.project_preview_key.as_ref().unwrap();
+        assert!(updates.try_iter().any(|update| matches!(update, Update::ProjectPreview { key: published, .. } if &published == key)));
     }
-    assert_eq!(update_draws, 0, "the second light move also reinstalls");
-    assert_eq!(
-        other_requests, 0,
-        "the second light move sends nothing else"
-    );
-    let twice_moved_manifest =
-        twice_moved_manifest.expect("the second light move also carries its manifest");
-    assert!(
-        translations_match(
-            twice_moved_manifest.lights[0].world_from_light,
-            [7., 8., 9.],
-        ),
-        "the second move applies to the base, not to the first answer \
-         (would land at [10, 11, 12]): {:?}",
-        twice_moved_manifest.lights[0].world_from_light
-    );
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(installed_from_trace(
-            twice_moved_manifest.clone(),
-            key_of(&moved_twice),
-            true,
-            &slot,
-        ))))
-        .unwrap();
-    display.poll_gpu();
-
-    // A shape edit after light moves answers the FULL diff against the
-    // core's base — light and shape together — so it also re-installs,
-    // and both retarget from the base: the sphere draw carries the shape
-    // delta from the base, the light still carries its own (base, not
-    // compounded).
-    apply_translate(shape_translate.clone(), [2., 0., 0.]);
-    display.sync_state();
-    let moved_shape = reference_now();
-    let mut update_draws = 0;
-    let mut shape_manifest = None;
-    for request in gpu_requests.try_iter() {
-        match request {
-            gpu::GpuRequest::Clear => continue,
-            gpu::GpuRequest::Install {
-                key,
-                slot: requested_slot,
-                manifest,
-                ..
-            } => {
-                assert_eq!(key, key_of(&moved_shape));
-                assert_eq!(requested_slot, slot);
-                shape_manifest = manifest.map(|manifest| *manifest);
-            }
-            gpu::GpuRequest::UpdateDraws { .. } => update_draws += 1,
-            _ => {}
-        }
-    }
-    assert_eq!(
-        update_draws, 0,
-        "a shape moved beside a light moves the light too"
-    );
-    let shape_manifest = shape_manifest.expect("the mixed answer re-installs the base");
-    // The base draw matrix carries the mesh's `origin_f64` inside it
-    // `), so the sphere rests at x=-1 with the
-    // sphere-local origin at z=-1 — the fast delta applies on the left of
-    // the whole product, origin included.
-    assert!(
-        translations_match(base.draws[0].world_from_object[0], [-1., 0., -1.]),
-        "the base sphere draw carries its mesh origin: {:?}",
-        base.draws[0].world_from_object
-    );
-    assert_eq!(shape_manifest.draws.len(), 1);
-    assert!(
-        translations_match(shape_manifest.draws[0].world_from_object[0], [2., 0., -1.]),
-        "the sphere's draw retargets from the base: {:?}",
-        shape_manifest.draws[0].world_from_object
-    );
-    assert!(
-        translations_match(shape_manifest.lights[0].world_from_light, [7., 8., 9.]),
-        "the light carries its R0 delta, not a compounding: {:?}",
-        shape_manifest.lights[0].world_from_light
-    );
-    assert_eq!(
-        display.project_preview_key.as_deref(),
-        Some(key_of(&moved_shape).as_str()),
-    );
-    assert!(
-        display.project_preview_job.is_none(),
-        "the mixed shape and light move starts no preview job"
-    );
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(installed_from_trace(
-            shape_manifest.clone(),
-            key_of(&moved_shape),
-            true,
-            &slot,
-        ))))
-        .unwrap();
-    display.poll_gpu();
-
-    // Lights and shape back at the base: the answer
-    // names nothing, yet the displayed light was moved by an earlier
-    // override, so the base lights must be re-installed, not left stale.
-    apply_translate(shape_translate.clone(), [-1., 0., 0.]);
-    display.sync_state();
-    for request in gpu_requests.try_iter() {
-        if let gpu::GpuRequest::Install {
-            key,
-            manifest: Some(manifest),
-            ..
-        } = request
-        {
-            gpu_results
-                .send(gpu::GpuResult::Installed(Box::new(installed_from_trace(
-                    *manifest, key, true, &slot,
-                ))))
-                .unwrap();
-        }
-    }
-    display.poll_gpu();
-    apply_translate(light_translate.clone(), [1., 2., 3.]);
-    display.sync_state();
-    let mut restored = None;
-    for request in gpu_requests.try_iter() {
-        if let gpu::GpuRequest::Install { manifest, .. } = request {
-            restored = manifest.map(|manifest| *manifest);
-        }
-    }
-    let restored = restored.expect("a light returning to its base re-installs");
-    assert!(
-        translations_match(restored.lights[0].world_from_light, [1., 2., 3.]),
-        "the light is back at the base: {:?}",
-        restored.lights[0].world_from_light
-    );
-    assert!(display.project_preview_job.is_none());
-
-    // The referee: a real full preview at the same revision. Its light and
-    // draw matrices equal the fast answers', and the slot never changed.
-    let referee_slot = temp.path().join("preview-referee");
+    let slot = temp.path().join("preview-referee");
+    let project = current_reference(&core);
     let job = request(
         &core,
         Method::ProjectPreview,
-        json!({"project":reference_now(),"destination":referee_slot.display().to_string()}),
+        json!({"project":project,"destination":slot.display().to_string()}),
     )
     .unwrap();
     assert_eq!(wait_job(&core, job)["state"], "succeeded");
-    let referee = scene_parse::read_preview_manifest(&referee_slot).unwrap();
-    let shown = display.project_geometry.as_ref().unwrap();
-    assert_eq!(
-        referee
-            .lights
-            .iter()
-            .map(|light| (light.entity_id.clone(), light.world_from_light))
-            .collect::<Vec<_>>(),
-        shown
-            .lights
-            .iter()
-            .map(|light| (light.entity_id.clone(), light.world_from_light))
-            .collect::<Vec<_>>(),
-        "the displayed lights equal the full preview's"
-    );
-    for (full, fast) in referee.draws.iter().zip(&shown.draws) {
-        assert_eq!(full.entity_id, fast.entity_id);
-        for (full_matrix, fast_matrix) in full.world_from_object.iter().zip(&fast.world_from_object)
-        {
-            for (a, b) in full_matrix.iter().zip(fast_matrix) {
-                assert!((a - b).abs() < 1e-9, "full preview {a} != fast path {b}");
-            }
-        }
-    }
-    assert_eq!(
-        std::fs::read(slot.join("geometry.json")).unwrap(),
-        geometry_on_disk,
-        "the fast path never writes the slot"
-    );
+    let packaged = scene_parse::read_preview_manifest(&slot).unwrap();
+    let displayed = display.project_geometry.as_ref().unwrap();
+    assert_eq!(packaged.draws, displayed.draws);
+    assert_eq!(packaged.lights, displayed.lights);
 }
 
 /// A fast answer whose delta ids name nothing installed —
 /// here a shape whose geometry failed to build (radius 0), so the base
 /// has no draw pinned to it and no light either — declines, and the
-/// unchanged full rebuild runs: the move starts a real preview job.
+/// typed resource fallback prepares it in memory. A rejected GPU update
+/// falls back to a package so drawing can resume.
 #[test]
-fn a_fast_answer_naming_no_base_geometry_rebuilds_in_full() {
+fn rejected_resource_update_falls_back_to_a_preview_package() {
     let (_temp, host, project) = native_project(
         "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
          Film \"rgb\" \"integer xresolution\" [16] \"integer yresolution\" [16]\n\
@@ -4637,42 +4292,8 @@ fn a_fast_answer_naming_no_base_geometry_rebuilds_in_full() {
 
     let (mut display, updates, gpu_results, gpu_requests) = display_with_gpu_channels(core.clone());
     display.sync_state();
-    let job_id = display
-        .project_preview_job
-        .as_ref()
-        .map(|(job, _)| job.clone())
-        .expect("the first sync prepares the preview");
-    assert_eq!(
-        wait_job(&core, json!({"job_id": job_id}))["state"],
-        "succeeded"
-    );
-    display.poll_project_preview();
-    let (installed_key, slot) = loop {
-        match gpu_requests.try_recv() {
-            Ok(gpu::GpuRequest::Install { key, slot, .. }) => break (key, slot),
-            Ok(gpu::GpuRequest::Clear) => continue,
-            _ => panic!("the finished preview job installs its package"),
-        }
-    };
-    let manifest = scene_parse::read_preview_manifest(&slot).expect("the exported package parses");
-    assert_eq!(
-        manifest.draws.len(),
-        1,
-        "only the plain sphere draws — the radius-0 sphere failed: {manifest:?}"
-    );
-    gpu_results
-        .send(gpu::GpuResult::Installed(Box::new(gpu::InstalledData {
-            key: installed_key.clone(),
-            bindings: BTreeMap::new(),
-            bounds: BTreeMap::new(),
-            lit_notes: vec![],
-            diagnostics: vec![],
-            keeps_transform_base: false,
-            slot: slot.clone(),
-            manifest,
-        })))
-        .unwrap();
-    display.poll_gpu();
+    accept_resource_update(&mut display, &gpu_requests, &gpu_results);
+    assert_eq!(display.project_geometry.as_ref().unwrap().draws.len(), 1);
     for _ in updates.try_iter() {}
 
     // The move: the core answers fast (the failed shape is a transform-only
@@ -4687,17 +4308,17 @@ fn a_fast_answer_naming_no_base_geometry_rebuilds_in_full() {
     )
     .expect("the move applies");
     display.sync_state();
-    assert!(
-        display.project_preview_job.is_some(),
-        "an answer naming no base draw or light rebuilds in full"
-    );
-    let mut retargeted = 0;
-    for request in gpu_requests.try_iter() {
-        if let gpu::GpuRequest::UpdateDraws { .. } = request {
-            retargeted += 1;
-        }
-    }
-    assert_eq!(retargeted, 0, "a declined answer retargets nothing");
+    let (adopt, update) = wait_for_resource_update(&mut display, &gpu_requests);
+    assert!(display.project_preview_job.is_none());
+    gpu_results
+        .send(gpu::GpuResult::PreviewUpdateFailed {
+            key: adopt,
+            request_id: update.request_id(),
+            message: "the GPU rejected the prepared preview".into(),
+            confirmed: None,
+        })
+        .unwrap();
+    display.poll_gpu();
     let job_id = display
         .project_preview_job
         .as_ref()
@@ -4737,12 +4358,16 @@ fn a_fast_answer_naming_no_base_geometry_rebuilds_in_full() {
 /// A display thread state over `core`, sending its updates to `tx`.
 fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display {
     Display {
+        applied_preview_ids: Default::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core,
         tx,
         frames: Arc::new(Mutex::new(None)),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         stopping: false,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         gpu: gpu::GpuHandle::orphan(),
@@ -4754,6 +4379,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -4784,7 +4410,29 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         project_pick_nodes: BTreeMap::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -4799,6 +4447,75 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         preview_queue: Default::default(),
         preview_flight: None,
     }
+}
+
+/// Auto clipping is recomputed for the eye of every preview render, not
+/// only when the camera is aligned or framed.
+#[test]
+fn every_preview_render_uses_clipping_for_its_current_eye() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (tx, _updates) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    let (requests, request_rx) = mpsc::channel();
+    display.gpu = gpu::GpuHandle::for_tests(requests);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        }),
+        ..Default::default()
+    });
+    display.preview_ready = true;
+    display.project_preview_key = Some("clipping-test".into());
+    display.camera.eye = [0.; 3];
+    display.camera.target = [0., 0., -1.];
+    display.dirty = true;
+
+    display.issue_gpu();
+
+    let request = request_rx.try_recv().expect("a preview render request");
+    let gpu::GpuRequest::Render { camera, .. } = request else {
+        panic!("expected a preview render request");
+    };
+    let floor = (camera.far * 1e-5).max(0.001);
+    assert!(camera.far >= 500_000. * 3f64.sqrt(), "far={}", camera.far);
+    assert!(
+        (camera.near - floor).abs() <= floor * 1e-12,
+        "near={} floor={floor} far={}",
+        camera.near,
+        camera.far
+    );
+}
+
+/// Manual clipping reaches the render request (and therefore the pick
+/// buffer and instance drop's camera).
+#[test]
+fn manual_preview_clipping_reaches_the_render_request() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (tx, _updates) = mpsc::channel();
+    let mut display = test_display(host.handle(), tx);
+    let (requests, request_rx) = mpsc::channel();
+    display.gpu = gpu::GpuHandle::for_tests(requests);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(protocol::geometry::Bounds {
+            min: [-1.; 3],
+            max: [1.; 3],
+        }),
+        ..Default::default()
+    });
+    display.preview_ready = true;
+    display.project_preview_key = Some("manual-clipping-test".into());
+    let manual = PreviewClipping::manual(0.05, 42.).unwrap();
+    display.handle_commands([Command::PreviewClipping(manual)]);
+    display.dirty = true;
+
+    display.issue_gpu();
+
+    let request = request_rx.try_recv().expect("a preview render request");
+    let gpu::GpuRequest::Render { camera, .. } = request else {
+        panic!("expected a preview render request");
+    };
+    assert_eq!((camera.near, camera.far), (0.05, 42.));
 }
 
 /// A render the core refuses before any job starts (no renderer here)
@@ -4819,4 +4536,1886 @@ fn a_refused_render_carries_its_reason() {
         })
         .expect("the refusal reaches the window");
     assert!(reason.contains("--renderer-path"), "{reason}");
+}
+
+// ----------------------------------------------------------------------
+// Animation pose events: matrix-only updates against the same base preview.
+
+struct AnimationDisplay {
+    _temp: tempfile::TempDir,
+    _host: app_core::CoreHost,
+    display: Display,
+    updates: mpsc::Receiver<Update>,
+    _gpu_results: mpsc::Sender<gpu::GpuResult>,
+    gpu_requests: mpsc::Receiver<gpu::GpuRequest>,
+    project: Value,
+    timeline_id: project::AssetId,
+    camera_id: Option<project::NodeId>,
+    original_draws: Vec<protocol::geometry::DrawRecord>,
+    original_ids: protocol::preview_update::AppliedIds,
+    original_preview_key: String,
+}
+
+fn animation_ready_display() -> AnimationDisplay {
+    animation_ready_display_from("WorldBegin\nShape \"sphere\"\nWorldEnd\n")
+}
+
+fn animation_ready_display_from(source: &str) -> AnimationDisplay {
+    animation_ready_display_with_timing(source, 24, 1.0)
+}
+
+fn animation_ready_display_with_timing(
+    source: &str,
+    fps: u32,
+    duration_seconds: f64,
+) -> AnimationDisplay {
+    let (temp, host, project) = native_project(source);
+    let core = host.handle();
+    request(
+        &core,
+        Method::ProjectSave,
+        json!({"project":project.clone()}),
+    )
+    .unwrap();
+    let current = request(&core, Method::AppGetState, json!({})).unwrap();
+    let root = current["project"]["path"].as_str().unwrap().to_owned();
+    request(
+        &core,
+        Method::ProjectClose,
+        json!({"expected_current":current["project"]["context"].clone(),"discard_unsaved":true}),
+    )
+    .unwrap();
+    drop(host);
+
+    let (mut store, mut session) =
+        project::FolderStore::open_project(std::path::Path::new(&root)).unwrap();
+    session
+        .enable_temporary_payload_staging(&std::path::Path::new(&root).join("Assets"))
+        .unwrap();
+    let scene_id = session.document().default_scene.unwrap();
+    let camera_id = session
+        .document()
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .find(|node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    ..
+                }
+            )
+        })
+        .map(|node| node.id);
+    let shape_id = session
+        .document()
+        .scenes
+        .get(&scene_id)
+        .unwrap()
+        .nodes
+        .values()
+        .find(|node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Shape,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .id;
+    let revision = session.revision();
+    let mut animator_edits = vec![project::Edit::SetAnimator {
+        node: shape_id,
+        animator: Some(project::Animator {
+            binding: "Actor".into(),
+        }),
+        binding_override: None,
+    }];
+    if let Some(camera_id) = camera_id {
+        animator_edits.push(project::Edit::SetAnimator {
+            node: camera_id,
+            animator: Some(project::Animator {
+                binding: "Camera".into(),
+            }),
+            binding_override: None,
+        });
+    }
+    session.apply(&revision, &animator_edits).unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    drop(session);
+    drop(store);
+
+    let clip_id = project::AssetId::new();
+    let timeline_id = project::AssetId::new();
+    let clip = project::AnimationClip {
+        default_binding: None,
+        format: 1,
+        duration_seconds,
+        channels: vec![project::AnimationChannel {
+            target_path: vec![],
+            property: project::AnimationProperty::Translation,
+            interpolation: project::AnimationInterpolation::Linear,
+            keys: vec![
+                project::AnimationKey {
+                    time_seconds: 0.0,
+                    value: vec![0.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+                project::AnimationKey {
+                    time_seconds: duration_seconds,
+                    value: vec![5.0, 0.0, 0.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+            ],
+        }],
+    };
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps,
+        duration_seconds,
+        tracks: vec![project::AnimationTrack {
+            name: None,
+            binding: "Actor".into(),
+            placements: vec![project::AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds,
+            }],
+        }],
+    };
+    let assets = std::path::Path::new(&root).join("Assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let clip_bytes = serde_json::to_vec(&clip).unwrap();
+    let timeline_bytes = serde_json::to_vec(&timeline).unwrap();
+    let write_asset = |path: std::path::PathBuf,
+                       id: project::AssetId,
+                       _location: &str,
+                       media_type: &str,
+                       bytes: &[u8],
+                       references: &[project::AssetId]| {
+        use sha2::Digest as _;
+        std::fs::write(&path, bytes).unwrap();
+        let meta = json!({
+            "format":"pbrt-ui.meta/2",
+            "id":id.0,
+            "kind":"asset",
+            "media_type":media_type,
+            "sha256":format!("{:x}", sha2::Sha256::digest(bytes)),
+            "size":bytes.len(),
+            "references":references,
+        });
+        std::fs::write(
+            path.with_file_name(format!(
+                "{}.meta",
+                path.file_name().unwrap().to_string_lossy()
+            )),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+    };
+    write_asset(
+        assets.join("Walk.animclip"),
+        clip_id,
+        "Walk.animclip",
+        project::CLIP_MEDIA_TYPE,
+        &clip_bytes,
+        &[],
+    );
+    write_asset(
+        assets.join("Shot.timeline"),
+        timeline_id,
+        "Shot.timeline",
+        project::TIMELINE_MEDIA_TYPE,
+        &timeline_bytes,
+        &[clip_id],
+    );
+
+    let host = if let Some(capture) = std::env::var_os("PBRT_UI_CAPTURE") {
+        let services = std::sync::Arc::new(project::jobs_tempdir_in(temp.path()).unwrap());
+        app_core::CoreHost::start_with_services(
+            protocol::commands::Limits::default(),
+            Some(app_core::services::ServiceConfig {
+                gui: false,
+                capture: Some(std::path::PathBuf::from(capture)),
+                renderer: None,
+                directory: services,
+                geometry_cache: Default::default(),
+                capture_daemon: Default::default(),
+                project_directories: Default::default(),
+            }),
+        )
+    } else {
+        app_core::CoreHost::start(protocol::commands::Limits::default())
+    };
+    let core = host.handle();
+    let current = request(&core, Method::AppGetState, json!({})).unwrap();
+    let job = request(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":root,"expected_current":current["project"]["context"].clone(),"discard_unsaved":true}),
+    )
+    .unwrap();
+    let opened = wait_job(&core, job);
+    assert_eq!(opened["state"], "succeeded", "{opened}");
+    let project =
+        request(&core, Method::AppGetState, json!({})).unwrap()["project"]["context"]["project"]
+            .clone();
+
+    let (mut display, updates, gpu_results, gpu_requests) = display_with_gpu_channels(core.clone());
+    display.sync_state();
+    let update = accept_resource_update(&mut display, &gpu_requests, &gpu_results);
+    let protocol::preview_update::PreviewUpdate::InstallBase {
+        ids: original_ids,
+        frame,
+        ..
+    } = update
+    else {
+        panic!("initial synchronization installs prepared resources");
+    };
+    let original_draws = frame.draws;
+    let installed_key = display.project_preview_key.clone().unwrap();
+    while updates.try_recv().is_ok() {}
+    AnimationDisplay {
+        _temp: temp,
+        _host: host,
+        display,
+        updates,
+        _gpu_results: gpu_results,
+        gpu_requests,
+        project,
+        timeline_id,
+        camera_id,
+        original_draws,
+        original_ids,
+        original_preview_key: installed_key,
+    }
+}
+
+fn animation_select(animation: &mut AnimationDisplay, timeline: Option<project::AssetId>) {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationSelectTimeline,
+        json!({"project":animation.project.clone(),"timeline":timeline.map(|id| id.0)}),
+    )
+    .unwrap();
+}
+
+fn animation_seek(animation: &mut AnimationDisplay, time_seconds: f64) {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationSeek,
+        json!({"project":animation.project.clone(),"time_seconds":time_seconds}),
+    )
+    .unwrap();
+}
+
+fn accept_animation_update(
+    animation: &mut AnimationDisplay,
+) -> protocol::preview_update::PreviewUpdate {
+    let update = accept_resource_update(
+        &mut animation.display,
+        &animation.gpu_requests,
+        &animation._gpu_results,
+    );
+    publish_animation_render(animation);
+    update
+}
+
+/// Answer the render that draws the applied pose, as the GPU worker would.
+fn publish_animation_render(animation: &mut AnimationDisplay) {
+    animation.display.issue_gpu();
+    let render = animation
+        .gpu_requests
+        .try_iter()
+        .find_map(|request| match request {
+            gpu::GpuRequest::Render { id, key, .. } => Some((id, key)),
+            _ => None,
+        });
+    let Some((id, key)) = render else {
+        return;
+    };
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::RenderedOk {
+            id,
+            key,
+            frame: tiny_frame(),
+            camera: animation.display.camera,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+}
+
+#[test]
+fn animation_changed_applies_matrix_only_update_to_identical_base_geometry() {
+    let mut animation = animation_ready_display();
+    let original_meshes = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .meshes
+        .clone();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { ids, frame } = update else {
+        panic!("seeking keeps the base and appearance generation");
+    };
+    assert_eq!(ids.base, animation.original_ids.base);
+    assert_eq!(ids.appearance_gen, animation.original_ids.appearance_gen);
+    assert_eq!(frame.draws.len(), animation.original_draws.len());
+    assert!((frame.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert_eq!(
+        animation.display.project_preview_key.as_deref(),
+        Some(animation.original_preview_key.as_str())
+    );
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().meshes,
+        original_meshes
+    );
+}
+
+#[test]
+fn camera_only_animation_does_not_create_preview_jobs_or_mesh_buffers() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    assert!(animation.camera_id.is_some());
+    let core = animation._host.handle();
+    let edit = |operation: Value| {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_animation_timeline",
+                "timeline":animation.timeline_id,
+                "operation":operation,
+            }]}),
+        )
+        .unwrap();
+    };
+    edit(json!({"kind":"remove_track","binding":"Actor"}));
+    edit(json!({"kind":"add_track","binding":"Camera"}));
+    for time in [0.0, 1.0] {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_camera_keys",
+                "timeline":animation.timeline_id,
+                "binding":"Camera",
+                "operation":{"kind":"record","time_seconds":time},
+            }]}),
+        )
+        .unwrap();
+    }
+    animation.project = current_reference(&core);
+    let original_meshes = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .meshes
+        .clone();
+    let original_draws = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .draws
+        .clone();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let update = accept_animation_update(&mut animation);
+    assert!(matches!(
+        update,
+        protocol::preview_update::PreviewUpdate::ApplyFrame { .. }
+    ));
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().meshes,
+        original_meshes
+    );
+    let draws = &animation.display.project_geometry.as_ref().unwrap().draws;
+    assert_eq!(draws.len(), original_draws.len());
+    for (current, original) in draws.iter().zip(&original_draws) {
+        assert_eq!(current.mesh_id, original.mesh_id);
+        assert_eq!(current.world_from_object, original.world_from_object);
+    }
+}
+
+#[test]
+fn animation_seek_then_clear_restores_base_draw_matrix() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    assert!(
+        (animation.display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0][3]
+            - 2.5)
+            .abs()
+            < 1e-9
+    );
+
+    animation_select(&mut animation, None);
+    animation.display.sync_state();
+    assert!(matches!(
+        accept_animation_update(&mut animation),
+        protocol::preview_update::PreviewUpdate::ApplyFrame { .. }
+    ));
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws
+    );
+    assert!(animation.display.project_preview_job.is_none());
+}
+
+#[test]
+fn stale_pose_acknowledgement_does_not_publish_the_old_pose() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { ids, .. } = update else {
+        panic!("seeking updates a frame");
+    };
+    animation_seek(&mut animation, 0.75);
+    animation.display.sync_state();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    animation.display.issue_gpu();
+
+    assert!(animation.gpu_requests.try_recv().is_err());
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
+    assert_eq!(animation.display.animation_time_seconds, 0.75);
+    assert!(animation.display.project_preview_job.is_none());
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame {
+        ids: current,
+        frame,
+    } = update
+    else {
+        panic!("a newer seek updates a frame");
+    };
+    assert_eq!(current.base, ids.base);
+    assert!(current.request_id > ids.request_id);
+    assert!((frame.draws[0].world_from_object[0][3] - 3.75).abs() < 1e-9);
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        frame.draws
+    );
+}
+
+#[test]
+fn out_of_date_acknowledgement_retries_once_from_the_worker_request_id() {
+    let mut animation = animation_ready_display();
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let (key, first) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let confirmed = protocol::preview_update::AppliedIds {
+        request_id: first.request_id() + 2,
+        ..animation.original_ids
+    };
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewUpdateFailed {
+            key: key.clone(),
+            request_id: first.request_id(),
+            message: "out of date".into(),
+            confirmed: Some(confirmed),
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws
+    );
+    let (retry_key, retry) =
+        wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    assert_eq!(retry_key, key);
+    assert!(retry.request_id() > confirmed.request_id);
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewUpdateFailed {
+            key: retry_key,
+            request_id: retry.request_id(),
+            message: "still out of date".into(),
+            confirmed: Some(confirmed),
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    assert!(animation.display.preview_update.is_none());
+    assert!(animation.display.project_preview_job.is_some());
+}
+
+#[test]
+fn latest_animation_pose_is_retried_after_an_install_finishes() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+
+    assert!(animation.display.pose_needs_sync);
+    assert_eq!(animation.display.animation_time_seconds, 0.5);
+    assert!(animation.display.project_preview_job.is_none());
+    assert_eq!(animation.display.animation_pose_generation, 2);
+
+    animation.display.install_in_flight = false;
+    animation.display.sync_preview_pose();
+    accept_animation_update(&mut animation);
+
+    assert!(!animation.display.pose_needs_sync);
+    assert!(animation.display.project_preview_job.is_none());
+    assert_ne!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws
+    );
+}
+
+#[test]
+fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() {
+    check_pose_after_preview_edit(false);
+}
+
+#[test]
+fn material_edit_preserves_animation_pose_and_mesh_content() {
+    check_pose_after_preview_edit(true);
+}
+
+fn check_pose_after_preview_edit(material_edit: bool) {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nMakeNamedMaterial \"wall\" \"string type\" \"diffuse\" \"rgb reflectance\" [0.25 0.5 0.75]\nNamedMaterial \"wall\"\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let original = animation.display.project_geometry.clone().unwrap();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    assert_ne!(
+        animation.display.project_geometry.as_ref().unwrap().draws,
+        animation.original_draws,
+        "the seek should be visible before the edit"
+    );
+
+    let shape_id = animation.original_draws[0]
+        .entity_id
+        .as_ref()
+        .expect("preview draw has an entity id")
+        .clone();
+    let core = animation._host.handle();
+    let project =
+        request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"].clone();
+    let edit = if material_edit {
+        let mut pending = vec![String::new()];
+        let mut material = None;
+        while let Some(folder) = pending.pop() {
+            let page = project_contents_page(&core, &project, &folder, 0, 256).unwrap();
+            for entry in page["entries"].as_array().unwrap() {
+                if entry["kind"] == "folder" {
+                    pending.push(entry["location"].as_str().unwrap().to_owned());
+                } else if entry["name"] == "wall" {
+                    material = Some(entry["id"].clone());
+                }
+            }
+        }
+        json!({
+            "kind":"set_parameter", "target":{"kind":"resource","id":material.unwrap()},
+            "name":"reflectance", "value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.8,0.2,0.1]}}
+        })
+    } else {
+        json!({
+            "kind":"set_parameter", "target":{"kind":"node","id":shape_id},
+            "name":"radius", "value_type":"float",
+            "value":{"name":"radius","value_type":"float","values":{"kind":"floats","value":[2.0]}}
+        })
+    };
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[edit]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    let previous_key = animation.display.project_preview_key.clone();
+    let (adopt, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    assert!(animation.display.project_preview_job.is_none());
+    use protocol::preview_update::PreviewUpdate;
+    let (ids, resources, frame) = match update {
+        PreviewUpdate::UpdateAppearance {
+            ids,
+            resources,
+            frame,
+            ..
+        } if material_edit => (ids, resources, frame),
+        PreviewUpdate::InstallBase {
+            ids,
+            resources,
+            frame,
+            ..
+        } if !material_edit => (ids, resources, frame),
+        _ => panic!("appearance changes reuse the base and geometry changes install a new one"),
+    };
+    let base = &resources.manifest;
+    if material_edit {
+        assert_eq!(base.meshes, original.meshes);
+        assert_eq!(frame.draws[0].pick_id, original.draws[0].pick_id);
+        assert_ne!(base.materials, original.materials);
+    }
+    assert_eq!(animation.display.project_preview_key, previous_key);
+    animation.display.issue_gpu();
+    assert!(animation.gpu_requests.try_recv().is_err());
+
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key: adopt.clone(),
+            ids: protocol::preview_update::AppliedIds {
+                request_id: ids.request_id + 1,
+                ..ids
+            },
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    assert_eq!(animation.display.project_preview_key, previous_key);
+
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key: adopt.clone(),
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    assert_eq!(
+        animation.display.project_preview_key.as_deref(),
+        Some(adopt.as_str())
+    );
+    assert!(!animation.display.pose_needs_sync);
+    let posed_x =
+        animation.display.project_geometry.as_ref().unwrap().draws[0].world_from_object[0][3];
+    assert!((posed_x - base.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+
+    animation.display.issue_gpu();
+    assert!(matches!(
+        animation.gpu_requests.try_recv(),
+        Ok(gpu::GpuRequest::Render { key, .. }) if key == adopt
+    ));
+}
+
+#[test]
+fn animation_selected_before_initial_sync_waits_for_the_first_install() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    let (mut fresh, _updates, results, requests) =
+        display_with_gpu_channels(animation._host.handle());
+    fresh.sync_state();
+    let update = accept_resource_update(&mut fresh, &requests, &results);
+    let protocol::preview_update::PreviewUpdate::InstallBase { frame, .. } = update else {
+        panic!("initial synchronization installs its current pose");
+    };
+    assert!((frame.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert!(fresh.project_preview_job.is_none());
+    assert_eq!(fresh.animation_pose_generation, 2);
+}
+
+#[test]
+fn scrubbing_a_shape_with_a_static_light_updates_draws_without_installing() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nLightSource \"point\"\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let lights = animation
+        .display
+        .project_geometry
+        .as_ref()
+        .unwrap()
+        .lights
+        .clone();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { frame, .. } = update else {
+        panic!("seeking reuses resources");
+    };
+    assert_eq!(frame.lights, lights);
+    assert!((frame.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert!(animation.display.project_preview_job.is_none());
+}
+
+#[test]
+fn light_transform_during_animation_updates_resident_placements() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nLightSource \"point\"\nAttributeEnd\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+
+    let core = animation._host.handle();
+    let light = searched_hit(&core, &animation.project, "lightsource");
+    let translate = translate_beside(&core, &animation.project, &light);
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":animation.project,"edits":[{
+            "kind":"set_transform","node_id":translate,
+            "value":{"kind":"translate","value":[4.0,2.0,3.0]}
+        }]}),
+    )
+    .unwrap();
+    animation.display.sync_state();
+
+    assert!(!animation.display.install_in_flight);
+    assert!(animation.display.project_preview_job.is_none());
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { frame, .. } = update else {
+        panic!("transform editing keeps the resident resources");
+    };
+    assert!((frame.draws[0].world_from_object[0][3] - 2.5).abs() < 1e-9);
+    assert!((frame.lights[0].world_from_light[3] - 4.0).abs() < 1e-9);
+}
+
+/// A seek that lands while a material edit's appearance update is on the
+/// GPU: the late acknowledgement publishes nothing, and the next frame
+/// carries the new appearance with the latest pose, never the old pose.
+#[test]
+fn a_seek_during_an_appearance_update_publishes_only_the_latest_pose() {
+    let mut animation = animation_ready_display_from(concat!(
+        "WorldBegin\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [1 0 0]\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    ));
+    let core = animation._host.handle();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    let _ = animation.updates.try_iter().count();
+
+    // The material, found as Contents does, edited through project.apply.
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    while let Some(folder) = folders.pop() {
+        let page = request(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":animation.project.clone(),"folder":folder}),
+        )
+        .unwrap();
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            }
+        }
+    }
+    let edited = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":animation.project.clone(),"edits":[{
+            "kind":"set_parameter","target":{"kind":"resource","id":paint.unwrap()},
+            "name":"reflectance","value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.0,1.0,0.0]}}
+        }]}),
+    )
+    .unwrap();
+    animation.project = edited["project"].clone();
+    animation.display.sync_state();
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let protocol::preview_update::PreviewUpdate::UpdateAppearance { ids, .. } = update else {
+        panic!("a material edit updates the appearance");
+    };
+
+    // The seek arrives before the GPU acknowledges the appearance update.
+    animation_seek(&mut animation, 0.75);
+    animation.display.sync_state();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+    animation.display.issue_gpu();
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. })),
+        "the overtaken update publishes nothing"
+    );
+
+    let update = accept_animation_update(&mut animation);
+    let protocol::preview_update::PreviewUpdate::ApplyFrame { ids: latest, frame } = update else {
+        panic!("the latest seek applies a frame on the new appearance");
+    };
+    assert_eq!(
+        latest.appearance_gen, ids.appearance_gen,
+        "the new appearance stays"
+    );
+    assert!(latest.request_id > ids.request_id);
+    assert!(
+        (frame.draws[0].world_from_object[0][3] - 3.75).abs() < 1e-9,
+        "the latest pose"
+    );
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. })),
+        "the latest frame is published"
+    );
+}
+
+#[test]
+fn sync_reports_the_active_film_aspect_for_the_render_frame() {
+    let (_temp, host, _project) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let core = host.handle();
+    let (mut display, updates, _gpu_results, _gpu_requests) =
+        display_with_gpu_channels(core.clone());
+    display.sync_state();
+    let aspect = updates
+        .try_iter()
+        .find_map(|update| match update {
+            Update::FilmAspect(aspect) => Some(aspect),
+            _ => None,
+        })
+        .expect("the project sync reports the film aspect");
+    let aspect = aspect.expect("the scene has a film");
+    assert!((aspect - 16. / 9.).abs() < 1e-12, "{aspect}");
+}
+
+#[test]
+fn follow_drag_commits_one_undoable_matrix_edit_without_changing_fov() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project: project.clone(),
+        node_id: camera_id.to_string(),
+    }]);
+    let before = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+
+    animation
+        .display
+        .handle_commands([Command::Orbit(0.3, 0.1)]);
+    let project = current_reference(&core);
+    animation
+        .display
+        .handle_commands([Command::AlignFollowCamera {
+            project,
+            node_id: camera_id.to_string(),
+            coordinate_system: project::CoordinateSystem::default(),
+        }]);
+    let after = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    assert_eq!(after["fov_degrees"], before["fov_degrees"]);
+    assert_ne!(after["camera_to_world"], before["camera_to_world"]);
+
+    // Exactly one undo returns the camera to its pre-drag pose.
+    let project = current_reference(&core);
+    request(&core, Method::ProjectUndo, json!({"project":project})).unwrap();
+    let undone = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let before_matrix: [f64; 16] =
+        serde_json::from_value(before["camera_to_world"].clone()).unwrap();
+    let undone_matrix: [f64; 16] =
+        serde_json::from_value(undone["camera_to_world"].clone()).unwrap();
+    for axis in 0..16 {
+        assert!(
+            (undone_matrix[axis] - before_matrix[axis]).abs() < 1e-9,
+            "{undone_matrix:?} vs {before_matrix:?}"
+        );
+    }
+}
+
+#[test]
+fn follow_drag_preserves_the_cameras_rolled_up_vector() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 1 0 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project: project.clone(),
+        node_id: camera_id.to_string(),
+    }]);
+    let before = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+    let before_matrix: [f64; 16] =
+        serde_json::from_value(before["camera_to_world"].clone()).unwrap();
+    let before_up = [before_matrix[1], before_matrix[5], before_matrix[9]];
+    assert!(
+        before_up[0] > 0.9,
+        "the followed camera is rolled onto its side: {before_up:?}"
+    );
+
+    animation.display.handle_commands([Command::Pan(0.1, 0.05)]);
+    let project = current_reference(&core);
+    animation
+        .display
+        .handle_commands([Command::AlignFollowCamera {
+            project,
+            node_id: camera_id.to_string(),
+            coordinate_system: project::CoordinateSystem::default(),
+        }]);
+    let after = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let after_matrix: [f64; 16] = serde_json::from_value(after["camera_to_world"].clone()).unwrap();
+    let after_up = [after_matrix[1], after_matrix[5], after_matrix[9]];
+    for axis in 0..3 {
+        assert!(
+            (after_up[axis] - before_up[axis]).abs() < 1e-9,
+            "pan must keep the followed camera's up: {after_up:?} vs {before_up:?}"
+        );
+    }
+}
+
+#[test]
+fn following_a_missing_camera_reports_it_lost() {
+    let mut animation = animation_ready_display();
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    animation.display.handle_commands([Command::FollowCamera {
+        project,
+        node_id: uuid::Uuid::new_v4().to_string(),
+    }]);
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::FollowCameraLost { .. })),
+        "a deleted camera ends follow"
+    );
+}
+
+#[test]
+fn follow_camera_frames_the_view_through_the_evaluated_camera() {
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    let expected = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":project,"node":camera_id}),
+    )
+    .unwrap();
+    let matrix: [f64; 16] = serde_json::from_value(expected["camera_to_world"].clone()).unwrap();
+    animation.display.handle_commands([Command::FollowCamera {
+        project,
+        node_id: camera_id.to_string(),
+    }]);
+    let view = animation.display.camera.to_protocol();
+    let eye = [matrix[3], matrix[7], matrix[11]];
+    for axis in 0..3 {
+        assert!(
+            (view.eye[axis] - eye[axis]).abs() < 1e-9,
+            "{view:?} vs {eye:?}"
+        );
+    }
+    assert!(view.fov_y_degrees > 0.0);
+}
+
+// ----------------------------------------------------------------------
+// PR 3: display-driven playback.
+
+fn animation_core_state(animation: &AnimationDisplay) -> Value {
+    let core = animation._host.handle();
+    request(
+        &core,
+        Method::AnimationState,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap()
+}
+
+fn animation_play(animation: &mut AnimationDisplay) -> Value {
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    state
+}
+
+fn start_animation_playback(animation: &mut AnimationDisplay) {
+    let timeline = animation.timeline_id;
+    animation_select(animation, Some(timeline));
+    let selected = animation_core_state(animation);
+    animation
+        .display
+        .apply_animation_state_value(&selected, Instant::now());
+    animation.display.sync_state();
+    accept_animation_update(animation);
+    let state = animation_play(animation);
+    assert_eq!(state["playing"], true);
+    assert_eq!(state["frame"], 0);
+}
+
+fn request_next_playback_frame(animation: &mut AnimationDisplay) {
+    // Put the wall-clock anchor exactly one frame behind the shown frame,
+    // so this request asks for the next frame without skipping.
+    let fps = animation.display.animation_fps.unwrap_or(24).max(1);
+    let shown = animation
+        .display
+        .animation_shown_frame
+        .unwrap_or(animation.display.animation_frame);
+    animation.display.animation_play_start_frame = shown;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / f64::from(fps)));
+    animation.display.poll_animation();
+}
+
+fn pending_frame_ids(
+    update: &protocol::preview_update::PreviewUpdate,
+) -> protocol::preview_update::AppliedIds {
+    use protocol::preview_update::PreviewUpdate;
+    match update {
+        PreviewUpdate::InstallBase { ids, .. }
+        | PreviewUpdate::UpdateAppearance { ids, .. }
+        | PreviewUpdate::ApplyFrame { ids, .. }
+        | PreviewUpdate::UpToDate { ids } => *ids,
+        PreviewUpdate::Waiting { .. } => panic!("incomplete preview update"),
+    }
+}
+
+#[test]
+fn playback_requests_wall_clock_frames_and_stops_at_the_end() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    for expected in 1..=23u64 {
+        request_next_playback_frame(&mut animation);
+        let state = animation_core_state(&animation);
+        assert_eq!(state["frame"], expected);
+        // Reaching the last frame ends a non-looping play run.
+        assert_eq!(state["playing"], expected < 23);
+        assert_eq!(animation.display.animation_awaiting_frame, Some(expected));
+        // Completion is delayed: another poll must not queue a second
+        // request while this frame is outstanding.
+        request_next_playback_frame(&mut animation);
+        assert_eq!(animation_core_state(&animation)["frame"], expected);
+        accept_animation_update(&mut animation);
+        assert_eq!(animation.display.animation_shown_frame, Some(expected));
+    }
+    request_next_playback_frame(&mut animation);
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 23);
+    assert_eq!(state["playing"], false);
+}
+
+#[test]
+fn playback_skips_to_the_wall_clock_frame_and_counts_dropped_frames() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    while animation.updates.try_recv().is_ok() {}
+
+    // 100 ms at 24 fps is frame 2: frame 1 is skipped.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at = Some(Instant::now() - Duration::from_millis(100));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 2);
+    assert_eq!(state["playing"], true);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(2));
+    assert_eq!(animation.display.animation_dropped_frames, 1);
+    assert!(
+        animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::AnimationDropped(1))),
+        "the dropped count reaches the window"
+    );
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(2));
+
+    // 250 ms is frame 6: frames 3, 4 and 5 are skipped.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at = Some(Instant::now() - Duration::from_millis(250));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 6);
+    assert_eq!(animation.display.animation_dropped_frames, 4);
+}
+
+#[test]
+fn looping_playback_wraps_on_the_wall_clock_and_keeps_the_dropped_count() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+
+    // Reach frame 22 with one request.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(22.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 22);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(22));
+
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":true}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    let dropped = animation.display.animation_dropped_frames;
+
+    // Two frames later the clock is at absolute frame 24, which wraps to
+    // timeline frame 0 and skips frame 23.
+    animation.display.animation_play_start_frame = 22;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(2.0 / 24.0));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 0);
+    assert_eq!(state["playing"], true);
+    assert_eq!(state["looping"], true);
+    assert_eq!(animation.display.animation_dropped_frames, dropped + 1);
+    assert_eq!(animation.display.animation_play_start_frame, 24);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+
+    // The next frame follows from the rebased anchor.
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    assert_eq!(animation.display.animation_dropped_frames, dropped + 1);
+}
+
+#[test]
+fn disabling_loop_reanchors_playback_to_the_current_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+
+    // Reach frame 22, then wrap once while looping so the absolute anchor
+    // sits past the last timeline frame.
+    animation.display.animation_play_start_frame = 0;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(22.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 22);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(22));
+
+    let core = animation._host.handle();
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":true}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.animation_play_start_frame = 22;
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(2.0 / 24.0));
+    animation.display.poll_animation();
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    assert_eq!(animation.display.animation_play_start_frame, 24);
+
+    // The Timeline's Loop toggle sends AnimationPlay without moving the
+    // playhead.
+    let state = request(
+        &core,
+        Method::AnimationPlay,
+        json!({"project":current_reference(&core),"loop":false}),
+    )
+    .unwrap();
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    assert!(!animation.display.animation_looping);
+    assert_eq!(animation.display.animation_play_start_frame, 0);
+
+    // One frame later playback continues with frame 1 instead of
+    // clamping the stale absolute anchor to the last frame.
+    animation.display.animation_play_started_at =
+        Some(Instant::now() - Duration::from_secs_f64(1.0 / 24.0));
+    animation.display.poll_animation();
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 1);
+    assert_eq!(state["playing"], true);
+}
+
+#[test]
+fn single_frame_playback_reaches_the_stop_transition() {
+    let mut animation = animation_ready_display_with_timing(
+        "WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+        24,
+        1.0 / 24.0,
+    );
+    start_animation_playback(&mut animation);
+    assert_eq!(animation.display.animation_fps, Some(24));
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+
+    // The only frame is already shown, but core still has to see the
+    // advance that ends a non-looping run.
+    request_next_playback_frame(&mut animation);
+    let state = animation_core_state(&animation);
+    assert_eq!(state["frame"], 0);
+    assert_eq!(state["playing"], false);
+    assert!(!animation.display.animation_playing);
+}
+
+#[test]
+fn external_pause_is_observed_while_a_frame_is_outstanding() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+
+    // ctl/MCP pauses without moving the pose generation.
+    let core = animation._host.handle();
+    let paused = request(
+        &core,
+        Method::AnimationPause,
+        json!({"project":current_reference(&core)}),
+    )
+    .unwrap();
+    assert_eq!(paused["playing"], false);
+    assert_eq!(
+        paused["pose_generation"],
+        json!(animation.display.animation_pose_generation)
+    );
+
+    // The bounded state poll must still run while the frame is in flight.
+    animation.display.animation_state_due = None;
+    animation.display.poll_animation();
+    assert!(!animation.display.animation_playing);
+    assert_eq!(animation.display.animation_awaiting_frame, None);
+}
+
+fn ack_pending_frame(
+    animation: &mut AnimationDisplay,
+    key: String,
+    ids: protocol::preview_update::AppliedIds,
+) {
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::PreviewApplied {
+            key,
+            ids,
+            bounds: None,
+        })
+        .unwrap();
+    animation.display.poll_gpu();
+}
+
+#[test]
+fn a_seek_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    animation_seek(&mut animation, 0.5);
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(12));
+}
+
+#[test]
+fn a_deselect_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    animation_select(&mut animation, None);
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
+}
+
+#[test]
+fn an_edit_during_playback_stops_and_does_not_publish_the_late_frame() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation.display.animation_awaiting_frame, Some(1));
+    let (key, update) = wait_for_resource_update(&mut animation.display, &animation.gpu_requests);
+    let ids = pending_frame_ids(&update);
+
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":[{
+            "kind":"edit_animation_timeline",
+            "timeline":animation.timeline_id,
+            "operation":{"kind":"add_track","binding":"Extra"}
+        }]}),
+    )
+    .unwrap();
+    let state = animation_core_state(&animation);
+    animation
+        .display
+        .apply_animation_state_value(&state, Instant::now());
+    animation.display.sync_state();
+    while animation.updates.try_recv().is_ok() {}
+    ack_pending_frame(&mut animation, key, ids);
+
+    assert!(!animation.display.animation_playing);
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    assert!(
+        !animation
+            .updates
+            .try_iter()
+            .any(|update| matches!(update, Update::ProjectPreview { .. }))
+    );
+}
+
+#[test]
+fn pose_updates_publish_a_pose_only_preview() {
+    let mut animation = animation_ready_display();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    while animation.updates.try_recv().is_ok() {}
+
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+
+    let updates = animation.updates.try_iter().collect::<Vec<_>>();
+    let pose_only = updates.iter().any(|update| {
+        matches!(
+            update,
+            Update::ProjectPreview {
+                pose_only: true,
+                ..
+            }
+        )
+    });
+    assert!(pose_only, "no pose-only ProjectPreview update");
+}
+
+#[test]
+fn play_waits_for_the_first_displayed_frame_before_advancing() {
+    let mut animation = animation_ready_display();
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    // The selected pose cannot reach the GPU yet: the initial install is
+    // still in flight, so no preview_update_applied has confirmed frame 0.
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+    let state = animation_play(&mut animation);
+    assert_eq!(state["playing"], true);
+    assert!(animation.display.preview_update.is_none());
+
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 0);
+
+    animation.display.install_in_flight = false;
+    animation.display.sync_preview_pose();
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+}
+
+#[test]
+fn an_external_advance_updates_the_frame_and_generation_together() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    let core = animation._host.handle();
+    let advanced = request(
+        &core,
+        Method::AnimationAdvance,
+        json!({"project":current_reference(&core),"from_frame":0}),
+    )
+    .unwrap();
+    assert_eq!(advanced["frame"], 1);
+
+    // The app-state poll can observe the new generation before the
+    // animation-state poll; the display must not start an update tagged
+    // with the previous frame.
+    animation.display.sync_state();
+    accept_animation_update(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(1));
+
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 2);
+}
+
+#[test]
+fn switching_projects_redelivers_the_new_animation_state() {
+    let mut animation = animation_ready_display();
+    let timeline = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline));
+    animation_seek(&mut animation, 0.5);
+    animation.display.sync_state();
+    let core = animation._host.handle();
+    let state = request(&core, Method::ProjectGetState, json!({})).unwrap();
+    let path = animation._temp.path().join("other-project");
+    let started = request(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":path,"title":"Other",
+            "expected_current":state["context"],"discard_unsaved":true}),
+    )
+    .unwrap();
+    assert_eq!(wait_job(&core, started)["state"], "succeeded");
+    animation.display.sync_state();
+    let switched = animation.display.last_project["context"]["project"].clone();
+    while animation.updates.try_recv().is_ok() {}
+    // The state sent before the project update was dropped by the window;
+    // the next poll must send it again for the new project.
+    animation.display.animation_state_due = None;
+    animation.display.poll_animation();
+    let resent = std::iter::from_fn(|| animation.updates.try_recv().ok()).any(|update| {
+        matches!(&update, Update::AnimationState { project, .. }
+            if project["project_id"] == switched["project_id"]
+                && project["activation"] == switched["activation"])
+    });
+    assert!(resent, "the new project's animation state was not re-sent");
+}
+
+#[test]
+fn playback_waits_for_the_render_not_just_the_applied_pose() {
+    let mut animation = animation_ready_display();
+    start_animation_playback(&mut animation);
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    // The pose reached the GPU, but no render has shown it yet.
+    accept_resource_update(
+        &mut animation.display,
+        &animation.gpu_requests,
+        &animation._gpu_results,
+    );
+    assert_ne!(animation.display.animation_shown_frame, Some(1));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+    publish_animation_render(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(1));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 2);
+}
+
+fn follow_capture_view(camera: &Value, scene_view: &Value) -> Value {
+    let matrix: [f64; 16] = serde_json::from_value(camera["camera_to_world"].clone()).unwrap();
+    let fov = camera["fov_degrees"].as_f64().unwrap();
+    let length = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let eye = [matrix[3], matrix[7], matrix[11]];
+    let forward =
+        [matrix[2], matrix[6], matrix[10]].map(|v| v / length([matrix[2], matrix[6], matrix[10]]));
+    let up =
+        [matrix[1], matrix[5], matrix[9]].map(|v| v / length([matrix[1], matrix[5], matrix[9]]));
+    let target: [f64; 3] = std::array::from_fn(|axis| eye[axis] + forward[axis]);
+    let size = scene_view["size"].clone();
+    let aspect = size[0].as_f64().unwrap() / size[1].as_f64().unwrap();
+    let vertical = protocol::view::camera_fov_y(Some(fov), None, None, Some(aspect));
+    let mut view_camera = scene_view["camera"].clone();
+    view_camera["eye"] = json!(eye);
+    view_camera["target"] = json!(target);
+    view_camera["up"] = json!(up);
+    view_camera["fov_y_degrees"] = json!(vertical);
+    json!({
+        "camera": view_camera,
+        "size": size,
+        "mode": scene_view["mode"],
+        "time": scene_view["time"],
+    })
+}
+
+fn capture_artifact_bytes(core: &app_core::CoreHandle, job: &Value) -> Vec<u8> {
+    let artifact = request(
+        core,
+        Method::ArtifactGet,
+        json!({"artifact_id":job["result"]["artifact_id"]}),
+    )
+    .unwrap();
+    std::fs::read(artifact["path"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "requires PBRT_UI_CAPTURE and a GPU adapter"]
+fn followed_camera_capture_matches_scene_capture_pixels() {
+    if std::env::var_os("PBRT_UI_CAPTURE").is_none() {
+        eprintln!("skipped: PBRT_UI_CAPTURE is not set");
+        return;
+    }
+    let mut animation = animation_ready_display_from(
+        "LookAt 0 5 15 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\n",
+    );
+    let camera_id = animation
+        .camera_id
+        .expect("the imported scene has a camera");
+    let core = animation._host.handle();
+    let edit = |operation: Value| {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_animation_timeline",
+                "timeline":animation.timeline_id,
+                "operation":operation,
+            }]}),
+        )
+        .unwrap();
+    };
+    edit(json!({"kind":"remove_track","binding":"Actor"}));
+    edit(json!({"kind":"add_track","binding":"Camera"}));
+    for time in [0.0, 1.0] {
+        let project = current_reference(&core);
+        request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":project,"edits":[{
+                "kind":"edit_camera_keys",
+                "timeline":animation.timeline_id,
+                "binding":"Camera",
+                "operation":{"kind":"record","time_seconds":time},
+            }]}),
+        )
+        .unwrap();
+    }
+    animation.project = current_reference(&core);
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    animation_seek(&mut animation, 0.5);
+    let camera = request(
+        &core,
+        Method::AnimationCamera,
+        json!({"project":current_reference(&core),"node":camera_id}),
+    )
+    .unwrap();
+    let scene_job = wait_job(
+        &core,
+        request(
+            &core,
+            Method::ProjectCapture,
+            json!({"project":current_reference(&core),"camera":"scene"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(scene_job["state"], "succeeded", "{scene_job}");
+    let scene_view = scene_job["result"]["view"].clone();
+    let view = follow_capture_view(&camera, &scene_view);
+    let project = current_reference(&core);
+    let stored = request(&core, Method::ProjectGetView, json!({"project":project})).unwrap();
+    let set = request(
+        &core,
+        Method::ProjectSetCamera,
+        json!({
+            "project":project,
+            "expected_view_revision":stored["view_revision"],
+            "camera":view["camera"],
+        }),
+    )
+    .unwrap();
+    request(
+        &core,
+        Method::ProjectConfigureView,
+        json!({
+            "project":project,
+            "expected_view_revision":set["view_revision"],
+            "size":view["size"],
+            "mode":view["mode"],
+            "time":view["time"],
+        }),
+    )
+    .unwrap();
+    let view_job = wait_job(
+        &core,
+        request(&core, Method::ProjectCapture, json!({"project":project})).unwrap(),
+    );
+    assert_eq!(view_job["state"], "succeeded", "{view_job}");
+    let scene = image::load_from_memory(&capture_artifact_bytes(&core, &scene_job))
+        .unwrap()
+        .to_rgba8();
+    let view = image::load_from_memory(&capture_artifact_bytes(&core, &view_job))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(scene.dimensions(), view.dimensions());
+    let mut different = 0usize;
+    let mut total_error = 0u64;
+    for (a, b) in scene.pixels().zip(view.pixels()) {
+        let mut pixel_different = false;
+        for channel in 0..4 {
+            let delta = (i32::from(a[channel]) - i32::from(b[channel])).unsigned_abs();
+            total_error += u64::from(delta);
+            pixel_different |= delta > 2;
+        }
+        different += usize::from(pixel_different);
+    }
+    let pixels = scene.width() as usize * scene.height() as usize;
+    assert!(
+        different * 100 <= pixels,
+        "{different} of {pixels} pixels differ by more than 2"
+    );
+    assert!(
+        total_error as usize <= pixels * 4,
+        "mean channel error exceeds 1: {total_error}"
+    );
+}
+
+#[test]
+fn sequence_frame_loads_once_per_job_and_file() {
+    let first = json!({
+        "job_id":"sequence-a",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    let empty = json!({"jobs":[]});
+    assert_eq!(
+        super::results::sequence_frame_to_show(&first, &empty),
+        Some("/tmp/frames/frame_000000.exr")
+    );
+    // The same job and file is already on screen.
+    let shown = json!({"jobs":[first.clone()]});
+    assert_eq!(super::results::sequence_frame_to_show(&first, &shown), None);
+    // The next published frame of the same job loads.
+    let next = json!({
+        "job_id":"sequence-a",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000001.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&next, &shown),
+        Some("/tmp/frames/frame_000001.exr")
+    );
+    // A new run may reuse the same output path for its first frame.
+    let new_job = json!({
+        "job_id":"sequence-b",
+        "kind":"render_sequence",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&new_job, &shown),
+        Some("/tmp/frames/frame_000000.exr")
+    );
+    // No finished frame yet, and ordinary render jobs are not sequences.
+    let queued = json!({"job_id":"sequence-a","kind":"render_sequence"});
+    assert_eq!(
+        super::results::sequence_frame_to_show(&queued, &empty),
+        None
+    );
+    let render = json!({
+        "job_id":"render-a",
+        "kind":"render",
+        "last_frame_file":"/tmp/frames/frame_000000.exr"
+    });
+    assert_eq!(
+        super::results::sequence_frame_to_show(&render, &empty),
+        None
+    );
+}
+
+#[test]
+fn sequence_frames_decode_exr_and_png_for_the_render_panel() {
+    let exr = format!("{}/fixtures/viewer-hdr.exr", env!("CARGO_MANIFEST_DIR"));
+    let (width, height, rgba) = super::results::decode_sequence_frame(&exr).unwrap();
+    assert!(width >= 64 && height >= 1);
+    assert_eq!(rgba.len(), width as usize * height as usize * 4);
+    // The shared Reinhard tone map, as the Image Viewer uses.
+    assert_eq!(&rgba[..4], &[0, 124, 231, 255]);
+
+    let png = format!("{}/fixtures/viewer-ldr.png", env!("CARGO_MANIFEST_DIR"));
+    let (_, _, rgba) = super::results::decode_sequence_frame(&png).unwrap();
+    assert_eq!(&rgba[..4], &[0, 128, 255, 255]);
+
+    assert!(
+        super::results::decode_sequence_frame("/tmp/frame_000000.jpg")
+            .unwrap_err()
+            .contains("Unsupported")
+    );
+}
+
+#[test]
+fn reveal_first_created_selects_the_shallowest_created_node() {
+    let mut animation = animation_ready_display_from(
+        "WorldBegin\nAttributeBegin\nTranslate 1 0 0\nShape \"sphere\"\nAttributeEnd\n",
+    );
+    let core = animation._host.handle();
+    let project = current_reference(&core);
+    let list = |parent: Value| {
+        request(
+            &core,
+            Method::ProjectListNodes,
+            json!({"project":project,"parent":parent,"view":"directives","limit":100}),
+        )
+        .unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let world = list(Value::Null)[0]["node_id"].clone();
+    let group = list(world)
+        .into_iter()
+        .find(|node| node["child_count"].as_u64() > Some(0))
+        .expect("the attribute block is a group");
+    let group_id = group["node_id"].as_str().unwrap().to_owned();
+    let child_id = list(json!(group_id))[0]["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    while animation.updates.try_recv().is_ok() {}
+    // The inner node is listed first, as an instance drop's Translate is.
+    animation.display.follow_apply(
+        &json!({"project":project,"created":[
+            {"kind":"node","id":child_id},{"kind":"node","id":group_id}]}),
+        Follow::RevealFirstCreated {
+            parent: "root".into(),
+        },
+    );
+    let selected = animation
+        .updates
+        .try_iter()
+        .find_map(|update| match update {
+            Update::Created { node, .. } => Some(node),
+            _ => None,
+        });
+    assert_eq!(selected, Some(group_id));
 }

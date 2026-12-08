@@ -1,6 +1,8 @@
 //! Native editable project data, independent of PBRT syntax and GPU/UI types.
 //! Model validation, editing and storage use the same public interface in
 //! headless tests and the future core-owned ProjectSession.
+mod animation;
+mod animation_evaluation;
 pub mod builtin_assets;
 mod cache_dir;
 mod content_id;
@@ -21,6 +23,7 @@ mod payload;
 pub mod presets;
 mod references;
 mod session;
+pub mod skinning;
 mod spectrum_data;
 mod store;
 mod temp_stage;
@@ -41,9 +44,13 @@ pub fn sync_path(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }
 
+pub use animation::*;
+pub use animation_evaluation::*;
 pub use content_id::ContentId;
 pub use coordinate::{Axis, CoordinateSystem, Handedness};
-pub use evaluator::{EvaluatedScene, GraphicsState, evaluate};
+pub use evaluator::{
+    EvaluatedScene, GraphicsState, evaluate, world_matrices, world_matrices_from_evaluated,
+};
 pub use history::{History, HistoryEntry, OperationLabel};
 pub use light_from_transforms::fold_light_from_transforms;
 pub use model::*;
@@ -54,6 +61,7 @@ pub use session::{
     AreaLightContent, ChangeSet, Edit, LocalTransform, MediumInterface, ParameterTarget,
     ProjectSession, ProjectSnapshot, RelocatedPayloads,
 };
+pub use skinning::{DeformedVertices, SkinnedMesh, deformed_vertices, linear_blend_skinning};
 pub use spectrum_data::{MAX_SPD_FILE_BYTES, SpdSamples, parse_spd};
 pub use store::{
     AssetMeta, CacheHit, Channel, DEFAULT_CACHE_LIMIT, DERIVED_CHANNEL_VERSION,
@@ -85,6 +93,14 @@ pub enum ProjectError {
     Cancelled,
     #[error("project file changed outside the application: {0}")]
     SourceChanged(String),
+    /// A scene still carries the retired AnimatedTransform representation.
+    /// The store refuses it before deserializing the scene record.
+    #[error("legacy_animated_transform: scene {scene:?} contains node {node} ({label})")]
+    LegacyAnimatedTransform {
+        scene: String,
+        node: NodeId,
+        label: String,
+    },
     /// The asset is in the document, but its file is not in the project
     /// folder (moved or deleted outside the application).
     #[error("asset file is missing from the project folder")]

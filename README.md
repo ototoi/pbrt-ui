@@ -38,12 +38,23 @@ these programs:
 
 Keep the programs together in one folder.
 
+On macOS the release is a disk image (`.dmg`). Open it and drag `pbrt-ui.app` to Applications.
+The programs are inside the app, in `pbrt-ui.app/Contents/MacOS`. Run the command-line tool and
+the MCP server from there, for example `/Applications/pbrt-ui.app/Contents/MacOS/pbrt-ui-ctl`.
+
+The macOS app is not signed with an Apple Developer ID yet, so macOS blocks its first launch.
+To open it, double-click it, close the warning, then open System Settings → Privacy & Security
+and click **Open Anyway** next to pbrt-ui. macOS remembers the choice.
+
 To build the release folder yourself, install [Rust](https://rustup.rs/) and the platform
 requirements below. Then run this in this repository:
 
 ```sh
 cargo xtask dist --bundle-r4 /path/to/output
 ```
+
+On macOS the folder holds `pbrt-ui.app` with the programs inside it. Run
+`cargo xtask dmg /path/to/output /path/to/pbrt-ui.dmg` to pack it into a disk image.
 
 `--bundle-r4` also builds pbrt-r4 and puts it beside `pbrt-ui`, with its license. To use a
 pbrt-r4 you already have instead, pass its path:

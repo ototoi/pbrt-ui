@@ -42,7 +42,7 @@ fn preview_draws_match_parser_states_including_transform_scope_restoration() {
 }
 
 #[test]
-fn active_sample_transforms_are_interpolated_and_do_not_leak_from_scope() {
+fn active_sample_transforms_use_the_start_pose_and_do_not_leak_from_scope() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scene.pbrt");
     fs::write(&path, "WorldBegin\nAttributeBegin\nActiveTransform StartTime\nTranslate 1 0 0\nActiveTransform All\nShape \"sphere\"\nAttributeEnd\nShape \"disk\"\n").unwrap();
@@ -50,10 +50,10 @@ fn active_sample_transforms_are_interpolated_and_do_not_leak_from_scope() {
     assert_eq!(preview.manifest.draws.len(), 2);
     assert_eq!(preview.manifest.draws[0].source.as_ref().unwrap().line, 6);
     assert_eq!(preview.manifest.draws[1].source.as_ref().unwrap().line, 8);
-    assert_eq!(preview.manifest.supported_times.len(), 61);
+    assert_eq!(preview.manifest.supported_times, vec![0.0]);
     let matrices = &preview.manifest.draws[0].world_from_object;
-    assert_eq!(matrices.len(), 61);
-    assert!((matrices[0][3] - matrices[60][3] - 1.0).abs() < 1e-8);
+    assert_eq!(matrices.len(), 1);
+    assert!((matrices[0][3] - 1.0).abs() < 1e-8);
 }
 
 #[test]

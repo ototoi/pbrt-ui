@@ -359,14 +359,14 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
     let host = render_host(temp.path());
     let core = host.handle();
     let source = temp.path().join("source.pbrt");
-    fs::write(&source, "Sampler \"independent\" \"integer seed\" [9007199254740993]\nWorldBegin\nActiveTransform StartTime\nTranslate 1 0 0\nActiveTransform All\nShape \"sphere\"\n").unwrap();
+    fs::write(&source, "Sampler \"independent\" \"integer seed\" [9007199254740993]\nWorldBegin\nTranslate 1 0 0\nShape \"sphere\"\n").unwrap();
     import(&core, &source, &temp.path().join("project"));
     let project = state(&core)["context"]["project"].clone();
     let view = protocol::view::ViewState {
         camera: core::view::frame(None, [32, 24]),
         size: [32, 24],
         mode: protocol::view::DisplayMode::Solid,
-        time: 0.5,
+        time: 0.0,
     };
     let valid = json!({"project":project,"expected_settings_revision":"0","view":view});
     let mut invalid = valid.clone();
@@ -398,12 +398,12 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
         if artifact["mime"] == "text/plain" {
             let text = fs::read_to_string(artifact["path"].as_str().unwrap()).unwrap();
             assert!(text.contains("9007199254740993"), "{text}");
-            assert!(text.contains("ActiveTransform StartTime"), "{text}");
+            assert!(!text.contains("ActiveTransform"), "{text}");
             assert!(
                 text.contains("\"integer xresolution\" [32] \"integer yresolution\" [24]"),
                 "{text}"
             );
-            assert!(text.contains("\"float shutteropen\" [0.5]"), "{text}");
+            assert!(text.contains("\"float shutteropen\" [0]"), "{text}");
         }
     }
 }
@@ -2097,10 +2097,10 @@ fn capture_sizes_the_scene_camera_at_the_films_aspect_ratio() {
 
 /// With a shared view present, an omitted camera or `"view"` keeps
 /// that whole shared view; `"scene"` ignores its camera pose and size but
-/// keeps its mode and time.
+/// keeps its mode (time is always zero).
 #[cfg(unix)]
 #[test]
-fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
+fn scene_camera_capture_keeps_the_shared_views_mode_and_zero_time() {
     use std::sync::Arc;
     let temp = tempfile::tempdir().unwrap();
     let host = CoreHost::start_with_services(
@@ -2140,7 +2140,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
     call(
         &core,
         Method::ProjectConfigureView,
-        json!({"project":reference(),"expected_view_revision":"1","size":[37,64],"mode":"lit","time":0.25}),
+        json!({"project":reference(),"expected_view_revision":"1","size":[37,64],"mode":"lit","time":0.0}),
     );
     // Omitted, or "view": exactly today's shared-view behavior.
     for camera in [Value::Null, json!("view")] {
@@ -2152,10 +2152,10 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
         assert_eq!(view["camera"], shared_camera, "{view}");
         assert_eq!(view["size"], json!([37, 64]), "{view}");
         assert_eq!(view["mode"], "lit", "{view}");
-        assert_eq!(view["time"], 0.25, "{view}");
+        assert_eq!(view["time"], 0.0, "{view}");
     }
     // "scene": the manifest camera and the Film's aspect ratio, with the
-    // shared view's mode and time carried over.
+    // shared view's mode carried over and time fixed at zero.
     let job = wait(
         &core,
         call(
@@ -2177,7 +2177,7 @@ fn scene_camera_capture_keeps_the_shared_views_mode_and_time() {
     assert_ne!(view["camera"], shared_camera, "{view}");
     assert_eq!(view["size"], json!([1280, 720]), "{view}");
     assert_eq!(view["mode"], "lit", "{view}");
-    assert_eq!(view["time"], 0.25, "{view}");
+    assert_eq!(view["time"], 0.0, "{view}");
     let seen = recorded_spec(&core, &job);
     assert_eq!(seen["mode"], "lit", "{seen}");
     assert!(
@@ -2661,6 +2661,63 @@ fn project_search_contents_matches_paths_and_builtin_presets_with_stable_pages()
     assert_eq!(past_end.error.unwrap().code, ErrorCode::InvalidRequest);
 }
 
+#[cfg(unix)]
+#[test]
+fn capture_pick_and_apply_reject_nonzero_view_time() {
+    use std::sync::Arc;
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(recording_capture_adapter(temp.path())),
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = state(&core)["context"]["project"].clone();
+    let view = json!({
+        "camera": core::view::frame(None, [64, 64]),
+        "size": [64, 64],
+        "mode": "solid",
+        "time": 0.5,
+    });
+    let cases = [
+        (
+            Method::ProjectCapture,
+            json!({"project":reference,"view":view.clone()}),
+        ),
+        (
+            Method::ProjectPick,
+            json!({"project":reference,"normalized_xy":[0.5,0.5],"view":view.clone()}),
+        ),
+        (
+            Method::ProjectApply,
+            json!({
+                "project":reference,
+                "edits":[{"kind":"create_scene","location":"Extra"}],
+                "capture":{"view":view},
+            }),
+        ),
+    ];
+    for (method, params) in cases {
+        let response = core.request(request(method, params));
+        let error = response.error.unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            error.details.as_deref(),
+            Some(&json!({"reason":"view_time_removed"}))
+        );
+    }
+}
+
 // Unix-only: the fake adapter is a shell script.
 #[cfg(unix)]
 #[test]
@@ -2793,6 +2850,60 @@ for line in sys.stdin:
     );
 }
 
+#[test]
+fn project_view_rejects_nonzero_time_with_animation_seek_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let source = temp.path().join("scene.pbrt");
+    fs::write(&source, "WorldBegin\nShape \"sphere\"\n").unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = state(&core)["context"]["project"].clone();
+
+    let rejected = core.request(request(
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"0","time":0.5}),
+    ));
+    let error = rejected.error.unwrap();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"view_time_removed"}))
+    );
+    assert!(error.message.contains("animation.seek"), "{error:?}");
+
+    let view = protocol::view::ViewState {
+        camera: core::view::frame(None, [32, 24]),
+        size: [32, 24],
+        mode: protocol::view::DisplayMode::Solid,
+        time: 0.5,
+    };
+    let rejected = core.request(request(
+        Method::ProjectRender,
+        json!({"project":reference,"expected_settings_revision":"0","view":view}),
+    ));
+    let error = rejected.error.unwrap();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        error.details.as_deref(),
+        Some(&json!({"reason":"view_time_removed"}))
+    );
+    assert!(error.message.contains("animation.seek"), "{error:?}");
+
+    let zero = call(
+        &core,
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"0","time":0.0}),
+    );
+    assert_eq!(zero["view"]["time"], 0.0);
+    let omitted = call(
+        &core,
+        Method::ProjectConfigureView,
+        json!({"project":reference,"expected_view_revision":"1","size":[64,64]}),
+    );
+    assert_eq!(omitted["view"]["time"], 0.0);
+}
+
 // Unix-only: the fake adapter is a shell script.
 #[cfg(unix)]
 #[test]
@@ -2864,7 +2975,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
     let configured = call(
         &core,
         Method::ProjectConfigureView,
-        json!({"project":reference,"expected_view_revision":"1","size":[64,64],"time":0.5}),
+        json!({"project":reference,"expected_view_revision":"1","size":[64,64],"time":0.0}),
     );
     assert_eq!(configured["view_revision"], "2");
     let job = call(&core, Method::ProjectCapture, json!({"project":reference}));
@@ -2872,7 +2983,7 @@ open(sys.argv[3][:-3] + 'pick', 'wb').write(b'\x00' * 4 * width * height)
     assert_eq!(job["state"], "succeeded", "{job}");
     assert_eq!(job["result"]["view"]["camera"], camera, "{}", job["result"]);
     assert_eq!(job["result"]["view"]["size"], json!([64, 64]));
-    assert_eq!(job["result"]["view"]["time"], 0.5);
+    assert_eq!(job["result"]["view"]["time"], 0.0);
 
     // Pick's frame key carries the real view revision now.
     let picked = call(
@@ -6942,6 +7053,8 @@ fn mesh_assets_report_their_mesh_statistics() {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         let id = asset.id;
         let mut staging = project::ImportStaging::new().unwrap();
@@ -8149,4 +8262,441 @@ fn a_spectrum_value_replacement_undoes_as_one_step() {
     // One undo: the rgb triple as it was.
     call(&core, Method::ProjectUndo, json!({"project":project()}));
     assert_eq!(k(&core), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_reuses_the_current_prepared_material_revision() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+    let temp = tempfile::tempdir().unwrap();
+    let capture = temp.path().join("capture.py");
+    fs::write(
+        &capture,
+        r#"#!/usr/bin/python3
+import json, sys, time
+from pathlib import Path
+spec = json.load(open(sys.argv[2]))
+gate = Path(__file__).with_name('release-capture')
+deadline = time.monotonic() + 15
+while not gate.exists():
+    if time.monotonic() >= deadline:
+        raise RuntimeError('capture gate was not released')
+    time.sleep(0.01)
+manifest = json.load(open(spec['geometry_path']))
+with open(sys.argv[3], 'w') as output:
+    json.dump({'geometry_path': spec['geometry_path'], 'materials': manifest['materials']}, output)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(capture),
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("source.pbrt");
+    fs::write(&source, concat!(
+        "WorldBegin\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [1 0 0]\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    )).unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let before = state(&core)["context"]["project"].clone();
+    let resolve = |reference: &Value, request_id, applied| {
+        core.preview_update(PreviewUpdateRequest {
+            project: serde_json::from_value(reference.clone()).unwrap(),
+            request_id,
+            applied,
+        })
+        .unwrap()
+    };
+    let PreviewUpdate::InstallBase {
+        ids,
+        resources: old,
+        ..
+    } = resolve(&before, 1, AppliedIds::default())
+    else {
+        panic!("expected initial resources")
+    };
+
+    let before_capture = call(&core, Method::ProjectCapture, json!({"project":before}));
+
+    // Select the imported material through the project document, as Contents does.
+    let folder = temp.path().join("project");
+    let asset_path = folder.join("Assets");
+    assert!(asset_path.exists());
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    while let Some(folder) = folders.pop() {
+        let page = call(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":before,"folder":folder}),
+        );
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            }
+        }
+    }
+    let edit = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":before,"edits":[{
+            "kind":"set_parameter","target":{"kind":"resource","id":paint.unwrap()},
+            "name":"reflectance","value_type":"rgb",
+            "value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.0,1.0,0.0]}}
+        }]}),
+    );
+    let after = &edit["project"];
+    let PreviewUpdate::UpdateAppearance {
+        ids: updated,
+        resources: new,
+        ..
+    } = resolve(after, 2, ids)
+    else {
+        panic!("material edit should reuse the base")
+    };
+    assert_eq!(old.base, new.base);
+    assert_eq!(old.editions, new.editions);
+    assert_ne!(old.appearance_gen, new.appearance_gen);
+    assert!(matches!(
+        resolve(after, 3, updated),
+        PreviewUpdate::ApplyFrame { .. }
+    ));
+
+    fs::write(temp.path().join("release-capture"), "").unwrap();
+    let pinned_capture = wait(&core, before_capture);
+    assert_eq!(pinned_capture["state"], "succeeded", "{pinned_capture}");
+    assert_eq!(
+        recorded_spec(&core, &pinned_capture)["materials"],
+        json!(old.manifest.materials)
+    );
+
+    let job = wait(
+        &core,
+        call(&core, Method::ProjectCapture, json!({"project":after})),
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let captured = recorded_spec(&core, &job);
+    assert_eq!(captured["materials"], json!(new.manifest.materials));
+    assert_ne!(captured["materials"], json!(old.manifest.materials));
+    assert!(
+        captured["geometry_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/geometry/geometry.json")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_keeps_the_texture_it_was_accepted_with() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+    let temp = tempfile::tempdir().unwrap();
+    let capture = temp.path().join("capture.py");
+    fs::write(
+        &capture,
+        r#"#!/usr/bin/python3
+import json, sys, time
+from pathlib import Path
+spec = json.load(open(sys.argv[2]))
+gate = Path(__file__).with_name('release-capture')
+deadline = time.monotonic() + 15
+while not gate.exists():
+    if time.monotonic() >= deadline:
+        raise RuntimeError('capture gate was not released')
+    time.sleep(0.01)
+manifest = json.load(open(spec['geometry_path']))
+with open(sys.argv[3], 'w') as output:
+    json.dump({'geometry_path': spec['geometry_path'], 'materials': manifest['materials']}, output)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(capture),
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("source.pbrt");
+    for (name, color) in [("a.png", [255, 0, 0, 255]), ("b.png", [0, 0, 255, 255])] {
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
+            .save(temp.path().join(name))
+            .unwrap();
+    }
+    fs::write(&source, concat!(
+        "WorldBegin\n",
+        "Texture \"a\" \"spectrum\" \"imagemap\" \"string filename\" \"a.png\"\n",
+        "Texture \"b\" \"spectrum\" \"imagemap\" \"string filename\" \"b.png\"\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"texture reflectance\" \"a\"\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    )).unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let before = state(&core)["context"]["project"].clone();
+    let resolve = |reference: &Value, request_id, applied| {
+        core.preview_update(PreviewUpdateRequest {
+            project: serde_json::from_value(reference.clone()).unwrap(),
+            request_id,
+            applied,
+        })
+        .unwrap()
+    };
+    let PreviewUpdate::InstallBase {
+        ids,
+        resources: old,
+        ..
+    } = resolve(&before, 1, AppliedIds::default())
+    else {
+        panic!("expected initial resources")
+    };
+
+    let before_capture = call(&core, Method::ProjectCapture, json!({"project":before}));
+
+    // Select the imported material through the project document, as Contents does.
+    let folder = temp.path().join("project");
+    let asset_path = folder.join("Assets");
+    assert!(asset_path.exists());
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    let mut textures = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let page = call(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":before,"folder":folder}),
+        );
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            } else if entry["resource_kind"] == "texture" {
+                textures.push((
+                    entry["name"].as_str().unwrap().to_owned(),
+                    entry["id"].clone(),
+                ));
+            }
+        }
+    }
+    let b = textures
+        .iter()
+        .find(|(name, _)| name.starts_with('b'))
+        .map(|(_, id)| id.clone())
+        .unwrap_or_else(|| panic!("texture b in {textures:?}"));
+    let edit = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":before,"edits":[{
+            "kind":"connect_texture","target":{"kind":"resource","id":paint.unwrap()},
+            "parameter":"reflectance","texture":b
+        }]}),
+    );
+    let after = &edit["project"];
+    let PreviewUpdate::UpdateAppearance {
+        ids: updated,
+        resources: new,
+        ..
+    } = resolve(after, 2, ids)
+    else {
+        panic!("material edit should reuse the base")
+    };
+    assert_eq!(old.base, new.base);
+    assert_eq!(old.editions, new.editions);
+    assert_ne!(old.appearance_gen, new.appearance_gen);
+    assert!(matches!(
+        resolve(after, 3, updated),
+        PreviewUpdate::ApplyFrame { .. }
+    ));
+
+    fs::write(temp.path().join("release-capture"), "").unwrap();
+    let pinned_capture = wait(&core, before_capture);
+    assert_eq!(pinned_capture["state"], "succeeded", "{pinned_capture}");
+    assert_eq!(
+        recorded_spec(&core, &pinned_capture)["materials"],
+        json!(old.manifest.materials)
+    );
+
+    let job = wait(
+        &core,
+        call(&core, Method::ProjectCapture, json!({"project":after})),
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let captured = recorded_spec(&core, &job);
+    assert_eq!(captured["materials"], json!(new.manifest.materials));
+    assert_ne!(captured["materials"], json!(old.manifest.materials));
+    assert!(
+        captured["geometry_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/geometry/geometry.json")
+    );
+}
+
+/// A material edit, its Undo and its Redo update the appearance on the
+/// installed base: no re-tessellation, no new mesh edition, the same mesh
+/// blobs. A radius change is a mesh input change and builds a new base.
+#[test]
+fn material_edits_and_their_undo_redo_keep_the_base_and_meshes() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cache: Arc<std::sync::Mutex<scene_parse::GeometryCache>> = Default::default();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: None,
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: cache.clone(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("source.pbrt");
+    fs::write(&source, concat!(
+        "WorldBegin\n",
+        "MakeNamedMaterial \"paint\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [1 0 0]\n",
+        "NamedMaterial \"paint\"\nShape \"sphere\"\nWorldEnd\n",
+    )).unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = || state(&core)["context"]["project"].clone();
+    let resolve = |request_id, applied| {
+        core.preview_update(PreviewUpdateRequest {
+            project: serde_json::from_value(reference()).unwrap(),
+            request_id,
+            applied,
+        })
+        .unwrap()
+    };
+    let misses = || cache.lock().unwrap().stats().misses;
+    let PreviewUpdate::InstallBase {
+        ids,
+        resources: first,
+        ..
+    } = resolve(1, AppliedIds::default())
+    else {
+        panic!("expected the first base")
+    };
+    let tessellated = misses();
+    assert!(tessellated > 0, "the sphere was tessellated once");
+    assert!(!first.blobs.is_empty(), "there are mesh blobs to compare");
+
+    // The material resource and the sphere, found as Contents and Hierarchy do.
+    let mut folders = vec![String::new()];
+    let mut paint = None;
+    while let Some(folder) = folders.pop() {
+        let page = call(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":reference(),"folder":folder}),
+        );
+        for entry in page["entries"].as_array().unwrap() {
+            if entry["kind"] == "folder" {
+                folders.push(entry["location"].as_str().unwrap().to_owned());
+            } else if entry["resource_kind"] == "material" {
+                paint = Some(entry["id"].clone());
+            }
+        }
+    }
+    let mut parents = vec![Value::Null];
+    let mut sphere = None;
+    while let Some(parent) = parents.pop() {
+        let mut params = json!({"project":reference()});
+        if !parent.is_null() {
+            params["parent"] = parent;
+        }
+        for node in call(&core, Method::ProjectListNodes, params)["nodes"]
+            .as_array()
+            .unwrap()
+        {
+            if node["label"] == "Shape" {
+                sphere = Some(node["node_id"].clone());
+            } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
+                parents.push(node["node_id"].clone());
+            }
+        }
+    }
+    let set = |target: Value, name: &str, value_type: &str, values: Value| {
+        call(
+            &core,
+            Method::ProjectApply,
+            json!({"project":reference(),"edits":[{
+                "kind":"set_parameter","target":target,"name":name,"value_type":value_type,
+                "value":{"name":name,"value_type":value_type,"values":{"kind":"floats","value":values}}
+            }]}),
+        );
+    };
+    let mut applied = ids;
+    let mut request = 1;
+    let mut appearance_update = |step: &str, applied: &mut AppliedIds| {
+        request += 1;
+        let PreviewUpdate::UpdateAppearance { ids, resources, .. } = resolve(request, *applied)
+        else {
+            panic!("{step}: expected an appearance update")
+        };
+        assert_eq!(resources.base, first.base, "{step}");
+        assert_eq!(resources.editions, first.editions, "{step}");
+        assert_eq!(misses(), tessellated, "{step}: no re-tessellation");
+        for (name, bytes) in first.blobs.iter() {
+            if let Some(now) = resources.blobs.get(name) {
+                assert!(
+                    Arc::ptr_eq(bytes, now),
+                    "{step}: blob {name} was read again"
+                );
+            }
+        }
+        *applied = ids;
+    };
+    set(
+        json!({"kind":"resource","id":paint.clone().unwrap()}),
+        "reflectance",
+        "rgb",
+        json!([0.0, 1.0, 0.0]),
+    );
+    appearance_update("edit", &mut applied);
+    call(&core, Method::ProjectUndo, json!({"project":reference()}));
+    appearance_update("undo", &mut applied);
+    call(&core, Method::ProjectRedo, json!({"project":reference()}));
+    appearance_update("redo", &mut applied);
+
+    set(
+        json!({"kind":"node","id":sphere.unwrap()}),
+        "radius",
+        "float",
+        json!([2.0]),
+    );
+    let PreviewUpdate::InstallBase { resources, .. } = resolve(request + 1, applied) else {
+        panic!("a radius change needs a new base")
+    };
+    assert_ne!(resources.base, first.base);
+    assert!(misses() > tessellated, "the new radius is tessellated");
 }

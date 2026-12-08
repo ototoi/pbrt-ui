@@ -130,6 +130,14 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
                 validate_origin(doc, origin)?;
             }
         }
+        let mut references = BTreeSet::new();
+        for target in &asset.references {
+            if target == id || !references.insert(*target) || !doc.assets.contains_key(target) {
+                return Err(invalid(
+                    "asset payload reference is missing, duplicated, or self-referential",
+                ));
+            }
+        }
     }
 
     for (id, resource) in &doc.resources {
@@ -188,15 +196,18 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
             if resource.kind == ResourceKind::Material && declared.transform.is_some() {
                 return Err(invalid("material declarations do not capture transforms"));
             }
-            if let Some(transform) = &declared.transform
-                && (!transform
+            if let Some(transform) = &declared.transform {
+                if !transform
                     .start
                     .iter()
                     .chain(&transform.end)
                     .all(|v| v.is_finite())
-                    || !transform.times.iter().all(|t| t.is_finite()))
-            {
-                return Err(invalid("captured declaration transform is not finite"));
+                {
+                    return Err(invalid("captured declaration transform is not finite"));
+                }
+                if transform.start != transform.end {
+                    return Err(invalid("captured declaration transform is animated"));
+                }
             }
             if let Some(graphics) = &declared.graphics {
                 state(doc, &StateOperation::Material(graphics.material.clone()))?;
@@ -300,6 +311,69 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
     }
+    if node
+        .animator
+        .as_ref()
+        .is_some_and(|animator| animator.binding.trim().is_empty())
+    {
+        return Err(invalid("Animator binding is empty"));
+    }
+    if node.animator.is_some()
+        && !matches!(
+            node.data,
+            NodeKind::Scope {
+                scope: ScopeKind::Attribute | ScopeKind::ObjectDefinition,
+                ..
+            } | NodeKind::Instance { .. }
+                | NodeKind::Entity {
+                    entity: EntityKind::Shape
+                        | EntityKind::Light
+                        | EntityKind::AreaLight
+                        | EntityKind::Camera,
+                    ..
+                }
+        )
+    {
+        return Err(invalid("Animator is not supported on this node kind"));
+    }
+    if node.binding_override.is_some() && !matches!(node.data, NodeKind::Instance { .. }) {
+        return Err(invalid("binding override belongs to a non-instance node"));
+    }
+    if let Some(skin) = &node.skin {
+        if !matches!(
+            node.data,
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            }
+        ) {
+            return Err(invalid("Skin is only supported on shape nodes"));
+        }
+        if skin.joints.len() != skin.inverse_bind.len() {
+            return Err(invalid(
+                "Skin joint count does not match the inverse bind matrix count",
+            ));
+        }
+        if skin
+            .inverse_bind
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite())
+        {
+            return Err(invalid("Skin inverse bind matrix is not finite"));
+        }
+        if let Some(missing) = skin.joints.iter().find(|id| {
+            !doc.definition_nodes.contains_key(id)
+                && !doc
+                    .scenes
+                    .values()
+                    .any(|scene| scene.nodes.contains_key(id))
+        }) {
+            return Err(invalid(format!(
+                "Skin references missing joint node {missing}"
+            )));
+        }
+    }
     match &node.data {
         NodeKind::State { operation } => state(doc, operation)?,
         NodeKind::Entity {
@@ -329,6 +403,9 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
                 }
                 if !(pose.start.iter().chain(&pose.end).all(|v| v.is_finite())) {
                     return Err(invalid("camera pose is not finite"));
+                }
+                if pose.start != pose.end {
+                    return Err(invalid("camera pose is animated"));
                 }
             }
             parameters(doc, params)?;
@@ -469,11 +546,6 @@ fn validate_scene(doc: &ProjectDocument, scene: &SceneDocument) -> Result<()> {
                 );
             }
             NodeKind::State {
-                operation: StateOperation::TransformTimes(_),
-            } if !options => {
-                return Err(invalid("TransformTimes must be in Options"));
-            }
-            NodeKind::State {
                 operation: StateOperation::Material(_) | StateOperation::ReverseOrientation,
             } if options => {
                 return Err(invalid("world graphics state in Options"));
@@ -580,9 +652,6 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     )?;
                     stack.extend(children.iter().rev().map(|child| (*child, depth + 1)));
                 }
-                NodeKind::State {
-                    operation: StateOperation::TransformTimes(_),
-                } => return Err(invalid("TransformTimes must be in Options")),
                 NodeKind::Configuration { .. } | NodeKind::Option { .. } => {
                     return Err(invalid("render configuration must be in Options"));
                 }

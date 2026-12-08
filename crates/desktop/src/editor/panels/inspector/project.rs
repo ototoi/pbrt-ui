@@ -225,19 +225,9 @@ fn matrix_display_rows(matrix: &Value) -> Vec<AnyElement> {
         .collect()
 }
 
-/// Whether the transform box can show a TRS form — a single local
-/// needs its own `trs`, an animated one a `trs` for every endpoint that
-/// carries a matrix.
+/// Whether the transform box can show a TRS form.
 fn local_has_trs(local: &Value) -> bool {
-    if let Some(samples) = local["samples"].as_object() {
-        let endpoints = [&samples["start"], &samples["end"]]
-            .into_iter()
-            .filter(|sample| sample["matrix"].is_array())
-            .collect::<Vec<_>>();
-        !endpoints.is_empty() && endpoints.iter().all(|sample| sample["trs"].is_object())
-    } else {
-        local["trs"].is_object()
-    }
+    local["trs"].is_object()
 }
 
 /// The Transform component box's header switch —
@@ -263,9 +253,7 @@ fn transform_header_control(
     form: Option<Entity<TransformForm>>,
 ) -> Option<TransformHeaderControl> {
     let local = &component["local"];
-    (component["kind"] == "transform"
-        && (local["matrix"].is_array() || local["samples"].is_object()))
-    .then(|| {
+    (component["kind"] == "transform" && local["matrix"].is_array()).then(|| {
         let has_trs = local_has_trs(local);
         TransformHeaderControl {
             matrix: session_matrix || !has_trs,
@@ -326,15 +314,16 @@ struct BoxChrome {
 
 impl EditorPanel {
     /// The typed fields built for one target whose names `keep` accepts,
-    /// or read-only rows.
-    fn parameters(
+    /// or read-only rows, each with the parameter name it renders under.
+    fn parameter_entries(
         &self,
+        kind: &str,
         target_id: &str,
         page: &Value,
         read_only: bool,
         keep: &dyn Fn(&str) -> bool,
         cx: &mut App,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let forms = self
             .parameter_forms
             .iter()
@@ -346,12 +335,108 @@ impl EditorPanel {
                 )
             })
             .collect::<Vec<_>>();
-        let rows = if read_only || forms.is_empty() {
-            parameter_field::read_only_rows(target_id, page, keep)
+        if read_only || forms.is_empty() {
+            parameter_field::read_only_rows(kind, target_id, page, keep)
         } else {
             forms
-        };
+        }
+    }
+
+    /// The typed fields built for one target whose names `keep` accepts,
+    /// or read-only rows.
+    fn parameters(
+        &self,
+        kind: &str,
+        target_id: &str,
+        page: &Value,
+        read_only: bool,
+        keep: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rows = self.parameter_entries(kind, target_id, page, read_only, keep, cx);
         self.with_metal_colour(rows, page, target_id, cx)
+    }
+
+    /// One component's parameters split into its main rows and a
+    /// collapsed Details section. `main` decides which names stay on
+    /// the first screen; everything else goes into Details. Components
+    /// whose rows are all main render exactly as before.
+    #[allow(clippy::too_many_arguments)]
+    fn parameter_sections(
+        &self,
+        kind: &str,
+        target_id: &str,
+        page: &Value,
+        read_only: bool,
+        keep: &dyn Fn(&str) -> bool,
+        main: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rows = self.parameter_entries(kind, target_id, page, read_only, keep, cx);
+        let (main_rows, detail_rows): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|(name, _)| main(name));
+        let mut body = main_rows
+            .into_iter()
+            .map(|(_, element)| element)
+            .collect::<Vec<_>>();
+        if !detail_rows.is_empty() {
+            let details = detail_rows
+                .into_iter()
+                .map(|(_, element)| element)
+                .collect::<Vec<_>>();
+            body.push(self.collapsible_section(
+                format!("{target_id}:{kind}"),
+                "Details".to_owned(),
+                details,
+                cx,
+            ));
+        }
+        body
+    }
+
+    /// A collapsed-by-default section. Open/closed state lives in the
+    /// session's UI-only set, never in the project or the fold file.
+    fn collapsible_section(
+        &self,
+        key: String,
+        title: String,
+        body: Vec<AnyElement>,
+        cx: &mut App,
+    ) -> AnyElement {
+        let open = self.session.read(cx).inspector_details_open.contains(&key);
+        let session = self.session.clone();
+        let toggle_key = key.clone();
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(format!("collapsible-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .child(
+                        Icon::new(if open {
+                            assets::IconName::ChevronDown
+                        } else {
+                            assets::IconName::ChevronRight
+                        })
+                        .size(px(12.)),
+                    )
+                    .child(div().text_color(muted()).child(title))
+                    .on_click(move |_, _, cx| {
+                        session.update(cx, |session, cx| {
+                            session.toggle_inspector_details(&toggle_key);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .when(open, |this| {
+                this.child(div().flex().flex_col().gap_1().pl_2().children(body))
+            })
+            .into_any_element()
     }
 
     /// A conductor or coatedconductor page places the read-only
@@ -847,9 +932,8 @@ impl EditorPanel {
     /// has none.
     fn local_transform(&self, component: &Value, read_only: bool, cx: &App) -> Vec<AnyElement> {
         let local = &component["local"];
-        let samples = local["samples"].as_object().map(|_| &local["samples"]);
         let mut body = Vec::new();
-        if !local["matrix"].is_array() && samples.is_none() {
+        if !local["matrix"].is_array() {
             let reason = components::transform_reason(&local["matrix_reason"])
                 .map(|reason| format!("The local transform {reason}"))
                 .unwrap_or_else(|| "A single local transform is unavailable".into());
@@ -876,9 +960,7 @@ impl EditorPanel {
         // `matrix` still owns the display.
         let has_trs = local_has_trs(local);
         let matrix = self.session.read(cx).transform_matrix || !has_trs;
-        if samples.is_none()
-            && let Some(reason) = components::transform_reason(&local["trs_reason"])
-        {
+        if let Some(reason) = components::transform_reason(&local["trs_reason"]) {
             body.push(
                 div()
                     .text_color(muted())
@@ -890,37 +972,9 @@ impl EditorPanel {
             .transform_forms
             .first()
             .map(|(_, _, form)| form.clone())
-            .filter(|_| editable && local["matrix"].is_array() && samples.is_none());
+            .filter(|_| editable && local["matrix"].is_array());
         if let Some(form) = form {
             body.push(form.into_any_element());
-        } else if let Some(samples) = samples {
-            let time_text = |index| {
-                samples["times"][index]
-                    .as_f64()
-                    .map(|time| time.to_string())
-                    .unwrap_or_else(|| "?".into())
-            };
-            let paired = |left: String, right: String| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(left))
-                    .child(div().flex_1().min_w_0().child(right))
-            };
-            body.push(
-                row(
-                    "",
-                    paired(
-                        format!("Start · {}", time_text(0)),
-                        format!("End · {}", time_text(1)),
-                    )
-                    .text_color(muted()),
-                )
-                .into_any_element(),
-            );
-            if let Some((_, form)) = &self.animated_transform_form {
-                body.push(form.clone().into_any_element());
-            }
         } else if matrix {
             body.extend(matrix_display_rows(&local["matrix"]));
         } else {
@@ -1091,13 +1145,27 @@ impl EditorPanel {
                     (component["kind"] != "shape" || !alpha_mask_row(name))
                         && !(mesh_filename && name == "filename")
                 };
-                body.extend(self.parameters(target, page, read_only, &keep, cx));
+                let kind = component["kind"].as_str().unwrap_or_default();
+                let implementation = component["implementation"].as_str().unwrap_or_default();
+                let brightness_set = components::light_brightness(kind, implementation)
+                    .is_some_and(|name| {
+                        parameter_rows::rows(page)
+                            .iter()
+                            .any(|row| row.name == name && !parameter_rows::is_unset(row))
+                    });
+                let main = |name: &str| {
+                    components::is_main_parameter(kind, implementation, name, brightness_set)
+                };
+                body.extend(
+                    self.parameter_sections(kind, target, page, read_only, &keep, &main, cx),
+                );
             }
             "alpha_mask" => {
                 let target = component["parameter_target"]["id"]
                     .as_str()
                     .unwrap_or_default();
                 body.extend(self.parameters(
+                    "alpha_mask",
                     target,
                     &details["parameters"],
                     read_only,
@@ -1208,6 +1276,52 @@ impl EditorPanel {
                         ),
                     )
                     .into_any_element(),
+                );
+            }
+            "animator" => {
+                let binding = component["binding"].as_str().unwrap_or_default().to_owned();
+                let value = match self.animator_input.as_ref().filter(|_| !read_only) {
+                    Some((_, input)) => Input::new(input).xsmall().into_any_element(),
+                    None => binding.into_any_element(),
+                };
+                body.push(row("Binding", value).into_any_element());
+            }
+            "skin" => {
+                let count = component["joint_count"].as_u64().unwrap_or(0);
+                let joints = component["joint_labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        row(
+                            format!("Joint {index}"),
+                            div().child(
+                                label
+                                    .as_str()
+                                    .filter(|label| !label.is_empty())
+                                    .unwrap_or("<missing>")
+                                    .to_owned(),
+                            ),
+                        )
+                        .into_any_element()
+                    })
+                    .collect::<Vec<_>>();
+                // The joint list is folded away by default; the header
+                // only says how many joints there are.
+                body.push(self.collapsible_section(
+                    format!("{node_id}:skin-joints"),
+                    components::joint_count_label(count),
+                    joints,
+                    cx,
+                ));
+            }
+            "bone" => {
+                body.push(
+                    div()
+                        .text_color(muted())
+                        .child("Skeleton joint")
+                        .into_any_element(),
                 );
             }
             "object_instance" => {
@@ -1741,6 +1855,7 @@ impl EditorPanel {
                 body.extend(self.spectrum_data_summary_body(target, item, cx));
             } else {
                 body.extend(self.parameters(
+                    component["kind"].as_str().unwrap_or_default(),
                     target,
                     &details["parameters"],
                     read_only,
@@ -1775,6 +1890,7 @@ impl EditorPanel {
                     })
                     .unwrap_or_default();
                 let body = self.parameters(
+                    "mapping",
                     target,
                     &details["parameters"],
                     read_only,
@@ -2149,34 +2265,13 @@ mod transform_header_tests {
     use super::{TransformHeaderControl, local_has_trs, transform_header_control};
     use serde_json::json;
 
-    /// The header's TRS button is disabled exactly when the local
-    /// has no TRS form — a single local needs its own `trs`, an animated
-    /// one a `trs` for every endpoint that carries a matrix.
+    /// The header's TRS button is disabled exactly when the local has no TRS.
     #[test]
-    fn trs_availability_covers_single_and_animated_locals() {
+    fn trs_availability_covers_single_locals() {
         assert!(local_has_trs(
             &json!({"trs": {"translation": [0., 0., 0.]}})
         ));
         assert!(!local_has_trs(&json!({})));
-        // Animated: every endpoint with a matrix must offer its TRS.
-        let animated = json!({
-            "samples": {
-                "start": {"matrix": [0., 0.], "trs": {"translation": [0., 0., 0.]}},
-                "end":   {"matrix": [0., 0.], "trs": {"translation": [1., 0., 0.]}}
-            }
-        });
-        assert!(local_has_trs(&animated));
-        let one_broken = json!({
-            "samples": {
-                "start": {"matrix": [0., 0.], "trs": {"translation": [0., 0., 0.]}},
-                "end":   {"matrix": [0., 0.]}
-            }
-        });
-        assert!(!local_has_trs(&one_broken));
-        let no_matrices = json!({
-            "samples": {"start": {}, "end": {}}
-        });
-        assert!(!local_has_trs(&no_matrices));
     }
 
     /// The header switch follows the session's chosen display while

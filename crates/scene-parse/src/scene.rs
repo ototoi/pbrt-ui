@@ -205,7 +205,6 @@ mod measured;
 mod placement;
 pub(crate) mod program;
 mod shape_geometry;
-use assets::read_ply_asset;
 use placement::{placement_transforms, transformed_bounds};
 
 pub fn parse_scene(
@@ -236,6 +235,7 @@ pub fn parse_scene_with_cache(
     )?;
     let root_dir = root.parent().unwrap_or(Path::new(".")).to_path_buf();
     program::analyze(document, None, &root_dir, &options, cache)
+        .map(program::ResolvedPreview::into_preview_geometry)
 }
 
 #[cfg(test)]

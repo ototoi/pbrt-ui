@@ -1,15 +1,37 @@
+use crate::axis::BasisChange;
 use crate::source::Buffers;
 use project::ImportDiagnostic;
+
+type SkinAttributes = (Option<Vec<[u16; 4]>>, Option<Vec<[f32; 4]>>);
 
 pub fn primitive_mesh(
     primitive: &gltf::Primitive<'_>,
     buffers: &Buffers,
     warn: &mut Vec<ImportDiagnostic>,
 ) -> Option<mesh::Mesh> {
+    primitive_mesh_with_basis(primitive, buffers, warn, &BasisChange::identity())
+}
+
+/// `primitive_mesh` with the import's change of basis baked into the
+/// vertices: positions and normals by `C`, triangle winding reversed when
+/// `C` is a reflection.
+pub(crate) fn primitive_mesh_with_basis(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
+) -> Option<mesh::Mesh> {
     let Some(positions) = read_vec3(primitive, buffers, "POSITION") else {
         return invalid(warn);
     };
     let count = positions.len();
+    let positions = positions
+        .into_iter()
+        .map(|p| {
+            let p = basis.point([p[0] as f64, p[1] as f64, p[2] as f64]);
+            [p[0] as f32, p[1] as f32, p[2] as f32]
+        })
+        .collect::<Vec<_>>();
     // An index accessor that is present but unreadable must not become 0..n.
     let indices = match primitive.indices() {
         Some(_) => match read_indices(primitive, buffers) {
@@ -69,7 +91,15 @@ pub fn primitive_mesh(
             return None;
         }
     };
-    let normals = read_vec3(primitive, buffers, "NORMAL");
+    let normals = read_vec3(primitive, buffers, "NORMAL").map(|normals| {
+        normals
+            .into_iter()
+            .map(|n| {
+                let n = basis.vector([n[0] as f64, n[1] as f64, n[2] as f64]);
+                [n[0] as f32, n[1] as f32, n[2] as f32]
+            })
+            .collect::<Vec<_>>()
+    });
     let uvs = read_vec2(primitive, buffers, "TEXCOORD_0").map(|uvs| {
         uvs.into_iter()
             .map(|[u, v]| [u, 1.0 - v])
@@ -85,6 +115,15 @@ pub fn primitive_mesh(
     {
         return invalid(warn);
     }
+    let (joints, weights) = read_skin_attributes(primitive, buffers, count, warn);
+    let triangles = if basis.flips_winding() {
+        triangles
+            .into_iter()
+            .map(|[a, b, c]| [a, c, b])
+            .collect::<Vec<_>>()
+    } else {
+        triangles
+    };
     let mesh = mesh::Mesh {
         positions: mesh::Positions::F32(positions),
         triangles,
@@ -93,6 +132,8 @@ pub fn primitive_mesh(
         tangents: None,
         uvs,
         face_indices: None,
+        joints,
+        weights,
     };
     if mesh.validate().is_err() {
         return invalid(warn);
@@ -116,6 +157,138 @@ fn read_vec3(
     let values = read_accessor(buffers, &accessor)?;
     (accessor.dimensions() == gltf::accessor::Dimensions::Vec3)
         .then(|| values.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect())
+}
+
+/// Reads every JOINTS_n / WEIGHTS_n set. More than four influences are
+/// reduced to the four largest weights and renormalized.
+fn read_skin_attributes(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    count: usize,
+    warn: &mut Vec<ImportDiagnostic>,
+) -> SkinAttributes {
+    let mut sets = Vec::new();
+    for set in 0.. {
+        let joints = primitive.get(&gltf::Semantic::Joints(set));
+        let weights = primitive.get(&gltf::Semantic::Weights(set));
+        if joints.is_none() && weights.is_none() {
+            break;
+        }
+        if joints.is_none() || weights.is_none() {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "JOINTS_n and WEIGHTS_n must appear together; skin attributes were skipped.",
+            ));
+            return (None, None);
+        }
+        let (Some(joints), Some(weights)) = (
+            read_joint_set(primitive, buffers, set),
+            read_weight_set(primitive, buffers, set),
+        ) else {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "Skin joint or weight accessors are invalid; skin attributes were skipped.",
+            ));
+            return (None, None);
+        };
+        if joints.len() != count || weights.len() != count {
+            warn.push(warning(
+                "gltf_skin_invalid",
+                "Skin joint or weight count does not match the vertex count; skin attributes were skipped.",
+            ));
+            return (None, None);
+        }
+        sets.push((joints, weights));
+    }
+    if sets.is_empty() {
+        return (None, None);
+    }
+    if sets.len() > 1 {
+        warn.push(warning(
+            "gltf_skin_influences_truncated",
+            "More than 4 joint influences per vertex; kept the 4 largest weights and renormalized.",
+        ));
+    }
+    let mut joints = vec![[0u16; 4]; count];
+    let mut weights = vec![[0f32; 4]; count];
+    for vertex in 0..count {
+        let mut influences = Vec::with_capacity(sets.len() * 4);
+        for (set_joints, set_weights) in &sets {
+            for i in 0..4 {
+                influences.push((set_joints[vertex][i], set_weights[vertex][i]));
+            }
+        }
+        if sets.len() > 1 {
+            // Stable, so equal weights keep their original order.
+            influences.sort_by(|a, b| b.1.total_cmp(&a.1));
+            influences.truncate(4);
+            let sum = influences.iter().map(|(_, weight)| *weight).sum::<f32>();
+            if sum > 0. && sum.is_finite() {
+                for (_, weight) in &mut influences {
+                    *weight /= sum;
+                }
+            }
+        }
+        for (slot, (joint, weight)) in influences.into_iter().enumerate() {
+            joints[vertex][slot] = joint;
+            weights[vertex][slot] = weight;
+        }
+    }
+    (Some(joints), Some(weights))
+}
+
+fn read_joint_set(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    set: u32,
+) -> Option<Vec<[u16; 4]>> {
+    let accessor = primitive.get(&gltf::Semantic::Joints(set))?;
+    if accessor.dimensions() != gltf::accessor::Dimensions::Vec4 {
+        return None;
+    }
+    let values = read_components(buffers, &accessor, |bytes| match accessor.data_type() {
+        gltf::accessor::DataType::U8 => Some(bytes[0] as u16),
+        gltf::accessor::DataType::U16 => Some(u16::from_le_bytes(bytes.try_into().ok()?)),
+        _ => None,
+    })?;
+    Some(
+        values
+            .chunks_exact(4)
+            .map(|v| [v[0], v[1], v[2], v[3]])
+            .collect(),
+    )
+}
+
+fn read_weight_set(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    set: u32,
+) -> Option<Vec<[f32; 4]>> {
+    let accessor = primitive.get(&gltf::Semantic::Weights(set))?;
+    if accessor.dimensions() != gltf::accessor::Dimensions::Vec4 {
+        return None;
+    }
+    let data_type = accessor.data_type();
+    let normalized = accessor.normalized();
+    let values = read_components(buffers, &accessor, |bytes| {
+        let value = match data_type {
+            gltf::accessor::DataType::U8 => bytes[0] as f32,
+            gltf::accessor::DataType::U16 => u16::from_le_bytes(bytes.try_into().ok()?) as f32,
+            gltf::accessor::DataType::F32 => f32::from_le_bytes(bytes.try_into().ok()?),
+            _ => return None,
+        };
+        Some(if normalized {
+            normalize(value, data_type)
+        } else {
+            value
+        })
+    })?;
+    Some(
+        values
+            .chunks_exact(4)
+            .map(|v| [v[0], v[1], v[2], v[3]])
+            .collect(),
+    )
 }
 
 fn read_indices(primitive: &gltf::Primitive<'_>, buffers: &Buffers) -> Option<Vec<u32>> {
@@ -163,7 +336,7 @@ fn read_accessor(buffers: &Buffers, accessor: &gltf::Accessor<'_>) -> Option<Vec
 
 /// Every component of `accessor`, decoded by `decode` from its little-endian
 /// bytes. `None` when any byte is out of range or the accessor is sparse.
-fn read_components<T>(
+pub(crate) fn read_components<T>(
     buffers: &Buffers,
     accessor: &gltf::Accessor<'_>,
     decode: impl Fn(&[u8]) -> Option<T>,
@@ -189,6 +362,7 @@ fn read_components<T>(
         gltf::accessor::Dimensions::Vec2 => 2,
         gltf::accessor::Dimensions::Vec3 => 3,
         gltf::accessor::Dimensions::Vec4 => 4,
+        gltf::accessor::Dimensions::Mat4 => 16,
         _ => return None,
     };
     let element_size = component_size.checked_mul(dimensions)?;
@@ -388,6 +562,54 @@ mod tests {
         let (mesh, codes) = mesh_of(&document, &buffers);
         assert!(mesh.is_none());
         assert_eq!(codes, ["gltf_primitive_invalid"]);
+    }
+
+    #[test]
+    fn a_basis_change_bakes_positions_normals_and_winding() {
+        let mut bytes = triangle_bytes();
+        for _ in 0..3 {
+            for value in [0f32, 1., 0.] {
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+        let (document, buffers) = document(
+            r#","NORMAL":1"#,
+            None,
+            &[r#"{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}"#],
+            &[r#"{"buffer":0,"byteOffset":36,"byteLength":36}"#],
+            bytes,
+        );
+        let primitive = document
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let mut warn = Vec::new();
+        let z_up = BasisChange::new(project::CoordinateSystem::new(
+            project::Axis::PosZ,
+            project::Handedness::Right,
+        ));
+        let mesh = primitive_mesh_with_basis(&primitive, &buffers, &mut warn, &z_up).unwrap();
+        assert_eq!(
+            mesh.positions,
+            mesh::Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]])
+        );
+        assert_eq!(mesh.normals, Some(vec![[0., 0., 1.]; 3]));
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+
+        let left = BasisChange::new(project::CoordinateSystem::new(
+            project::Axis::PosY,
+            project::Handedness::Left,
+        ));
+        let mesh = primitive_mesh_with_basis(&primitive, &buffers, &mut warn, &left).unwrap();
+        assert_eq!(
+            mesh.positions,
+            mesh::Positions::F32(vec![[0., 0., 0.], [-1., 0., 0.], [0., 1., 0.]])
+        );
+        assert_eq!(mesh.normals, Some(vec![[0., 1., 0.]; 3]));
+        assert_eq!(mesh.triangles, vec![[0, 2, 1]]);
     }
 
     #[test]

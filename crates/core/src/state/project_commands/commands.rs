@@ -385,12 +385,55 @@ impl CoreState {
                 let p: dto::ExportProjectParams = params(request)?;
                 self.projects.check(&p.project)?;
                 absolute(&p.destination)?;
-                let active = self.projects.active.as_mut().unwrap();
-                let snapshot = snapshot_for_scene(active, p.scene)?;
+                let (snapshot, asset_root, store_id) = {
+                    let active = self.projects.active.as_mut().unwrap();
+                    (
+                        snapshot_for_scene(active, p.scene)?,
+                        active.asset_root.clone(),
+                        active.store_id,
+                    )
+                };
+                let frame = match (p.timeline, p.time_seconds) {
+                    (Some(timeline), Some(time_seconds)) => {
+                        let timeline_id = project::AssetId(timeline);
+                        if !snapshot.document().assets.contains_key(&timeline_id) {
+                            return Err(invalid("animation timeline not found")
+                                .with_details(json!({"reason":"timeline_not_found"})));
+                        }
+                        let (timeline, clips) = super::animation::load_timeline_and_clips(
+                            &snapshot,
+                            asset_root.as_deref(),
+                            timeline_id,
+                        )?;
+                        let view = snapshot
+                            .scene_view()
+                            .map_err(crate::project_io::project_error)?;
+                        let prepared =
+                            project::PreparedAnimation::prepare(&view, &timeline, &clips);
+                        let duration = prepared.timeline_duration();
+                        Self::validate_animation_time(time_seconds, duration)?;
+                        let end_sample =
+                            Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
+                        let (start, start_pose) = prepared.sample_export_with_pose(time_seconds);
+                        Some(pbrt_io::FramePoses {
+                            start,
+                            end: Some(prepared.sample_export(end_sample)),
+                            world_from_node: start_pose.world_from_node,
+                        })
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(
+                            invalid("timeline and time_seconds must be provided together")
+                                .with_details(json!({"reason":"timeline_and_time_required"})),
+                        );
+                    }
+                };
                 let work = Work::Export {
-                    store_id: active.store_id,
+                    store_id,
                     snapshot,
                     destination: p.destination.clone(),
+                    frame,
                 };
                 Ok(self.project_job(
                     "project.export",
@@ -463,11 +506,11 @@ impl CoreState {
                 )?;
                 if let Some(view) = &p.view {
                     crate::view::validate(&view.camera)?;
+                    crate::view::validate_time(view.time)?;
                     if view.size.iter().any(|n| *n == 0 || *n > 8192)
                         || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                        || !view.time.is_finite()
                     {
-                        return Err(invalid("render view size or time exceeds limits"));
+                        return Err(invalid("render view size exceeds limits"));
                     }
                 }
                 // Without a view the scene's own camera and Film render;
@@ -506,11 +549,10 @@ impl CoreState {
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
                     ));
                 }
-                if self
-                    .jobs
-                    .iter()
-                    .any(|record| record.job.kind == "render" && !record.job.state.is_terminal())
-                {
+                if self.jobs.iter().any(|record| {
+                    matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                        && !record.job.state.is_terminal()
+                }) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Busy,
                         "a render job is already active",
@@ -558,6 +600,7 @@ impl CoreState {
                     store_id: active.store_id,
                     snapshot,
                     destination,
+                    frame: None,
                 };
                 let job_path = active
                     .path
@@ -576,6 +619,208 @@ impl CoreState {
                         view,
                     },
                 ))
+            }
+            Method::AnimationRenderSequence => {
+                let p: protocol::commands::AnimationRenderSequenceParams = params(request)?;
+                self.projects.check(&p.project)?;
+                revision(
+                    &p.expected_settings_revision,
+                    self.settings_revision,
+                    "settings",
+                )?;
+                if p.samples_per_pixel
+                    .is_some_and(|samples| samples == 0 || samples > 1_048_576)
+                {
+                    return Err(invalid("sequence samples_per_pixel exceeds limits")
+                        .with_details(json!({"reason":"invalid_samples_per_pixel"})));
+                }
+                let (snapshot, asset_root, scene_id, store_id, job_path) = {
+                    let active = self.projects.active.as_mut().unwrap();
+                    let scene_id = p
+                        .scene
+                        .map(project::SceneId)
+                        .or_else(|| active.session.active_scene())
+                        .ok_or_else(|| {
+                            invalid("no active scene")
+                                .with_details(json!({"reason":"no_active_scene"}))
+                        })?;
+                    let snapshot = snapshot_for_scene(active, Some(scene_id.0))?;
+                    let job_path = active
+                        .path
+                        .clone()
+                        .or_else(|| active.source_path.clone())
+                        .unwrap_or_default();
+                    (
+                        snapshot,
+                        active.asset_root.clone(),
+                        scene_id,
+                        active.store_id,
+                        job_path,
+                    )
+                };
+                let view = snapshot
+                    .scene_view()
+                    .map_err(crate::project_io::project_error)?;
+                if view.scene.render_camera.is_none_or(|id| {
+                    !matches!(
+                        view.scene.nodes.get(&id).map(|node| &node.data),
+                        Some(project::NodeKind::Entity {
+                            entity: project::EntityKind::Camera,
+                            ..
+                        })
+                    )
+                }) {
+                    return Err(invalid("No camera is set for rendering").with_details(
+                        json!({"reason":"no_render_camera","scene_id":scene_id.0,"action":"open_render_settings"}),
+                    ));
+                }
+                let timeline_id = project::AssetId(p.timeline);
+                let (timeline, clips) = super::animation::load_timeline_and_clips(
+                    &snapshot,
+                    asset_root.as_deref(),
+                    timeline_id,
+                )?;
+                let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
+                let fps = prepared.fps();
+                let duration = prepared.timeline_duration();
+                let last_frame = Self::animation_last_frame(duration, fps);
+                let start_frame = p.start_frame.unwrap_or(0);
+                let end_frame = p.end_frame.unwrap_or_else(|| last_frame.saturating_add(1));
+                if start_frame >= end_frame || end_frame > last_frame.saturating_add(1) {
+                    return Err(
+                        invalid("sequence frame range is empty or outside the timeline")
+                            .with_details(json!({
+                                "reason":"invalid_frame_range",
+                                "start_frame":start_frame,
+                                "end_frame":end_frame,
+                                "last_frame":last_frame,
+                            })),
+                    );
+                }
+                if !self.capabilities.render || self.service_config.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    ));
+                }
+                if self.jobs.iter().any(|record| {
+                    matches!(record.job.kind.as_str(), "render" | "render_sequence")
+                        && !record.job.state.is_terminal()
+                }) {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Busy,
+                        "a render job is already active",
+                    ));
+                }
+                let config = self
+                    .service_config
+                    .as_ref()
+                    .unwrap()
+                    .for_project(self.projects.project_folder())?;
+                let renderer_path = config.renderer.clone().ok_or_else(|| {
+                    ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    )
+                })?;
+                if p.format == protocol::commands::SequenceFormat::Png && config.capture.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        "PNG conversion requires the capture binary",
+                    )
+                    .with_details(json!({"reason":"png_unavailable"})));
+                }
+                let renderer = crate::sequence::renderer_identity(&renderer_path)?;
+                let mut settings = self.settings.clone();
+                if let Some(samples) = p.samples_per_pixel {
+                    settings.samples_per_pixel = Some(samples);
+                }
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
+                let motion_blur = true;
+                let timeline_sha = snapshot
+                    .document()
+                    .assets
+                    .get(&timeline_id)
+                    .map(|asset| asset.sha256.clone())
+                    .unwrap_or_default();
+                let components = crate::sequence::SequenceInputComponents {
+                    snapshot: project::ContentId::of(snapshot.document()).to_string(),
+                    timeline: timeline_sha,
+                    clips: clips
+                        .keys()
+                        .map(|id| {
+                            (
+                                id.to_string(),
+                                snapshot.document().assets[id].sha256.clone(),
+                            )
+                        })
+                        .collect(),
+                };
+                let output_dir = std::path::PathBuf::from(&p.output_dir);
+                if !output_dir.is_absolute() {
+                    return Err(invalid(
+                        "Choose an absolute folder path for the sequence output.",
+                    ));
+                }
+                std::fs::create_dir_all(&output_dir)
+                    .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
+                let job_dir = config
+                    .directory
+                    .path()
+                    .join(format!("sequence-input-{}", Uuid::new_v4()));
+                let mut plan = crate::sequence::SequencePlan {
+                    scene: scene_id,
+                    timeline: timeline_id,
+                    output_dir: output_dir.clone(),
+                    job_dir,
+                    format: p.format,
+                    start_frame,
+                    end_frame,
+                    motion_blur,
+                    settings,
+                    renderer,
+                    input_sha256: String::new(),
+                    components,
+                    prepared: std::sync::Arc::new(prepared),
+                    fps,
+                    duration,
+                };
+                let components = plan.components.clone();
+                plan.input_sha256 = crate::sequence::input_sha256(&plan, &components);
+                let lock = crate::sequence::SequenceLock::acquire(&output_dir)?;
+                let manifest = crate::sequence::read_manifest(&output_dir)?;
+                if let Some(existing) = &manifest {
+                    let fields = crate::sequence::changed_fields(&plan, existing);
+                    if !fields.is_empty() {
+                        return Err(invalid("sequence input differs from the existing manifest")
+                            .with_details(json!({
+                                "reason":"sequence_input_changed",
+                                "fields":fields,
+                            })));
+                    }
+                }
+                crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
+                self.ipr_preempt();
+                let work = Work::SequenceExport {
+                    store_id,
+                    snapshot,
+                    plan: plan.clone(),
+                };
+                let pending = Pending::SequenceRender {
+                    config: config.clone(),
+                    plan: plan.clone(),
+                };
+                let mut response =
+                    self.project_job("render_sequence", job_path, Some(p.project), work, pending);
+                let job_id: Uuid = serde_json::from_value(response["job_id"].clone())
+                    .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
+                if let Some(&index) = self.job_indices.get(&job_id) {
+                    self.jobs[index].job.scene_id = Some(scene_id.0);
+                    self.jobs[index].sequence_lock = Some(lock);
+                }
+                response["frames"] = json!(plan.frame_count());
+                response["motion_blur"] = json!(motion_blur);
+                Ok(response)
             }
             Method::ProjectCapture | Method::ProjectPick => {
                 let (project, view, pick, scene, debug_albedo, debug_ao, camera) =
@@ -625,7 +870,7 @@ impl CoreState {
                     };
                 // Without an explicit view, captures reuse the stored shared
                 // native view, mirroring the viewer's core-owned camera; a
-                // scene-camera capture keeps only its mode and time.
+                // scene-camera capture keeps only its mode.
                 let active_scene = self
                     .projects
                     .active
@@ -637,6 +882,43 @@ impl CoreState {
                         .flatten()
                 });
                 self.start_capture(project, view, pick, scene, debug_albedo, debug_ao, camera)
+            }
+            Method::AnimationState => {
+                let p: protocol::commands::AnimationStateParams = params(request)?;
+                Ok(json!(self.animation_state(&p.project)?))
+            }
+            Method::AnimationCamera => {
+                let p: protocol::commands::AnimationCameraParams = params(request)?;
+                Ok(json!(
+                    self.animation_camera(&p.project, project::NodeId(p.node))?
+                ))
+            }
+            Method::AnimationSelectTimeline => {
+                let p: protocol::commands::AnimationSelectTimelineParams = params(request)?;
+                Ok(json!(self.animation_select_timeline(
+                    &p.project,
+                    p.timeline.map(project::AssetId)
+                )?))
+            }
+            Method::AnimationSeek => {
+                let p: protocol::commands::AnimationSeekParams = params(request)?;
+                Ok(json!(self.animation_seek(&p.project, p.time_seconds)?))
+            }
+            Method::AnimationPlay => {
+                let p: protocol::commands::AnimationPlayParams = params(request)?;
+                Ok(json!(self.animation_play(&p.project, p.r#loop)?))
+            }
+            Method::AnimationPause => {
+                let p: protocol::commands::AnimationPauseParams = params(request)?;
+                Ok(json!(self.animation_pause(&p.project)?))
+            }
+            Method::AnimationAdvance => {
+                let p: protocol::commands::AnimationAdvanceParams = params(request)?;
+                Ok(json!(self.animation_advance(
+                    &p.project,
+                    p.from_frame,
+                    p.to_frame
+                )?))
             }
             Method::ProjectGetView => {
                 let p: dto::GetProjectViewParams = params(request)?;
@@ -693,9 +975,7 @@ impl CoreState {
                     view.mode = mode;
                 }
                 if let Some(time) = p.time {
-                    if !time.is_finite() {
-                        return Err(invalid("project view time must be finite"));
-                    }
+                    crate::view::validate_time(time)?;
                     view.time = time;
                 }
                 let revision = self.update_project_view(view)?;
@@ -733,10 +1013,15 @@ impl CoreState {
                 let mut validation_session =
                     project::ProjectSession::from_saved_snapshot(active.session.snapshot())
                         .map_err(crate::project_io::project_error)?;
-                if p.edits
-                    .iter()
-                    .any(|edit| matches!(edit, dto::ProjectEdit::CopyBuiltinAsset { .. }))
-                    && let Some(root) = active.asset_root.as_deref()
+                if p.edits.iter().any(|edit| {
+                    matches!(
+                        edit,
+                        dto::ProjectEdit::CopyBuiltinAsset { .. }
+                            | dto::ProjectEdit::CreateAnimationTimeline { .. }
+                            | dto::ProjectEdit::EditAnimationTimeline { .. }
+                            | dto::ProjectEdit::EditCameraKeys { .. }
+                    )
+                }) && let Some(root) = active.asset_root.as_deref()
                 {
                     validation_session
                         .enable_temporary_payload_staging(std::path::Path::new(root))
@@ -750,7 +1035,9 @@ impl CoreState {
                 // per changed target, the kept parameters the new
                 // implementation's table does not know.
                 let mut kept_unknown = Vec::new();
-                for wire_edit in &p.edits {
+                let mut wire_index = 0;
+                while wire_index < p.edits.len() {
+                    let wire_edit = &p.edits[wire_index];
                     // Measured against the transaction's earlier edits.
                     let rested = super::instance_rest::rest_dropped_instance(
                         &validation_session,
@@ -758,7 +1045,13 @@ impl CoreState {
                         &mut active.mesh_bounds.borrow_mut(),
                         wire_edit,
                     );
-                    let wire_edit = rested.as_ref().unwrap_or(wire_edit);
+                    let grounded = super::instance_rest::ground_created_shape(
+                        &validation_session,
+                        &assets_root,
+                        &mut active.mesh_bounds.borrow_mut(),
+                        rested.as_ref().unwrap_or(wire_edit),
+                    );
+                    let wire_edit = grounded.as_ref().or(rested.as_ref()).unwrap_or(wire_edit);
                     validate_item_edit(
                         wire_edit,
                         validation_session.document(),
@@ -767,7 +1060,7 @@ impl CoreState {
                         &validation_session.reference_index(),
                         validation_session.active_scene(),
                     )?;
-                    let planned = match wire_edit {
+                    let mut planned = match wire_edit {
                         dto::ProjectEdit::SetImplementation {
                             target,
                             implementation,
@@ -828,10 +1121,36 @@ impl CoreState {
                         }
                         _ => vec![edits::convert(wire_edit.clone())?],
                     };
-                    for edit in planned {
+                    let paired_unpack = match wire_edit {
+                        dto::ProjectEdit::CreatePreset {
+                            node_id: Some(node_id),
+                            ..
+                        } => p.edits.get(wire_index + 1).filter(|next| {
+                            matches!(next, dto::ProjectEdit::UnpackObjectInstance { node_id: unpack_id } if unpack_id == node_id)
+                        }),
+                        _ => None,
+                    };
+                    if let Some(unpack_wire) = paired_unpack {
+                        // Validate and apply this special adjacent pair as one
+                        // model transaction so ProjectSession's temporary-id
+                        // adjacency guard remains effective on the host path.
+                        if planned.len() != 1 {
+                            return Err(invalid("unexpected plan for object instance placement"));
+                        }
+                        validate_item_edit(
+                            unpack_wire,
+                            validation_session.document(),
+                            &validation_session.reference_index(),
+                            validation_session.active_scene(),
+                        )?;
+                        planned.push(edits::convert(unpack_wire.clone())?);
+                    }
+                    let paired = paired_unpack.is_some();
+                    let validation_chunk_size = if paired { 2 } else { 1 };
+                    for group in planned.chunks(validation_chunk_size) {
                         let revision = validation_session.revision();
                         let change = validation_session
-                            .apply(&revision, std::slice::from_ref(&edit))
+                            .apply(&revision, group)
                             .map_err(crate::project_io::project_error)?;
                         touched_nodes.extend(change.nodes.iter().copied());
                         touched_nodes.extend(change.created.iter().copied());
@@ -856,8 +1175,9 @@ impl CoreState {
                                 _ => None,
                             }
                         }));
-                        edits.push(edit);
                     }
+                    edits.extend(planned);
+                    wire_index += if paired { 2 } else { 1 };
                 }
                 // The touch set may name nodes a later edit in the same
                 // transaction removed again; the final document is what must
@@ -920,6 +1240,8 @@ impl CoreState {
                         project::Edit::DeleteItem {
                             item: project::ItemId::Asset(_)
                         } | project::Edit::CopyBuiltinAsset { .. }
+                            | project::Edit::CreateAnimationTimeline { .. }
+                            | project::Edit::EditAnimationTimeline { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -1183,11 +1505,11 @@ impl CoreState {
         }
         if let Some(view) = view {
             crate::view::validate(&view.camera)?;
+            crate::view::validate_time(view.time)?;
             if view.size.iter().any(|n| *n == 0 || *n > 8192)
                 || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                || !view.time.is_finite()
             {
-                return Err(invalid("capture view size or time exceeds limits"));
+                return Err(invalid("capture view size exceeds limits"));
             }
         }
         Ok(())
@@ -1223,40 +1545,66 @@ impl CoreState {
             .to_owned();
         let geometry_cache = config.geometry_cache.clone();
         let snapshot = snapshot_for_scene(active, scene)?;
-        let work = Work::Preview {
+        let animation_scene = scene
+            .or_else(|| active.session.active_scene().map(|id| id.0))
+            .unwrap();
+        if self.projects.animation.timeline.is_some()
+            && self
+                .projects
+                .animation
+                .scene
+                .is_some_and(|selected| selected.0 != animation_scene)
+        {
+            return Err(
+                invalid("capture scene does not match selected animation timeline scene")
+                    .with_details(json!({"reason":"animation_scene_mismatch"})),
+            );
+        }
+        let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
+        let resources = self.capture_preview_resources(&project, &snapshot);
+        let active = self.projects.active.as_mut().unwrap();
+        let work = Work::PreviewUpdate {
             store_id: active.store_id,
-            snapshot,
-            destination,
-            store: None,
-            // The capture/pick slot reads only the manifest and blobs
-            // resolve assets in place.
+            snapshot: snapshot.clone(),
             geometry_cache: Some(geometry_cache),
-            stage_assets: false,
+            stored_blobs: Default::default(),
         };
         let path = active
             .path
             .clone()
             .or_else(|| active.source_path.clone())
             .unwrap_or_default();
-        Ok(self.project_job(
+        let pending = Pending::Capture {
+            config: config.clone(),
+            reference: project.clone(),
+            view,
+            view_revision: protocol::Revision::from_u64(
+                self.stored_project_view()
+                    .map_or(0, |(_, revision)| *revision),
+            ),
+            pick,
+            debug_albedo,
+            debug_ao,
+            camera,
+            animation,
+            destination,
+            resources: resources.clone(),
+            snapshot,
+        };
+        let result = self.project_job(
             if pick.is_some() { "pick" } else { "capture" },
             path,
             Some(project.clone()),
             work,
-            Pending::Capture {
-                config: config.clone(),
-                reference: project,
-                view,
-                view_revision: protocol::Revision::from_u64(
-                    self.stored_project_view()
-                        .map_or(0, |(_, revision)| *revision),
-                ),
-                pick,
-                debug_albedo,
-                debug_ao,
-                camera,
-            },
-        ))
+            pending,
+        );
+        if resources.is_some() {
+            // A prepared snapshot goes directly to the capture adapter.
+            let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
+            self.projects.queue.pop_back();
+            self.project_io_finished(id, Ok(IoOutput::CaptureReady));
+        }
+        Ok(result)
     }
 
     /// The stored shared view when it belongs to the current activation.
@@ -1267,10 +1615,11 @@ impl CoreState {
 
     /// Store the shared native view for the current activation, advancing its
     /// revision (fresh activations start at one).
-    fn update_project_view(&mut self, view: ViewState) -> Result<u64, ErrorPayload> {
+    pub(crate) fn update_project_view(&mut self, mut view: ViewState) -> Result<u64, ErrorPayload> {
         let revision = self
             .stored_project_view()
             .map_or(1, |(_, revision)| revision + 1);
+        view.time = 0.0;
         self.project_view = Some((self.projects.context(), view, revision));
         Ok(revision)
     }

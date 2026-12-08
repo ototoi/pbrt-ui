@@ -13,6 +13,25 @@ fn copy_lit_notes(reply: &Value, result: &mut Value) {
 /// read, small enough to raster quickly.
 const CAPTURE_LONG_SIDE: u32 = 1280;
 
+/// Remove a generated animation manifest even when capture or result
+/// processing returns early.
+struct StagedAnimationGeometry {
+    path: PathBuf,
+    manifest: protocol::geometry::GeometryManifest,
+    /// Deformed blobs written beside the staged manifest. They are
+    /// content-named and removed with the manifest after the capture.
+    blobs: Vec<PathBuf>,
+}
+
+impl Drop for StagedAnimationGeometry {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        for path in &self.blobs {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// A scene-camera capture's size at the film's aspect ratio: the
 /// manifest camera record's `frame_aspect_ratio` when set, else its
 /// `film_resolution`, with the long side at `CAPTURE_LONG_SIDE` and the
@@ -43,9 +62,9 @@ fn film_capture_size(record: Option<&protocol::geometry::CameraRecord>) -> Optio
 
 /// The view a scene-camera capture resolves to: the scene camera —
 /// or the framed stand-in `initial_view` picks without one — at the
-/// film's aspect ratio, with the shared view's mode and time where one
-/// exists and the initial defaults otherwise. Decided here, so
-/// `initial_view`'s own 16:9 default stays untouched for the desktop.
+/// film's aspect ratio, with the shared view's mode where one exists and
+/// the initial default otherwise. Decided here, so `initial_view`'s own
+/// 16:9 default stays untouched for the desktop.
 fn scene_capture_view(
     manifest: &protocol::geometry::GeometryManifest,
     shared: Option<&protocol::view::ViewState>,
@@ -56,18 +75,8 @@ fn scene_capture_view(
     }
     if let Some(shared) = shared {
         view.mode = shared.mode;
-        view.time = shared.time;
     }
     view
-}
-
-/// Read the direct-preview package a `Work::Preview` job published. Capture
-/// and pick never parse scene text or an export manifest.
-pub(super) fn read_project_preview(
-    root: &Path,
-) -> Result<scene_parse::PreviewGeometry, ErrorPayload> {
-    scene_parse::read_preview_package(root)
-        .map_err(|error| ErrorPayload::new(ErrorCode::OutputInvalid, error.to_string()))
 }
 
 /// Run one capture through the resident daemon when possible; spawn, break
@@ -132,7 +141,7 @@ pub(super) fn execute(
 ) -> Result<Value, ErrorPayload> {
     match &work.work {
         Work::ProjectCapture {
-            root,
+            destination,
             project,
             view,
             view_revision,
@@ -140,29 +149,79 @@ pub(super) fn execute(
             debug_albedo,
             debug_ao,
             camera,
+            animation,
+            capture,
+            scene,
         } => {
+            let resources = &capture.resources;
             if work.config.capture.is_none() {
                 return Err(ErrorPayload::new(
                     ErrorCode::Unsupported,
                     "capture adapter unavailable",
                 ));
             }
-            let preview = read_project_preview(Path::new(root))?;
+            let package_root = destination
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| directory.join("geometry"));
+            let preview = scene_parse::PreviewGeometry {
+                manifest: resources.manifest.as_ref().clone(),
+                blobs: resources
+                    .blobs
+                    .iter()
+                    .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+                    .collect(),
+                diagnostics: Vec::new(),
+            };
+            let blob_store = work.config.directory.path().join("capture-blobs");
+            scene_parse::export::write_preview_with_store(
+                &preview,
+                &package_root,
+                false,
+                Some(&blob_store),
+            )
+            .map_err(fail)?;
+            let animation_frame = animation
+                .as_ref()
+                .map(|(prepared, time_seconds)| prepared.sample(*time_seconds));
+            let mut object_bounds = resources.object_bounds.as_ref().clone();
+            let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+                scene.as_ref(),
+                &capture.skinning,
+                animation_frame.as_ref(),
+                &mut object_bounds,
+            );
+            let animated_geometry = if animation.is_some() || !deformed_meshes.is_empty() {
+                Some(stage_animated_preview(
+                    &preview,
+                    animation.as_ref().map(|(prepared, _)| prepared.as_ref()),
+                    animation_frame.as_ref(),
+                    &deformed_meshes,
+                    &object_bounds,
+                    &package_root,
+                )?)
+            } else {
+                None
+            };
+            let manifest = animated_geometry
+                .as_ref()
+                .map(|geometry| &geometry.manifest)
+                .unwrap_or(&preview.manifest);
             // Resolve the effective view. `camera: "scene"` frames the
-            // scene's own camera at the film's aspect ratio, ignoring any
-            // shared camera pose and size, with the shared view's mode and
-            // time where one exists; a shared-view capture keeps it whole.
+            // posed scene camera at the film's aspect ratio, ignoring any
+            // shared camera pose and size, with the shared view's mode where
+            // one exists; a shared-view capture keeps it whole.
             let view = if *camera == Some(protocol::project::RenderCamera::Scene) {
-                scene_capture_view(&preview.manifest, view.as_ref())
+                scene_capture_view(manifest, view.as_ref())
             } else {
                 view.clone()
-                    .unwrap_or_else(|| scene_capture_view(&preview.manifest, None))
+                    .unwrap_or_else(|| scene_capture_view(manifest, None))
             };
             let spec = CaptureSpec {
-                // The published slot is already the package the adapter
-                // reads, so capture borrows it in place.
-                geometry_path: Path::new(root)
-                    .join("geometry.json")
+                geometry_path: animated_geometry
+                    .as_ref()
+                    .map(|geometry| geometry.path.clone())
+                    .unwrap_or_else(|| package_root.join("geometry.json"))
                     .to_str()
                     .ok_or_else(|| fail("non UTF-8 geometry path"))?
                     .into(),
@@ -171,7 +230,7 @@ pub(super) fn execute(
                 mode: view.mode,
                 debug_albedo: *debug_albedo,
                 debug_ao: *debug_ao,
-                time: view.time,
+                time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
                     scene_revision: project.revision.clone(),
@@ -210,7 +269,7 @@ pub(super) fn execute(
                     "node_id": node_id,
                 }));
             }
-            let unsupported = preview.manifest.unsupported.len() + preview.warning_count();
+            let unsupported = preview.manifest.unsupported.len() + resources.warning_count;
             let result = artifact(
                 &output,
                 "image/png",
@@ -233,10 +292,125 @@ pub(super) fn execute(
     }
 }
 
+fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::ArrayRef {
+    let offset = protocol::geometry::append_aligned_array(
+        blob,
+        &protocol::geometry::positions_bytes(values),
+    );
+    protocol::geometry::ArrayRef {
+        offset,
+        count: values.len() as u64,
+        stride: protocol::geometry::POSITION_STRIDE,
+    }
+}
+
+fn stage_animated_preview(
+    preview: &scene_parse::PreviewGeometry,
+    prepared: Option<&project::PreparedAnimation>,
+    frame: Option<&project::FramePose>,
+    deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
+    object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
+    root: &Path,
+) -> Result<StagedAnimationGeometry, ErrorPayload> {
+    let mut manifest = preview.manifest.clone();
+    if let (Some(prepared), Some(frame)) = (prepared, frame) {
+        project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
+    } else if !deformed_meshes.is_empty() {
+        project::apply_bounds_to_preview(&mut manifest, object_bounds);
+    }
+    let mut blobs = Vec::new();
+    for (mesh_id, deformed) in deformed_meshes {
+        let index = manifest
+            .meshes
+            .iter()
+            .position(|mesh| mesh.mesh_id == *mesh_id)
+            .ok_or_else(|| fail("deformed capture mesh is missing from the manifest"))?;
+        let mut record = manifest.meshes[index].clone();
+        if deformed.positions.len() != record.positions.count as usize {
+            return Err(fail(
+                "deformed capture vertex count does not match the mesh",
+            ));
+        }
+        if !deformed.normals.is_empty() && deformed.normals.len() != deformed.positions.len() {
+            return Err(fail(
+                "deformed capture normal count does not match positions",
+            ));
+        }
+        let source = preview
+            .blobs
+            .get(&record.blob)
+            .ok_or_else(|| fail("capture mesh blob is missing"))?;
+        let mut blob = source.clone();
+        record.positions = append_f32x3(&mut blob, &deformed.positions);
+        record.normals = if deformed.normals.is_empty() {
+            None
+        } else {
+            Some(append_f32x3(&mut blob, &deformed.normals))
+        };
+        let sha256 = format!("{:x}", Sha256::digest(&blob));
+        let name = format!("geometry/posed-{sha256}.bin");
+        let path = root.join(&name);
+        fs::write(&path, &blob).map_err(fail)?;
+        manifest.blobs.insert(
+            name.clone(),
+            protocol::package::PackageFile {
+                size: blob.len() as u64,
+                sha256,
+            },
+        );
+        record.blob = name;
+        manifest.meshes[index] = record;
+        blobs.push(path);
+    }
+    // Reuse the already-published base package for unchanged blobs. The
+    // staged manifest names the deformed blobs written beside it.
+    let geometry = serde_json::to_vec(&manifest).map_err(fail)?;
+    let path = root.join(format!(".animation-geometry-{}.json", uuid::Uuid::new_v4()));
+    fs::write(&path, geometry).map_err(fail)?;
+    Ok(StagedAnimationGeometry {
+        path,
+        manifest,
+        blobs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use protocol::geometry::CameraRecord;
+
+    fn empty_manifest() -> protocol::geometry::GeometryManifest {
+        protocol::geometry::GeometryManifest {
+            version: 1,
+            tessellation: Default::default(),
+            supported_times: vec![0.0],
+            bounds: None,
+            meshes: Vec::new(),
+            draws: Vec::new(),
+            unsupported: Vec::new(),
+            camera: None,
+            blobs: Default::default(),
+            materials: Vec::new(),
+            lights: Vec::new(),
+            textures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn staged_animation_geometry_is_removed_on_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".animation-geometry-test.json");
+        fs::write(&path, b"{}").unwrap();
+        {
+            let _staged = StagedAnimationGeometry {
+                path: path.clone(),
+                manifest: empty_manifest(),
+                blobs: Vec::new(),
+            };
+            assert!(path.exists());
+        }
+        assert!(!path.exists());
+    }
 
     /// Any CameraRecord shape enough for size computation.
     fn record(frame_aspect_ratio: Option<f64>, film_resolution: Option<[u32; 2]>) -> CameraRecord {

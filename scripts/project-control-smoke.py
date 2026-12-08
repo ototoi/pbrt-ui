@@ -526,7 +526,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         rejected = call('project', 'state', '--debug-ao', success=False)
         assert '--debug-ao applies to project capture' in rejected['error']['message'], rejected
 
-        # --mode/--size/--time configure the shared view, and a
+        # --mode/--size configure the shared view, and a
         # project view result round-trips as the JSON argument.
         call('project', 'view', '--mode', 'lit', '--size', '976x1280')
         shared = call('project', 'view')

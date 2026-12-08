@@ -2,9 +2,10 @@
 use super::Session;
 use super::contents_thumbnails::ThumbnailId;
 use crate::backend::{self, Backend, Command, PreviewKind, Update};
-use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
+use protocol::Method;
 use scene_view::PreviewMode;
+use serde_json::json;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -24,6 +25,89 @@ pub(super) fn same_preview_owner(
     })
 }
 
+fn same_project_activation(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    a["project_id"] == b["project_id"] && a["activation"] == b["activation"]
+}
+
+/// The document whose preview clipping is active, and the sidecar that
+/// persists it. Viewer documents have no sidecar, so the owner is what makes
+/// switching between two Viewer documents reset clipping.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PreviewClippingTarget {
+    owner: Option<uuid::Uuid>,
+    file: Option<std::path::PathBuf>,
+}
+
+impl PreviewClippingTarget {
+    pub(super) fn for_project(project: &protocol::project::ProjectState) -> Self {
+        let owner = project
+            .context
+            .project
+            .as_ref()
+            .map(|project| project.project_id);
+        let file = (project.mode == Some(protocol::project::ProjectMode::Project))
+            .then_some(project.path.as_deref())
+            .flatten()
+            .map(std::path::Path::new)
+            .map(crate::preview_clipping::file_path);
+        Self { owner, file }
+    }
+
+    pub(super) fn file(&self) -> Option<&std::path::Path> {
+        self.file.as_deref()
+    }
+
+    /// The clipping to push when this target replaces `previous`, or `None`
+    /// when the active document and its sidecar are unchanged.
+    pub(super) fn clipping_after(
+        &self,
+        previous: &Self,
+    ) -> Option<crate::preview_clipping::PreviewClipping> {
+        (self != previous).then(|| {
+            self.file
+                .as_deref()
+                .map(crate::preview_clipping::load)
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// Follow-mode wheel/pinch commit debounce: a tick (re)starts the 400 ms
+/// timer, and only the latest tick's timer fires. Starting a camera drag
+/// flushes a pending tick so the wheel's pose lands as its own undo step
+/// before the drag, instead of the timer saving a half-finished drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FollowWheelCommit {
+    generation: u64,
+    pending: bool,
+}
+
+impl FollowWheelCommit {
+    /// A wheel/pinch tick; returns the generation its timer must present.
+    pub(super) fn tick(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.generation
+    }
+
+    /// The timer fired: true when this tick still owes its commit.
+    pub(super) fn fires(&mut self, generation: u64) -> bool {
+        if self.pending && self.generation == generation {
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A camera drag is starting: cancel the pending timer and report
+    /// whether a wheel commit was owed, so the caller flushes it first.
+    pub(super) fn flush(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.pending)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewUpdate {
     Idle,
@@ -34,7 +118,7 @@ pub(super) enum PreviewUpdate {
 impl PreviewUpdate {
     fn after_command(self, command: &Command) -> Self {
         match command {
-            Command::Mode(_) | Command::Time(_) => Self::Scene,
+            Command::Mode(_) => Self::Scene,
             Command::FrameAll
             | Command::FrameSelection
             | Command::Orbit(..)
@@ -66,6 +150,64 @@ pub(super) fn scene_geometry_interactive(updating: bool, stale_frame: bool) -> b
     !updating && !stale_frame
 }
 
+/// A completed preview update's effect on the viewport chrome. Pose-only
+/// updates (playback and scrubbing) keep the badge off and the gizmo visible;
+/// resource rebuilds show the badge and hide the stale frame's gizmo.
+pub(super) fn project_preview_state(pose_only: bool, has_image: bool) -> (PreviewUpdate, bool) {
+    if pose_only {
+        (PreviewUpdate::Idle, false)
+    } else {
+        (PreviewUpdate::Scene, has_image)
+    }
+}
+
+/// Whether a newly arrived animation state should re-frame the followed
+/// camera: the pose generation or the project revision moved.
+pub(super) fn follow_needs_query(
+    following: bool,
+    previous: Option<&protocol::commands::AnimationState>,
+    next: &protocol::commands::AnimationState,
+) -> bool {
+    following
+        && previous.is_none_or(|old| {
+            old.pose_generation != next.pose_generation
+                || old.project.revision != next.project.revision
+        })
+}
+
+/// Manual viewport navigation drops camera follow. Playback and the
+/// timeline's own commands do not.
+pub(super) fn camera_command_stops_follow(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Orbit(..)
+            | Command::Pan(..)
+            | Command::Fly(_)
+            | Command::Dolly(_)
+            | Command::FrameAll
+            | Command::FrameSelection
+            | Command::ViewSceneCamera
+            | Command::ViewSelectedCamera { .. }
+    )
+}
+
+/// Whether this command is one of the follow-mode viewport gestures
+/// (orbit, pan, zoom) that keeps following and writes its result back
+/// to the followed camera. While an animation plays, the same gestures
+/// keep their old behavior and stop following instead.
+pub(super) fn follow_navigation_preserves_follow(
+    command: &Command,
+    following: bool,
+    animation_playing: bool,
+) -> bool {
+    following
+        && !animation_playing
+        && matches!(
+            command,
+            Command::Orbit(..) | Command::Pan(..) | Command::Dolly(_)
+        )
+}
+
 pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, next: String) {
     if *status != next {
         *status = next.clone();
@@ -76,6 +218,77 @@ pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, nex
     }
 }
 
+/// A preview failure is a Console line as well as a viewport toast. The
+/// backend also sends the reason as status; recording it here first means
+/// `record_status` dedupes that copy, so the Console shows it exactly once.
+pub(super) fn record_preview_unavailable(
+    status: &mut String,
+    messages: &mut Vec<String>,
+    reason: &Option<String>,
+) {
+    if let Some(reason) = reason {
+        record_status(status, messages, reason.clone());
+    }
+}
+
+/// Developer detail reaches the Console only with `PBRT_UI_DEBUG=1`. Like
+/// status lines it is recorded once until the detail changes, so a value
+/// repeated by every state poll does not flood the log.
+pub(super) fn record_debug(
+    last: &mut String,
+    messages: &mut Vec<String>,
+    enabled: bool,
+    next: String,
+) {
+    if !enabled || *last == next {
+        return;
+    }
+    *last = next.clone();
+    messages.push(next);
+    if messages.len() > 200 {
+        messages.remove(0);
+    }
+}
+
+/// One user-facing Console line for an animation problem. The track and clip
+/// names come from the prepared timeline, so the same warning is actionable
+/// outside the Timeline panel.
+pub(super) fn animation_diagnostic_line(
+    diagnostic: &protocol::commands::AnimationDiagnostic,
+) -> String {
+    let scope = match (diagnostic.track.as_deref(), diagnostic.clip.as_deref()) {
+        (Some(track), Some(clip)) => format!("track {track:?}, clip {clip:?}: "),
+        (Some(track), None) => format!("track {track:?}: "),
+        (None, Some(clip)) => format!("clip {clip:?}: "),
+        (None, None) => String::new(),
+    };
+    format!("Animation: {scope}{}", diagnostic.message)
+}
+
+/// The diagnostics that became true since the previous animation state.
+/// Playback repeats the same state every frame, so only changes are reported:
+/// a standing problem reaches the Console once until it goes away.
+pub(super) fn new_animation_diagnostic_lines(
+    previous: Option<&protocol::commands::AnimationState>,
+    next: &protocol::commands::AnimationState,
+) -> Vec<String> {
+    let same_timeline = previous.is_some_and(|state| state.timeline == next.timeline);
+    let before = if same_timeline {
+        previous
+            .map(|state| state.diagnostics.as_slice())
+            .unwrap_or(&[])
+    } else {
+        &[]
+    };
+    let mut fresh: Vec<&protocol::commands::AnimationDiagnostic> = Vec::new();
+    for diagnostic in &next.diagnostics {
+        if !before.contains(diagnostic) && !fresh.contains(&diagnostic) {
+            fresh.push(diagnostic);
+        }
+    }
+    fresh.into_iter().map(animation_diagnostic_line).collect()
+}
+
 fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed: bool) {
     if changed {
         *tree = serde_json::json!({"nodes": []});
@@ -84,7 +297,13 @@ fn clear_project_tree_on_activation_change(tree: &mut serde_json::Value, changed
 
 #[cfg(test)]
 mod status_tests {
-    use super::{clear_project_tree_on_activation_change, record_status};
+    use super::{
+        animation_diagnostic_line, camera_command_stops_follow,
+        clear_project_tree_on_activation_change, follow_navigation_preserves_follow,
+        follow_needs_query, new_animation_diagnostic_lines, record_debug,
+        record_preview_unavailable, record_status,
+    };
+    use crate::backend::Command;
 
     #[test]
     fn project_activation_discards_the_previous_hierarchy_tree() {
@@ -96,6 +315,239 @@ mod status_tests {
         tree = current.clone();
         clear_project_tree_on_activation_change(&mut tree, false);
         assert_eq!(tree, current);
+    }
+
+    #[test]
+    fn follow_re_queries_only_when_the_pose_or_revision_moves() {
+        let state = |generation: u64, revision: &str| {
+            serde_json::from_value::<protocol::commands::AnimationState>(serde_json::json!({
+                "project": {
+                    "project_id": uuid::Uuid::nil(),
+                    "revision": revision,
+                    "activation": "1",
+                },
+                "time_seconds": 0.0,
+                "frame": 0,
+                "pose_generation": generation,
+                "playing": false,
+                "diagnostics": [],
+            }))
+            .unwrap()
+        };
+        let first = state(1, "1");
+        let mut next = state(2, "1");
+        assert!(follow_needs_query(true, Some(&first), &next));
+        assert!(!follow_needs_query(false, Some(&first), &next));
+        assert!(!follow_needs_query(true, Some(&next), &next));
+        next.project.revision = protocol::Revision::from_u64(2);
+        assert!(follow_needs_query(true, Some(&first), &next));
+        assert!(follow_needs_query(true, None, &next));
+    }
+
+    #[test]
+    fn manual_camera_navigation_stops_follow_but_animation_does_not() {
+        assert!(camera_command_stops_follow(&Command::Orbit(1.0, 0.0)));
+        assert!(camera_command_stops_follow(&Command::Pan(1.0, 0.0)));
+        assert!(camera_command_stops_follow(&Command::Fly([0.0, 0.0, 1.0])));
+        assert!(camera_command_stops_follow(&Command::Dolly(0.1)));
+        assert!(!camera_command_stops_follow(&Command::AnimationSeek {
+            project: serde_json::Value::Null,
+            time_seconds: 0.0,
+        }));
+        assert!(!camera_command_stops_follow(&Command::FollowCamera {
+            project: serde_json::Value::Null,
+            node_id: String::new(),
+        }));
+    }
+
+    #[test]
+    fn only_orbit_pan_and_zoom_keep_a_static_follow_alive() {
+        for command in [
+            Command::Orbit(1.0, 0.0),
+            Command::Pan(1.0, 0.0),
+            Command::Dolly(0.1),
+        ] {
+            assert!(follow_navigation_preserves_follow(&command, true, false));
+            assert!(
+                !follow_navigation_preserves_follow(&command, true, true),
+                "playback keeps the old stop-on-navigation behavior"
+            );
+            assert!(!follow_navigation_preserves_follow(&command, false, false));
+        }
+        assert!(!follow_navigation_preserves_follow(
+            &Command::Fly([0.0, 0.0, 1.0]),
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::FrameAll,
+            true,
+            false
+        ));
+        assert!(!follow_navigation_preserves_follow(
+            &Command::ViewSelectedCamera {
+                project: serde_json::Value::Null,
+                node_id: String::new(),
+            },
+            true,
+            false
+        ));
+    }
+
+    fn animation_state(
+        timeline: Option<uuid::Uuid>,
+        diagnostics: serde_json::Value,
+    ) -> protocol::commands::AnimationState {
+        serde_json::from_value(serde_json::json!({
+            "project": {
+                "project_id": uuid::Uuid::nil(),
+                "revision": "1",
+                "activation": "1",
+            },
+            "timeline": timeline,
+            "time_seconds": 0.0,
+            "frame": 0,
+            "pose_generation": 0,
+            "playing": false,
+            "diagnostics": diagnostics,
+        }))
+        .unwrap()
+    }
+
+    fn diagnostic(
+        code: &str,
+        message: &str,
+        track: Option<&str>,
+        clip: Option<&str>,
+    ) -> serde_json::Value {
+        let mut value = serde_json::json!({"code": code, "message": message});
+        if let Some(track) = track {
+            value["track"] = serde_json::json!(track);
+        }
+        if let Some(clip) = clip {
+            value["clip"] = serde_json::json!(clip);
+        }
+        value
+    }
+
+    #[test]
+    fn animation_console_lines_name_the_track_clip_and_reason() {
+        let full: protocol::commands::AnimationDiagnostic = serde_json::from_value(diagnostic(
+            "animation_target_unresolved",
+            "cannot resolve target \"Arm / Hand\" from Animator \"Hero\"",
+            Some("Hero"),
+            Some("walk.animclip"),
+        ))
+        .unwrap();
+        assert_eq!(
+            animation_diagnostic_line(&full),
+            "Animation: track \"Hero\", clip \"walk.animclip\": cannot resolve target \"Arm / Hand\" from Animator \"Hero\""
+        );
+
+        let track_only: protocol::commands::AnimationDiagnostic =
+            serde_json::from_value(diagnostic(
+                "animation_binding_unresolved",
+                "no node uses it",
+                Some("Hero"),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(
+            animation_diagnostic_line(&track_only),
+            "Animation: track \"Hero\": no node uses it"
+        );
+
+        let bare: protocol::commands::AnimationDiagnostic =
+            serde_json::from_value(diagnostic("animation_time_invalid", "bad time", None, None))
+                .unwrap();
+        assert_eq!(animation_diagnostic_line(&bare), "Animation: bad time");
+    }
+
+    #[test]
+    fn animation_diagnostics_are_reported_once_until_they_change() {
+        let timeline = uuid::Uuid::new_v4();
+        let first = animation_state(
+            Some(timeline),
+            serde_json::json!([
+                diagnostic(
+                    "animation_binding_unresolved",
+                    "missing",
+                    Some("Hero"),
+                    None
+                ),
+                diagnostic(
+                    "animation_binding_unresolved",
+                    "missing",
+                    Some("Hero"),
+                    None
+                ),
+            ]),
+        );
+        let lines = new_animation_diagnostic_lines(None, &first);
+        assert_eq!(lines, ["Animation: track \"Hero\": missing"]);
+
+        // A poll that repeats the same problem (even with a new playhead) is
+        // quiet; a new problem is added without repeating the old one.
+        let mut second = first.clone();
+        second.time_seconds = 0.5;
+        assert!(new_animation_diagnostic_lines(Some(&first), &second).is_empty());
+        let mut third = second.clone();
+        third.diagnostics.push(
+            serde_json::from_value(diagnostic(
+                "animation_clip_invalid",
+                "the clip data is invalid",
+                Some("Hero"),
+                Some("walk.animclip"),
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            new_animation_diagnostic_lines(Some(&second), &third),
+            ["Animation: track \"Hero\", clip \"walk.animclip\": the clip data is invalid"]
+        );
+
+        // Selecting another timeline reports its standing problems again.
+        let mut other = third.clone();
+        other.timeline = Some(uuid::Uuid::new_v4());
+        assert_eq!(
+            new_animation_diagnostic_lines(Some(&third), &other).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn debug_detail_is_logged_only_when_enabled_and_only_once() {
+        let mut last = String::new();
+        let mut messages = Vec::new();
+
+        record_debug(&mut last, &mut messages, false, "[debug] detail".into());
+        assert!(
+            messages.is_empty(),
+            "disabled debug detail must stay hidden"
+        );
+
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        record_debug(&mut last, &mut messages, true, "[debug] detail".into());
+        assert_eq!(messages, ["[debug] detail"]);
+
+        record_debug(&mut last, &mut messages, true, "[debug] changed".into());
+        assert_eq!(messages, ["[debug] detail", "[debug] changed"]);
+    }
+
+    #[test]
+    fn preview_failures_reach_the_console_once() {
+        let mut status = String::new();
+        let mut messages = Vec::new();
+        let reason = Some("Preview failed: no GPU adapter".to_owned());
+
+        record_preview_unavailable(&mut status, &mut messages, &reason);
+        // The backend's accompanying Status carries the same text; the
+        // status dedupe keeps the Console line single.
+        record_status(&mut status, &mut messages, reason.clone().unwrap());
+        record_preview_unavailable(&mut status, &mut messages, &reason);
+
+        assert_eq!(messages, ["Preview failed: no GPU adapter"]);
+        assert_eq!(status, "Preview failed: no GPU adapter");
     }
 
     #[test]
@@ -438,6 +890,21 @@ impl Session {
                 eprintln!("pbrt-ui: could not save node editor positions: {error}");
             }
         }
+    }
+
+    /// Change preview clipping for this project and push it to the display.
+    pub(super) fn set_preview_clipping(
+        &mut self,
+        clipping: crate::preview_clipping::PreviewClipping,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_clipping = clipping;
+        if let Some(path) = self.preview_clipping_target.file()
+            && let Err(error) = crate::preview_clipping::save(path, clipping)
+        {
+            eprintln!("pbrt-ui: could not save preview clipping: {error}");
+        }
+        self.send(Command::PreviewClipping(clipping), cx);
     }
 
     /// Classify the current document for menus, panels and the Inspector.
@@ -920,6 +1387,7 @@ impl Session {
     ) {
         self.contents.select_entry(&entry);
         self.selected_project_node = None;
+        self.selected_timeline_placement = None;
         self.graph_value = None;
         self.inspect_asked = Some(entry.clone());
         self.send(Command::InspectContents { project, entry }, cx);
@@ -943,6 +1411,7 @@ impl Session {
         );
         self.selected_project_node = node;
         self.project_inspector = page;
+        self.selected_timeline_placement = None;
         self.send(Command::ProjectDeselect, cx);
     }
 
@@ -977,6 +1446,7 @@ impl Session {
             self.send(Command::ProjectDeselect, cx);
         }
         self.graph_value = Some(target);
+        self.selected_timeline_placement = None;
         cx.notify();
     }
 
@@ -1019,7 +1489,199 @@ impl Session {
         key
     }
 
+    /// Start a viewport camera drag. While an animation plays, the old
+    /// rule holds: any view operation drops follow. Otherwise orbit, pan
+    /// and zoom keep it and the caller commits the drag's result back to
+    /// the camera on release. Returns whether a follow drag is now live.
+    pub(super) fn begin_camera_navigation(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.follow_camera.is_none() {
+            return false;
+        }
+        if self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing)
+        {
+            self.stop_follow_camera(cx);
+            return false;
+        }
+        // A wheel/pinch commit may still be debouncing. Land it now, before
+        // the drag starts, so the timer cannot save a half-finished drag
+        // and the release is one undo step of its own.
+        if self.follow_wheel.flush() {
+            self.commit_followed_camera(cx);
+        }
+        true
+    }
+
+    /// Write the current viewport view to the followed camera as one
+    /// `set_local_matrix` edit, so one drag is one undo step. The camera's
+    /// fov is untouched; a dolly is a move, not a zoom of the lens.
+    pub(super) fn commit_followed_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        let coordinate_system: project::CoordinateSystem = serde_json::from_value(json!({
+            "up": self.project.active_up.unwrap_or(protocol::project::UpAxis::PosY),
+            "handedness": self
+                .project
+                .active_handedness
+                .unwrap_or(protocol::project::Handedness::Left),
+        }))
+        .expect("protocol and project coordinate systems share their wire representation");
+        self.send(
+            Command::AlignFollowCamera {
+                project,
+                node_id: node.to_string(),
+                coordinate_system,
+            },
+            cx,
+        );
+    }
+
+    /// A wheel or pinch moves the followed camera once it rests for 400 ms,
+    /// so one scroll is one undo step rather than one per tick.
+    pub(super) fn commit_followed_camera_after_wheel(&mut self, cx: &mut Context<Self>) {
+        if self.follow_camera.is_none() {
+            return;
+        }
+        let generation = self.follow_wheel.tick();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.follow_wheel.fires(generation) {
+                    this.commit_followed_camera(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Enter follow mode for a camera, or leave it when the same camera is
+    /// chosen again. The first pose is read immediately.
+    pub(super) fn start_follow_camera(&mut self, node: project::NodeId, cx: &mut Context<Self>) {
+        if self.follow_camera == Some(node) {
+            self.stop_follow_camera(cx);
+            return;
+        }
+        self.follow_camera = Some(node);
+        self.follow_camera_label =
+            super::project_actions::node_label(&self.project_tree, &node.to_string());
+        self.query_follow_camera(cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_follow_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera.take() else {
+            return;
+        };
+        let name = self
+            .follow_camera_label
+            .take()
+            .or_else(|| super::project_actions::node_label(&self.project_tree, &node.to_string()))
+            .unwrap_or_else(|| node.to_string());
+        record_status(
+            &mut self.status,
+            &mut self.messages,
+            format!("Stopped following {name}"),
+        );
+        cx.notify();
+    }
+
+    fn query_follow_camera(&mut self, cx: &mut Context<Self>) {
+        let project = self.project_value();
+        self.query_follow_camera_at(project, cx);
+    }
+
+    /// An animation update can arrive before its project update: ask with
+    /// the revision the animation state reports, not the session's older one.
+    fn query_follow_camera_at(&mut self, project: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(node) = self.follow_camera else {
+            return;
+        };
+        if !project.is_object() {
+            return;
+        }
+        self.send(
+            Command::FollowCamera {
+                project,
+                node_id: node.to_string(),
+            },
+            cx,
+        );
+    }
+
+    /// One node key edit against the selected timeline.
+    pub(super) fn key_operation(
+        &mut self,
+        binding: String,
+        operation: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(timeline) = self.animation_timeline_id.clone() else {
+            return;
+        };
+        let project = self.project_value();
+        if !project.is_object() {
+            return;
+        }
+        self.send(
+            Command::Apply {
+                project,
+                edits: vec![json!({
+                    "kind":"edit_camera_keys",
+                    "timeline":timeline,
+                    "binding":binding,
+                    "operation":operation,
+                })],
+                follow: crate::backend::Follow::Nothing,
+                form: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn record_key(&mut self, binding: String, cx: &mut Context<Self>) {
+        let Some(state) = self.animation_state.as_ref() else {
+            return;
+        };
+        let time_seconds = state.time_seconds;
+        if state.playing {
+            let project = self.project_value();
+            self.send(
+                Command::Animation {
+                    method: Method::AnimationPause,
+                    params: json!({"project":project}),
+                },
+                cx,
+            );
+        }
+        self.key_operation(
+            binding,
+            json!({"kind":"record","time_seconds":time_seconds}),
+            cx,
+        );
+    }
+
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        let animation_playing = self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing);
+        let keep_follow = follow_navigation_preserves_follow(
+            &command,
+            self.follow_camera.is_some(),
+            animation_playing,
+        );
+        if camera_command_stops_follow(&command) && !keep_follow {
+            self.stop_follow_camera(cx);
+        }
         let render_request = matches!(&command, Command::Render(_));
         let preview_update = self.preview_update.after_command(&command);
         let gizmo = matches!(command, Command::GizmoPreview(_))
@@ -1106,23 +1768,6 @@ impl Session {
         cx.notify();
     }
     pub(super) fn new(backend: Backend, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let time_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(60.)
-                .step(1.)
-                .default_value(30.)
-        });
-        cx.subscribe(&time_slider, |this, _, event, cx| {
-            if let SliderEvent::Change(value) = event {
-                let index = value.start().round().max(0.) as usize;
-                if let Some(time) = this.supported_times.get(index).copied() {
-                    this.view_time = time;
-                    this.send(Command::Time(time), cx);
-                }
-            }
-        })
-        .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1196,23 +1841,19 @@ impl Session {
                                     }
                                 }
                                 Update::Mode(mode) => this.preview_mode = mode,
-                                Update::Time(time) => {
-                                    this.view_time = time;
-                                    if let Some(index) = this
-                                        .supported_times
-                                        .iter()
-                                        .position(|sample| *sample == time)
-                                    {
-                                        this.time_slider.update(cx, |slider, cx| {
-                                            slider.set_value(index as f32, window, cx)
-                                        });
-                                    }
-                                }
                                 Update::Status(status) => {
                                     if status.starts_with("Preview:") {
                                         this.preview_update = PreviewUpdate::Idle;
                                     }
                                     record_status(&mut this.status, &mut this.messages, status);
+                                }
+                                Update::Debug(message) => {
+                                    record_debug(
+                                        &mut this.last_debug_message,
+                                        &mut this.messages,
+                                        crate::debug::enabled(),
+                                        message,
+                                    );
                                 }
                                 Update::OpenFailed(message) => {
                                     record_status(
@@ -1227,6 +1868,49 @@ impl Session {
                                     this.render_request_error = Some(error);
                                 }
                                 Update::Project(project) => {
+                                    let old_scope = this
+                                        .project
+                                        .context
+                                        .project
+                                        .as_ref()
+                                        .map(|project| (project.project_id, project.activation.clone()));
+                                    let new_scope = project
+                                        .context
+                                        .project
+                                        .as_ref()
+                                        .map(|project| (project.project_id, project.activation.clone()));
+                                    if old_scope != new_scope
+                                        || this.project.active_scene != project.active_scene
+                                    {
+                                        this.animation_scrub_in_flight = false;
+                                        this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
+                                    }
+                                    if let Some(reference) = project.context.project.clone() {
+                                        let value = serde_json::to_value(reference).unwrap_or_default();
+                                        if let Some(timeline) = this.animation_timeline_id.clone() {
+                                            this.send(
+                                                Command::AnimationTimeline {
+                                                    project: value,
+                                                    timeline,
+                                                },
+                                                cx,
+                                            );
+                                        }
+                                    } else {
+                                        this.animation_scrub_in_flight = false;
+                                        this.animation_scrub_pending = None;
+                                        this.animation_seek_target = None;
+                                        this.animation_state = None;
+                                        this.animation_timelines.clear();
+                                        this.animation_clip_names.clear();
+                                        this.animation_clips.clear();
+                                        this.animation_timeline = None;
+                                        this.animation_timeline_id = None;
+                                        this.selected_timeline_placement = None;
+                                        this.animation_timeline_error = None;
+                                        this.animation_timeline_revision = None;
+                                    }
                                     let old = &this.project.context.project;
                                     let new = &project.context.project;
                                     let activation_changed = match (old, new) {
@@ -1309,7 +1993,7 @@ impl Session {
                                             project.active_scene,
                                         );
                                         if same_scene {
-                                            this.stale_frame = true;
+                                            this.stale_frame = this.image.is_some();
                                         } else {
                                             if let Some(image) = this.image.take() {
                                                 let _ = window.drop_image(image);
@@ -1329,6 +2013,11 @@ impl Session {
                                                 &project.active_scene
                                             ])
                                         );
+                                    }
+                                    let follow_scope_changed = old_scope != new_scope
+                                        || this.project.active_scene != project.active_scene;
+                                    if follow_scope_changed {
+                                        this.stop_follow_camera(cx);
                                     }
                                     let revision_changed =
                                         this.project.context.project != project.context.project;
@@ -1354,6 +2043,21 @@ impl Session {
                                             this.node_positions_loaded += 1;
                                         }
                                         this.node_positions_file = file;
+                                    }
+                                    // Preview clipping is per-project desktop UI
+                                    // state, kept in the project's `.pbrtui`
+                                    // sidecar rather than its format. Viewer
+                                    // documents have no sidecar, so the
+                                    // document owner decides when a different
+                                    // document starts with Auto.
+                                    let clipping_target =
+                                        PreviewClippingTarget::for_project(&this.project);
+                                    if let Some(clipping) = clipping_target
+                                        .clipping_after(&this.preview_clipping_target)
+                                    {
+                                        this.preview_clipping_target = clipping_target;
+                                        this.preview_clipping = clipping;
+                                        this.send(Command::PreviewClipping(clipping), cx);
                                     }
                                     if revision_changed && !activation_changed {
                                         // The search box survives the revision.
@@ -1675,6 +2379,9 @@ impl Session {
                                     };
                                     if subject(&inspector) != subject(&this.project_inspector) {
                                         this.edit_feedback.clear();
+                                        // A different Inspector target takes
+                                        // over from the Timeline's clip.
+                                        this.selected_timeline_placement = None;
                                     }
                                     this.selected_project_node =
                                         inspector["node"]["node_id"].as_str().map(str::to_owned);
@@ -1689,31 +2396,179 @@ impl Session {
                                     );
                                     this.selected_project_node = node;
                                     this.project_inspector = page;
+                                    this.selected_timeline_placement = None;
                                 }
                                 Update::RenderCamera(label) => {
                                     this.render_camera_label = label;
                                 }
+                                Update::FilmAspect(aspect) => {
+                                    this.film_aspect = aspect;
+                                }
                                 Update::PreviewUnavailable(reason) => {
+                                    record_preview_unavailable(
+                                        &mut this.status,
+                                        &mut this.messages,
+                                        &reason,
+                                    );
                                     this.preview_update = PreviewUpdate::Idle;
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;
                                 }
-                                Update::ProjectPreview { key, times, time } => {
+                                Update::ProjectPreview { key, pose_only } => {
                                     this.scene_key = key;
-                                    this.supported_times =
-                                        if times.is_empty() { vec![0.] } else { times };
-                                    this.view_time = time;
-                                    let time_index = this
-                                        .supported_times
-                                        .iter()
-                                        .position(|t| *t == time)
-                                        .unwrap_or(0);
-                                    this.time_slider.update(cx, |slider, cx| {
-                                        slider.set_value(time_index as f32, window, cx)
-                                    });
-                                    this.preview_update = PreviewUpdate::Scene;
-                                    this.stale_frame = this.image.is_some();
+                                    let (preview_update, stale_frame) =
+                                        project_preview_state(pose_only, this.image.is_some());
+                                    this.preview_update = preview_update;
+                                    this.stale_frame = stale_frame;
                                     this.preview_error = None;
+                                }
+                                Update::BoneGizmos(segments) => {
+                                    this.bone_segments = segments;
+                                }
+                                Update::AnimationState {
+                                    project,
+                                    state,
+                                    seek,
+                                } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current) {
+                                        let previous = this.animation_state.clone();
+                                        if let Ok(parsed) =
+                                            serde_json::from_value::<protocol::commands::AnimationState>(
+                                                state.clone(),
+                                            )
+                                        {
+                                            let new_id =
+                                                parsed.timeline.map(|timeline| timeline.to_string());
+                                            let revision = parsed.project.revision.clone();
+                                            let refresh = new_id != this.animation_timeline_id
+                                                || (new_id.is_some()
+                                                    && this.animation_timeline_revision.as_ref()
+                                                        != Some(&revision));
+                                            let follow_changed = follow_needs_query(
+                                                this.follow_camera.is_some(),
+                                                previous.as_ref(),
+                                                &parsed,
+                                            );
+                                            for line in new_animation_diagnostic_lines(
+                                                previous.as_ref(),
+                                                &parsed,
+                                            ) {
+                                                this.messages.push(line);
+                                                if this.messages.len() > 200 {
+                                                    this.messages.remove(0);
+                                                }
+                                            }
+                                            this.animation_state = Some(parsed);
+                                            if refresh {
+                                                // A revision-only change keeps the shown
+                                                // timeline until the re-read arrives.
+                                                if new_id != this.animation_timeline_id {
+                                                    // The header shows the name from this list.
+                                                    this.send(
+                                                        Command::AnimationTimelines {
+                                                            project: project.clone(),
+                                                        },
+                                                        cx,
+                                                    );
+                                                    this.animation_timeline = None;
+                                                    this.animation_clip_names.clear();
+                                                    this.animation_clips.clear();
+                                                    this.selected_timeline_placement = None;
+                                                    this.animation_timeline_error = None;
+                                                }
+                                                this.animation_timeline_id = new_id.clone();
+                                                // Asked once per revision, not on every poll.
+                                                this.animation_timeline_revision = Some(revision);
+                                                if let Some(timeline) = new_id {
+                                                    this.send(
+                                                        Command::AnimationTimeline {
+                                                            project: project.clone(),
+                                                            timeline,
+                                                        },
+                                                        cx,
+                                                    );
+                                                }
+                                            }
+                                            if follow_changed {
+                                                let project = state["project"].clone();
+                                                this.query_follow_camera_at(project, cx);
+                                            }
+                                        }
+                                        if seek {
+                                            this.animation_scrub_in_flight = false;
+                                            if let Some(time) =
+                                                this.animation_scrub_pending.take()
+                                            {
+                                                this.animation_scrub_in_flight = true;
+                                                this.send(
+                                                    Command::AnimationSeek {
+                                                        project: project.clone(),
+                                                        time_seconds: time,
+                                                    },
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.animation_seek_target = None;
+                                            }
+                                        }
+                                    }
+                                }
+                                Update::AnimationDropped(dropped) => {
+                                    this.animation_dropped_frames = dropped;
+                                }
+                                Update::AnimationTimelines { project, timelines } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current) {
+                                        this.animation_timelines = timelines;
+                                    }
+                                }
+                                Update::AnimationTimeline {
+                                    project,
+                                    timeline,
+                                    payload,
+                                } => {
+                                    let current = this.project_value();
+                                    if same_project_activation(&project, &current)
+                                        && this.animation_timeline_id.as_deref()
+                                            == Some(timeline.as_str())
+                                    {
+                                        match payload {
+                                            Ok((payload, names, clips)) => {
+                                                if let Some(selected) =
+                                                    this.selected_timeline_placement
+                                                    && !payload.tracks.iter().any(|track| {
+                                                        track.placements.iter().any(
+                                                            |placement| placement.id == selected,
+                                                        )
+                                                    })
+                                                {
+                                                    this.selected_timeline_placement = None;
+                                                }
+                                                this.animation_timeline = Some(payload);
+                                                this.animation_clip_names = names;
+                                                this.animation_clips = clips;
+                                                this.animation_timeline_error = None;
+                                            }
+                                            Err(error) => {
+                                                this.animation_timeline = None;
+                                                this.animation_clips.clear();
+                                                this.selected_timeline_placement = None;
+                                                this.animation_timeline_error = Some(error);
+                                            }
+                                        }
+                                        this.animation_timeline_revision =
+                                            serde_json::from_value(project["revision"].clone())
+                                                .ok();
+                                    }
+                                }
+                                Update::FollowCameraLost { node } => {
+                                    if this
+                                        .follow_camera
+                                        .is_some_and(|followed| followed.to_string() == node)
+                                    {
+                                        this.stop_follow_camera(cx);
+                                    }
                                 }
                                 Update::Log(message) => {
                                     this.messages.push(message);
@@ -2140,6 +2995,7 @@ impl Session {
             render_image: None,
             render_artifact: None,
             render_camera_label: None,
+            film_aspect: None,
             render_project: serde_json::Value::Null,
             render_mean_luminance: None,
             render_received: None,
@@ -2148,6 +3004,7 @@ impl Session {
             backend,
             scene_key: "empty".into(),
             messages: Vec::new(),
+            last_debug_message: String::new(),
             status: "Open a project or import a PBRT scene to begin".into(),
             open_failure: None,
             image: None,
@@ -2155,15 +3012,32 @@ impl Session {
             image_size: [1280, 720],
             view_camera: None,
             preview_update: PreviewUpdate::Idle,
+            preview_clipping: crate::preview_clipping::PreviewClipping::Auto,
+            preview_clipping_target: PreviewClippingTarget::default(),
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,
             preview_mode: PreviewMode::Solid,
-            time_slider,
-            supported_times: vec![0.],
-            view_time: 0.,
             project: super::document::empty_project_state(),
+            animation_state: None,
+            animation_dropped_frames: 0,
+            animation_timelines: Vec::new(),
+            animation_clip_names: Default::default(),
+            animation_timeline: None,
+            animation_timeline_id: None,
+            selected_timeline_placement: None,
+            animation_timeline_error: None,
+            loop_enabled: false,
+            animation_timeline_revision: None,
+            animation_clips: Default::default(),
+            follow_camera: None,
+            follow_wheel: FollowWheelCommit::default(),
+            follow_camera_label: None,
+            animation_scrub_pending: None,
+            animation_scrub_in_flight: false,
+            animation_seek_target: None,
             project_tree: serde_json::json!({"nodes":[]}),
+            bone_segments: Vec::new(),
             tree_scope: String::new(),
             project_search_query: String::new(),
             project_search: serde_json::Value::Null,
@@ -2212,6 +3086,7 @@ impl Session {
             import_warnings: 0,
             folded: Default::default(),
             folded_path: None,
+            inspector_details_open: Default::default(),
             transform_matrix: false,
             edit_feedback: Default::default(),
             colour_dialogs: Default::default(),
@@ -2237,6 +3112,45 @@ impl Session {
         if let Some(path) = &self.folded_path {
             let _ = self.folded.save(path);
         }
+    }
+
+    /// Open or close one Inspector Details section. UI-only: nothing is
+    /// written to the project or the fold file.
+    pub(super) fn toggle_inspector_details(&mut self, key: &str) {
+        if !self.inspector_details_open.remove(key) {
+            self.inspector_details_open.insert(key.to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod follow_wheel_commit_tests {
+    use super::FollowWheelCommit;
+
+    #[test]
+    fn only_the_latest_wheel_tick_commits_when_its_timer_fires() {
+        let mut wheel = FollowWheelCommit::default();
+        let first = wheel.tick();
+        let second = wheel.tick();
+        assert!(
+            !wheel.fires(first),
+            "a newer tick supersedes the older timer"
+        );
+        assert!(wheel.fires(second), "the latest tick commits once");
+        assert!(!wheel.fires(second), "the same timer cannot commit twice");
+    }
+
+    #[test]
+    fn starting_a_drag_flushes_the_pending_wheel_commit_once() {
+        let mut wheel = FollowWheelCommit::default();
+        assert!(!wheel.flush(), "no wheel gesture, nothing to flush");
+        let tick = wheel.tick();
+        assert!(wheel.flush(), "the drag owes the wheel its commit");
+        assert!(
+            !wheel.fires(tick),
+            "the flushed timer must not fire mid-drag"
+        );
+        assert!(!wheel.flush(), "the flush cleared the pending commit");
     }
 }
 
@@ -2395,6 +3309,24 @@ mod preview_lifetime_tests {
         assert!(scene_geometry_interactive(false, false));
         assert!(!scene_geometry_interactive(true, false));
         assert!(!scene_geometry_interactive(false, true));
+    }
+
+    #[test]
+    fn pose_only_preview_completion_keeps_the_badge_and_gizmo_clear() {
+        use super::{PreviewUpdate, project_preview_state};
+
+        assert_eq!(
+            project_preview_state(true, true),
+            (PreviewUpdate::Idle, false)
+        );
+        assert_eq!(
+            project_preview_state(false, true),
+            (PreviewUpdate::Scene, true)
+        );
+        assert_eq!(
+            project_preview_state(false, false),
+            (PreviewUpdate::Scene, false)
+        );
     }
 }
 
@@ -2846,5 +3778,95 @@ mod deselect_tests {
         // page keeps the page it has.
         let item = json!({"item": {"id": "gold"}});
         assert_eq!(deselect_state(None, item.clone()), (None, item));
+    }
+}
+
+#[cfg(test)]
+mod preview_clipping_target_tests {
+    use super::PreviewClippingTarget;
+    use crate::preview_clipping::PreviewClipping;
+    use protocol::project::{ProjectMode, ProjectRef, ProjectState};
+
+    fn project_ref(id: u128, activation: u64) -> ProjectRef {
+        ProjectRef {
+            project_id: uuid::Uuid::from_u128(id),
+            revision: protocol::Revision::from_u64(1),
+            activation: protocol::Revision::from_u64(activation),
+        }
+    }
+
+    fn state(
+        mode: ProjectMode,
+        path: Option<&str>,
+        source_path: Option<&str>,
+        project: ProjectRef,
+    ) -> ProjectState {
+        let mut state = super::super::document::empty_project_state();
+        state.mode = Some(mode);
+        state.path = path.map(str::to_owned);
+        state.source_path = source_path.map(str::to_owned);
+        state.context.project = Some(project);
+        state
+    }
+
+    #[test]
+    fn switching_viewer_documents_reloads_auto_clipping() {
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("first.pbrt"),
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("second.pbrt"),
+            project_ref(2, 2),
+        ));
+        assert_eq!(first.file(), None);
+        assert_eq!(second.file(), None);
+        assert_eq!(
+            second.clipping_after(&first),
+            Some(PreviewClipping::Auto),
+            "a different Viewer document must start with Auto"
+        );
+    }
+
+    #[test]
+    fn the_same_viewer_document_keeps_manual_clipping_across_updates() {
+        let current = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 1),
+        ));
+        let revision = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Viewer,
+            None,
+            Some("scene.pbrt"),
+            project_ref(1, 2),
+        ));
+        assert_eq!(revision.clipping_after(&current), None);
+    }
+
+    #[test]
+    fn project_documents_reload_their_sidecar_when_the_folder_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder_a = directory.path().join("A");
+        let folder_b = directory.path().join("B");
+        let first = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_a.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        let second = PreviewClippingTarget::for_project(&state(
+            ProjectMode::Project,
+            Some(folder_b.to_str().unwrap()),
+            None,
+            project_ref(1, 1),
+        ));
+        assert_ne!(first, second);
+        assert_eq!(second.clipping_after(&first), Some(PreviewClipping::Auto));
     }
 }

@@ -32,6 +32,7 @@ fn lights_in_definitions_are_left_out_with_one_warning() {
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -69,6 +70,7 @@ fn area_lights_in_definitions_are_left_out_and_the_shape_stays() {
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();
@@ -135,6 +137,7 @@ fn definition_cameras_are_omitted_but_world_lights_are_unchanged() {
         &session.snapshot(),
         &store,
         &temp.path().join("export"),
+        None,
         || false,
     )
     .unwrap();

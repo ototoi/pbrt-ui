@@ -1,11 +1,11 @@
 //! Native project viewport and controls.
 use super::Space;
-use super::coordinates::{image_coordinates_for_size, image_placement};
+use super::coordinates::{film_frame, image_coordinates_for_size, image_placement};
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
-use crate::editor::menu::{LitMode, NormalMode, SolidMode, WireframeMode};
-use gpui_kit::component::slider::Slider;
+use crate::editor::menu::{LitMode, NormalMode, PreviewClippingDialog, SolidMode, WireframeMode};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
     Sizable,
     button::{Button, ButtonVariants},
@@ -17,6 +17,28 @@ use scene_view::PreviewMode;
 use scene_view::preview::gizmo::{Projector, Tool};
 use scene_view::preview::light_gizmo::LightKind;
 use std::time::Instant;
+
+/// `PBRT_UI_DEBUG=1` is the only value that enables debug-only viewport UI.
+fn debug_flag_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    crate::debug::enabled_from(value)
+}
+
+fn debug_preview_progress() -> bool {
+    debug_flag_enabled(std::env::var_os("PBRT_UI_DEBUG").as_deref())
+}
+
+/// The top-right "Updating preview…" badge is debug-only; errors and stale
+/// frame warnings are not progress and stay visible.
+fn preview_progress_visible(debug: bool, pending: bool) -> bool {
+    debug && pending
+}
+
+/// A stale frame is only a failure once no preview update is in flight.
+/// While one is pending, the debug-only progress badge is the only status;
+/// normal users see the current frame until the replacement arrives.
+fn preview_failure_visible(stale_frame: bool, updating: bool) -> bool {
+    stale_frame && !updating
+}
 
 #[derive(Default)]
 pub(in crate::editor) struct FlyClock {
@@ -99,6 +121,10 @@ impl EditorPanel {
     ) {
         self.navigation_drag = Some(drag);
         self.last_mouse = Some(position);
+        self.follow_drag = self
+            .session
+            .update(cx, |session, cx| session.begin_camera_navigation(cx));
+        self.follow_drag_moved = false;
         if start_fly {
             self.fly_keys.right_down();
             self.fly_clock.start_if_idle(Instant::now());
@@ -117,6 +143,16 @@ impl EditorPanel {
             }
         }
     }
+
+    /// End a follow-mode drag: write the view to the followed camera once.
+    fn finish_follow_drag(&mut self, cx: &mut Context<Self>) {
+        if self.follow_drag && self.follow_drag_moved {
+            self.session
+                .update(cx, |session, cx| session.commit_followed_camera(cx));
+        }
+        self.follow_drag = false;
+        self.follow_drag_moved = false;
+    }
 }
 impl EditorPanel {
     pub(super) fn project_scene(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -131,6 +167,12 @@ impl EditorPanel {
                 .update(cx, |s, cx| s.send(Command::Resize(size), cx));
         }
         let model = self.session.read(cx);
+        let follow_label = model.follow_camera.as_ref().map(|_| {
+            model
+                .follow_camera_label
+                .clone()
+                .unwrap_or_else(|| "Camera".to_owned())
+        });
         if model.project.active_scene.is_none() {
             return div()
                 .size_full()
@@ -142,11 +184,21 @@ impl EditorPanel {
         }
         let image = model.image.clone();
         let updating = model.preview_update.pending();
-        let show_progress = model.preview_update.show_progress();
+        let show_progress = preview_progress_visible(
+            debug_preview_progress(),
+            model.preview_update.show_progress(),
+        );
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
-        let mut toolbar = div().flex().items_center().gap_2().p_2().bg(rgb(0x303238));
+        // Wrap rather than push the ⋯ menu out of a narrow panel.
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .bg(rgb(0x303238));
         {
             let session = session_entity.clone();
             toolbar = toolbar.child(
@@ -293,6 +345,16 @@ impl EditorPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.gizmo_toggle_pivot(cx))),
         );
         toolbar = toolbar.child(
+            Button::new("gizmo-snap")
+                .icon(assets::IconName::Grid3x3)
+                .small()
+                .when(self.snap_enabled, |button| button.primary())
+                .toggled(self.snap_enabled)
+                .tooltip("Snap: move 0.1, rotate 15°, scale 0.1 (Ctrl inverts)")
+                .accessibility_label("Snap")
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_snap(cx))),
+        );
+        toolbar = toolbar.child(
             Button::new("scene-overlays")
                 .icon(if self.overlays_visible {
                     assets::IconName::Eye
@@ -310,11 +372,35 @@ impl EditorPanel {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_overlays(cx))),
         );
-        if model.supported_times.len() > 1 {
-            toolbar = toolbar
-                .child(div().text_xs().child(format!("t={:.3}", model.view_time)))
-                .child(Slider::new(&model.time_slider).w_48());
-        }
+        toolbar = toolbar.child(
+            Button::new("scene-render-frame")
+                .icon(assets::IconName::Clapperboard)
+                .small()
+                .when(self.render_frame_visible, |button| button.primary())
+                .toggled(self.render_frame_visible)
+                .accessibility_label("Render frame")
+                .tooltip(if self.render_frame_visible {
+                    "Hide the film's aspect frame"
+                } else {
+                    "Show the film's aspect frame"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.render_frame_visible = !this.render_frame_visible;
+                    cx.notify();
+                })),
+        );
+        // Scene-level settings live in the ⋯ menu at the toolbar's end.
+        toolbar = toolbar.child(div().flex_1());
+        toolbar = toolbar.child(
+            Button::new("scene-menu")
+                .icon(assets::IconName::Ellipsis)
+                .small()
+                .tooltip("Scene menu")
+                .accessibility_label("Scene menu")
+                .dropdown_menu(|menu, _, _| {
+                    menu.menu("Preview Clipping…", Box::new(PreviewClippingDialog))
+                }),
+        );
         let bounds = self.viewport.clone();
         let drop_bounds = bounds.clone();
         let drop_session = self.session.clone();
@@ -368,15 +454,17 @@ impl EditorPanel {
                         return;
                     };
                     let view = crate::editor::instance_drop::drop_view(camera, point);
-                    let edit =
-                        crate::editor::instance_drop::instance_edit(&definition, scene_root, view);
+                    let edits =
+                        crate::editor::instance_drop::unpack_edits(&definition, scene_root, view);
                     drop_session.update(cx, |session, cx| {
                         let project = session.project_value();
                         session.send(
                             Command::Apply {
                                 project,
-                                edits: vec![edit],
-                                follow: crate::backend::Follow::Reveal {
+                                edits,
+                                // The drop unpacks into a plain group;
+                                // select that root, not a shape inside it.
+                                follow: crate::backend::Follow::RevealFirstCreated {
                                     parent: scene_root.to_owned(),
                                 },
                                 form: None,
@@ -458,6 +546,7 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
@@ -465,39 +554,44 @@ impl EditorPanel {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.gizmo_release(cx)
                 }),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Right,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                     this.fly_keys.right_up();
                     this.fly_clock.reset();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.finish_follow_drag(cx);
                 }),
             )
             .on_mouse_down(
@@ -508,12 +602,16 @@ impl EditorPanel {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                // Ctrl snaps the drag to the grid.
-                let snap = window.modifiers().secondary();
+                // The toolbar toggle is the persistent state; Ctrl
+                // temporarily inverts it for this drag.
+                let snap = effective_snap(this.snap_enabled, window.modifiers().secondary());
                 if let Some(drag) = this.navigation_drag {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
                         let dy = f64::from(f32::from(event.position.y - last.y));
+                        if this.follow_drag && (dx != 0. || dy != 0.) {
+                            this.follow_drag_moved = true;
+                        }
                         let command = match drag {
                             CameraDrag::Orbit => Command::Orbit(-dx * 0.008, -dy * 0.008),
                             CameraDrag::Pan => Command::Pan(-dx * 0.002, dy * 0.002),
@@ -545,17 +643,21 @@ impl EditorPanel {
                     ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)) * 0.005,
                     ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
                 };
-                this.session
+                this.session.update(cx, |s, cx| {
                     // Wheel up (positive y) moves closer, as in Unity and Blender.
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera_after_wheel(cx);
+                });
             }))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 if this.gizmo_drag.is_some() || this.light_drag.is_some() || event.delta == 0. {
                     return;
                 }
                 let delta = pinch_dolly(event.delta);
-                this.session
-                    .update(cx, |s, cx| s.send(Command::Dolly(delta), cx));
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::Dolly(delta), cx);
+                    s.commit_followed_camera_after_wheel(cx);
+                });
             }));
         if let Some(image) = image {
             viewport = viewport.child(
@@ -563,6 +665,26 @@ impl EditorPanel {
                     .absolute()
                     .size_full()
                     .object_fit(ObjectFit::Contain),
+            );
+        }
+        // Display-only film frame: the darkened matte and the border are
+        // painted below the gizmos and have no mouse handlers, so picking
+        // and drags are unchanged.
+        if self.render_frame_visible
+            && let Some(aspect) = model.film_aspect
+        {
+            // Through the followed camera the preview's vertical FOV is
+            // the film's, so the film's bounds are the full preview height.
+            let through_camera = model.follow_camera.is_some();
+            viewport = viewport.child(
+                canvas(
+                    |_, _, _| {},
+                    move |rect, _, window, _| {
+                        paint_render_frame(window, rect, aspect, through_camera)
+                    },
+                )
+                .absolute()
+                .size_full(),
             );
         }
         let gizmo = if !self.overlays_visible || stale_frame || updating {
@@ -599,6 +721,11 @@ impl EditorPanel {
                 },
             }
         };
+        let bone_shapes = if !self.overlays_visible || stale_frame || updating {
+            Vec::new()
+        } else {
+            self.bone_paint_list(cx)
+        };
         viewport = viewport.child(
             canvas(
                 move |rect, window, _| {
@@ -627,8 +754,9 @@ impl EditorPanel {
                         {
                             paint_drop_marker(window, rect, camera, drop_size, world_point);
                         }
-                        // The light's thin wire-frame goes first: it sits
-                        // under the transform gizmo's own handles.
+                        // Bone lines and the light's thin wire-frame sit under the
+                        // transform gizmo's own handles.
+                        super::gizmo::paint(&bone_shapes, window, px(super::gizmo::BONE_WIDTH));
                         super::gizmo::paint(&light_shapes, window, px(super::gizmo::LIGHT_WIDTH));
                         super::gizmo::paint(&gizmo_shapes, window, px(2.5))
                     })
@@ -637,45 +765,67 @@ impl EditorPanel {
             .absolute()
             .size_full(),
         );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x17191e))
-            .child(toolbar)
+        let mut root = div().size_full().flex().flex_col().bg(rgb(0x17191e));
+        if let Some(label) = follow_label {
+            let stop_session = session_entity.clone();
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(0xd8e6f2))
+                    .bg(rgb(0x2c4256))
+                    .child(format!("Viewing through {label}"))
+                    .child("·")
+                    .child(Button::new("follow-stop").label("Stop").small().on_click(
+                        move |_, _, cx| {
+                            stop_session.update(cx, |session, cx| session.stop_follow_camera(cx));
+                        },
+                    )),
+            );
+        }
+        root.child(toolbar)
             .child(
-                viewport.when(show_progress || stale_frame || preview_error.is_some(), |view| {
-                // Deferred draws the badge after the gizmo's paths,
-                // so the gizmo can no longer paint over it. The badge has
-                // no mouse handlers, so the viewport keeps its events.
-                view.child(deferred(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .right_2()
-                        .p_2()
-                        .bg(rgb(0x303238))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        // Non-blocking status: a small spinner beside the
-                        // "Updating preview…" text.
-                        .when(show_progress && preview_error.is_none(), |row| {
-                            row.child(Spinner::new().small())
-                        })
-                        .child(if let Some(error) = preview_error {
-                            if stale_frame {
-                                format!("{error} · showing last frame")
+                viewport.when(
+                    show_progress
+                        || preview_failure_visible(stale_frame, updating)
+                        || preview_error.is_some(),
+                    |view| {
+                    // Deferred draws the badge after the gizmo's paths,
+                    // so the gizmo can no longer paint over it. The badge has
+                    // no mouse handlers, so the viewport keeps its events.
+                    view.child(deferred(
+                        div()
+                            .absolute()
+                            .top_2()
+                            .right_2()
+                            .p_2()
+                            .bg(rgb(0x303238))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            // Non-blocking status: a small spinner beside the
+                            // "Updating preview…" text.
+                            .when(show_progress && preview_error.is_none(), |row| {
+                                row.child(Spinner::new().small())
+                            })
+                            .child(if let Some(error) = preview_error {
+                                if stale_frame {
+                                    format!("{error} · showing last frame")
+                                } else {
+                                    error
+                                }
+                            } else if preview_failure_visible(stale_frame, updating) {
+                                "Preview update failed · showing last frame".to_owned()
                             } else {
-                                error
-                            }
-                        } else if stale_frame && !show_progress {
-                            "Preview update failed · showing last frame".to_owned()
-                        } else {
-                            "Updating preview…".to_owned()
-                        }),
-                ))
-            }),
+                                "Updating preview…".to_owned()
+                            }),
+                    ))
+                },
+                ),
             )
             .child(
                 // The gizmo's paths paint after this layer's quads,
@@ -719,8 +869,9 @@ impl EditorPanel {
                                 // verb so a narrow panel's ellipsis cuts
                                 // the generic keys, not it.
                                 let drag_hint = light_drag_hint(kind, editable).unwrap_or("");
+                                let snap = if self.snap_enabled { "on" } else { "off" };
                                 format!(
-                                    "{verb}{drag_hint} · Ctrl snap · X Local/World · Esc cancel · RMB/Alt+drag orbit · Shift+RMB pan · F focus"
+                                    "{verb}{drag_hint} · Snap {snap} (Ctrl inverts) · X Local/World · Esc cancel · RMB/Alt+drag orbit · Shift+RMB pan · F focus"
                                 )
                                 }
                             }
@@ -737,7 +888,7 @@ impl EditorPanel {
         self.gizmo_hover = None;
         self.light_hover = None;
         self.overlays_visible = !self.overlays_visible;
-        if let Some(path) = &self.overlays_path
+        if let Some(path) = &self.viewport_state_path
             && let Err(error) =
                 crate::editor::layout::save_overlays(path, self.kind.name(), self.overlays_visible)
         {
@@ -751,6 +902,25 @@ impl EditorPanel {
         });
         cx.notify();
     }
+
+    fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.snap_enabled = !self.snap_enabled;
+        if let Some(path) = &self.viewport_state_path
+            && let Err(error) =
+                crate::editor::layout::save_snapping(path, self.kind.name(), self.snap_enabled)
+        {
+            self.session.update(cx, |session, cx| {
+                session.status = format!("Could not save viewport preferences: {error}");
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+}
+
+/// Ctrl inverts the persistent snap toggle for one drag.
+fn effective_snap(enabled: bool, ctrl: bool) -> bool {
+    enabled ^ ctrl
 }
 
 /// The Local / World toggle's icon and tooltip follow the space it
@@ -774,6 +944,72 @@ fn light_drag_hint(kind: Option<LightKind>, editable: bool) -> Option<&'static s
         (Some(LightKind::Spot), true) => Some(" · drag the cone to edit"),
         (Some(LightKind::Distant), true) => Some(" · drag the arrow to aim"),
         _ => None,
+    }
+}
+
+/// The film's aspect frame over the viewport: a translucent dark matte
+/// outside the frame and a thin border. Display only — the canvas has no
+/// mouse handlers, so picking and the gizmo are unchanged. Through the
+/// followed camera the frame can be wider than the viewport, so painting
+/// is clipped to the canvas.
+fn paint_render_frame(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    aspect: f64,
+    through_camera: bool,
+) {
+    let Some(frame) = film_frame(bounds, aspect, through_camera) else {
+        return;
+    };
+    let dark = rgba(0x00000088);
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+    let right = left + f32::from(bounds.size.width);
+    let bottom = top + f32::from(bounds.size.height);
+    let frame_left = f32::from(frame.origin.x);
+    let frame_top = f32::from(frame.origin.y);
+    let frame_right = frame_left + f32::from(frame.size.width);
+    let frame_bottom = frame_top + f32::from(frame.size.height);
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for rect in [
+            // left and right run the full height; top and bottom sit between
+            // them so the four never overlap.
+            (left, top, frame_left, bottom),
+            (frame_right, top, right, bottom),
+            (frame_left, top, frame_right, frame_top),
+            (frame_left, frame_bottom, frame_right, bottom),
+        ] {
+            paint_rect(window, rect, dark);
+        }
+        let mut border = PathBuilder::stroke(px(1.));
+        border.move_to(point(px(frame_left), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_top)));
+        border.line_to(point(px(frame_right), px(frame_bottom)));
+        border.line_to(point(px(frame_left), px(frame_bottom)));
+        border.close();
+        if let Ok(border) = border.build() {
+            window.paint_path(border, rgba(0xd8dee9cc));
+        }
+    });
+}
+
+fn paint_rect(window: &mut Window, rect: (f32, f32, f32, f32), color: Rgba) {
+    let (left, top, right, bottom) = rect;
+    if right <= left || bottom <= top {
+        return;
+    }
+    let mut path = PathBuilder::fill();
+    path.add_polygon(
+        &[
+            point(px(left), px(top)),
+            point(px(right), px(top)),
+            point(px(right), px(bottom)),
+            point(px(left), px(bottom)),
+        ],
+        true,
+    );
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -807,9 +1043,44 @@ fn paint_drop_marker(
 
 #[cfg(test)]
 mod tests {
-    use super::{FlyClock, FlyKeys, LightKind, gizmo_space_face, light_drag_hint};
+    use super::{
+        FlyClock, FlyKeys, LightKind, debug_flag_enabled, effective_snap, gizmo_space_face,
+        light_drag_hint, preview_failure_visible, preview_progress_visible,
+    };
     use gpui_kit::assets;
+    use std::ffi::OsStr;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn ctrl_temporarily_inverts_the_snap_toggle() {
+        assert!(!effective_snap(false, false));
+        assert!(effective_snap(false, true));
+        assert!(effective_snap(true, false));
+        assert!(!effective_snap(true, true));
+    }
+
+    #[test]
+    fn preview_progress_requires_debug_env_exactly_one() {
+        assert!(debug_flag_enabled(Some(OsStr::new("1"))));
+        for value in [None, Some(""), Some("0"), Some("true"), Some("01")] {
+            assert!(
+                !debug_flag_enabled(value.map(OsStr::new)),
+                "{value:?} must not enable debug"
+            );
+        }
+        assert!(preview_progress_visible(true, true));
+        assert!(!preview_progress_visible(false, true));
+        assert!(!preview_progress_visible(true, false));
+        assert!(!preview_progress_visible(false, false));
+    }
+
+    #[test]
+    fn a_pending_preview_is_not_reported_as_a_failure() {
+        assert!(preview_failure_visible(true, false));
+        assert!(!preview_failure_visible(true, true));
+        assert!(!preview_failure_visible(false, false));
+        assert!(!preview_failure_visible(false, true));
+    }
 
     /// The icon and tooltip follow the space the toggle switches
     /// from — Local shows a box, World the globe — and each names the

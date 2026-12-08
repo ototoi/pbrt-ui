@@ -22,6 +22,7 @@ fn create_with(
                 after: None,
                 definition: None,
                 view,
+                node_id: None,
             }],
         )
         .unwrap()
@@ -149,7 +150,7 @@ fn oriented_world(preset: presets::BuiltinPreset, up: Axis) -> math::Mat4 {
         })
         .expect("the preset creates a shape");
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    evaluated.nodes[shape].start
+    evaluated.nodes[shape].transform
 }
 
 #[test]
@@ -365,6 +366,7 @@ fn a_degenerate_camera_view_is_refused() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [0., 0., 0.],
                     look_at: [0., 0., 0.],
@@ -428,18 +430,17 @@ fn the_camera_becomes_the_render_camera_only_when_none_is_set() {
     assert_ne!(change.created[0], existing_id);
 }
 
-/// with a viewport view, a shape preset's scope opens with the
-/// placement states — a Translate to the view's look-at point and a
-/// uniform Scale of a tenth of the eye's distance to it — ahead of the
-/// preset's own rotation, so the shape lands where the user is
-/// looking, sized to stay in frame.
+/// with a viewport view, a shape preset's scope opens with a Translate
+/// that puts its own bottom on the zero plane, and its size lives in the
+/// shape's parameters — no Scale node.
 #[test]
-fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
+fn a_shape_preset_with_a_view_grounds_and_sizes_through_parameters() {
     let view = PresetView {
         position: [10., 2., 3.],
         look_at: [4., 0.5, -2.],
     };
     let distance: f64 = (6.0f64 * 6.0 + 1.5 * 1.5 + 5.0 * 5.0).sqrt();
+    let size = two_digits(distance / 10.);
     let document = ProjectDocument::new("Placed shape");
     let world = scene(&document).world;
     let mut session = ProjectSession::new(document).unwrap();
@@ -456,75 +457,154 @@ fn a_shape_preset_with_a_view_opens_with_the_placement_states() {
             "{}: the scope holds its members in creation order",
             preset.name
         );
+        let expected_translation = if preset.id == presets::SHAPE_CUBE.id {
+            [
+                view.look_at[0],
+                view.look_at[1] + size / 2.,
+                view.look_at[2],
+            ]
+        } else {
+            view.look_at
+        };
         assert_eq!(
             scene(session.document()).nodes[&change.created[1]].data,
             NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Translate(view.look_at)),
-            },
-            "{}: the Translate opens the preset's own scope",
-            preset.name
-        );
-        assert_eq!(
-            scene(session.document()).nodes[&change.created[2]].data,
-            NodeKind::State {
-                operation: StateOperation::Transform(TransformOperation::Scale(
-                    [distance / 10.; 3]
+                operation: StateOperation::Transform(TransformOperation::Translate(
+                    expected_translation
                 )),
             },
-            "{}: the Scale follows the Translate, a tenth of the eye's distance",
+            "{}: the Translate grounds the shape on the zero plane",
             preset.name
         );
-        if preset.id == presets::SHAPE_DISK.id {
-            assert!(
-                matches!(
-                    &scene(session.document()).nodes[&change.created[3]].data,
-                    NodeKind::State {
-                        operation: StateOperation::Transform(TransformOperation::Rotate { .. })
-                    }
-                ),
-                "{}: the preset's own rotation keeps its place after the placement",
-                preset.name
-            );
-        }
         assert!(
-            matches!(
-                &scene(session.document()).nodes[change.created.last().unwrap()].data,
-                NodeKind::Entity {
-                    entity: EntityKind::Shape,
-                    ..
+            !change.created.iter().any(|id| matches!(
+                scene(session.document()).nodes[id].data,
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Scale(_))
                 }
-            ),
-            "{}: the shape still closes the members",
+            )),
+            "{}: no Scale node carries the size",
             preset.name
         );
-        // The evaluated body sits at the look-at point, sized by the view.
         let shape = *change.created.last().unwrap();
+        let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&shape].data
+        else {
+            panic!("{}: the shape closes the members", preset.name);
+        };
+        if preset.id == presets::SHAPE_CUBE.id {
+            let ParameterValues::Assets(ids) = &parameters
+                .iter()
+                .find(|parameter| parameter.name == "filename")
+                .unwrap()
+                .values
+            else {
+                panic!("cube filename")
+            };
+            assert_ne!(ids[0], builtin_assets::CUBE_MESH.id);
+            let asset = &session.document().assets[&ids[0]];
+            assert_eq!(asset.media_type, mesh::MEDIA_TYPE);
+            assert!(asset.location.starts_with("Meshes/"));
+        } else {
+            let radius = parameters
+                .iter()
+                .find(|parameter| parameter.name == "radius")
+                .and_then(|parameter| match &parameter.values {
+                    ParameterValues::Floats(values) => match values.as_slice() {
+                        [FloatValue::Finite(value)] => Some(*value),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap();
+            assert!((radius - size).abs() < 1e-9);
+            assert!(matches!(
+                scene(session.document()).nodes[&change.created[2]].data,
+                NodeKind::State {
+                    operation: StateOperation::Transform(TransformOperation::Rotate { .. })
+                }
+            ));
+        }
         let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-        let origin = evaluated.nodes[&shape].start.transform_point([0., 0., 0.]);
+        let origin = evaluated.nodes[&shape]
+            .transform
+            .transform_point([0., 0., 0.]);
         assert!(
-            (origin[0] - view.look_at[0]).abs() < 1e-9
-                && (origin[1] - view.look_at[1]).abs() < 1e-9
-                && (origin[2] - view.look_at[2]).abs() < 1e-9,
-            "{} sits at {origin:?}, not the look-at point",
+            (0..3).all(|axis| (origin[axis] - expected_translation[axis]).abs() < 1e-9),
+            "{} sits at {origin:?}, not {expected_translation:?}",
             preset.name
         );
-        if preset.id == presets::SHAPE_CUBE.id {
-            let edge = evaluated.nodes[&shape].start.transform_point([1., 0., 0.]);
-            let span = ((edge[0] - origin[0]) * (edge[0] - origin[0])
-                + (edge[1] - origin[1]) * (edge[1] - origin[1])
-                + (edge[2] - origin[2]) * (edge[2] - origin[2]))
-                .sqrt();
-            assert!(
-                (span - distance / 10.).abs() < 1e-9,
-                "the unit edge scales to a tenth of the eye's distance: {span}"
-            );
-        }
     }
+}
+
+/// A view-sized cube generates its own mesh asset. Undo must remove that
+/// asset with the folder the same transaction created, not leave a mesh
+/// whose parent folder no longer exists.
+#[test]
+fn undoing_a_view_sized_cube_removes_its_generated_asset_and_folder() {
+    let mut document = ProjectDocument::new("Cube undo");
+    document.folders.remove("Meshes");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let before_assets = session.document().assets.clone();
+    let before_folders = session.document().folders.clone();
+    create_with(
+        &mut session,
+        presets::SHAPE_CUBE.id,
+        world,
+        Some(PresetView {
+            position: [0., 0., 10.],
+            look_at: [0., 0., 0.],
+        }),
+    );
+    assert!(session.document().folders.contains("Meshes"));
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.location == "Meshes/Cube.mesh"),
+        "the generated cube mesh is in the document"
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets, before_assets);
+    assert_eq!(session.document().folders, before_folders);
+}
+
+/// When Meshes/ already exists, undo keeps the folder and removes only
+/// the generated cube asset.
+#[test]
+fn undoing_a_view_sized_cube_keeps_an_existing_meshes_folder() {
+    let document = ProjectDocument::new("Cube undo");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let before_assets = session.document().assets.clone();
+    assert!(session.document().folders.contains("Meshes"));
+    create_with(
+        &mut session,
+        presets::SHAPE_CUBE.id,
+        world,
+        Some(PresetView {
+            position: [0., 0., 10.],
+            look_at: [0., 0., 0.],
+        }),
+    );
+    assert!(
+        session
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.location == "Meshes/Cube.mesh"),
+        "the generated cube mesh is in the document"
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().assets, before_assets);
+    assert!(session.document().folders.contains("Meshes"));
 }
 
 /// the view is in world space, so under a transformed parent the
 /// placement is converted into the parent's local space — the shape
-/// still lands at the look-at point, a tenth of the eye's distance big.
+/// still lands under the look-at point, a tenth of the eye's distance
+/// big, with its bottom on the parent's zero plane.
 #[test]
 fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let view = PresetView {
@@ -537,6 +617,9 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let mut session = ProjectSession::new(document).unwrap();
     // An empty group moved and scaled: a transformed parent.
     let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    let parent_transform = project::math::Mat4::translation(100., 0., 0.)
+        .compose(project::math::Mat4::rotation(30., 0., 1., 0.))
+        .compose(project::math::Mat4::scale(3., 3., 3.));
     session
         .apply(
             &session.revision(),
@@ -553,24 +636,163 @@ fn a_placed_shape_under_a_transformed_parent_lands_at_the_look_at() {
     let change = create_with(&mut session, presets::SHAPE_CUBE.id, parent, Some(view));
     let shape = *change.created.last().unwrap();
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    let origin = evaluated.nodes[&shape].start.transform_point([0., 0., 0.]);
-    let edge = evaluated.nodes[&shape].start.transform_point([1., 0., 0.]);
+    let origin = evaluated.nodes[&shape]
+        .transform
+        .transform_point([0., 0., 0.]);
+    let edge = evaluated.nodes[&shape]
+        .transform
+        .transform_point([1., 0., 0.]);
+    let inverse = project::math::inverse(parent_transform).unwrap();
+    let local_view = PresetView {
+        position: inverse.transform_point(view.position),
+        look_at: inverse.transform_point(view.look_at),
+    };
+    let local_size = ((0..3)
+        .map(|axis| (local_view.position[axis] - local_view.look_at[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt())
+        / 10.;
+    let local_size = two_digits(local_size);
+    let expected_local = [
+        local_view.look_at[0],
+        local_view.look_at[1] + local_size / 2.,
+        local_view.look_at[2],
+    ];
+    let expected = parent_transform.transform_point(expected_local);
     assert!(
-        (0..3).all(|i| (origin[i] - view.look_at[i]).abs() < 1e-9),
-        "the cube sits at {origin:?}, not the look-at point"
+        (0..3).all(|i| (origin[i] - expected[i]).abs() < 1e-9),
+        "the cube sits at {origin:?}, not {expected:?}"
     );
     let span = (0..3)
         .map(|i| (edge[i] - origin[i]).powi(2))
         .sum::<f64>()
         .sqrt();
+    // The node transform stays scale 1; the view size is in the cube's
+    // generated vertices, so a local unit edge only carries the parent's
+    // scale 3.
     assert!(
-        (span - distance / 10.).abs() < 1e-9,
-        "the unit edge spans a tenth of the eye's distance in world space: {span}"
+        (span - 3.).abs() < 1e-9,
+        "the node transform keeps scale 1: {span}"
+    );
+    let _ = distance;
+}
+
+/// The view is world space. Under a parent that turns the scene's up
+/// away from world up, the grounding offset must be converted back into
+/// the parent's local space, so the shape's world-space lowest point
+/// still rests on the floor.
+#[test]
+fn a_placed_sphere_under_a_rotated_parent_rests_on_the_floor() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Rotated parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 180.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let change = create_with(&mut session, presets::SHAPE_SPHERE.id, parent, Some(view));
+    let shape = *change.created.last().unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let center = evaluated.nodes[&shape]
+        .transform
+        .transform_point([0., 0., 0.]);
+    let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&shape].data else {
+        panic!("the preset creates a sphere");
+    };
+    let radius = parameters
+        .iter()
+        .find(|parameter| parameter.name == "radius")
+        .and_then(|parameter| match &parameter.values {
+            ParameterValues::Floats(values) => match values.as_slice() {
+                [FloatValue::Finite(value)] => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let bottom = center[1] - radius;
+    assert!(
+        (bottom - view.look_at[1]).abs() < 1e-9,
+        "the sphere's world-space bottom is {bottom}, not the floor {}",
+        view.look_at[1]
+    );
+}
+
+/// A cube's lowest world-space point is a corner once its parent turns
+/// it, not the middle of a face.
+#[test]
+fn a_placed_cube_under_a_tilted_parent_rests_on_its_lowest_corner() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Tilted parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 45.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let change = create_with(&mut session, presets::SHAPE_CUBE.id, parent, Some(view));
+    let shape = *change.created.last().unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let world_from_shape = evaluated.nodes[&shape].transform;
+    let parent_world = evaluated.nodes[&parent].transform;
+    let inverse = project::math::inverse(parent_world).unwrap();
+    let local_view = PresetView {
+        position: inverse.transform_point(view.position),
+        look_at: inverse.transform_point(view.look_at),
+    };
+    let size = two_digits(
+        (0..3)
+            .map(|axis| (local_view.position[axis] - local_view.look_at[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            / 10.,
+    );
+    let mut lowest = f64::INFINITY;
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            for z in [-1., 1.] {
+                let corner =
+                    world_from_shape.transform_point([x * size / 2., y * size / 2., z * size / 2.]);
+                lowest = lowest.min(corner[1]);
+            }
+        }
+    }
+    assert!(
+        (lowest - view.look_at[1]).abs() < 1e-6,
+        "the cube's world-space lowest corner is {lowest}, not the floor {}",
+        view.look_at[1]
     );
 }
 
 /// point and directional lights rise without scaling; area-light
-/// bodies also rise and scale to one tenth of the view distance.
+/// bodies rise too, and their shape parameters carry the view size.
 #[test]
 fn light_and_area_presets_with_a_view_use_their_expected_scale() {
     let view = PresetView {
@@ -583,7 +805,8 @@ fn light_and_area_presets_with_a_view_use_their_expected_scale() {
     let up = [0., 1., 0.];
     let raised = presets::raised_light_position(view, up);
     let delta = std::array::from_fn::<_, 3, _>(|axis| view.position[axis] - view.look_at[axis]);
-    let expected_scale = delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.;
+    let expected_size =
+        two_digits(delta.iter().map(|value| value * value).sum::<f64>().sqrt() / 10.);
     for preset in [
         presets::LIGHT_POINT,
         presets::LIGHT_SPOT,
@@ -600,23 +823,46 @@ fn light_and_area_presets_with_a_view_use_their_expected_scale() {
             "{}: the Translate opens the preset's own scope",
             preset.name
         );
-        let scale = change.created[2..].iter().find_map(|member| {
-            match &scene(session.document()).nodes[member].data {
+        assert!(
+            !change.created.iter().any(|member| matches!(
+                scene(session.document()).nodes[member].data,
                 NodeKind::State {
-                    operation: StateOperation::Transform(TransformOperation::Scale(scale)),
-                } => Some(*scale),
-                _ => None,
-            }
-        });
+                    operation: StateOperation::Transform(TransformOperation::Scale(_))
+                }
+            )),
+            "{}: no Scale node carries the size",
+            preset.name
+        );
         if matches!(preset.name, "area.quad" | "area.sphere") {
-            let scale = scale.expect("area-light bodies scale with the view distance");
-            assert!(
-                scale
+            let shape = change
+                .created
+                .iter()
+                .find_map(|id| match &scene(session.document()).nodes[id].data {
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        parameters,
+                        ..
+                    } => Some(parameters),
+                    _ => None,
+                })
+                .unwrap();
+            if preset.name == "area.sphere" {
+                let radius = shape
                     .iter()
-                    .all(|value| (value - expected_scale).abs() < 1e-9)
-            );
-        } else {
-            assert_eq!(scale, None, "{} keeps its own reach", preset.name);
+                    .find(|parameter| parameter.name == "radius")
+                    .and_then(|parameter| match &parameter.values {
+                        ParameterValues::Floats(values) => match values.as_slice() {
+                            [FloatValue::Finite(value)] => Some(*value),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!((radius - expected_size).abs() < 1e-9);
+            } else {
+                let p = points(shape);
+                assert!((p[0][0] + expected_size / 2.).abs() < 1e-9);
+            }
         }
     }
 }
@@ -709,6 +955,7 @@ fn a_degenerate_view_is_refused_for_a_placed_body() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [1., 2., 3.],
                     look_at: [1., 2., 3.],
@@ -741,6 +988,7 @@ fn view_is_still_refused_for_the_group_preset() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(view),
             }],
         )
@@ -774,6 +1022,7 @@ fn create_instance(
                 after: None,
                 definition: Some(definition),
                 view,
+                node_id: None,
             }],
         )
         .unwrap()
@@ -792,7 +1041,7 @@ fn instance_preset_with_a_view_moves_to_the_look_at_point_without_scaling() {
         }),
     );
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
-    let matrix = evaluated.nodes[&change.created[1]].start;
+    let matrix = evaluated.nodes[&change.created[1]].transform;
     let origin = matrix.transform_point([0., 0., 0.]);
     assert_eq!(origin, [2., 0., -3.]);
     for (index, expected) in [1., 1., 1.].into_iter().enumerate() {
@@ -853,7 +1102,7 @@ fn instance_preset_view_is_local_to_a_moved_parent() {
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     assert_eq!(
         evaluated.nodes[&change.created[1]]
-            .start
+            .transform
             .transform_point([0., 0., 0.]),
         [2., 0., -3.]
     );
@@ -881,7 +1130,7 @@ fn instance_preset_without_a_view_stays_at_the_origin() {
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     assert_eq!(
         evaluated.nodes[&change.created[1]]
-            .start
+            .transform
             .transform_point([0., 0., 0.]),
         [0., 0., 0.]
     );
@@ -1332,4 +1581,139 @@ fn clearing_a_local_binding_keeps_a_moved_preset_group() {
         unreachable!();
     };
     assert_eq!(children, &[translate_id, binding_id, shape_id]);
+}
+
+/// Create rounds a view-sized shape to two significant digits.
+fn two_digits(value: f64) -> f64 {
+    let step = 10f64.powf(value.log10().floor() - 1.);
+    (value / step).round() * step
+}
+
+/// A light under an upside-down parent still rises along world up, aims
+/// down in world space, and gets the same power as one placed at the root.
+#[test]
+fn a_placed_spot_light_under_a_rotated_parent_rises_and_aims_in_world_space() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    let document = ProjectDocument::new("Rotated light parent");
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::SetLocalTransform {
+                node: parent,
+                value: LocalTransform::Trs(transform_trs::Trs {
+                    translation: [0.; 3],
+                    rotation_euler_degrees: [0., 0., 180.],
+                    scale: [1.; 3],
+                }),
+            }],
+        )
+        .unwrap();
+    let rotated = *create_with(&mut session, presets::LIGHT_SPOT.id, parent, Some(view))
+        .created
+        .last()
+        .unwrap();
+    let root = *create_with(&mut session, presets::LIGHT_SPOT.id, world, Some(view))
+        .created
+        .last()
+        .unwrap();
+    let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+    let floats = |node, name: &str| {
+        let NodeKind::Entity { parameters, .. } = &scene(session.document()).nodes[&node].data
+        else {
+            panic!("the preset creates a light");
+        };
+        match &parameters.iter().find(|p| p.name == name).unwrap().values {
+            ParameterValues::Floats(values) => values
+                .iter()
+                .map(|value| match value {
+                    FloatValue::Finite(value) => *value,
+                    _ => f64::NAN,
+                })
+                .collect::<Vec<_>>(),
+            _ => panic!("{name} is floats"),
+        }
+    };
+    let at = |node| {
+        let transform = evaluated.nodes[&node].transform;
+        let from = floats(node, "from");
+        let to = floats(node, "to");
+        (
+            transform.transform_point([from[0], from[1], from[2]]),
+            transform.transform_point([to[0], to[1], to[2]]),
+        )
+    };
+    let (rotated_from, rotated_to) = at(rotated);
+    let (root_from, root_to) = at(root);
+    for axis in 0..3 {
+        assert!(
+            (rotated_from[axis] - root_from[axis]).abs() < 1e-9
+                && (rotated_to[axis] - root_to[axis]).abs() < 1e-9,
+            "the light under the rotated parent sits at {rotated_from:?} aiming at {rotated_to:?}, not {root_from:?} → {root_to:?}"
+        );
+    }
+    assert!(
+        rotated_from[1] > view.look_at[1],
+        "the light rises above the target"
+    );
+    assert_eq!(floats(rotated, "power"), floats(root, "power"));
+}
+
+/// A quad area light placed above the target under a rotated or tilted
+/// parent faces down in world space, toward the target it lights.
+#[test]
+fn a_placed_quad_light_under_a_rotated_parent_faces_the_target() {
+    let view = PresetView {
+        position: [10., 2., 3.],
+        look_at: [4., 0.5, -2.],
+    };
+    for rotation in [[0., 0., 180.], [45., 0., 30.]] {
+        let document = ProjectDocument::new("Rotated quad parent");
+        let world = scene(&document).world;
+        let mut session = ProjectSession::new(document).unwrap();
+        let parent = create(&mut session, presets::GROUP_EMPTY.id, world).created[0];
+        session
+            .apply(
+                &session.revision(),
+                &[Edit::SetLocalTransform {
+                    node: parent,
+                    value: LocalTransform::Trs(transform_trs::Trs {
+                        translation: [0.; 3],
+                        rotation_euler_degrees: rotation,
+                        scale: [1.; 3],
+                    }),
+                }],
+            )
+            .unwrap();
+        let change = create_with(&mut session, presets::AREA_QUAD.id, parent, Some(view));
+        let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
+        let shape = change
+            .created
+            .iter()
+            .copied()
+            .find(|node| {
+                matches!(
+                    &scene(session.document()).nodes[node].data,
+                    NodeKind::Entity {
+                        entity: EntityKind::Shape,
+                        ..
+                    }
+                )
+            })
+            .expect("the preset creates the quad shape");
+        let transform = evaluated.nodes[&shape].transform;
+        let origin = transform.transform_point([0., 0., 0.]);
+        let tip = transform.transform_point([0., 1., 0.]);
+        let normal: Vec<f64> = (0..3).map(|axis| tip[axis] - origin[axis]).collect();
+        assert!(origin[1] > view.look_at[1], "{rotation:?}: the quad rises");
+        assert!(
+            (normal[0].abs() < 1e-9) && (normal[1] + 1.).abs() < 1e-9 && (normal[2].abs() < 1e-9),
+            "{rotation:?}: the quad's emitting side faces {normal:?}, not down"
+        );
+    }
 }

@@ -140,8 +140,8 @@ pub struct SetProjectCameraParams {
     pub expected_view_revision: Revision,
     pub camera: crate::view::Camera,
 }
-/// Adjust size, display mode or time of the shared native view; `None` fields
-/// keep their current value.
+/// Adjust size or display mode of the shared native view; `None` fields keep
+/// their current value. `time`, when present, must be zero.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigureProjectViewParams {
@@ -158,6 +158,12 @@ pub struct ExportProjectParams {
     pub destination: String,
     #[serde(default)]
     pub scene: Option<SceneId>,
+    /// Timeline asset for a single-frame animated export. Requires
+    /// `time_seconds`; omit both for the static base pose.
+    #[serde(default)]
+    pub timeline: Option<Uuid>,
+    #[serde(default)]
+    pub time_seconds: Option<f64>,
 }
 
 /// Build the preview geometry package for a snapshot directly (no text
@@ -195,6 +201,8 @@ fn default_stage_assets() -> bool {
 pub struct ProjectPreviewTransformsParams {
     pub project: ProjectRef,
     pub base_revision: Revision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_generation: Option<u64>,
 }
 /// Pin an editable snapshot and render its scene camera or an explicit view.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,8 +233,8 @@ pub struct CaptureProjectParams {
     /// default) captures the stored shared view exactly as before; `scene`
     /// captures the scene's own camera at the Film's aspect ratio (long
     /// side 1280, the framed stand-in without a usable scene camera),
-    /// keeping only the shared view's mode and time. Refused together
-    /// with an explicit `view`, like render's camera.
+    /// keeping only the shared view's mode. Refused together with an explicit
+    /// `view`, like render's camera.
     #[serde(default)]
     pub camera: Option<RenderCamera>,
     /// Output linear diffuse reflectance without lighting or film exposure.
@@ -256,7 +264,10 @@ fn page_limit() -> usize {
 /// `inside`/`outside` on shapes and lights, but a camera uses one `binding`
 /// for its ray medium (PBRT's outside value) and an
 /// opaque `preserved_inside` value. Editing a camera binding preserves that
-/// inside value for file round-tripping.
+/// inside value for file round-tripping. A shape's `skin` component exposes
+/// `joints` (node ids in mesh joint order), matching `joint_labels`, one
+/// `inverse_bind` matrix per joint, and `joint_count`; a `bone` component is
+/// the empty marker of a skeleton joint. Both are read-only here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeView {
@@ -644,6 +655,64 @@ pub struct Parameter {
     pub color_space: Option<String>,
     pub values: ParameterValues,
 }
+/// One operation of `edit_animation_timeline`. The session validates the
+/// resulting timeline before replacing the staged payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnimationTimelineOperation {
+    AddTrack {
+        binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Change the shown name only; the binding stays.
+    RenameTrack {
+        binding: String,
+        name: String,
+    },
+    /// Rebind the track to another Animator binding.
+    SetTrackBinding {
+        binding: String,
+        to: String,
+    },
+    RemoveTrack {
+        binding: String,
+    },
+    /// Without `binding`, the track is the clip's `default_binding` (or its
+    /// file name), created when missing.
+    PlaceClip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+        clip: Uuid,
+        start_seconds: f64,
+    },
+    MovePlacement {
+        placement: Uuid,
+        binding: String,
+        start_seconds: f64,
+    },
+    RemovePlacement {
+        placement: Uuid,
+    },
+    SetTiming {
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        duration_seconds: Option<f64>,
+    },
+}
+
+/// One operation of `edit_camera_keys` (the historical wire name): record
+/// the node's base TRS and, for a camera, its fov; delete the keys at a time;
+/// or move them to another time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CameraKeyOperation {
+    Record { time_seconds: f64 },
+    Delete { time_seconds: f64 },
+    Move { from_seconds: f64, to_seconds: f64 },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectEdit {
@@ -697,6 +766,23 @@ pub enum ProjectEdit {
     CreateFolder {
         path: String,
     },
+    CreateAnimationTimeline {
+        /// Optional caller-chosen id, so a create and its first timeline edit
+        /// can share one apply (and one undo step).
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
+        location: String,
+    },
+    EditAnimationTimeline {
+        timeline: Uuid,
+        operation: AnimationTimelineOperation,
+    },
+    EditCameraKeys {
+        timeline: Uuid,
+        binding: String,
+        operation: CameraKeyOperation,
+    },
     MoveFolder {
         from: String,
         to: String,
@@ -711,6 +797,11 @@ pub enum ProjectEdit {
     SetNodeActive {
         node_id: Uuid,
         active: bool,
+    },
+    /// Attach (or with `null`, remove) the node's Animator binding.
+    SetAnimator {
+        node_id: Uuid,
+        binding: Option<String>,
     },
     RenameResource {
         resource_id: Uuid,
@@ -763,6 +854,10 @@ pub enum ProjectEdit {
         definition: Option<Uuid>,
         #[serde(default)]
         view: Option<PresetView>,
+        /// Temporary identity for immediately unpacking an object instance
+        /// in the same transaction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<Uuid>,
     },
     /// create one resource. Omitting `parameters`
     /// fills every constant default of the table that the dependency
@@ -840,6 +935,14 @@ pub enum ProjectEdit {
     /// Convert a scene group into an ObjectDefinition and replace it with an instance.
     MakeObjectDefinition {
         node_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Create a new ObjectDefinition from a scene group while keeping that
+    /// editable scene hierarchy in place.
+    CopyObjectDefinition {
+        node_id: Uuid,
+        folder: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },

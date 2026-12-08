@@ -172,6 +172,8 @@ pub(crate) fn resource_in(
         // a logical-path-only origin cannot survive save/read-back - and the
         // dirty check compares the live document with the saved read-back.
         origin: None,
+
+        references: Vec::new(),
     };
     let mut staging = ImportStaging::new_in(staging_base)?;
     let staged_source = converted_file

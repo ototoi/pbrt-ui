@@ -36,12 +36,24 @@ pub fn preview_from_program(
     options: ParseOptions,
     cache: &mut GeometryCache,
 ) -> Result<PreviewGeometry, SceneParseError> {
+    resolve_preview(program, entity_of, root_dir, options, cache)
+        .map(ResolvedPreview::into_preview_geometry)
+}
+
+/// Prepare an emitted program in memory without publishing a package. The
+/// supplied origin table binds project draws independently of source order.
+pub fn resolve_preview(
+    program: PreviewProgram,
+    entity_of: Option<&BTreeMap<u32, protocol::EntityId>>,
+    root_dir: &Path,
+    options: ParseOptions,
+    cache: &mut GeometryCache,
+) -> Result<ResolvedPreview, SceneParseError> {
     let PreviewProgram {
         directives,
-        origins,
+        origins: _,
         sources,
     } = program;
-    let _ = origins;
     analyze(
         Document {
             directives,
@@ -54,17 +66,14 @@ pub fn preview_from_program(
     )
 }
 
-/// The shared analysis pipeline below both entries; also called by
-/// `parse_scene_with_cache` with an empty origin table. The origin table
-/// rides along unchanged on the text path.
-#[allow(clippy::too_many_arguments)]
+/// Shared analysis for direct programs and text parses.
 pub(super) fn analyze(
     document: Document,
     entity_of: Option<&BTreeMap<u32, protocol::EntityId>>,
     root_dir: &Path,
     options: &ParseOptions,
     cache: &mut GeometryCache,
-) -> Result<PreviewGeometry, SceneParseError> {
+) -> Result<ResolvedPreview, SceneParseError> {
     let Declarations {
         shapes,
         mut diagnostics,
@@ -76,10 +85,15 @@ pub(super) fn analyze(
         film_exposure,
         named_materials,
     } = declarations::collect(document, entity_of)?;
-    let (mut manifest, mut blobs, scene_bounds) = geometry::build(
+    let geometry::GeometryOutput {
+        mut manifest,
+        mut blobs,
+        scene_bounds,
+        mesh_keys,
+        object_bounds,
+    } = geometry::build(
         shapes,
         &instances,
-        &camera,
         root_dir,
         options,
         cache,
@@ -260,10 +274,22 @@ pub(super) fn analyze(
         }
     }
     manifest.camera = camera;
-    Ok(PreviewGeometry {
+    let appearance_keys = appearance_keys(&manifest);
+    let structure_key = resolved_key(
+        &manifest
+            .draws
+            .iter()
+            .map(|draw| (draw_identity(draw), draw.reverse_orientation))
+            .collect::<Vec<_>>(),
+    );
+    Ok(ResolvedPreview {
         manifest,
         blobs,
         diagnostics,
+        mesh_keys,
+        object_bounds,
+        appearance_keys,
+        structure_key,
     })
 }
 
@@ -357,4 +383,131 @@ pub(super) fn resolve_referenced_asset(
         .find(|c| c.is_file())
         .cloned()
         .ok_or_else(|| SceneParseError::unreadable(filename, "file is missing"))
+}
+
+/// Prepared preview data and the input keys used to compare resources across
+/// project revisions. Package export uses the same prepared records.
+#[derive(Clone, Debug)]
+pub struct ResolvedPreview {
+    pub manifest: protocol::geometry::GeometryManifest,
+    pub blobs: BTreeMap<String, Vec<u8>>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Keys used by the tessellation cache, indexed by mesh identity.
+    pub mesh_keys: BTreeMap<u64, String>,
+    /// Bounds in the rebased object space of the vertex buffer.
+    pub object_bounds: BTreeMap<u64, protocol::Bounds>,
+    pub appearance_keys: BTreeMap<String, String>,
+    pub structure_key: String,
+}
+
+impl ResolvedPreview {
+    /// The stable preview mesh id for a project node's shape directive, when
+    /// this preview actually contains that mesh. Mesh ids derive from the
+    /// shape node's entity id, so unrelated node edits keep them stable.
+    pub fn mesh_id_for_entity(&self, entity: &protocol::EntityId) -> Option<u64> {
+        let mesh_id = super::geometry::stable_mesh_id(entity);
+        self.manifest
+            .meshes
+            .iter()
+            .any(|mesh| mesh.mesh_id == mesh_id)
+            .then_some(mesh_id)
+    }
+
+    pub fn into_preview_geometry(self) -> PreviewGeometry {
+        PreviewGeometry {
+            manifest: self.manifest,
+            blobs: self.blobs,
+            diagnostics: self.diagnostics,
+        }
+    }
+}
+
+fn resolved_key<T: serde::Serialize>(value: &T) -> String {
+    let json = serde_json::to_vec(value).expect("preview key values are JSON serializable");
+    format!("{:x}", sha2::Sha256::digest(json))
+}
+
+fn draw_identity(
+    draw: &protocol::geometry::DrawRecord,
+) -> (Option<&protocol::EntityId>, u64, Option<u32>) {
+    let entity = draw.instance_use_id.as_ref().or(draw.entity_id.as_ref());
+    // Text scenes have no project entity table. Project draws use the
+    // placement node together with the mesh identity of the defining shape.
+    (
+        entity,
+        draw.mesh_id,
+        entity.is_none().then_some(draw.pick_id),
+    )
+}
+
+fn appearance_keys(manifest: &protocol::geometry::GeometryManifest) -> BTreeMap<String, String> {
+    let mut keys = BTreeMap::new();
+    let blob = |key: &str| manifest.blobs.get(key).map(|record| record.sha256.as_str());
+    let material_keys: Vec<_> = manifest
+        .materials
+        .iter()
+        .map(|record| {
+            resolved_key(&(
+                &record.resource_id,
+                &record.name,
+                &record.implementation,
+                &record.parameters,
+            ))
+        })
+        .collect();
+    // Table order participates in renderer lookup and budget decisions.
+    keys.insert("materials".into(), resolved_key(&material_keys));
+    let textures: Vec<_> = manifest
+        .textures
+        .iter()
+        .map(|record| {
+            let name = format!("texture/{}/{}", record.value_type, record.name);
+            (
+                &record.name,
+                &record.value_type,
+                &record.implementation,
+                &record.parameters,
+                &record.world_from_texture,
+                blob(&name),
+            )
+        })
+        .collect();
+    keys.insert("textures".into(), resolved_key(&textures));
+    let lights: Vec<_> = manifest
+        .lights
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            (
+                &record.entity_id,
+                &record.implementation,
+                &record.parameters,
+                blob(&format!("light/{index}")),
+            )
+        })
+        .collect();
+    keys.insert("lights".into(), resolved_key(&lights));
+    let draws: Vec<_> = manifest
+        .draws
+        .iter()
+        .map(|draw| {
+            let material = draw
+                .material_id
+                .and_then(|id| material_keys.get(id as usize));
+            let area = draw
+                .area_light
+                .as_ref()
+                .map(|area| (&area.implementation, &area.parameters));
+            (
+                draw_identity(draw),
+                material,
+                draw.interface,
+                area,
+                &draw.emitter_shape,
+                &draw.alpha,
+            )
+        })
+        .collect();
+    keys.insert("draws".into(), resolved_key(&draws));
+    keys
 }

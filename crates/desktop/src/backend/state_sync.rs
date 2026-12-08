@@ -12,6 +12,25 @@ pub(super) fn should_foreground_project_preview(
     activation_changed || scene_changed
 }
 
+/// The project status line in its user-facing form and its developer detail.
+/// Directive/resource counts and the preview backend are implementation
+/// details: users see the project title and whether it has unsaved changes.
+pub(super) fn project_status_lines(
+    mode: &str,
+    title: &str,
+    node_count: u64,
+    resource_count: u64,
+    dirty: bool,
+    preview: &str,
+) -> (String, String) {
+    let dirty = if dirty { " · unsaved changes" } else { "" };
+    let user = format!("{mode}: {title}{dirty}");
+    let debug = format!(
+        "{mode}: {title} · {node_count} directive nodes · {resource_count} resources{dirty} · native preview {preview}"
+    );
+    (user, debug)
+}
+
 pub(super) fn preview_slot_path(
     reference: &Value,
     project_folder: Option<&std::path::Path>,
@@ -37,6 +56,34 @@ pub(super) fn preview_slot_path(
 impl Display {
     pub(super) fn sync_state(&mut self) {
         if let Ok(state) = request(&self.core, Method::AppGetState, json!({})) {
+            let generation = state["animation_pose_generation"].as_u64().unwrap_or(0);
+            let generation_changed = generation != self.animation_pose_generation;
+            if generation_changed {
+                // AppGetState only carries the generation; fetch the frame
+                // that belongs to it before a preview update is tagged.
+                let animation_project = state["project"]["context"]["project"].clone();
+                let refreshed = animation_project.is_object()
+                    && request(
+                        &self.core,
+                        Method::AnimationState,
+                        json!({"project":animation_project}),
+                    )
+                    .ok()
+                    .map(|animation_state| {
+                        self.apply_animation_state_value(&animation_state, Instant::now());
+                        self.publish_animation_state(
+                            animation_project.clone(),
+                            animation_state,
+                            false,
+                        );
+                    })
+                    .is_some();
+                if !refreshed {
+                    self.animation_pose_generation = generation;
+                }
+            } else {
+                self.animation_pose_generation = generation;
+            }
             let project = state.get("project").cloned().unwrap_or(Value::Null);
             if project != self.last_project {
                 let previous = self.last_project["context"]["project"].clone();
@@ -52,6 +99,12 @@ impl Display {
                 let current = &self.last_project["context"]["project"];
                 let same_activation = current["project_id"] == previous["project_id"]
                     && current["activation"] == previous["activation"];
+                if !same_activation {
+                    // An animation state published before this project update
+                    // was dropped by the window as belonging to another
+                    // project; forget it so the next poll sends it again.
+                    self.animation_state_cache = Value::Null;
+                }
                 if up != previous_up && same_activation {
                     self.camera.up = up.vector();
                     if !protocol::view::camera_is_valid(&self.camera.to_protocol()) {
@@ -77,6 +130,15 @@ impl Display {
                     self.last_project.clone(),
                 ) {
                     Ok(state) => {
+                        let film_aspect = state.active_scene.and_then(|scene| {
+                            super::core_client::film_aspect(
+                                &self.core,
+                                &self.last_project["context"]["project"],
+                                &scene.to_string(),
+                            )
+                            .ok()
+                        });
+                        let _ = self.tx.send(Update::FilmAspect(film_aspect));
                         let render_camera_label = state.active_scene.and_then(|scene| {
                             request(
                                 &self.core,
@@ -124,10 +186,17 @@ impl Display {
                 let activation_changed = previous["project_id"] != reference["project_id"]
                     || previous["activation"] != reference["activation"];
                 let scene_changed = previous_scene != self.last_project["active_scene"];
+                if previous != reference || scene_changed {
+                    self.pose_needs_sync = false;
+                }
                 if activation_changed || scene_changed {
                     // The kept scene camera belongs to the old scene; Align View
                     // to Scene Camera waits for the new preview to set it.
                     self.scene_camera = None;
+                    self.preview_ready = false;
+                    self.project_preview_key = None;
+                    self.project_geometry = None;
+                    self.clear_preview_gpu();
                 }
                 if activation_changed {
                     self.synced_mode = None;
@@ -187,9 +256,8 @@ impl Display {
                     self.project_pick_nodes.clear();
                     self.project_tree_snapshot = Value::Null;
                     self.project_object_bounds.clear();
+                    self.project_base_object_bounds.clear();
                     self.project_camera_owner = None;
-                    // The renderer lives on the GPU worker; drops are requests.
-                    let _ = self.gpu.requests.send(gpu::GpuRequest::Clear);
                     let _ = self.tx.send(Update::ProjectInspector(
                         json!({"message":"Select a project node"}),
                     ));
@@ -214,7 +282,7 @@ impl Display {
                             queued_request: None,
                         });
                     }
-                    let _ = self.gpu.requests.send(gpu::GpuRequest::Clear);
+                    self.clear_preview_gpu();
                     let _ = self.tx.send(Update::PreviewUnavailable(None));
                     let _ = self.tx.send(Update::ProjectTree(json!({"nodes":[]})));
                     if let Ok(scenes) = request(
@@ -235,144 +303,14 @@ impl Display {
                 }
                 if reference.is_object() && !self.last_project["active_scene"].is_null() {
                     let key = project_preview_key(&reference, &self.last_project["active_scene"]);
-                    // A key change within one
-                    // activation goes to the transform fast path first; a
-                    // fast answer retargets the installed draws without a
-                    // preview job, and the full rebuild below stays the
-                    // fallback for everything it declines.
-                    let transform_fast_path = self.project_preview_key.as_deref() != Some(&key)
-                        && self.try_transform_fast_path(
-                            &key,
-                            &reference,
-                            activation_changed,
-                            scene_changed,
-                        );
-                    if self.project_preview_key.as_deref() != Some(&key) && !transform_fast_path {
+                    if self.project_preview_key.as_deref() != Some(&key) {
                         self.foreground_preview_pending |=
                             should_foreground_project_preview(activation_changed, scene_changed);
-                        self.preview_ready = false;
-                        self.project_geometry = None;
-                        // One stable slot per project activation:
-                        // repeated edits publish over it instead of paying a
-                        // fresh directory every revision. The activation change
-                        // moves to a new slot and cleanup retires the old one.
-                        // A reference without its id or activation keeps the
-                        // old default name instead of stopping the display.
-                        let project_folder =
-                            self.last_project["path"].as_str().map(std::path::Path::new);
-                        let cache_root = project_folder
-                            .is_none()
-                            .then(project::cache_directory)
-                            .transpose()
-                            .ok()
-                            .flatten();
-                        let directory =
-                            preview_slot_path(&reference, project_folder, cache_root.as_deref());
-                        let Some(directory) = directory else {
-                            let _ = self.tx.send(Update::Status(
-                                "Project preview needs an available cache directory".into(),
-                            ));
-                            return;
-                        };
-                        if !preview_sweep::initialize_base(
-                            directory.parent().unwrap(),
-                            project_folder.is_none(),
-                        ) {
-                            let _ = self.tx.send(Update::Status(
-                                "Project preview directory is unavailable".into(),
-                            ));
-                            return;
-                        }
-                        preview_sweep::acquire_slot(directory.parent().unwrap(), &directory);
-                        let destination = directory.to_string_lossy().into_owned();
-                        let content_store = preview_sweep::store_path_for_slot(&directory)
-                            .to_string_lossy()
-                            .into_owned();
-                        // The slot may only be cleared and republished once
-                        // every in-flight job on it is terminal: a cancelled
-                        // publisher past its final checkpoint would otherwise
-                        // keep the replacement's exclusive publish from
-                        // landing. Park the request with the running job, or
-                        // with the cleanup entry already waiting on this slot.
-                        let parked = match self
-                            .project_preview_cleanup
-                            .iter_mut()
-                            .find(|entry| entry.directory == destination)
-                        {
-                            Some(entry) => {
-                                // Supersede whatever request was parked here.
-                                entry.queued_request = Some((reference.clone(), destination));
-                                true
-                            }
-                            None if self.project_preview_job.is_some() => {
-                                let (job_id, job_directory) =
-                                    self.project_preview_job.take().unwrap();
-                                let _ = request(
-                                    &self.core,
-                                    Method::JobCancel,
-                                    json!({"job_id":job_id}),
-                                );
-                                self.project_preview_cleanup.push(PreviewCleanup {
-                                    job_id,
-                                    directory: job_directory,
-                                    queued_request: Some((reference.clone(), destination)),
-                                });
-                                true
-                            }
-                            None => false,
-                        };
-                        if parked {
-                            // The retry queue owns the next request; nothing
-                            // claims the key until the slot is free.
-                            self.project_preview_key = None;
-                            let _ = self
-                                .tx
-                                .send(Update::Status("Preparing native project preview…".into()));
-                        } else {
-                            // Exports publish by renaming onto this slot; clear
-                            // any previous revision's bundle first.
-                            let remove_started = Instant::now();
-                            let _ = std::fs::remove_dir_all(&directory);
-                            preview_timing::record("remove_slot", remove_started, None, &key, None);
-                            if let Some(destination) = directory.to_str() {
-                                match request(
-                                    &self.core,
-                                    Method::ProjectPreview,
-                                    json!({"project":reference,"destination":destination,"store":content_store,"stage_assets":false}),
-                                ) {
-                                    Ok(started) => {
-                                        if let Some(job_id) = started["job_id"].as_str() {
-                                            self.project_preview_job = Some((
-                                                job_id.to_owned(),
-                                                directory.to_string_lossy().into_owned(),
-                                            ));
-                                            self.project_preview_key = Some(key);
-                                            if self.foreground_preview_pending {
-                                                self.foreground_jobs.push((
-                                                    job_id.to_owned(),
-                                                    "Preparing preview".into(),
-                                                    0,
-                                                ));
-                                                self.foreground_preview_pending = false;
-                                            }
-                                            let _ = self.tx.send(Update::Status(
-                                                "Preparing native project preview…".into(),
-                                            ));
-                                        }
-                                    }
-                                    Err(error) => {
-                                        self.foreground_preview_pending = false;
-                                        self.fail_current_camera_preview();
-                                        let _ = self.tx.send(Update::PreviewUnavailable(Some(
-                                            format!("Project preview export: {error}"),
-                                        )));
-                                        self.project_preview_key = Some(key);
-                                        let _ = self.tx.send(Update::Status(format!(
-                                            "Project preview export: {error}"
-                                        )));
-                                    }
-                                }
-                            }
+                        let handled = self.preview_update.is_some()
+                            || self.start_preview_update(&key, &reference);
+                        if !handled {
+                            self.pose_needs_sync = state["animation_timeline_selected"] == true;
+                            self.start_preview_package(key, &reference);
                         }
                     }
                     if reference != previous {
@@ -410,21 +348,6 @@ impl Display {
                                             page["next_offset"].as_u64(),
                                         );
                                     }
-                                }
-                                if let Ok(definitions) =
-                                    project_definition_roots(&self.core, &reference)
-                                    && let Some(roots) = tree["nodes"].as_array_mut()
-                                {
-                                    roots.push(json!({
-                                        "id":"@object-definitions",
-                                        "label":"Object Definitions",
-                                        "kind":"definition_section",
-                                        "object":"definition_section",
-                                        "child_count":definitions.len(),
-                                        "loaded":true,
-                                        "children":definitions,
-                                        "more_offset":null,
-                                    }))
                                 }
                                 let mut tree = tree;
                                 if let Some(geometry) = self.project_geometry.as_ref()
@@ -480,10 +403,9 @@ impl Display {
                     }
                     self.project_preview_key = None;
                     self.project_camera_owner = None;
-                    self.project_time = 0.;
                     self.project_geometry = None;
                     self.preview_ready = false;
-                    let _ = self.gpu.requests.send(gpu::GpuRequest::Clear);
+                    self.clear_preview_gpu();
                     self.selected_project_node = None;
                     let _ = self.tx.send(Update::ProjectTree(Value::Null));
                     let _ = self.tx.send(Update::ProjectInspector(
@@ -521,6 +443,9 @@ impl Display {
                     }
                 }
             }
+            self.pose_needs_sync |=
+                generation_changed && self.last_project["active_scene"].is_string();
+            self.sync_preview_pose();
             if state != self.last_state {
                 if !self.last_state.is_null()
                     && state["layout_revision"] != self.last_state["layout_revision"]
@@ -534,24 +459,23 @@ impl Display {
                     } else {
                         "Project"
                     };
-                    format!(
-                        "{mode}: {} · {} directive nodes · {} resources{} · native preview {}",
+                    let preview = if self.preview_ready {
+                        "ready"
+                    } else if self.project_preview_job.is_some() || self.preview_update.is_some() {
+                        "updating"
+                    } else {
+                        "unavailable"
+                    };
+                    let (status, debug) = project_status_lines(
+                        mode,
                         state["project"]["title"].as_str().unwrap_or("Untitled"),
                         state["project"]["node_count"].as_u64().unwrap_or(0),
                         state["project"]["resource_count"].as_u64().unwrap_or(0),
-                        if state["project"]["dirty"] == true {
-                            " · unsaved changes"
-                        } else {
-                            ""
-                        },
-                        if self.preview_ready {
-                            "ready"
-                        } else if self.project_preview_job.is_some() {
-                            "updating"
-                        } else {
-                            "unavailable"
-                        }
-                    )
+                        state["project"]["dirty"] == true,
+                        preview,
+                    );
+                    let _ = self.tx.send(Update::Debug(format!("[debug] {debug}")));
+                    status
                 } else {
                     "Open a project or a PBRT scene to begin".into()
                 };
@@ -566,12 +490,166 @@ impl Display {
             }
         }
     }
+
+    pub(super) fn start_preview_package(&mut self, key: String, reference: &Value) {
+        self.preview_ready = false;
+        self.project_geometry = None;
+        // One stable slot per project activation:
+        // repeated edits publish over it instead of paying a
+        // fresh directory every revision. The activation change
+        // moves to a new slot and cleanup retires the old one.
+        // A reference without its id or activation keeps the
+        // old default name instead of stopping the display.
+        let project_folder = self.last_project["path"].as_str().map(std::path::Path::new);
+        let cache_root = project_folder
+            .is_none()
+            .then(project::cache_directory)
+            .transpose()
+            .ok()
+            .flatten();
+        let directory = preview_slot_path(reference, project_folder, cache_root.as_deref());
+        let Some(directory) = directory else {
+            let _ = self.tx.send(Update::Status(
+                "Project preview needs an available cache directory".into(),
+            ));
+            return;
+        };
+        if !preview_sweep::initialize_base(directory.parent().unwrap(), project_folder.is_none()) {
+            let _ = self.tx.send(Update::Status(
+                "Project preview directory is unavailable".into(),
+            ));
+            return;
+        }
+        preview_sweep::acquire_slot(directory.parent().unwrap(), &directory);
+        let destination = directory.to_string_lossy().into_owned();
+        let content_store = preview_sweep::store_path_for_slot(&directory)
+            .to_string_lossy()
+            .into_owned();
+        // The slot may only be cleared and republished once
+        // every in-flight job on it is terminal: a cancelled
+        // publisher past its final checkpoint would otherwise
+        // keep the replacement's exclusive publish from
+        // landing. Park the request with the running job, or
+        // with the cleanup entry already waiting on this slot.
+        let parked = match self
+            .project_preview_cleanup
+            .iter_mut()
+            .find(|entry| entry.directory == destination)
+        {
+            Some(entry) => {
+                // Supersede whatever request was parked here.
+                entry.queued_request = Some((reference.clone(), destination));
+                true
+            }
+            None if self.project_preview_job.is_some() => {
+                let (job_id, job_directory) = self.project_preview_job.take().unwrap();
+                let _ = request(&self.core, Method::JobCancel, json!({"job_id":job_id}));
+                self.project_preview_cleanup.push(PreviewCleanup {
+                    job_id,
+                    directory: job_directory,
+                    queued_request: Some((reference.clone(), destination)),
+                });
+                true
+            }
+            None => false,
+        };
+        if parked {
+            // The retry queue owns the next request; nothing
+            // claims the key until the slot is free.
+            self.project_preview_key = None;
+            let _ = self
+                .tx
+                .send(Update::Status("Preparing native project preview…".into()));
+        } else {
+            // Exports publish by renaming onto this slot; clear
+            // any previous revision's bundle first.
+            let remove_started = Instant::now();
+            let _ = std::fs::remove_dir_all(&directory);
+            preview_timing::record("remove_slot", remove_started, None, &key, None);
+            if let Some(destination) = directory.to_str() {
+                match request(
+                    &self.core,
+                    Method::ProjectPreview,
+                    json!({"project":reference,"destination":destination,"store":content_store,"stage_assets":false}),
+                ) {
+                    Ok(started) => {
+                        if let Some(job_id) = started["job_id"].as_str() {
+                            self.project_preview_job =
+                                Some((job_id.to_owned(), directory.to_string_lossy().into_owned()));
+                            self.project_preview_key = Some(key);
+                            if self.foreground_preview_pending {
+                                self.foreground_jobs.push((
+                                    job_id.to_owned(),
+                                    "Preparing preview".into(),
+                                    0,
+                                ));
+                                self.foreground_preview_pending = false;
+                            }
+                            let _ = self
+                                .tx
+                                .send(Update::Status("Preparing native project preview…".into()));
+                        }
+                    }
+                    Err(error) => {
+                        self.foreground_preview_pending = false;
+                        self.fail_current_camera_preview();
+                        let _ = self.tx.send(Update::PreviewUnavailable(Some(format!(
+                            "Project preview export: {error}"
+                        ))));
+                        self.project_preview_key = Some(key);
+                        let _ = self
+                            .tx
+                            .send(Update::Status(format!("Project preview export: {error}")));
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_preview_gpu(&mut self) {
+        self.preview_update = None;
+        self.applied_preview_ids = Default::default();
+        self.bone_segments.clear();
+        let _ = self.tx.send(Update::BoneGizmos(Vec::new()));
+        let _ = self.gpu.requests.send(gpu::GpuRequest::Clear);
+    }
+
+    /// Bring the installed preview up to the current requested pose.
+    pub(super) fn sync_preview_pose(&mut self) {
+        if !self.pose_needs_sync || self.preview_update.is_some() {
+            return;
+        }
+        let reference = self.last_project["context"]["project"].clone();
+        if !reference.is_object() || self.last_project["active_scene"].is_null() {
+            self.pose_needs_sync = false;
+            return;
+        }
+        let key = project_preview_key(&reference, &self.last_project["active_scene"]);
+        if self.start_preview_update(&key, &reference) {
+            self.pose_needs_sync = false;
+        }
+    }
 }
 
 #[cfg(test)]
 mod selection_tests {
-    use super::node_selection_is_gone;
+    use super::{node_selection_is_gone, project_status_lines};
     use protocol::{ErrorCode, ErrorPayload};
+
+    #[test]
+    fn project_status_keeps_counts_and_preview_plumbing_out_of_the_user_line() {
+        let (user, debug) = project_status_lines("Project", "Cornell Box", 118, 7, true, "ready");
+        assert_eq!(user, "Project: Cornell Box · unsaved changes");
+        assert!(!user.contains("directive nodes"));
+        assert!(!user.contains("native preview"));
+        assert_eq!(
+            debug,
+            "Project: Cornell Box · 118 directive nodes · 7 resources · unsaved changes · native preview ready"
+        );
+
+        let (clean, _) = project_status_lines("Viewer", "Scene", 1, 0, false, "unavailable");
+        assert_eq!(clean, "Viewer: Scene");
+    }
 
     #[test]
     fn only_a_confirmed_missing_node_clears_inspector_selection() {

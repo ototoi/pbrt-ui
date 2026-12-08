@@ -89,6 +89,32 @@ fn float(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| value["value"].as_f64())
 }
 
+/// The number a row's field holds, for the sentinel checks.
+fn row_number(row: &Row) -> Option<f64> {
+    match &row.field {
+        Field::Number { value, .. } => value.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Whether `row` currently sits at its "not set" sentinel. PBRT spells
+/// an absent optional value with a sentinel: negative power (and
+/// illuminance), `focaldistance 1000000`, `halffov -1`, and optional
+/// rows with no constant default at all (`frameaspectratio`,
+/// `screenwindow`, …). Such a value is shown as "not set" rather than
+/// its raw sentinel; editing it still declares a real value.
+pub fn is_unset(row: &Row) -> bool {
+    match row.name.as_str() {
+        "power" | "illuminance" => {
+            return row_number(row).is_some_and(|value| value < 0.);
+        }
+        "focaldistance" => return row_number(row) == Some(1_000_000.),
+        "halffov" => return row_number(row).is_some_and(|value| value < 0.),
+        _ => {}
+    }
+    !row.declared && row.hint == "not set"
+}
+
 /// The three-float geometric types the document accepts (r4 also reads
 /// the bare vector / normal).
 const GEOMETRIC: &[&str] = &["vector", "vector3", "point3", "normal", "normal3"];
@@ -756,6 +782,14 @@ pub fn rows(page: &Value) -> Vec<Row> {
             hint: String::new(),
             parameter: parameter.clone(),
         });
+    }
+    // A sentinel default means "not set", not a value: drop the raw
+    // "default -1" / "default 1000000" hint so the row can show the
+    // friendly not-set state instead.
+    for row in &mut rows {
+        if !row.declared && is_unset(row) && row.hint.starts_with("default ") {
+            row.hint.clear();
+        }
     }
     mark_conductor_ignored(&mut rows, &implementation);
     rows
@@ -3522,6 +3556,89 @@ mod tests {
         {
             serde_json::from_value::<protocol::project::ProjectEdit>(edit.clone())
                 .unwrap_or_else(|error| panic!("{error}: {edit}"));
+        }
+    }
+
+    /// PBRT's "not set" sentinels read as unset whether the table's
+    /// default or an explicit declaration carries them; a real value
+    /// never does, and the raw sentinel hint is dropped.
+    #[test]
+    fn sentinel_values_read_as_not_set() {
+        let power = spec(
+            "power",
+            json!(["float"]),
+            json!({"value_type":"float","values":[-1.0]}),
+            "constant",
+        );
+        let focaldistance = spec(
+            "focaldistance",
+            json!(["float"]),
+            json!({"value_type":"float","values":[1e6]}),
+            "constant",
+        );
+        let halffov = spec(
+            "halffov",
+            json!(["float"]),
+            json!({"value_type":"float","values":[-1.0]}),
+            "constant",
+        );
+        let frameaspectratio = spec("frameaspectratio", json!(["float"]), Value::Null, "none");
+        let scale = spec(
+            "scale",
+            json!(["float"]),
+            json!({"value_type":"float","values":[1.0]}),
+            "constant",
+        );
+        let page = json!({
+            "parameters":[],
+            "schema":[power, focaldistance, halffov, frameaspectratio, scale],
+        });
+        let table_rows = rows(&page);
+        for name in ["power", "focaldistance", "halffov", "frameaspectratio"] {
+            let row = table_rows.iter().find(|row| row.name == name).unwrap();
+            assert!(is_unset(row), "{name} default is a sentinel");
+        }
+        assert_eq!(
+            table_rows
+                .iter()
+                .find(|row| row.name == "power")
+                .unwrap()
+                .hint,
+            "",
+            "the raw sentinel default is not spelled out"
+        );
+        let scale = table_rows.iter().find(|row| row.name == "scale").unwrap();
+        assert!(!is_unset(scale), "a real default is a value");
+
+        // An explicit sentinel declaration is just as unset.
+        let declared_power = spec(
+            "power",
+            json!(["float"]),
+            json!({"value_type":"float","values":[-1.0]}),
+            "constant",
+        );
+        let page = json!({
+            "parameters":[declared("power","float","floats",json!([{"kind":"finite","value":-1.0}]))],
+            "schema":[declared_power],
+        });
+        let row = &rows(&page)[0];
+        assert!(row.declared);
+        assert!(is_unset(row));
+
+        // A real value is set, including a zero power.
+        let page = json!({
+            "parameters":[declared("power","float","floats",json!([{"kind":"finite","value":0.0}]))],
+            "schema":[spec("power", json!(["float"]), Value::Null, "none")],
+        });
+        assert!(!is_unset(&rows(&page)[0]));
+
+        // Only the exact focus-distance sentinel is unset; a farther focus is a value.
+        for (distance, unset) in [(1_000_000.0, true), (2_000_000.0, false)] {
+            let page = json!({
+                "parameters":[declared("focaldistance","float","floats",json!([{"kind":"finite","value":distance}]))],
+                "schema":[spec("focaldistance", json!(["float"]), Value::Null, "none")],
+            });
+            assert_eq!(is_unset(&rows(&page)[0]), unset, "{distance}");
         }
     }
 

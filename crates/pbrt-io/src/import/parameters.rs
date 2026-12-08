@@ -410,6 +410,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 sha256: object.sha256.clone(),
                 size: object.size,
                 origin,
+                references: Vec::new(),
             },
         );
         self.object_assets.insert(object, id);

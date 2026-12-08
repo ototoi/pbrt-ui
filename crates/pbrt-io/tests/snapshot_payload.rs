@@ -16,6 +16,8 @@ fn staging_reads_retained_snapshot_bytes_after_delete_save_and_session_close() {
         sha256: format!("{:x}", Sha256::digest(bytes)),
         size: bytes.len() as u64,
         origin: None,
+
+        references: Vec::new(),
     };
     document.assets.insert(asset.id, asset.clone());
     document.folders.insert("Data".into());

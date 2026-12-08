@@ -238,6 +238,20 @@ impl Workspace {
         );
     }
 
+    pub(super) fn contents_new_timeline(&mut self, cx: &mut Context<Self>) {
+        let folder = contents_tree::target_folder(self.contents_selection(cx).as_ref());
+        let taken = self.session.read(cx).contents.names_in(&folder);
+        let location = join(
+            &folder,
+            &contents_tree::unique_name(&taken, "Timeline", ".timeline"),
+        );
+        self.apply(
+            vec![json!({"kind":"create_animation_timeline","location":location})],
+            Follow::SelectResource { folder },
+            cx,
+        );
+    }
+
     /// Contents ▸ New: create one resource of this
     /// implementation. The selected Contents folder aims the creation —
     /// the Assets root when that is the selection — and the result is
@@ -517,7 +531,7 @@ impl Workspace {
     }
 }
 
-fn node_label(tree: &Value, id: &str) -> Option<String> {
+pub(super) fn node_label(tree: &Value, id: &str) -> Option<String> {
     fn find(nodes: &[Value], id: &str) -> Option<String> {
         for node in nodes {
             if node["id"].as_str() == Some(id) {
@@ -533,6 +547,34 @@ fn node_label(tree: &Value, id: &str) -> Option<String> {
         None
     }
     find(tree["nodes"].as_array()?, id)
+}
+
+/// The Animator binding a Hierarchy node would drag with: its existing
+/// Animator's binding, or its label (the existing bind flow adds the
+/// Animator). `None` when the node has neither.
+pub(super) fn node_binding(tree: &Value, id: &str) -> Option<(String, bool)> {
+    fn find<'a>(nodes: &'a [Value], id: &str) -> Option<&'a Value> {
+        nodes.iter().find_map(|node| {
+            if node["id"].as_str() == Some(id) {
+                return Some(node);
+            }
+            find(
+                node["children"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+                id,
+            )
+        })
+    }
+    let node = find(tree["nodes"].as_array()?, id)?;
+    if let Some(binding) = node["animator"].as_str() {
+        return Some((binding.to_owned(), true));
+    }
+    node["label"]
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .map(|label| (label.to_owned(), false))
 }
 
 /// The one destructive confirmation shared by Contents and resource

@@ -736,6 +736,8 @@ mod tests {
             sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         let asset_id = asset.id;
         document.assets.insert(asset_id, asset);
@@ -801,6 +803,8 @@ mod tests {
             sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         };
         let asset_id = asset.id;
         document.assets.insert(asset_id, asset);

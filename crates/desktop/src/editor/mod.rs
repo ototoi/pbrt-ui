@@ -7,7 +7,9 @@ mod components;
 mod contents_thumbnails;
 pub(crate) mod contents_tree;
 mod create_menu;
-pub(crate) use create_menu::{align_camera_edits_for_type, view_from_camera};
+pub(crate) use create_menu::{
+    align_camera_edit_with_up, align_camera_edits_for_type, view_from_camera,
+};
 pub(crate) mod dialogs;
 pub(crate) mod document;
 mod edit_feedback;
@@ -18,7 +20,6 @@ mod editor_panels;
 mod graph_layout;
 mod graph_selection;
 mod hierarchy;
-mod image_display;
 mod implementation_menu;
 mod instance_drop;
 mod jobs;
@@ -49,12 +50,15 @@ mod session;
 mod spectrum_editor;
 mod start_screen;
 mod status;
+mod timeline;
+#[cfg(test)]
+mod timeline_tests;
 mod toolbar;
 mod transform_form;
 mod workspace;
 use crate::backend::Backend;
+use gpui_kit::component::dock::DockArea;
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::{dock::DockArea, slider::SliderState};
 use gpui_kit::*;
 use protocol::project::ProjectState;
 use scene_view::PreviewMode;
@@ -71,6 +75,11 @@ actions!(
         NoTool,
         ToggleGizmoSpace,
         ToggleGizmoPivot,
+        PlaybackPlayPause,
+        PlaybackFrameBack,
+        PlaybackFrameForward,
+        PlaybackStart,
+        PlaybackEnd,
     ]
 );
 
@@ -94,6 +103,8 @@ struct Session {
     render_image: Option<Arc<RenderImage>>,
     render_artifact: Option<protocol::ArtifactId>,
     render_camera_label: Option<String>,
+    /// Active Film aspect (width / height) for the Scene render frame.
+    film_aspect: Option<f64>,
     render_project: serde_json::Value,
     render_mean_luminance: Option<f64>,
     /// How much of the shown image a running render has published,
@@ -107,6 +118,9 @@ struct Session {
     backend: Backend,
     scene_key: String,
     messages: Vec<String>,
+    /// Last developer-only Console line, so a debug detail that repeats on
+    /// every state poll is recorded once.
+    last_debug_message: String,
     status: String,
     /// Why the last open or import failed; the Start screen shows it until
     /// a document opens.
@@ -117,6 +131,10 @@ struct Session {
     /// The camera the shown frame was drawn with.
     view_camera: Option<scene_view::ViewerCamera>,
     preview_update: session::PreviewUpdate,
+    /// Near/far mode for the Scene preview. Persisted per project in the
+    /// `.pbrtui/preview-clipping.json` desktop UI sidecar.
+    pub(super) preview_clipping: crate::preview_clipping::PreviewClipping,
+    preview_clipping_target: session::PreviewClippingTarget,
     /// The retained image belongs to the previous revision and is display-only.
     stale_frame: bool,
     preview_error: Option<String>,
@@ -124,11 +142,10 @@ struct Session {
     /// an uncommitted move never stays on screen.
     gizmo_reset: bool,
     preview_mode: PreviewMode,
-    time_slider: Entity<SliderState>,
-    supported_times: Vec<f64>,
-    view_time: f64,
     project: ProjectState,
     project_tree: serde_json::Value,
+    /// Bone gizmo lines for the current preview pose (world space).
+    bone_segments: Vec<protocol::preview_update::BoneSegment>,
     /// project_id / activation that `project_tree` was loaded for.
     tree_scope: String,
     project_search_query: String,
@@ -149,6 +166,36 @@ struct Session {
     thumbnail_slot_active: bool,
     thumbnail_done_pending: Option<String>,
     thumbnail_visible_at: Option<std::time::Instant>,
+    /// Session-only animation state, timeline list and the selected payload
+    /// the Timeline panel draws.
+    pub(super) animation_state: Option<protocol::commands::AnimationState>,
+    /// Frames skipped by wall-clock playback during the current play run.
+    pub(super) animation_dropped_frames: u64,
+    pub(super) animation_timelines: Vec<serde_json::Value>,
+    /// Clip id → file name for the selected timeline's bands.
+    pub(super) animation_clip_names: std::collections::BTreeMap<String, String>,
+    pub(super) animation_timeline: Option<project::AnimationTimeline>,
+    pub(super) animation_timeline_id: Option<String>,
+    /// The clip selected in the Timeline; the Inspector shows and edits it.
+    pub(super) selected_timeline_placement: Option<uuid::Uuid>,
+    pub(super) animation_timeline_error: Option<String>,
+    /// Transport loop preference shared by the Scene and Timeline panels;
+    /// the Loop button and the next play request use this value.
+    pub(super) loop_enabled: bool,
+    pub(super) animation_timeline_revision: Option<protocol::Revision>,
+    /// Clip payloads for the selected timeline's key markers.
+    pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
+    /// Viewport-only camera follow state (never saved or sent on the wire).
+    pub(super) follow_camera: Option<project::NodeId>,
+    /// Debounce for the follow-mode wheel/pinch commit.
+    pub(super) follow_wheel: session::FollowWheelCommit,
+    pub(super) follow_camera_label: Option<String>,
+    /// Latest-only ruler scrub: at most one seek is in flight.
+    pub(super) animation_scrub_pending: Option<f64>,
+    pub(super) animation_scrub_in_flight: bool,
+    /// Latest requested seek time, in flight or queued; relative frame
+    /// steps accumulate against it until the seek settles.
+    pub(super) animation_seek_target: Option<f64>,
     /// `project.list_scenes` for the current revision.
     project_scenes: serde_json::Value,
     /// `project.list_presets` for the current activation.
@@ -228,6 +275,9 @@ struct Session {
     /// Folded Inspector component kinds and where they are kept.
     folded: components::Folded,
     folded_path: Option<PathBuf>,
+    /// Inspector Details sections the user opened, keyed by component.
+    /// UI-only: never saved in the project or the per-user fold file.
+    inspector_details_open: std::collections::BTreeSet<String>,
     /// Show transforms as a 4×4 matrix instead of TRS. Display only.
     transform_matrix: bool,
     /// Messages under Inspector fields: rejections and overwritten typing.
@@ -250,10 +300,11 @@ pub(super) enum PanelKind {
     Console,
     Render,
     Jobs,
+    Timeline,
 }
 impl PanelKind {
     /// Every panel, in the order `Workspace.panels` holds them.
-    const ALL: [PanelKind; 7] = [
+    const ALL: [PanelKind; 8] = [
         Self::Hierarchy,
         Self::Scene,
         Self::Render,
@@ -261,6 +312,7 @@ impl PanelKind {
         Self::Contents,
         Self::Console,
         Self::Jobs,
+        Self::Timeline,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -271,6 +323,7 @@ impl PanelKind {
             Self::Console => "Console",
             Self::Render => "Render",
             Self::Jobs => "Jobs",
+            Self::Timeline => "Timeline",
         }
     }
 }
@@ -279,9 +332,10 @@ struct EditorPanel {
     /// The inspected node's local-transform form.
     transform_forms: Vec<(String, String, Entity<transform_form::TransformForm>)>,
     /// Read-only side-by-side endpoint fields for the selected AnimatedTransform.
-    animated_transform_form: Option<(String, Entity<transform_form::AnimatedTransformForm>)>,
     ///.
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
+    /// The Animator component's binding field, keyed by node and binding.
+    animator_input: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     /// The Inspector header's label field.
     label_input: Option<(
         String,
@@ -314,6 +368,10 @@ struct EditorPanel {
     object_definition_drag: Rc<Cell<bool>>,
     last_mouse: Option<Point<Pixels>>,
     navigation_drag: Option<panels::scene::CameraDrag>,
+    /// A follow-mode orbit/pan drag in progress, and whether it moved.
+    /// Release commits one camera edit when both are true.
+    follow_drag: bool,
+    follow_drag_moved: bool,
     fly_keys: panels::scene::FlyKeys,
     fly_clock: panels::scene::FlyClock,
     /// The Scene gizmo's hovered handle, keyed by the node it was
@@ -330,10 +388,19 @@ struct EditorPanel {
     gizmo_tool: scene_view::preview::gizmo::Tool,
     gizmo_space: panels::scene::Space,
     gizmo_center: bool,
+    /// Scene viewport snap toggle; Ctrl inverts it for one drag.
+    snap_enabled: bool,
     overlays_visible: bool,
-    overlays_path: Option<std::path::PathBuf>,
+    /// `.pbrtui/viewport-overlays.json`: per-viewport overlay and snap
+    /// preferences. UI state only, never the project format.
+    viewport_state_path: Option<std::path::PathBuf>,
+    /// Scene toolbar: the render film's aspect frame over the viewport.
+    render_frame_visible: bool,
     /// When the Jobs panel first saw each job, and its final elapsed time.
     job_times: std::collections::HashMap<String, (std::time::Instant, Option<std::time::Duration>)>,
+    timeline: timeline::TimelinePanel,
+    /// The Inspector's editable start field for the selected clip.
+    timeline_start_input: Option<timeline::TimelineStartEdit>,
 }
 struct Workspace {
     layout_revision: u64,

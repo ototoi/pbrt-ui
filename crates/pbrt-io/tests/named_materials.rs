@@ -170,7 +170,7 @@ fn a_resolved_forward_reference_exports_with_the_material_defined_first() {
     )
     .unwrap();
     let destination = home.path().join("bundle");
-    export_project(&session.snapshot(), &store, &destination, || false).unwrap();
+    export_project(&session.snapshot(), &store, &destination, None, || false).unwrap();
     let text = fs::read_to_string(destination.join("scene.pbrt")).unwrap();
     let definition = text.find("MakeNamedMaterial \"light\"").expect(&text);
     // The newline keeps this off the Make… definition line itself.

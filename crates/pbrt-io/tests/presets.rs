@@ -77,6 +77,7 @@ fn presets_create_previewable_and_exportable_nodes() {
                     parent: world,
                     after: None,
                     definition: (preset.id == presets::INSTANCE_OBJECT.id).then_some(definition),
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -86,7 +87,8 @@ fn presets_create_previewable_and_exportable_nodes() {
     snapshot.document().validate().unwrap();
     evaluate(&snapshot.scene_view().unwrap()).unwrap();
 
-    let text = export_project(&snapshot, &store, &temp.path().join("text"), || false).unwrap();
+    let text =
+        export_project(&snapshot, &store, &temp.path().join("text"), None, || false).unwrap();
     let exported = read_document_with_options(
         &text,
         ReadOptions {
@@ -164,6 +166,7 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 parent: world,
                 after: None,
                 definition: Some(definition),
+                node_id: None,
                 view: None,
             }],
         )
@@ -179,6 +182,7 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 parent: root,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: Some(PresetView {
                     position: [5., 0., 10.],
                     look_at: [5., 0., 0.],
@@ -200,7 +204,9 @@ fn definition_preset_placement_is_local_to_its_first_instance() {
                 } => Some(*position),
                 _ => None,
             });
-    assert_eq!(local_translation, Some([0., 0., 0.]));
+    // The sphere's radius is a tenth of the 10-unit view distance, and
+    // its bottom rests on the look-at point's plane.
+    assert_eq!(local_translation, Some([0., 1., 0.]));
 
     let snapshot = session.snapshot();
     let bundle = temp.path().join("preview");
@@ -245,6 +251,7 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -258,6 +265,7 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -309,7 +317,8 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
         )
         .unwrap(),
     );
-    let path = export_project(&snapshot, &store, &temp.path().join("text"), || false).unwrap();
+    let path =
+        export_project(&snapshot, &store, &temp.path().join("text"), None, || false).unwrap();
     let exported = read_document_with_options(
         &path,
         ReadOptions {
@@ -335,8 +344,8 @@ fn make_object_definition_exports_the_group_as_object_begin_and_instance() {
 #[test]
 fn unpacked_instance_preserves_preview_draw_transform_and_material() {
     use project::{
-        ActiveSamples, CapturedGraphics, CapturedTransform, DeclarationState, MaterialBinding,
-        StateOperation, TransformOperation,
+        CapturedGraphics, CapturedTransform, DeclarationState, MaterialBinding, StateOperation,
+        TransformOperation,
     };
 
     let temp = tempfile::tempdir().unwrap();
@@ -426,8 +435,6 @@ fn unpacked_instance_preserves_preview_draw_transform_and_material() {
             transform: Some(CapturedTransform {
                 start: project::math::Mat4::translation(2., 0., 0.).0,
                 end: project::math::Mat4::translation(2., 0., 0.).0,
-                active: ActiveSamples::All,
-                times: [0., 1.],
             }),
             graphics: Some(CapturedGraphics {
                 material: MaterialBinding::Default,

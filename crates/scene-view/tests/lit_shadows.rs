@@ -89,7 +89,18 @@ fn camera_moves_do_not_rerender_shadows() {
         .render(camera, 64, 64, PreviewMode::Lit, 0.0)
         .unwrap();
     assert_eq!(renderer.stats().shadow_renders, 1);
+    // The same placement is not a change: the shadow maps stay.
     renderer.update_draws(&scene.manifest.draws).unwrap();
+    renderer
+        .render(camera, 64, 64, PreviewMode::Lit, 0.0)
+        .unwrap();
+    assert_eq!(renderer.stats().shadow_renders, 1);
+    // A moved caster renders them again.
+    let mut moved = scene.manifest.draws.clone();
+    for matrix in &mut moved[0].world_from_object {
+        matrix[3] += 0.5;
+    }
+    renderer.update_draws(&moved).unwrap();
     renderer
         .render(camera, 64, 64, PreviewMode::Lit, 0.0)
         .unwrap();

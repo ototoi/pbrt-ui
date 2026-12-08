@@ -14,6 +14,7 @@ use gpui_kit::*;
 /// delete dialog's description.
 pub(in crate::editor) use project::reference_label;
 use serde_json::Value;
+use std::{cell::RefCell, rc::Rc};
 
 impl EditorPanel {
     pub(in crate::editor::panels) fn prepare_inspector(
@@ -24,8 +25,81 @@ impl EditorPanel {
         let document = self.session.read(cx).document();
         if !matches!(self.kind, PanelKind::Inspector) || document.project().is_none() {
             self.value_edit = None;
+            self.timeline_start_input = None;
             return;
         }
+        // The selected timeline clip's start field. Keep the mounted input
+        // while its placement and start are unchanged, so typing and focus
+        // survive unrelated session updates.
+        let selected_start = {
+            let session = self.session.read(cx);
+            session.selected_timeline_placement.and_then(|id| {
+                let timeline = session.animation_timeline.as_ref()?;
+                let (track, placement) = timeline.tracks.iter().find_map(|track| {
+                    track
+                        .placements
+                        .iter()
+                        .find(|placement| placement.id == id)
+                        .map(|placement| (track, placement))
+                })?;
+                Some((id, placement.start_seconds, track.binding.clone()))
+            })
+        };
+        self.timeline_start_input = match (self.timeline_start_input.take(), selected_start) {
+            (Some(existing), Some((placement, start, binding)))
+                if existing.placement == placement
+                    && existing.binding == binding
+                    && (existing.start_seconds - start).abs() < 1e-9 =>
+            {
+                Some(existing)
+            }
+            (_, Some((placement, start, binding))) => {
+                let initial = format!("{start:.3}");
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
+                let submitted = Rc::new(RefCell::new(None));
+                let session = self.session.clone();
+                let edit_binding = binding.clone();
+                cx.subscribe(&input, {
+                    let submitted = submitted.clone();
+                    let initial = initial.clone();
+                    move |_, input, event: &InputEvent, cx| {
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+                        let value = input.read(cx).value().trim().to_owned();
+                        if submitted.borrow().as_deref() == Some(value.as_str()) {
+                            return;
+                        }
+                        let Some(start) =
+                            crate::editor::timeline::edited_start_seconds(&initial, &value)
+                        else {
+                            return;
+                        };
+                        *submitted.borrow_mut() = Some(value);
+                        let binding = binding.clone();
+                        session.update(cx, |session, cx| {
+                            session.timeline_operation(
+                                serde_json::json!({
+                                    "kind": "move_placement",
+                                    "placement": placement,
+                                    "binding": binding,
+                                    "start_seconds": start,
+                                }),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+                Some(crate::editor::timeline::TimelineStartEdit {
+                    placement,
+                    binding: edit_binding,
+                    start_seconds: start,
+                    input,
+                })
+            }
+            _ => None,
+        };
         let details = self.session.read(cx).project_inspector.clone();
         let project = details["node"]["project"].clone();
         let project = if project.is_object() {
@@ -136,6 +210,7 @@ impl EditorPanel {
             self.parameter_forms.clear();
             self.transform_forms.clear();
             self.label_input = None;
+            self.timeline_start_input = None;
             return;
         }
 
@@ -144,7 +219,27 @@ impl EditorPanel {
         // A spectrum data resource's page builds none of
         // them — its Inspector shows the read-only summary instead, so
         // its wavelengths/values tables never become fields.
-        let mut pages: Vec<(Value, Value, String)> = Vec::new();
+        // The component kind of each parameter target, for friendly labels
+        // (the camera's Blur / Focus distance). The node's own target is
+        // its entity or configuration; the others name their component.
+        let own_kind = details["node"]["data"]["entity"]
+            .as_str()
+            .or(details["node"]["data"]["configuration"].as_str())
+            .or(details["resource"]["kind"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let component_kinds: std::collections::HashMap<String, String> =
+            details["node"]["components"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|component| {
+                    let id = component["parameter_target"]["id"].as_str()?;
+                    let kind = component["kind"].as_str()?;
+                    Some((id.to_owned(), kind.to_owned()))
+                })
+                .collect();
+        let mut pages: Vec<(Value, Value, String, String)> = Vec::new();
         if details["parameter_target"].is_object()
             && project::item_builds_parameter_rows(&details["item"])
         {
@@ -157,6 +252,7 @@ impl EditorPanel {
                 details["parameter_target"].clone(),
                 details["parameters"].clone(),
                 edition,
+                own_kind,
             ));
         }
         for (id, page) in details["component_parameters"]
@@ -168,19 +264,26 @@ impl EditorPanel {
                 serde_json::json!({"kind":"node","id":id}),
                 page.clone(),
                 project["revision"].as_str().unwrap_or("0").to_owned(),
+                component_kinds.get(id).cloned().unwrap_or_default(),
             ));
         }
         let items = std::rc::Rc::new(details["items"].clone());
         let mut forms = Vec::new();
-        for (target, page, edition) in pages {
+        for (target, page, edition, kind) in pages {
             let target_id = target["id"].as_str().unwrap_or_default().to_owned();
             // Build one typed field per table row (declared or greyed
             // default) and per declared parameter the table lacks.
             let scale_row = parameter_rows::dialog_scale(&parameter_rows::rows(&page));
             for row in parameter_rows::rows(&page) {
+                // The unset state is part of the key: crossing it rebuilds
+                // the field so its "not set" placeholder never lingers
+                // after a real value (or the other way round).
                 let key = format!(
-                    "{project}:{target}:{edition}:{}:{}:{}",
-                    row.value_type, row.name, row.declared
+                    "{project}:{target}:{edition}:{}:{}:{}:{}",
+                    row.value_type,
+                    row.name,
+                    row.declared,
+                    parameter_rows::is_unset(&row)
                 );
                 let form_id = format!("parameter:{target_id}:{}", row.name);
                 let reset = self
@@ -229,6 +332,7 @@ impl EditorPanel {
                             self.session.clone(),
                             target.clone(),
                             project.clone(),
+                            &kind,
                             &page,
                             row,
                             items.clone(),
@@ -317,38 +421,53 @@ impl EditorPanel {
         }
         self.transform_forms = transforms;
 
-        let mut animated_transform = None;
-        for component in details["node"]["components"]
+        // Animator binding: Enter or blur rebinds; tracks keep their names.
+        let animator = details["node"]["components"]
             .as_array()
             .into_iter()
             .flatten()
-        {
-            if component["kind"] != "transform" || !component["local"]["samples"].is_object() {
-                continue;
+            .find(|component| component["kind"] == "animator")
+            .and_then(|component| component["binding"].as_str())
+            .zip(details["node"]["node_id"].as_str())
+            .map(|(binding, node)| (binding.to_owned(), node.to_owned()));
+        self.animator_input = match animator {
+            Some((binding, node)) => {
+                let key = format!("{project}:{node}:{binding}");
+                match self.animator_input.take().filter(|(old, _)| *old == key) {
+                    Some(kept) => Some(kept),
+                    None => {
+                        let input =
+                            cx.new(|cx| InputState::new(window, cx).default_value(&binding));
+                        let session = self.session.clone();
+                        cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+                            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                                return;
+                            }
+                            let value = input.read(cx).value().trim().to_owned();
+                            if value.is_empty() || value == binding {
+                                return;
+                            }
+                            session.update(cx, |session, cx| {
+                                let project = session.project_value();
+                                session.send(
+                                    Command::Apply {
+                                        project,
+                                        edits: vec![serde_json::json!({"kind":"set_animator",
+                                            "node_id":node,"binding":value})],
+                                        follow: Follow::Nothing,
+                                        form: None,
+                                    },
+                                    cx,
+                                );
+                            });
+                        })
+                        .detach();
+                        Some((key, input))
+                    }
+                }
             }
-            let local = &component["local"];
-            let samples = &local["samples"];
-            let valid = [&samples["start"], &samples["end"]]
-                .into_iter()
-                .filter(|sample| sample["matrix"].is_array())
-                .collect::<Vec<_>>();
-            let has_trs = !valid.is_empty() && valid.iter().all(|sample| sample["trs"].is_object());
-            let matrix = show_matrix || !has_trs;
-            let key = format!("{project}:{node_id}:{matrix}:{samples}");
-            let form = self
-                .animated_transform_form
-                .as_ref()
-                .filter(|(old_key, _)| *old_key == key)
-                .map(|(_, form)| form.clone())
-                .unwrap_or_else(|| {
-                    cx.new(|cx| {
-                        transform_form::AnimatedTransformForm::new(samples, matrix, window, cx)
-                    })
-                });
-            animated_transform = Some((key, form));
-            break;
-        }
-        self.animated_transform_form = animated_transform;
+            None => None,
+        };
 
         // Label: Enter renames the node or resource.
         let label = details["resource"]["label"]
@@ -438,9 +557,12 @@ impl EditorPanel {
             .graph_value()
             .filter(|_| document.project().is_some())
             .map(|(_, owner, parameter)| (owner.to_owned(), parameter.to_owned()));
-        let content = match value_target {
-            Some((owner, parameter)) => self.value_node_page(&owner, &parameter, cx),
-            None => self.project_inspector(&details, document.is_read_only(), cx),
+        let content = match self.timeline_clip_inspector(cx) {
+            Some(page) => page,
+            None => match value_target {
+                Some((owner, parameter)) => self.value_node_page(&owner, &parameter, cx),
+                None => self.project_inspector(&details, document.is_read_only(), cx),
+            },
         };
         div()
             .id("inspector-body")

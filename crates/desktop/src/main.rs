@@ -4,9 +4,12 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod application;
 mod backend;
+mod debug;
 mod editor;
 mod editor_assets;
+mod image_display;
 mod mesh_view;
+mod preview_clipping;
 mod project_preview;
 mod project_search;
 mod project_tree;

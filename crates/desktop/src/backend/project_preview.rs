@@ -125,12 +125,84 @@ impl Display {
         self.log_lit_notes(&lit_notes);
         self.log_preview_warnings(&diagnostics);
         self.install_pick_nodes(bindings);
+        self.project_base_object_bounds = bounds.clone();
         self.project_object_bounds = bounds;
+        self.set_preview_camera(&manifest);
+        let draws = manifest.draws.len();
+        // One number for the status line: the manifest's unsupported draws
+        // plus the package's warnings. Info
+        // records are shown in the Console but never
+        // count — the project keeps what they name.
+        let unsupported = manifest.unsupported.len()
+            + diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.is_warning())
+                .count();
+        let base_draws = manifest.draws.clone();
+        let base_lights = manifest.lights.clone();
+        self.update_preview_camera_medium(&manifest);
+        self.project_geometry = Some(manifest);
+        // The transform fast path compares
+        // against this install — the untouched draws AND lights, the
+        // package slot a light move re-installs from, and the revision the
+        // preview key was built from; every job's package replaces the
+        // record wholesale. An OVERRIDE install (the fast path's own
+        // light move, keeps_transform_base) does not replace it: that
+        // manifest is the pre-move base retargeted, and the base must
+        // stay exact so the next move still applies to it.
+        if !keeps_transform_base {
+            self.project_preview_base =
+                preview_key_revision(&key).map(|revision| crate::project_preview::TransformBase {
+                    revision,
+                    draws: base_draws,
+                    lights: base_lights,
+                    slot,
+                });
+        }
+        // The edited scene replaces a committed gizmo drag. Bone lines are
+        // read from the core's current base pose; animation frames replace
+        // them with the posed lines.
+        self.gizmo_delta = None;
+        self.bone_segments = self.core.preview_bones();
+        let _ = self.tx.send(Update::BoneGizmos(self.bone_segments.clone()));
+        self.preview_ready = true;
+        self.dirty = true;
+        let _ = self.tx.send(Update::ProjectPreview {
+            key,
+            pose_only: false,
+        });
+        let _ = self.tx.send(Update::Debug(format!(
+            "[debug] Project preview: {draws} draws · {unsupported} unsupported"
+        )));
+    }
+
+    pub(super) fn update_preview_camera_medium(
+        &mut self,
+        manifest: &protocol::geometry::GeometryManifest,
+    ) {
+        let optical_depth = camera_medium_optical_depth(&self.project_tree_snapshot, manifest);
+        if let Some(tree) = self.project_tree_snapshot.as_object_mut() {
+            let field = "camera_medium_optical_depth";
+            let value = optical_depth.map(|value| json!(value));
+            if tree.get(field) == value.as_ref() {
+                return;
+            }
+            match value {
+                Some(value) => tree.insert(field.into(), value),
+                None => tree.remove(field),
+            };
+            let _ = self
+                .tx
+                .send(Update::ProjectTree(self.project_tree_snapshot.clone()));
+        }
+    }
+
+    pub(super) fn set_preview_camera(&mut self, manifest: &protocol::geometry::GeometryManifest) {
         let owner_ref = &self.last_project["context"]["project"];
         let owner = camera_preservation::ProjectOwner::from_ref(owner_ref);
         let owner_key = owner.as_ref().map(|owner| owner.key()).unwrap_or_default();
         let manifest_camera = ViewerCamera::from_manifest_up(
-            &manifest,
+            manifest,
             self.size[0] as f64 / self.size[1].max(1) as f64,
             self.scene_up(),
         );
@@ -151,64 +223,6 @@ impl Display {
             // sync or external captures keep the manifest framing.
             self.view_due = Some(Instant::now() + Duration::from_millis(300));
         }
-        if !manifest.supported_times.contains(&self.project_time) {
-            self.project_time = manifest.supported_times.first().copied().unwrap_or(0.);
-            self.view_due = Some(Instant::now() + Duration::from_millis(300));
-        }
-        let times = manifest.supported_times.clone();
-        let draws = manifest.draws.len();
-        // One number for the status line: the manifest's unsupported draws
-        // plus the package's warnings. Info
-        // records are shown in the Console but never
-        // count — the project keeps what they name.
-        let unsupported = manifest.unsupported.len()
-            + diagnostics
-                .iter()
-                .filter(|diagnostic| diagnostic.is_warning())
-                .count();
-        let base_draws = manifest.draws.clone();
-        let base_lights = manifest.lights.clone();
-        let optical_depth = camera_medium_optical_depth(&self.project_tree_snapshot, &manifest);
-        if let Some(tree) = self.project_tree_snapshot.as_object_mut() {
-            if let Some(value) = optical_depth {
-                tree.insert("camera_medium_optical_depth".into(), json!(value));
-            } else {
-                tree.remove("camera_medium_optical_depth");
-            }
-            let _ = self
-                .tx
-                .send(Update::ProjectTree(self.project_tree_snapshot.clone()));
-        }
-        self.project_geometry = Some(manifest);
-        // The transform fast path compares
-        // against this install — the untouched draws AND lights, the
-        // package slot a light move re-installs from, and the revision the
-        // preview key was built from; every job's package replaces the
-        // record wholesale. An OVERRIDE install (the fast path's own
-        // light move, keeps_transform_base) does not replace it: that
-        // manifest is the pre-move base retargeted, and the base must
-        // stay exact so the next move still applies to it.
-        if !keeps_transform_base {
-            self.project_preview_base =
-                preview_key_revision(&key).map(|revision| crate::project_preview::TransformBase {
-                    revision,
-                    draws: base_draws,
-                    lights: base_lights,
-                    slot,
-                });
-        }
-        // The edited scene replaces a committed gizmo drag.
-        self.gizmo_delta = None;
-        self.preview_ready = true;
-        self.dirty = true;
-        let _ = self.tx.send(Update::ProjectPreview {
-            key,
-            times,
-            time: self.project_time,
-        });
-        let _ = self.tx.send(Update::Status(format!(
-            "Project preview: {draws} draws · {unsupported} unsupported"
-        )));
     }
 
     /// Send the uploaded scene's Lit notes to the Console, skipping those
@@ -251,12 +265,20 @@ impl Display {
     /// Informational notes about media the preview cannot draw print the same way,
     /// without counting as unsupported.
     pub(super) fn log_preview_warnings(&mut self, diagnostics: &[scene_parse::Diagnostic]) {
+        self.log_preview_diagnostic_lines(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.is_warning() || diagnostic.is_info())
+                .map(|diagnostic| format!("Preview: {}: {}", diagnostic.code, diagnostic.message)),
+        );
+    }
+
+    pub(super) fn log_preview_diagnostic_lines(
+        &mut self,
+        diagnostics: impl IntoIterator<Item = String>,
+    ) {
         let mut lines = Vec::new();
-        for diagnostic in diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.is_warning() || diagnostic.is_info())
-        {
-            let line = format!("Preview: {}: {}", diagnostic.code, diagnostic.message);
+        for line in diagnostics {
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -325,7 +347,7 @@ impl Display {
         let answer = match request(
             &self.core,
             Method::ProjectPreviewTransforms,
-            json!({"project": reference, "base_revision": base.revision}),
+            json!({"project": reference, "base_revision": base.revision, "pose_generation": self.animation_pose_generation}),
         ) {
             Ok(answer) => answer,
             Err(_) => return false,
@@ -333,22 +355,18 @@ impl Display {
         if answer["fast"] != true {
             return false;
         }
+        if answer.get("pose_generation").and_then(Value::as_u64)
+            != Some(self.animation_pose_generation)
+        {
+            return false;
+        }
         let Ok(deltas) = serde_json::from_value::<
             BTreeMap<String, crate::project_preview::TransformDelta>,
         >(answer["deltas"].clone()) else {
             return false;
         };
-        // A delta naming a base light moves something
-        // `UpdateDraws` cannot express — Lit assembles its lights from the
-        // manifest, not from the draws — so the answer re-installs the
-        // base package with the moved lights as a
-        // manifest override, through the same install pipeline a job's
-        // package uses. The request is marked as an override so
-        // `apply_installed` keeps the base it was computed from:
-        // the on-disk package stays the base revision's, so the base —
-        // not the last move — stays what the next move applies to).
-        // A light an earlier override moved also re-installs when the answer
-        // no longer names it, or it stays stale.
+        // Recompute light placements from the installed base, including
+        // when a previous pose moved a light that this pose leaves at rest.
         let names_a_base_light = base.lights.iter().any(|light| {
             light
                 .entity_id
@@ -380,18 +398,25 @@ impl Display {
             if let Some(bounds) = crate::project_preview::draws_world_bounds(&manifest.draws) {
                 manifest.bounds = Some(bounds);
             }
-            // The key advances before the window learns it, the install
-            // carries it so the worker's result matches on arrival, and
-            // the install carries the manifest so the slot's
-            // geometry.json is not read.
+            // One placement contract for every light kind (stage 3): no
+            // per-light workaround, no manifest-override reinstall. The
+            // scene-view worker re-evaluates prepared light resources +
+            // pose; nothing is re-published.
+            if self
+                .gpu
+                .requests
+                .send(gpu::GpuRequest::UpdatePlacements {
+                    key: installed,
+                    adopt: key.to_owned(),
+                    draws: manifest.draws.clone(),
+                    lights: manifest.lights.clone(),
+                })
+                .is_err()
+            {
+                return false;
+            }
             self.gizmo_delta = None;
             self.project_preview_key = Some(key.to_owned());
-            self.enqueue_install(
-                key.to_owned(),
-                "transform-fast-path".to_owned(),
-                base.slot.clone(),
-                Some(Box::new(manifest.clone())),
-            );
             self.project_geometry = Some(manifest);
             self.dirty = true;
             // The window learns the scene's key without any job to wait
@@ -399,12 +424,7 @@ impl Display {
             // `updating`.
             let _ = self.tx.send(Update::ProjectPreview {
                 key: key.to_owned(),
-                times: self
-                    .project_geometry
-                    .as_ref()
-                    .map(|geometry| geometry.supported_times.clone())
-                    .unwrap_or_default(),
-                time: self.project_time,
+                pose_only: true,
             });
             preview_timing::record("transform_fast_path", started, None, key, None);
             return true;
@@ -450,12 +470,7 @@ impl Display {
         // the badge never appears and the next frame clears `updating`.
         let _ = self.tx.send(Update::ProjectPreview {
             key: key.to_owned(),
-            times: self
-                .project_geometry
-                .as_ref()
-                .map(|geometry| geometry.supported_times.clone())
-                .unwrap_or_default(),
-            time: self.project_time,
+            pose_only: true,
         });
         preview_timing::record("transform_fast_path", started, None, key, None);
         true

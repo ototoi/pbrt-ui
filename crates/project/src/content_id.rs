@@ -7,8 +7,8 @@
 //! the per-record editions that move on every edit, the active/default scene
 //! view state, and every cache or job status. Asset origins hash in
 //! their persisted form — the resume-origin pointer is dropped at save.
-use crate::CoordinateSystem;
 use crate::model::*;
+use crate::{Animator, CoordinateSystem};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -30,6 +30,13 @@ struct CanonicalNode<'a> {
     id: &'a NodeId,
     label: &'a str,
     origin: &'a Option<Origin>,
+    // Skipped when true so active nodes hash as before.
+    #[serde(skip_serializing_if = "is_true")]
+    active: bool,
+    animator: &'a Option<Animator>,
+    binding_override: &'a Option<String>,
+    skin: &'a Option<crate::Skin>,
+    bone: &'a Option<crate::Bone>,
     data: &'a NodeKind,
 }
 
@@ -66,6 +73,7 @@ struct CanonicalAsset<'a> {
     media_type: &'a str,
     sha256: &'a str,
     size: u64,
+    references: &'a [AssetId],
     /// The persisted origin: the resume pointer (`origin.origin`) is
     /// dropped at save, so it is not content either.
     origin: Option<CanonicalAssetOrigin<'a>>,
@@ -119,6 +127,11 @@ impl ContentId {
                             id: &node.id,
                             label: &node.label,
                             origin: &node.origin,
+                            active: node.active,
+                            animator: &node.animator,
+                            binding_override: &node.binding_override,
+                            skin: &node.skin,
+                            bone: &node.bone,
                             data: &node.data,
                         })
                     }),
@@ -129,6 +142,11 @@ impl ContentId {
                     id: &node.id,
                     label: &node.label,
                     origin: &node.origin,
+                    active: node.active,
+                    animator: &node.animator,
+                    binding_override: &node.binding_override,
+                    skin: &node.skin,
+                    bone: &node.bone,
                     data: &node.data,
                 })
             }),
@@ -163,6 +181,7 @@ impl ContentId {
                         media_type: &asset.media_type,
                         sha256: &asset.sha256,
                         size: asset.size,
+                        references: &asset.references,
                         origin,
                     })
                 },
@@ -218,4 +237,8 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
     }
     text
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }

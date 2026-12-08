@@ -1,6 +1,7 @@
 use super::*;
 use project::{ProjectSession, ProjectSnapshot, SaveReceipt};
 use protocol::project as dto;
+use std::collections::BTreeMap;
 mod asset_preview;
 mod commands;
 mod completion;
@@ -31,6 +32,7 @@ pub(crate) fn queues_project_io(method: &Method) -> bool {
             | Method::ProjectExport
             | Method::ProjectPreview
             | Method::ProjectRender
+            | Method::AnimationRenderSequence
             | Method::ProjectCapture
             | Method::ProjectPick
             | Method::ProjectOpenScene
@@ -85,6 +87,13 @@ pub(crate) enum Work {
         store_id: Uuid,
         snapshot: ProjectSnapshot,
         destination: String,
+        /// Single-frame timeline pose; `None` keeps the static export path.
+        frame: Option<pbrt_io::FramePoses>,
+    },
+    SequenceExport {
+        store_id: Uuid,
+        snapshot: ProjectSnapshot,
+        plan: crate::sequence::SequencePlan,
     },
     Preview {
         store_id: Uuid,
@@ -98,6 +107,15 @@ pub(crate) enum Work {
         /// callers' self-contained bundle) or resolve asset files in
         /// place from the store (the app's own slots).
         stage_assets: bool,
+    },
+    /// In-memory prepared resources for `preview_update`; NO package
+    /// written, NO `project.preview` job. Runs on the serial I/O thread
+    /// which owns the `ProjectStore`. `IoOutput::PreviewGeometry`.
+    PreviewUpdate {
+        store_id: Uuid,
+        snapshot: ProjectSnapshot,
+        geometry_cache: Option<std::sync::Arc<std::sync::Mutex<scene_parse::GeometryCache>>>,
+        stored_blobs: std::collections::BTreeMap<String, u64>,
     },
 }
 pub(crate) enum AddImportKind {
@@ -121,7 +139,16 @@ pub(crate) enum IoCommand {
         scene: Option<project::SceneId>,
     },
 }
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum IoOutput {
+    /// In-memory `PreviewGeometry` for `preview_update`, plus the CPU skinning
+    /// sources and base world pose read on the I/O thread.
+    PreviewGeometry {
+        preview: scene_parse::ResolvedPreview,
+        skins: BTreeMap<u64, crate::preview_update::PreparedSkin>,
+        base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+    },
+    CaptureReady,
     ArrayPrepared {
         lease: Option<Arc<project::PayloadLease>>,
     },
@@ -162,6 +189,8 @@ pub(crate) enum IoOutput {
         path: String,
         warnings: Vec<pbrt_io::ExportWarning>,
     },
+    SequencePrepared(pbrt_io::SequenceExport<'static>),
+
     Previewed {
         path: String,
         draws: usize,
@@ -169,19 +198,20 @@ pub(crate) enum IoOutput {
         warnings: Vec<pbrt_io::ExportWarning>,
     },
 }
-struct ActiveProject {
-    session: ProjectSession,
-    store_id: Uuid,
-    path: Option<String>,
-    source_path: Option<String>,
+pub(crate) struct ActiveProject {
+    pub(crate) session: ProjectSession,
+    pub(crate) store_id: Uuid,
+    pub(crate) path: Option<String>,
+    pub(crate) source_path: Option<String>,
     unregistered: Vec<String>,
     mode: dto::ProjectMode,
-    asset_root: Option<String>,
+    pub(crate) asset_root: Option<String>,
     staging_owner: Option<Arc<project::Stage>>,
     /// Mesh bounds by content hash, so repeated drops decode a mesh once.
     mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
 }
-enum Pending {
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Pending {
     ArrayEdit {
         reference: dto::ProjectRef,
         store_id: Uuid,
@@ -222,12 +252,31 @@ enum Pending {
         debug_ao: bool,
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
+        animation: Option<(Box<project::PreparedAnimation>, f64)>,
+        destination: String,
+        resources: Option<crate::preview_update::PreparedCapture>,
+        snapshot: ProjectSnapshot,
     },
     Render {
         config: crate::services::ServiceConfig,
         reference: dto::ProjectRef,
         settings: RenderSettings,
         view: Option<ViewState>,
+    },
+    SequenceRender {
+        config: crate::services::ServiceConfig,
+        plan: crate::sequence::SequencePlan,
+    },
+    PreviewUpdate {
+        snapshot: ProjectSnapshot,
+        previous_resources: Option<Arc<protocol::preview_update::PreviewResources>>,
+        request: crate::preview_update::PreviewUpdateRequest,
+        reply: std::sync::mpsc::Sender<
+            Result<
+                protocol::preview_update::PreviewUpdate,
+                crate::preview_update::PreviewUpdateError,
+            >,
+        >,
     },
     Ipr {
         config: crate::services::ServiceConfig,
@@ -236,18 +285,90 @@ enum Pending {
         view: Option<ViewState>,
     },
 }
+#[derive(Default, Clone, Debug)]
+pub(crate) struct AnimationSession {
+    pub(crate) timeline: Option<project::AssetId>,
+    pub(crate) prepared: Option<project::PreparedAnimation>,
+    pub(crate) scene: Option<project::SceneId>,
+    pub(crate) time_seconds: f64,
+    pub(crate) pose_generation: u64,
+    pub(crate) playing: bool,
+    pub(crate) looping: bool,
+    pub(crate) duration_seconds: Option<f64>,
+    pub(crate) fps: Option<u32>,
+    pub(crate) prepare_error: Option<project::AnimationDiagnostic>,
+}
+impl AnimationSession {
+    pub(crate) fn reset_for_activation(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        // Keep generations monotonic so a deselect/scene switch cannot be
+        // mistaken for an old pose by a preview consumer.
+        let pose_generation = self.pose_generation.saturating_add(1);
+        *self = Self {
+            pose_generation,
+            ..Self::default()
+        };
+    }
+}
+
+#[cfg(test)]
+mod animation_session_tests {
+    use super::AnimationSession;
+
+    #[test]
+    fn clearing_animation_advances_the_pose_generation() {
+        let mut session = AnimationSession {
+            pose_generation: 7,
+            time_seconds: 1.25,
+            playing: true,
+            ..AnimationSession::default()
+        };
+
+        session.clear();
+
+        assert_eq!(session.pose_generation, 8);
+        assert_eq!(session.time_seconds, 0.0);
+        assert!(!session.playing);
+        assert!(session.timeline.is_none());
+        assert!(session.prepared.is_none());
+    }
+
+    #[test]
+    fn clearing_animation_saturates_the_pose_generation() {
+        let mut session = AnimationSession {
+            pose_generation: u64::MAX,
+            ..AnimationSession::default()
+        };
+
+        session.clear();
+
+        assert_eq!(session.pose_generation, u64::MAX);
+    }
+}
+
+mod animation;
+
 #[derive(Default)]
 pub(crate) struct Projects {
-    active: Option<ActiveProject>,
-    activation: u64,
+    pub(crate) active: Option<ActiveProject>,
+    pub(crate) activation: u64,
     switch: Option<JobId>,
-    pending: HashMap<JobId, Pending>,
-    queue: VecDeque<IoCommand>,
+    pub(crate) pending: HashMap<JobId, Pending>,
+    pub(crate) queue: VecDeque<IoCommand>,
     /// the snapshot of the last successful app preview
     /// job of the current activation — the one base
     /// `project.preview_transforms` diffs against. One slot: advancing the
     /// activation clears it; a mismatching revision just means fallback.
     preview_base: Option<preview_transforms::PreviewBase>,
+    // Headless capture resources, independent of the desktop installation base.
+    pub(crate) capture_base: Option<crate::preview_update::CapturePreviewBase>,
+    pub(crate) animation: AnimationSession,
+    /// Prepared single resource model retained across `preview_update` calls.
+    pub(crate) prepared_preview: Option<crate::preview_update::PreparedPreview>,
+    pub(crate) preview_resource_generation: u64,
 }
 impl Projects {
     pub(crate) fn project_folder(&self) -> Option<&std::path::Path> {
@@ -265,6 +386,9 @@ impl Projects {
     fn advance_activation(&mut self) {
         self.activation += 1;
         self.preview_base = None;
+        self.capture_base = None;
+        self.prepared_preview = None;
+        self.animation.reset_for_activation();
     }
     /// Remember the snapshot of one successful `Pending::Preview` job as
     /// the preview base of the current activation.
@@ -272,8 +396,11 @@ impl Projects {
         self.preview_base = Some(preview_transforms::PreviewBase {
             activation: self.activation,
             snapshot,
+            animation_base: Default::default(),
+            compatible_revision: Default::default(),
         });
     }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -475,8 +602,12 @@ impl CoreState {
                 artifacts: vec![],
                 project: reference,
                 result: None,
+                done: None,
+                total: None,
+                last_frame_file: None,
             },
             task: control.clone(),
+            sequence_lock: None,
         });
         self.projects.pending.insert(id, pending);
         self.projects
@@ -486,6 +617,8 @@ impl CoreState {
         json!({"job_id":id})
     }
     fn project_changed(&mut self) -> Value {
+        self.projects.animation.prepared = None;
+        self.reprepare_selected_animation();
         let value = json!(self.projects.state(self.capture_attached()));
         self.emit("project.changed", None, None, value.clone());
         self.ipr_project_changed();
@@ -538,6 +671,7 @@ impl CoreState {
                 store_id,
                 snapshot,
                 destination,
+                frame: None,
             },
             Pending::Ipr {
                 config: config.clone(),

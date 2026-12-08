@@ -36,6 +36,8 @@ fn image_document() -> (ProjectDocument, AssetId, ResourceId) {
         sha256: format!("{:x}", Sha256::digest(b"image bytes")),
         size: 11,
         origin: None,
+
+        references: Vec::new(),
     };
     let resource = imagemap("wood", asset.id, 2.0);
     let ids = (asset.id, resource.id);
@@ -183,6 +185,11 @@ fn format_three_save_as_keeps_image_references_and_source_unchanged() {
     store.save(&session.snapshot()).unwrap();
     let source_meta = fs::read(path.join("Assets/Images/wood.png.meta")).unwrap();
     fs::write(path.join(".pbrtui/node-positions.json"), b"{\"layout\":1}").unwrap();
+    fs::write(
+        path.join(".pbrtui/preview-clipping.json"),
+        b"{\"version\":1,\"mode\":\"manual\",\"near\":0.1,\"far\":100}",
+    )
+    .unwrap();
     let copied = store
         .save_as_snapshot(&destination, &session.snapshot())
         .unwrap();
@@ -202,6 +209,11 @@ fn format_three_save_as_keeps_image_references_and_source_unchanged() {
         fs::read(destination.join(".pbrtui/node-positions.json")).unwrap(),
         b"{\"layout\":1}",
         "Save As keeps the node editor layout"
+    );
+    assert_eq!(
+        fs::read(destination.join(".pbrtui/preview-clipping.json")).unwrap(),
+        b"{\"version\":1,\"mode\":\"manual\",\"near\":0.1,\"far\":100}",
+        "Save As keeps the preview clipping UI state"
     );
 }
 

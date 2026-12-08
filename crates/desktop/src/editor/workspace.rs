@@ -11,13 +11,15 @@ use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
     CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
     ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsOpen, ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset,
-    CreateResource, DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, LitMode,
+    ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
+    DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId, QuitApp,
-    RedoEdit, ReloadSource, RenderCurrentView, RenderSceneCamera, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
+    OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
+    RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition,
+    RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint,
+    ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
     UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
@@ -751,18 +753,22 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let mut state = {
+        let (mut state, timeline_selected) = {
             let session = self.session.read(cx);
-            MenuState::from_parts(
-                &session.document(),
-                session.project.can_undo,
-                session.project.can_redo,
-                session.settings["settings"]["gpu"] == true,
-                session.render_start.active(),
-                &session.jobs,
-                session.preview_mode,
+            (
+                MenuState::from_parts(
+                    &session.document(),
+                    session.project.can_undo,
+                    session.project.can_redo,
+                    session.settings["settings"]["gpu"] == true,
+                    session.render_start.active(),
+                    &session.jobs,
+                    session.preview_mode,
+                ),
+                session.animation_timeline_id.is_some(),
             )
         };
+        state.animation_timeline_selected = timeline_selected;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -831,6 +837,7 @@ impl Workspace {
                 });
             state.render_camera_available =
                 super::project_actions::align_camera_target(&session.project_tree, None).is_some();
+            state.follow_camera = session.follow_camera.is_some();
             state.node_selected = state.selected_project_node
                 && session
                     .selected_project_node
@@ -873,6 +880,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let panel = self.panel(kind).clone();
+        if kind == PanelKind::Timeline {
+            panel.update(cx, |panel, cx| panel.refresh_timeline(cx));
+        }
         let id = PanelId::from(panel.entity_id());
         let ids: Vec<PanelId> = PanelKind::ALL
             .iter()
@@ -986,9 +996,12 @@ impl Workspace {
                 tabs.panel_view(panel_handle(panels[index].clone()), cx)
             })
         };
-        let [hierarchy, scene, render, bottom, inspector] = layout::DEFAULT_GROUPS;
-        let center = DockLayout::h_split()
+        let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
+        let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
+            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+        let center = DockLayout::h_split()
+            .child(left, None)
             .child(tabs(render, cx), None);
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
@@ -1038,6 +1051,20 @@ impl Workspace {
         });
     }
 
+    /// The OS file dialog could not open (no portal, or the dialog API
+    /// failed). A menu item that does nothing looks broken, so report it in
+    /// the Console/status line and as a notification.
+    fn file_dialog_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        let message = super::path_picker::failure_message(&error);
+        self.set_status(message.clone(), cx);
+        window.push_notification(
+            Notification::error(message)
+                .title("File Dialog")
+                .autohide(false),
+            cx,
+        );
+    }
+
     /// Open Project: the portal picker is folder-only, so project folders and
     /// PBRT scenes have separate entry points.
     fn open_project_picker(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1064,9 +1091,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1103,9 +1130,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1276,9 +1303,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1331,9 +1358,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1366,9 +1393,9 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_status(format!("File picker: {error:?}"), cx)
+            Err(error) => {
+                let _ = this.update_in(cx, move |this, window, cx| {
+                    this.file_dialog_failed(error, window, cx)
                 });
             }
         })
@@ -1481,8 +1508,19 @@ impl Workspace {
             super::path_picker::preferred_directory(project_path, &self.recent, &home_directory());
         let picker = cx.prompt_for_new_path(&directory, Some(&name));
         let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await
+        cx.spawn(async move |this, cx| {
+            let path = match picker.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = this.update_in(cx, move |this, window, cx| {
+                        this.file_dialog_failed(error, window, cx)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(path) = path
                 && let Some(destination) = path.to_str()
             {
                 session.update(cx, |session, cx| {
@@ -1506,8 +1544,100 @@ impl Workspace {
         .detach();
     }
 
+    fn render_sequence_picker(
+        &mut self,
+        format: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = {
+            let session = self.session.read(cx);
+            match session.animation_timeline_id.clone() {
+                None => Err("Select a timeline before rendering a sequence"),
+                Some(timeline) => {
+                    let project = session.project_value();
+                    if project.is_null() {
+                        Err("Open a project to render a sequence")
+                    } else if session.project.active_scene.is_none() {
+                        Err("Open a scene to render a sequence")
+                    } else {
+                        let scene = session.project.active_scene.map(|id| id.to_string());
+                        Ok((project, timeline, scene))
+                    }
+                }
+            }
+        };
+        let (project, timeline, scene) = match selection {
+            Ok(selection) => selection,
+            Err(message) => {
+                self.set_status(message.into(), cx);
+                return;
+            }
+        };
+        let (fps, duration) = {
+            let session = self.session.read(cx);
+            let fps = session
+                .animation_state
+                .as_ref()
+                .and_then(|state| state.fps)
+                .or_else(|| {
+                    session
+                        .animation_timeline
+                        .as_ref()
+                        .map(|timeline| timeline.fps)
+                })
+                .unwrap_or(24);
+            let duration = session
+                .animation_state
+                .as_ref()
+                .and_then(|state| state.duration_seconds)
+                .or_else(|| {
+                    session
+                        .animation_timeline
+                        .as_ref()
+                        .map(|timeline| timeline.duration_seconds)
+                })
+                .unwrap_or(0.0);
+            (fps, duration)
+        };
+        let frame_count = prompt::sequence_frame_count(duration, fps);
+        let title = if format == "png" {
+            "Render Sequence (PNG)"
+        } else {
+            "Render Sequence (EXR)"
+        };
+        let session = self.session.clone();
+        prompt::sequence_render(window, cx, title, frame_count, move |options, _, cx| {
+            session.update(cx, |session, cx| {
+                session.send(
+                    Command::RenderSequence {
+                        project: project.clone(),
+                        scene: scene.clone(),
+                        timeline: timeline.clone(),
+                        output_dir: options.output_dir,
+                        format: format.to_owned(),
+                        start_frame: Some(options.start_frame),
+                        end_frame: Some(options.end_frame),
+                        samples_per_pixel: options.samples_per_pixel,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
     fn export_picker(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let project = self.session.read(cx).project_value();
+        let (project, timeline) = {
+            let session = self.session.read(cx);
+            let timeline = session.animation_timeline_id.clone().map(|id| {
+                let time = session
+                    .animation_state
+                    .as_ref()
+                    .map_or(0.0, |state| state.time_seconds);
+                (id, time)
+            });
+            (session.project_value(), timeline)
+        };
         if project.is_null() {
             return;
         }
@@ -1520,18 +1650,26 @@ impl Workspace {
             super::path_picker::preferred_directory(project_path, &self.recent, &home_directory());
         let picker = cx.prompt_for_new_path(&directory, Some("pbrt-export"));
         let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = picker.await
+        cx.spawn(async move |this, cx| {
+            let path = match picker.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    let _ = this.update_in(cx, move |this, window, cx| {
+                        this.file_dialog_failed(error, window, cx)
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(path) = path
                 && let Some(destination) = path.to_str()
             {
                 session.update(cx, |session, cx| {
                     session.send(
                         Command::Project(
                             Method::ProjectExport,
-                            serde_json::json!({
-                                "project":project,
-                                "destination":destination,
-                            }),
+                            project_export_params(project, destination, timeline),
                         ),
                         cx,
                     );
@@ -1676,12 +1814,28 @@ impl Workspace {
         });
     }
 
+    fn shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title("Keyboard Shortcuts")
+                .description(shortcuts_description())
+        });
+    }
+
     fn endpoint_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .title("Control Endpoint")
                 .description(endpoint.clone())
+        });
+    }
+
+    fn preview_clipping_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let current = session.read(cx).preview_clipping;
+        prompt::preview_clipping(window, cx, current, move |clipping, _, cx| {
+            session.update(cx, |session, cx| session.set_preview_clipping(clipping, cx));
         });
     }
 
@@ -1906,6 +2060,64 @@ impl Render for Workspace {
                     session.send(Command::ViewSelectedCamera { project, node_id }, cx)
                 });
             }))
+            .on_action(cx.listener(|this, _: &FollowSelectedCamera, _, cx| {
+                let (following, selected) = {
+                    let session = this.session.read(cx);
+                    (
+                        session.follow_camera.is_some(),
+                        session.selected_project_node.clone(),
+                    )
+                };
+                if following {
+                    this.session
+                        .update(cx, |session, cx| session.stop_follow_camera(cx));
+                    return;
+                }
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &FollowCameraNode, _, cx| {
+                let selected = {
+                    let session = this.session.read(cx);
+                    session.selected_project_node.clone()
+                };
+                let Some(node_id) = selected else {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                };
+                let is_camera = {
+                    let session = this.session.read(cx);
+                    super::project_actions::object_kind(&session.project_tree, &node_id)
+                        .is_some_and(|kind| kind == "camera")
+                };
+                if !is_camera {
+                    this.set_status("Select a camera to follow".into(), cx);
+                    return;
+                }
+                let Ok(node_id) = uuid::Uuid::parse_str(&node_id) else {
+                    return;
+                };
+                this.session.update(cx, |session, cx| {
+                    session.start_follow_camera(project::NodeId(node_id), cx)
+                });
+            }))
             .on_action(cx.listener(|this, _: &RenderSceneCamera, _, cx| {
                 if this.session.read(cx).project.active_scene.is_none() {
                     return;
@@ -1923,6 +2135,12 @@ impl Render for Workspace {
                 this.session
                     .update(cx, |session, cx| session.start_render(true, cx));
             }))
+            .on_action(cx.listener(|this, _: &RenderSequenceExr, window, cx| {
+                this.render_sequence_picker("exr", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenderSequencePng, window, cx| {
+                this.render_sequence_picker("png", window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
                 this.session
@@ -1934,6 +2152,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, action: &TogglePanel, window, cx| {
                 this.toggle_window_item(&action.item, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &OpenTimeline, window, cx| {
+                this.session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Animation {
+                            method: Method::AnimationSelectTimeline,
+                            params: json!({"project":project,"timeline":action.id}),
+                        },
+                        cx,
+                    );
+                });
+                if !this.panel_open(PanelKind::Timeline, cx) {
+                    this.show_fixed_panel(PanelKind::Timeline, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowInspector, window, cx| {
                 if !this.panel_open(PanelKind::Inspector, cx) {
@@ -1964,6 +2197,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ContentsNewFolder, _, cx| this.contents_new_folder(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ContentsNewTimeline, _, cx| this.contents_new_timeline(cx)),
             )
             .on_action(cx.listener(|this, _: &ContentsImportResource, window, cx| {
                 this.import_resource_picker(window, cx)
@@ -2046,9 +2282,17 @@ impl Render for Workspace {
                     cx,
                 );
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                    this.shortcuts_dialog(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| this.about_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &ShowControlEndpoint, window, cx| {
                 this.endpoint_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviewClippingDialog, window, cx| {
+                this.preview_clipping_dialog(window, cx)
             }))
             .size_full()
             .flex()
@@ -2172,6 +2416,22 @@ fn home_directory() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+fn project_export_params(
+    project: serde_json::Value,
+    destination: &str,
+    timeline: Option<(String, f64)>,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({
+        "project": project,
+        "destination": destination,
+    });
+    if let Some((timeline, time_seconds)) = timeline {
+        params["timeline"] = serde_json::json!(timeline);
+        params["time_seconds"] = serde_json::json!(time_seconds);
+    }
+    params
+}
+
 fn is_resource_import_path(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -2196,9 +2456,64 @@ fn about_description(endpoint: &str) -> String {
     )
 }
 
+fn shortcuts_description() -> String {
+    [
+        "Transport (Scene or Timeline focus)",
+        "  Space       Play / pause",
+        "  Left        Previous frame",
+        "  Right       Next frame",
+        "  Home        First frame",
+        "  End         Last frame",
+        "",
+        "Scene",
+        "  F           Focus selected",
+        "  Shift+F     Frame all",
+        "  W / E / R   Move / rotate / scale",
+        "  Q           No tool",
+        "  X           Local / world space",
+        "  Z           Pivot center / selection",
+        "",
+        "Timeline",
+        "  Delete      Remove the selected clip or key",
+    ]
+    .join("\n")
+}
+
+#[cfg(test)]
+mod export_params_tests {
+    use super::project_export_params;
+    use serde_json::json;
+
+    #[test]
+    fn export_without_a_selected_timeline_omits_animation_fields() {
+        let params = project_export_params(json!({"project_id":"p"}), "/tmp/out", None);
+        assert_eq!(params["destination"], "/tmp/out");
+        assert!(params.get("timeline").is_none(), "{params}");
+        assert!(params.get("time_seconds").is_none(), "{params}");
+    }
+
+    #[test]
+    fn export_with_a_selected_timeline_carries_id_and_playhead() {
+        let params = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 1.25)),
+        );
+        assert_eq!(params["timeline"], "timeline-id");
+        assert_eq!(params["time_seconds"], 1.25);
+
+        let zero = project_export_params(
+            json!({"project_id":"p"}),
+            "/tmp/out",
+            Some(("timeline-id".to_owned(), 0.0)),
+        );
+        assert_eq!(zero["time_seconds"], 0.0);
+    }
+}
+
 #[cfg(test)]
 mod about_tests {
-    use super::about_description;
+    use super::{about_description, shortcuts_description};
 
     #[test]
     fn about_names_the_application_version() {
@@ -2207,6 +2522,14 @@ mod about_tests {
             description.contains(env!("CARGO_PKG_VERSION")),
             "About must show the compiled package version: {description}"
         );
+    }
+
+    #[test]
+    fn shortcut_list_names_the_transport_keys() {
+        let shortcuts = shortcuts_description();
+        for key in ["Space", "Left", "Right", "Home", "End"] {
+            assert!(shortcuts.contains(key), "missing {key}: {shortcuts}");
+        }
     }
 }
 

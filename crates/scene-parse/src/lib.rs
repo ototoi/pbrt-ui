@@ -37,7 +37,9 @@ pub use export::{
     read_preview_manifest, read_preview_package, write_preview, write_preview_with_store,
 };
 pub use params::{Directive, Parameter, Params, Value};
-pub use scene::program::{PREVIEW_PATH, PreviewProgram, preview_from_program};
+pub use scene::program::{
+    PREVIEW_PATH, PreviewProgram, ResolvedPreview, preview_from_program, resolve_preview,
+};
 pub use scene::{
     CachedGeometry, GeometryCache, GeometryCacheStats, ParseOptions, PreviewGeometry, parse_scene,
     parse_scene_with_cache,

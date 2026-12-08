@@ -44,6 +44,11 @@ pub struct Mesh {
     pub uvs: Option<Vec<[f32; 2]>>,
     /// One per face: the triangles, then the quads.
     pub face_indices: Option<Vec<i32>>,
+    /// Skin joint indices, four per vertex, into the Skin component's
+    /// `joints` array.
+    pub joints: Option<Vec<[u16; 4]>>,
+    /// Skin blend weights, four per vertex, matching `joints`.
+    pub weights: Option<Vec<[f32; 4]>>,
 }
 
 impl Mesh {
@@ -66,6 +71,8 @@ impl Mesh {
             ("normals", self.normals.as_ref().map(Vec::len)),
             ("tangents", self.tangents.as_ref().map(Vec::len)),
             ("uvs", self.uvs.as_ref().map(Vec::len)),
+            ("joints", self.joints.as_ref().map(Vec::len)),
+            ("weights", self.weights.as_ref().map(Vec::len)),
         ];
         for (name, len) in per_vertex {
             if let Some(len) = len
@@ -75,6 +82,13 @@ impl Mesh {
                     "{len} {name} for {vertices} vertices"
                 )));
             }
+        }
+        if let Some(weights) = &self.weights
+            && weights.iter().flatten().any(|weight| !weight.is_finite())
+        {
+            return Err(MeshError::Inconsistent(
+                "skin weights must be finite".into(),
+            ));
         }
         if let Some(ids) = &self.face_indices
             && ids.len() != self.face_count()

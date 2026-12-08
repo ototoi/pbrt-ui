@@ -10,18 +10,488 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The start/end poses for one sequence frame. `end` is absent for GPU
+/// (start-only) output and for a sample at the timeline's end.
+#[derive(Clone, Debug)]
+pub struct FramePoses {
+    pub start: project::ExportFrame,
+    pub end: Option<project::ExportFrame>,
+    /// World matrix of every scene node at the start sample. Empty means
+    /// the export uses the evaluated base pose.
+    pub world_from_node: BTreeMap<NodeId, project::math::Mat4>,
+}
+
+/// A self-contained sequence input directory: assets are staged once, then
+/// each frame's PBRT text is written with the same snapshot and pose data.
+#[derive(Clone)]
+pub struct SequenceExport<'a> {
+    snapshot: ProjectSnapshot,
+    job_dir: PathBuf,
+    assets: BTreeMap<AssetId, String>,
+    channels: BTreeMap<(AssetId, String), String>,
+    spectra: BTreeMap<ResourceId, String>,
+    names: BTreeMap<ResourceId, String>,
+    mirrored_materials: BTreeSet<ResourceId>,
+    mesh_uv: BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+    source_paths: BTreeMap<AssetId, PathBuf>,
+    evaluated: EvaluatedScene,
+    cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync + 'a>,
+}
+
+impl<'a> SequenceExport<'a> {
+    /// Stage assets, channels and spectra once into `job_dir`. The returned
+    /// writer owns the snapshot and staged paths, so frames can be written
+    /// later without the project store.
+    pub fn prepare(
+        snapshot: &ProjectSnapshot,
+        store: &ProjectStore,
+        job_dir: &Path,
+        cancelled: impl Fn() -> bool + Send + Sync + 'a,
+    ) -> Result<Self> {
+        check(&cancelled)?;
+        let document = snapshot.document();
+        let view = snapshot.scene_view()?;
+        let evaluated = evaluate(&view)?;
+        crate::schema::exportable(document)?;
+        crate::schema::missing_required_resources(document)?;
+        let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
+        fs::create_dir_all(job_dir)?;
+        let assets = stage_snapshot_assets(snapshot, store, job_dir, &cancelled)?;
+        // The writer reads inline-mesh sources and array payloads after the
+        // store is gone. Point those reads at stable copies in the job dir:
+        // staged assets for ordinary files, and a private copy of the source
+        // `.mesh` for the tangent/split-UV inline path.
+        let mut source_paths = BTreeMap::new();
+        let sources_dir = job_dir.join(".sources");
+        for (id, asset) in &document.assets {
+            if asset.media_type == mesh::MEDIA_TYPE {
+                if let Ok(source) = snapshot.asset_path(store, *id) {
+                    fs::create_dir_all(&sources_dir)?;
+                    let copy = sources_dir.join(format!("{id}.mesh"));
+                    fs::copy(source, &copy)?;
+                    source_paths.insert(*id, copy);
+                }
+            } else if let Some(staged) = assets.get(id) {
+                source_paths.insert(*id, job_dir.join(staged));
+            }
+        }
+        let channels = stage_channels(snapshot, store, job_dir, &cancelled, &normal_maps.assets)?;
+        let spectra = stage_spectrum_files(snapshot, store, job_dir, &cancelled)?;
+        let names = crate::emit::resource_names(document);
+        project::sync_path(job_dir.join("assets"))?;
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            job_dir: job_dir.to_path_buf(),
+            assets,
+            channels,
+            spectra,
+            names,
+            mirrored_materials: normal_maps.materials,
+            mesh_uv: normal_maps.meshes,
+            source_paths,
+            evaluated,
+            cancelled: std::sync::Arc::new(cancelled),
+        })
+    }
+
+    /// Write `frame_NNNNNN.pbrt` for one pose pair and return its path.
+    pub fn write_frame(&self, index: u64, poses: &FramePoses) -> Result<PathBuf> {
+        self.check_cancelled()?;
+        let overrides = self.overrides(poses);
+        let cancelled = || (self.cancelled)();
+        let view = self.snapshot.scene_view()?;
+        let prefix = format!("frame_{index:06}_");
+        let deformed_meshes = write_deformed_meshes(
+            DeformOutput {
+                view: &view,
+                evaluated: &self.evaluated,
+                mesh_uv: &self.mesh_uv,
+                directory: &self.job_dir,
+                prefix: &prefix,
+            },
+            Some(&poses.world_from_node),
+            |asset| {
+                self.source_paths
+                    .get(&asset)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing sequence mesh source"))
+            },
+            &cancelled,
+        )?;
+        let path = self.job_dir.join(format!("frame_{index:06}.pbrt"));
+        let mut node_sources = BTreeMap::new();
+        let file = LineWriter {
+            inner: BufWriter::new(File::create(&path)?),
+            line: 1,
+        };
+        {
+            let emitter = Emitter {
+                preview: false,
+                snapshot: Some(&self.snapshot),
+                view,
+                evaluated: &self.evaluated,
+                store: None,
+                assets: &self.assets,
+                channels: &self.channels,
+                mirrored_materials: &self.mirrored_materials,
+                mesh_uv: &self.mesh_uv,
+                names: &self.names,
+                spectra: &self.spectra,
+                cancelled: &cancelled,
+                sequence: Some(&overrides),
+                asset_paths: Some(&self.source_paths),
+                deformed_meshes: &deformed_meshes,
+            };
+            let mut sink = TextSink::new(file, &mut node_sources);
+            emitter.whole_scene(&mut sink)?;
+            let mut file = sink.file;
+            file.flush()?;
+            file.inner.get_ref().sync_all()?;
+        }
+        self.check_cancelled()?;
+        Ok(path)
+    }
+
+    fn check_cancelled(&self) -> Result<()> {
+        if (self.cancelled)() {
+            Err(project::ProjectError::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn overrides(&self, poses: &FramePoses) -> crate::emit::SequenceOverrides {
+        let Ok(view) = self.snapshot.scene_view() else {
+            return crate::emit::SequenceOverrides::default();
+        };
+        sequence_overrides(&view, &self.evaluated, poses)
+    }
+}
+
+/// Build the per-frame overrides shared by sequence and ordinary export.
+fn sequence_overrides(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    poses: &FramePoses,
+) -> crate::emit::SequenceOverrides {
+    let mut overrides = crate::emit::SequenceOverrides::default();
+    for target in &poses.start.targets {
+        let area_light = scope_has_area_light(view, evaluated, target.scope);
+        let end = if area_light {
+            // PBRT v4 area lights take the frame-start pose only, and
+            // must not be wrapped in ActiveTransform selectors.
+            Some(target.local)
+        } else {
+            poses.end.as_ref().and_then(|end| {
+                end.targets
+                    .iter()
+                    .find(|candidate| candidate.node == target.node)
+                    .map(|candidate| candidate.local)
+            })
+        };
+        let replacement = crate::emit::SequenceTransform {
+            start: target.local,
+            end,
+        };
+        if let Some(first) = target.transform_ids.first().copied() {
+            overrides
+                .transforms
+                .entry(first)
+                .or_default()
+                .push(replacement);
+            overrides
+                .skip_transforms
+                .extend(target.transform_ids.iter().skip(1).copied());
+        } else if target.isolate_local {
+            overrides
+                .scoped_injections
+                .entry(target.node)
+                .or_default()
+                .push(replacement);
+        } else {
+            overrides
+                .injections
+                .entry(target.node)
+                .or_default()
+                .push(replacement);
+        }
+    }
+    if let Some(node) = view.scene.render_camera {
+        overrides.camera = Some(crate::emit::SequenceCamera {
+            node,
+            start: poses.start.camera_to_world,
+            end: poses.end.as_ref().map(|end| end.camera_to_world),
+            fov_degrees: poses.start.fov_degrees,
+        });
+    }
+    overrides
+}
+
+struct DeformOutput<'a, 'b> {
+    view: &'a SceneView<'b>,
+    evaluated: &'a EvaluatedScene,
+    mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+    directory: &'a Path,
+    prefix: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct SkinPose<'a> {
+    shape_world: project::math::Mat4,
+    joint_world: &'a BTreeMap<NodeId, project::math::Mat4>,
+}
+
+/// Whether a skinned shape exports one deformed PLY per UV handedness
+/// group. This mirrors the emitter's non-deformed split condition for the
+/// same shape.
+fn split_deformed_uv(
+    view: &SceneView<'_>,
+    evaluated: &EvaluatedScene,
+    id: NodeId,
+    node: &Node,
+    mesh_uv: &BTreeMap<AssetId, crate::mesh_uv::Orientation>,
+) -> bool {
+    let NodeKind::Entity {
+        entity: EntityKind::Shape,
+        implementation,
+        parameters,
+        ..
+    } = &node.data
+    else {
+        return false;
+    };
+    if implementation != "plymesh" {
+        return false;
+    }
+    let normal_mapped = match evaluated.nodes.get(&id).map(|state| &state.material) {
+        Some(MaterialBinding::Resource(material)) => {
+            view.resource(*material).is_some_and(|resource| {
+                resource.kind == ResourceKind::Material
+                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && resource.parameters.iter().any(|parameter| {
+                        parameter.name == project::gltf_material::NORMAL_MAP
+                            && matches!(
+                                &parameter.values,
+                                ParameterValues::Assets(ids) if !ids.is_empty()
+                            )
+                    })
+            })
+        }
+        _ => false,
+    };
+    normal_mapped
+        && crate::mesh_uv::filename_asset(parameters)
+            .and_then(|asset| mesh_uv.get(&asset))
+            .is_some_and(|orientation| matches!(orientation, crate::mesh_uv::Orientation::Mixed))
+        && !crate::mesh_uv::needs_ply_displacement(parameters)
+}
+
+/// Write one non-asset PLY per skinned shape, or one per UV handedness
+/// group for a mixed-UV normal-mapped shape. Scene shapes use the frame's
+/// world matrices when supplied; object-definition shapes use their local
+/// evaluated pose, which is invariant under the instance transform.
+fn write_deformed_meshes(
+    output: DeformOutput<'_, '_>,
+    frame_world: Option<&BTreeMap<NodeId, project::math::Mat4>>,
+    source_path: impl Fn(AssetId) -> Result<PathBuf>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<BTreeMap<NodeId, crate::emit::DeformedMesh>> {
+    let base_world = project::world_matrices_from_evaluated(output.view, output.evaluated);
+    let frame_world = frame_world.filter(|world| !world.is_empty());
+    let mut deformed = BTreeMap::new();
+    for (id, node) in &output.view.scene.nodes {
+        if !node.active {
+            continue;
+        }
+        let Some(skin) = &node.skin else {
+            continue;
+        };
+        let Some((shape_world, joint_world)) = frame_world
+            .and_then(|world| world.get(id).map(|shape| (shape, world)))
+            .or_else(|| base_world.get(id).map(|shape| (shape, &base_world)))
+        else {
+            continue;
+        };
+        if let Some(mesh) = write_deformed_mesh(
+            &output,
+            *id,
+            node,
+            skin,
+            SkinPose {
+                shape_world: *shape_world,
+                joint_world,
+            },
+            &source_path,
+            cancelled,
+        )? {
+            deformed.insert(*id, mesh);
+        }
+    }
+    for (id, node) in &output.view.document.definition_nodes {
+        if !node.active {
+            continue;
+        }
+        let Some(skin) = &node.skin else {
+            continue;
+        };
+        let Some(shape_world) = base_world.get(id) else {
+            continue;
+        };
+        if let Some(mesh) = write_deformed_mesh(
+            &output,
+            *id,
+            node,
+            skin,
+            SkinPose {
+                shape_world: *shape_world,
+                joint_world: &base_world,
+            },
+            &source_path,
+            cancelled,
+        )? {
+            deformed.insert(*id, mesh);
+        }
+    }
+    Ok(deformed)
+}
+
+fn write_deformed_mesh(
+    output: &DeformOutput<'_, '_>,
+    id: NodeId,
+    node: &Node,
+    skin: &Skin,
+    pose: SkinPose<'_>,
+    source_path: &impl Fn(AssetId) -> Result<PathBuf>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Option<crate::emit::DeformedMesh>> {
+    let NodeKind::Entity { parameters, .. } = &node.data else {
+        return Ok(None);
+    };
+    let Some(asset_id) = crate::mesh_uv::filename_asset(parameters) else {
+        return Ok(None);
+    };
+    let Some(asset) = output.view.document.assets.get(&asset_id) else {
+        return Err(invalid("skinned shape references a missing mesh asset"));
+    };
+    if asset.media_type != mesh::MEDIA_TYPE {
+        return Ok(None);
+    }
+    check(cancelled)?;
+    let source_path = source_path(asset_id)?;
+    let source = crate::mesh_uv::read_verified(asset, &source_path)?;
+    if split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv) {
+        let standard = write_deformed_group(output, id, &source, skin, pose, false, cancelled)?;
+        let mirrored = write_deformed_group(output, id, &source, skin, pose, true, cancelled)?;
+        Ok(Some(crate::emit::DeformedMesh::Split {
+            standard,
+            mirrored,
+        }))
+    } else {
+        let deformed =
+            project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
+        let name = format!("{}skin_{id}.ply", output.prefix);
+        write_deformed_ply(output, &name, &deformed.mesh)?;
+        Ok(Some(crate::emit::DeformedMesh::Whole(name)))
+    }
+}
+
+fn write_deformed_group(
+    output: &DeformOutput<'_, '_>,
+    id: NodeId,
+    source: &mesh::Mesh,
+    skin: &Skin,
+    pose: SkinPose<'_>,
+    mirrored: bool,
+    cancelled: &impl Fn() -> bool,
+) -> Result<String> {
+    check(cancelled)?;
+    let partition = crate::mesh_uv::partition(source, mirrored);
+    let deformed =
+        project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world);
+    let group = if mirrored { "mirrored" } else { "standard" };
+    let name = format!("{}skin_{id}_{group}.ply", output.prefix);
+    write_deformed_ply(output, &name, &deformed.mesh)?;
+    Ok(name)
+}
+
+fn write_deformed_ply(output: &DeformOutput<'_, '_>, name: &str, mesh: &mesh::Mesh) -> Result<()> {
+    let mut writer = BufWriter::new(File::create(output.directory.join(name))?);
+    mesh::to_ply(mesh, &mut writer).map_err(|error| invalid(error.to_string()))?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
+/// Whether the target's output scope contains an area light, directly or
+/// through an Object Instance's referenced definition. Such scopes are
+/// written at the frame-start pose only (PBRT v4 animated area lights are
+/// not supported).
+fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope: NodeId) -> bool {
+    let mut stack = vec![scope];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(node) = view.node(id) else {
+            continue;
+        };
+        if !node.active {
+            continue;
+        }
+        match &node.data {
+            NodeKind::Entity {
+                entity: EntityKind::AreaLight,
+                ..
+            } => return true,
+            NodeKind::Entity {
+                entity: EntityKind::Shape,
+                ..
+            } => {
+                let state = evaluated.nodes.get(&id);
+                if state.is_some_and(|state| state.area_light.is_some()) {
+                    return true;
+                }
+                if !view.document.definition_nodes.contains_key(&id)
+                    && let Some(state) = state
+                    && let MaterialBinding::Resource(material) = &state.material
+                    && let Some(resource) = view.resource(*material)
+                    && resource.kind == ResourceKind::Material
+                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && crate::gltf_export::emissive(resource).is_some()
+                {
+                    return true;
+                }
+            }
+            NodeKind::Scope { children, .. } => stack.extend(children.iter().copied()),
+            NodeKind::Instance { definition } => {
+                if let Some(root) = view
+                    .resource(*definition)
+                    .and_then(|resource| resource.definition_scope)
+                {
+                    stack.push(root);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Generate a fixed input bundle. Inputs never refer back to imported sources.
 /// Film output is redirected to render.exr; original declarations stay in the project.
 pub fn export_project(
     snapshot: &ProjectSnapshot,
     store: &ProjectStore,
     destination: &Path,
+    frame: Option<&FramePoses>,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
     let evaluated = evaluate(&view)?;
+    let overrides = frame.map(|poses| sequence_overrides(&view, &evaluated, poses));
     crate::schema::exportable(document)?;
     crate::schema::missing_required_resources(document)?;
     let normal_maps = normal_map_plan(snapshot, store, &evaluated, &cancelled)?;
@@ -33,6 +503,18 @@ pub fn export_project(
     let assets = stage_snapshot_assets(snapshot, store, &staged, &cancelled)?;
     let channels = stage_channels(snapshot, store, &staged, &cancelled, &normal_maps.assets)?;
     let spectra = stage_spectrum_files(snapshot, store, &staged, &cancelled)?;
+    let deformed_meshes = write_deformed_meshes(
+        DeformOutput {
+            view: &view,
+            evaluated: &evaluated,
+            mesh_uv: &normal_maps.meshes,
+            directory: &staged,
+            prefix: "",
+        },
+        frame.map(|poses| &poses.world_from_node),
+        |asset| Ok(snapshot.asset_path(store, asset)?),
+        &cancelled,
+    )?;
     // Hash while writing: scene.pbrt stays write-only and the previous
     // full re-read of the finished bundle drops out of the export path.
     let mut hash = Sha256::new();
@@ -52,7 +534,7 @@ pub fn export_project(
                 preview: false,
                 snapshot: Some(snapshot),
                 view,
-                store,
+                store: Some(store),
                 assets: &assets,
                 channels: &channels,
                 mirrored_materials: &normal_maps.materials,
@@ -61,6 +543,9 @@ pub fn export_project(
                 spectra: &spectra,
                 cancelled: &cancelled,
                 evaluated: &evaluated,
+                sequence: overrides.as_ref(),
+                asset_paths: None,
+                deformed_meshes: &deformed_meshes,
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -451,7 +936,7 @@ fn normal_map_plan(
         } else {
             Orientation::Standard
         };
-        let mirrored_transform = crate::emit::determinant(&state.start) < 0.;
+        let mirrored_transform = crate::emit::determinant(&state.transform) < 0.;
         let needs_variant = match orientation {
             Orientation::Standard => mirrored_transform,
             Orientation::Mirrored => !mirrored_transform,
@@ -804,7 +1289,7 @@ pub fn program_from_project(
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
-        store,
+        store: Some(store),
         assets,
         channels: &channels,
         mirrored_materials: &mirrored_materials,
@@ -812,6 +1297,9 @@ pub fn program_from_project(
         names: &names,
         spectra: &spectra,
         cancelled: &cancelled,
+        sequence: None,
+        asset_paths: None,
+        deformed_meshes: &BTreeMap::new(),
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();

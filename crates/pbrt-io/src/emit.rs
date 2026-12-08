@@ -4,16 +4,24 @@
 //! subscribe to the same event stream (P1/P5 parity by construction).
 use crate::{Error, check, invalid, unsupported};
 use project::{
-    ActiveSamples, AssetId, ConfigurationKind, EntityKind, EvaluatedScene, FloatValue,
-    MaterialBinding, NodeId, NodeKind, OptionValue, ParameterValues, ProjectDocument, ProjectStore,
-    Resource, ResourceId, ResourceKind, SceneView, ScopeKind, StateOperation, TextureValueType,
-    TransformOperation,
+    AssetId, ConfigurationKind, EntityKind, EvaluatedScene, FloatValue, MaterialBinding, NodeId,
+    NodeKind, OptionValue, ParameterValues, ProjectDocument, ProjectStore, Resource, ResourceId,
+    ResourceKind, SceneView, ScopeKind, StateOperation, TextureValueType, TransformOperation,
 };
 use protocol::EntityId;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
 };
+
+/// PBRT's ActiveTransform selector. Only the sequence writer emits these;
+/// the static project model has no such concept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActiveSamples {
+    All,
+    Start,
+    End,
+}
 
 /// One emitted token in its scene.pbrt spelling. `Quoted` holds the unescaped
 /// text; the lexeme re-quotes it.
@@ -57,6 +65,36 @@ pub(crate) fn determinant(matrix: &project::math::Mat4) -> f64 {
     let m = &matrix.0;
     m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
         + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
+/// Replace a mesh asset reference with the export-local deformed PLY path.
+fn ply_parameters(parameters: &[project::Parameter], path: &str) -> Vec<project::Parameter> {
+    let mut result = Vec::with_capacity(parameters.len() + 1);
+    let mut wrote_filename = false;
+    for parameter in parameters {
+        if parameter.name == "filename" {
+            if !wrote_filename {
+                result.push(project::Parameter {
+                    value_type: "string".into(),
+                    name: "filename".into(),
+                    color_space: Default::default(),
+                    values: ParameterValues::Strings(vec![path.to_owned()]),
+                });
+                wrote_filename = true;
+            }
+        } else {
+            result.push(parameter.clone());
+        }
+    }
+    if !wrote_filename {
+        result.push(project::Parameter {
+            value_type: "string".into(),
+            name: "filename".into(),
+            color_space: Default::default(),
+            values: ParameterValues::Strings(vec![path.to_owned()]),
+        });
+    }
+    result
 }
 
 fn mesh_parameters(mesh: &mesh::Mesh) -> Vec<project::Parameter> {
@@ -245,6 +283,45 @@ pub(crate) trait Emission {
     }
 }
 
+/// One transform run's replacement in a sequence frame. `end` is absent for
+/// start-only output (GPU policy, area-light scopes, or the last sample).
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceTransform {
+    pub start: project::math::Mat4,
+    pub end: Option<project::math::Mat4>,
+}
+
+/// The render camera's sequence pose. `end` is absent for start-only output.
+#[derive(Clone, Debug)]
+pub(crate) struct SequenceCamera {
+    pub node: NodeId,
+    pub start: project::math::Mat4,
+    pub end: Option<project::math::Mat4>,
+    pub fov_degrees: f64,
+}
+
+/// Deformed PLY export product for one skinned shape: one file for the
+/// whole mesh, or one file per UV handedness group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DeformedMesh {
+    Whole(String),
+    Split { standard: String, mirrored: String },
+}
+
+/// Per-frame overrides applied on top of the snapshot's static emission.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SequenceOverrides {
+    /// Transform-run replacements keyed by the first replaced transform node.
+    pub transforms: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    /// Replacements for targets with no transform run, keyed by target node.
+    pub injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    /// Object-local replacements that must be scoped so they do not leak
+    /// into following siblings.
+    pub scoped_injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
+    pub skip_transforms: BTreeSet<NodeId>,
+    pub camera: Option<SequenceCamera>,
+}
+
 /// The node traversal. `document`, `evaluated`, `store` and `assets` are the
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
@@ -252,7 +329,7 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
     pub evaluated: &'a EvaluatedScene,
-    pub store: &'a ProjectStore,
+    pub store: Option<&'a ProjectStore>,
     pub assets: &'a BTreeMap<AssetId, String>,
     pub channels: &'a BTreeMap<(AssetId, String), String>,
     pub mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
@@ -264,6 +341,14 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     /// fallback until the direct-preview expansion lands.
     pub spectra: &'a BTreeMap<ResourceId, String>,
     pub cancelled: &'a F,
+    /// Sequence-frame replacements. `None` keeps ordinary export unchanged.
+    pub sequence: Option<&'a SequenceOverrides>,
+    /// Source asset paths for a sequence writer that no longer has the
+    /// project store. Ordinary export resolves through `store` instead.
+    pub asset_paths: Option<&'a BTreeMap<AssetId, std::path::PathBuf>>,
+    /// Deformed PLY paths for skinned shapes, keyed by shape node. These are
+    /// export products, not project assets.
+    pub deformed_meshes: &'a BTreeMap<NodeId, DeformedMesh>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -396,6 +481,20 @@ pub(crate) fn unset_imagemaps<'a>(
 }
 
 impl<'a, F: Fn() -> bool> Emitter<'a, F> {
+    fn asset_path(&self, id: AssetId) -> Result<std::path::PathBuf, Error> {
+        if let Some(paths) = self.asset_paths {
+            return paths
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| invalid("missing sequence asset path"));
+        }
+        match (self.snapshot, self.store) {
+            (Some(snapshot), Some(store)) => Ok(snapshot.asset_path(store, id)?),
+            (None, Some(store)) => Ok(store.asset_path(id)?),
+            _ => Err(invalid("no project store for asset resolution")),
+        }
+    }
+
     fn inline_mesh(
         &self,
         parameters: &[project::Parameter],
@@ -413,10 +512,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if record.media_type != mesh::MEDIA_TYPE {
             return Ok(None);
         }
-        let path = match self.snapshot {
-            Some(snapshot) => snapshot.asset_path(self.store, asset)?,
-            None => self.store.asset_path(asset)?,
-        };
+        let path = self.asset_path(asset)?;
         // Ordinary meshes stay in their derived PLY. PBRT needs an inline
         // trianglemesh to preserve S or bind the two UV groups separately.
         if !split_uv
@@ -456,6 +552,64 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         self.names.get(&id).cloned().unwrap_or_else(|| name(id))
     }
 
+    fn sequence_transform_times(&self, sink: &mut dyn Emission) -> Result<(), Error> {
+        sink.begin("TransformTimes", false)?;
+        sink.positional(&Token::Number("0".into()))?;
+        sink.positional(&Token::Number("1".into()))?;
+        sink.end_directive()
+    }
+
+    fn sequence_transform(
+        &self,
+        sink: &mut dyn Emission,
+        replacement: &SequenceTransform,
+    ) -> Result<(), Error> {
+        match replacement.end {
+            Some(end) if end != replacement.start => {
+                self.active_transform(sink, ActiveSamples::Start)?;
+                self.matrix(sink, "ConcatTransform", &replacement.start.0)?;
+                self.active_transform(sink, ActiveSamples::End)?;
+                self.matrix(sink, "ConcatTransform", &end.0)?;
+                self.active_transform(sink, ActiveSamples::All)?;
+            }
+            Some(_) => self.matrix(sink, "ConcatTransform", &replacement.start.0)?,
+            None => {
+                // Start-only output (GPU policy) must be a static transform:
+                // explicitly select both samples, whatever the ambient state.
+                self.active_transform(sink, ActiveSamples::All)?;
+                self.matrix(sink, "ConcatTransform", &replacement.start.0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sequence_camera(
+        &self,
+        sink: &mut dyn Emission,
+        camera: &SequenceCamera,
+    ) -> Result<(), Error> {
+        let inverse_of = |sample: &project::math::Mat4| -> Result<[f64; 16], Error> {
+            project::math::inverse(*sample)
+                .map(|matrix| matrix.0)
+                .ok_or_else(|| invalid("a camera pose is not invertible"))
+        };
+        match camera.end {
+            Some(end) if end != camera.start => {
+                self.active_transform(sink, ActiveSamples::Start)?;
+                self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?;
+                self.active_transform(sink, ActiveSamples::End)?;
+                self.matrix(sink, "Transform", &inverse_of(&end)?)?;
+                self.active_transform(sink, ActiveSamples::All)?;
+            }
+            Some(_) => self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?,
+            None => {
+                self.active_transform(sink, ActiveSamples::All)?;
+                self.matrix(sink, "Transform", &inverse_of(&camera.start)?)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Emit the selected camera after restoring state captured at its source
     /// declaration. PBRT consumes Options sequentially, so it must be last.
     fn selected_camera(&self, sink: &mut dyn Emission, id: NodeId) -> Result<(), Error> {
@@ -486,20 +640,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .and_then(|option| self.evaluated.nodes.get(option))
             .cloned()
             .unwrap_or_default();
-        if state.times != final_state.times {
-            sink.begin("TransformTimes", false)?;
-            for time in state.times {
-                sink.positional(&Token::Number(format!("{time}")))?;
+        let sequence_camera = self.sequence.and_then(|sequence| sequence.camera.as_ref());
+        if let Some(camera) = sequence_camera {
+            self.sequence_camera(sink, camera)?;
+        } else {
+            // A posed camera writes its own inverse pose. No pose (an older
+            // saved project) reproduces the evaluated declaration state.
+            match pose.as_ref() {
+                Some(pose) => self.emit_pose(sink, pose)?,
+                None => self.declaration_transform(sink, state)?,
             }
-            sink.end_directive()?;
-        }
-        // A posed camera writes its own inverse pose — one transform when
-        // static, a per-sample split with `ActiveTransform` choreography when
-        // animated. No pose (a saved project) keeps reproducing the evaluated
-        // declaration state exactly as the parser saw it.
-        match pose.as_ref() {
-            Some(pose) => self.emit_pose(sink, pose)?,
-            None => self.declaration_transform(sink, state)?,
         }
         if (state.inside_medium, state.outside_medium)
             != (final_state.inside_medium, final_state.outside_medium)
@@ -512,7 +662,23 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         sink.checkpoint(id)?;
         sink.begin("Camera", false)?;
         sink.positional(&Token::Quoted(implementation.clone()))?;
-        self.parameters(sink, parameters, &state.color_space)?;
+        if let Some(camera) = sequence_camera {
+            let mut overridden = parameters.clone();
+            overridden.retain(|parameter| {
+                !matches!(
+                    parameter.name.as_str(),
+                    "fov" | "halffov" | "shutteropen" | "shutterclose"
+                )
+            });
+            if implementation == "perspective" {
+                overridden.push(project::Parameter::floats("fov", [camera.fov_degrees]));
+            }
+            overridden.push(project::Parameter::floats("shutteropen", [0.0]));
+            overridden.push(project::Parameter::floats("shutterclose", [1.0]));
+            self.parameters(sink, &overridden, &state.color_space)?;
+        } else {
+            self.parameters(sink, parameters, &state.color_space)?;
+        }
         sink.end_directive()?;
         // Camera is moved to the end of Options, so put the sequential state
         // back exactly as it was for the WorldBegin and following world.
@@ -523,13 +689,6 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         }
         if state.color_space != final_state.color_space {
             self.color_space(sink, &final_state.color_space)?;
-        }
-        if state.times != final_state.times {
-            sink.begin("TransformTimes", false)?;
-            for time in final_state.times {
-                sink.positional(&Token::Number(format!("{time}")))?;
-            }
-            sink.end_directive()?;
         }
         Ok(())
     }
@@ -560,6 +719,9 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
     /// WorldBegin, canonical resource declarations, and the world tree.
     pub fn whole_scene(&self, sink: &mut dyn Emission) -> Result<(), Error> {
         let scene = self.view.scene;
+        if self.sequence.is_some() {
+            self.sequence_transform_times(sink)?;
+        }
         // The selected camera is emitted last by `selected_camera` (last
         // Camera wins in PBRT). Emitting its node here as well would put two
         // `Camera` directives for one node in the text, so every
@@ -817,71 +979,34 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         let Some(transform) = r.declared_in.as_ref().and_then(|d| d.transform.as_ref()) else {
             return Ok(());
         };
-        if transform.times != [0., 1.] {
-            sink.begin("TransformTimes", false)?;
-            for n in transform.times {
-                sink.positional(&Token::Number(format!("{n}")))?;
-            }
-            sink.end_directive()?;
-        }
-        if transform.start == transform.end {
-            self.matrix(sink, "Transform", &transform.start)?;
-        } else {
-            self.active_transform(sink, ActiveSamples::Start)?;
-            self.matrix(sink, "Transform", &transform.start)?;
-            self.active_transform(sink, ActiveSamples::End)?;
-            self.matrix(sink, "Transform", &transform.end)?;
-            self.active_transform(sink, ActiveSamples::All)?;
-        }
+        self.matrix(sink, "Transform", &transform.start)?;
         Ok(())
     }
 
-    /// A posed camera's world-to-camera transform block: a single
-    /// `Transform [inverse(pose)]` before the `Camera` directive when static;
-    /// `ActiveTransform StartTime` / `EndTime` splits of both samples, then
-    /// `ActiveTransform All`, when animated.
+    /// A posed camera's world-to-camera transform block:
+    /// `Transform [inverse(pose)]` before the `Camera` directive.
     fn emit_pose(&self, sink: &mut dyn Emission, pose: &project::CameraPose) -> Result<(), Error> {
-        let inverse_of = |sample: &[f64; 16]| -> Result<[f64; 16], Error> {
-            project::math::inverse(project::math::Mat4(*sample))
-                .map(|matrix| matrix.0)
-                .ok_or_else(|| invalid("a camera pose is not invertible"))
-        };
-        if pose.start == pose.end {
-            self.matrix(sink, "Transform", &inverse_of(&pose.start)?)?;
-        } else {
-            self.active_transform(sink, ActiveSamples::Start)?;
-            self.matrix(sink, "Transform", &inverse_of(&pose.start)?)?;
-            self.active_transform(sink, ActiveSamples::End)?;
-            self.matrix(sink, "Transform", &inverse_of(&pose.end)?)?;
-            self.active_transform(sink, ActiveSamples::All)?;
-        }
-        Ok(())
+        let inverse = project::math::inverse(project::math::Mat4(pose.start))
+            .map(|matrix| matrix.0)
+            .ok_or_else(|| invalid("a camera pose is not invertible"))?;
+        self.matrix(sink, "Transform", &inverse)
     }
 
     /// The camera declaration's own transform reproduction, for cameras that
-    /// carry no pose (saved projects): both samples of the evaluated state,
-    /// per sample, then back to `ActiveTransform All`.
+    /// carry no pose (older saved projects).
     fn declaration_transform(
         &self,
         sink: &mut dyn Emission,
         state: &project::GraphicsState,
     ) -> Result<(), Error> {
-        let samples = [
-            (ActiveSamples::Start, &state.start),
-            (ActiveSamples::End, &state.end),
-        ];
-        for (active, sample) in samples {
-            self.active_transform(sink, active)?;
-            self.matrix(sink, "Transform", &sample.0)?;
-        }
-        self.active_transform(sink, ActiveSamples::All)
+        self.matrix(sink, "Transform", &state.transform.0)
     }
 
     /// The camera-to-world matrices of a referenced camera: its `pose` when
     /// it carries one, else the inverse of the transform current at its
     /// declaration — the same two cases the evaluator applies.
-    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<([f64; 16], [f64; 16]), Error> {
-        if let Some(project::CameraPose { ref start, ref end }) = self
+    fn referenced_camera_to_world(&self, camera: NodeId) -> Result<[f64; 16], Error> {
+        if let Some(project::CameraPose { ref start, .. }) = self
             .view
             .node(camera)
             .map(|node| &node.data)
@@ -890,19 +1015,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 _ => None,
             })
         {
-            return Ok((*start, *end));
+            return Ok(*start);
         }
         let state = self
             .evaluated
             .nodes
             .get(&camera)
             .ok_or_else(|| invalid("camera is missing from scene options"))?;
-        let inverse_of = |sample: &project::math::Mat4| -> Result<[f64; 16], Error> {
-            project::math::inverse(*sample)
-                .map(|matrix| matrix.0)
-                .ok_or_else(|| invalid("singular camera transform"))
-        };
-        Ok((inverse_of(&state.start)?, inverse_of(&state.end)?))
+        project::math::inverse(state.transform)
+            .map(|matrix| matrix.0)
+            .ok_or_else(|| invalid("singular camera transform"))
     }
 
     fn active_transform(
@@ -991,6 +1113,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         check(self.cancelled)?;
         sink.checkpoint(id)?;
         let source = self.view.node(id).ok_or_else(|| invalid("missing node"))?;
+        if let Some(sequence) = self.sequence {
+            if let Some(replacements) = sequence.transforms.get(&id) {
+                for replacement in replacements {
+                    self.sequence_transform(sink, replacement)?;
+                }
+                return Ok(());
+            }
+            if sequence.skip_transforms.contains(&id) {
+                return Ok(());
+            }
+        }
         if !source.active {
             return Ok(());
         }
@@ -1012,6 +1145,29 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             && self.view.node(*owner).is_some_and(|node| !node.active)
         {
             return Ok(());
+        }
+        let isolated = !matches!(source.data, NodeKind::Scope { .. })
+            && self
+                .sequence
+                .is_some_and(|sequence| sequence.scoped_injections.contains_key(&id));
+        if isolated {
+            sink.begin("AttributeBegin", false)?;
+            sink.end_directive()?;
+            if let Some(sequence) = self.sequence
+                && let Some(injections) = sequence.scoped_injections.get(&id)
+            {
+                for injection in injections {
+                    self.sequence_transform(sink, injection)?;
+                }
+            }
+        }
+        if !matches!(source.data, NodeKind::Scope { .. })
+            && let Some(sequence) = self.sequence
+            && let Some(injections) = sequence.injections.get(&id)
+        {
+            for injection in injections {
+                self.sequence_transform(sink, injection)?;
+            }
         }
         match &self
             .view
@@ -1041,25 +1197,37 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 // camera-to-world transform, so the exported group renders
                 // where the camera is without referencing it.
                 if let Some(camera) = parent_camera {
-                    let (start_matrix, end_matrix) = self.referenced_camera_to_world(*camera)?;
-                    // The evaluator sets both samples whatever selector is
-                    // active, and the children keep the entry selector.
-                    let entry = self.evaluated.nodes[&id].active;
-                    let last = if start_matrix == end_matrix {
-                        if entry != ActiveSamples::All {
-                            self.active_transform(sink, ActiveSamples::All)?;
+                    // A sequence frame moves the render camera; attached
+                    // groups follow its sampled pose. Static export writes
+                    // one matrix.
+                    if let Some(sampled) = self
+                        .sequence
+                        .and_then(|sequence| sequence.camera.as_ref())
+                        .filter(|sampled| sampled.node == *camera)
+                    {
+                        match sampled.end {
+                            Some(end) if end != sampled.start => {
+                                self.active_transform(sink, ActiveSamples::Start)?;
+                                self.matrix(sink, "Transform", &sampled.start.0)?;
+                                self.active_transform(sink, ActiveSamples::End)?;
+                                self.matrix(sink, "Transform", &end.0)?;
+                                self.active_transform(sink, ActiveSamples::All)?;
+                            }
+                            _ => {
+                                self.active_transform(sink, ActiveSamples::All)?;
+                                self.matrix(sink, "Transform", &sampled.start.0)?;
+                            }
                         }
-                        self.matrix(sink, "Transform", &start_matrix)?;
-                        ActiveSamples::All
                     } else {
-                        self.active_transform(sink, ActiveSamples::Start)?;
-                        self.matrix(sink, "Transform", &start_matrix)?;
-                        self.active_transform(sink, ActiveSamples::End)?;
-                        self.matrix(sink, "Transform", &end_matrix)?;
-                        ActiveSamples::End
-                    };
-                    if last != entry {
-                        self.active_transform(sink, entry)?;
+                        let transform = self.referenced_camera_to_world(*camera)?;
+                        self.matrix(sink, "Transform", &transform)?;
+                    }
+                }
+                if let Some(sequence) = self.sequence
+                    && let Some(injections) = sequence.injections.get(&id)
+                {
+                    for injection in injections {
+                        self.sequence_transform(sink, injection)?;
                     }
                 }
                 for child in children {
@@ -1120,25 +1288,6 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         sink.end_directive()?;
                     }
                 },
-                StateOperation::ActiveTransform(active) => {
-                    sink.begin("ActiveTransform", false)?;
-                    sink.positional(&Token::Word(
-                        match active {
-                            ActiveSamples::All => "All",
-                            ActiveSamples::Start => "StartTime",
-                            ActiveSamples::End => "EndTime",
-                        }
-                        .into(),
-                    ))?;
-                    sink.end_directive()?;
-                }
-                StateOperation::TransformTimes(t) => {
-                    sink.begin("TransformTimes", false)?;
-                    for n in t {
-                        sink.positional(&Token::Number(format!("{n}")))?;
-                    }
-                    sink.end_directive()?;
-                }
                 StateOperation::Material(binding) => match binding {
                     MaterialBinding::Resource(id) => {
                         sink.begin("NamedMaterial", false)?;
@@ -1223,9 +1372,19 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 } else {
                     Orientation::Standard
                 };
-                let split_uv = matches!(orientation, Orientation::Mixed)
-                    && !crate::mesh_uv::needs_ply_displacement(parameters);
-                let mirrored_transform = determinant(&self.evaluated.nodes[&id].start) < 0.;
+                let deformed = self.deformed_meshes.get(&id);
+                // A mixed-UV normal-mapped deformed mesh is written as one
+                // PLY per handedness group; every other deformed mesh is
+                // written whole.
+                let split_uv = match deformed {
+                    Some(DeformedMesh::Split { .. }) => true,
+                    Some(DeformedMesh::Whole(_)) => false,
+                    None => {
+                        matches!(orientation, Orientation::Mixed)
+                            && !crate::mesh_uv::needs_ply_displacement(parameters)
+                    }
+                };
+                let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
                     .filter(|_| {
@@ -1246,12 +1405,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.end_parameter()?;
                     sink.end_directive()?;
                 }
-                let inline_mesh =
-                    if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
-                        self.inline_mesh(parameters, split_uv)?
-                    } else {
-                        None
-                    };
+                let inline_mesh = if deformed.is_some() {
+                    None
+                } else if matches!(entity, EntityKind::Shape) && implementation == "plymesh" {
+                    self.inline_mesh(parameters, split_uv)?
+                } else {
+                    None
+                };
+                let whole_deformed_parameters = match deformed {
+                    Some(DeformedMesh::Whole(path)) => Some(ply_parameters(parameters, path)),
+                    _ => None,
+                };
                 // A posed camera writes its inverse pose ahead of its
                 // directive wherever it sits in Options.
                 if matches!(entity, EntityKind::Camera)
@@ -1320,17 +1484,37 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     sink.positional(&Token::Quoted(
                         if inline_mesh.is_some() {
                             "trianglemesh"
+                        } else if deformed.is_some() {
+                            "plymesh"
                         } else {
                             implementation
                         }
                         .to_owned(),
                     ))?;
+                    let group_parameters;
+                    let source_parameters = match deformed {
+                        Some(DeformedMesh::Split { standard, mirrored }) => {
+                            group_parameters = ply_parameters(
+                                parameters,
+                                if group == Some(true) {
+                                    mirrored
+                                } else {
+                                    standard
+                                },
+                            );
+                            &group_parameters
+                        }
+                        Some(DeformedMesh::Whole(_)) => whole_deformed_parameters
+                            .as_deref()
+                            .expect("whole deformed parameters built above"),
+                        None => parameters,
+                    };
                     if let Some(mesh) = &inline_mesh {
                         let partition =
                             group.map(|mirrored| crate::mesh_uv::partition(mesh, mirrored));
                         let mut values = mesh_parameters(partition.as_ref().unwrap_or(mesh));
                         values.extend(
-                            parameters
+                            source_parameters
                                 .iter()
                                 .filter(|p| {
                                     !matches!(
@@ -1345,11 +1529,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         }
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else if let Some(coverage) = coverage.clone() {
-                        let mut values = parameters.clone();
+                        let mut values = source_parameters.to_vec();
                         apply_coverage(&mut values, coverage);
                         self.parameters(sink, &values, &self.evaluated.nodes[&id].color_space)?;
                     } else {
-                        self.parameters(sink, parameters, &self.evaluated.nodes[&id].color_space)?;
+                        self.parameters(
+                            sink,
+                            source_parameters,
+                            &self.evaluated.nodes[&id].color_space,
+                        )?;
                     }
                     sink.end_directive()?;
                     if variant.is_some() {
@@ -1403,6 +1591,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 sink.end_directive()?;
             }
         }
+        if isolated {
+            sink.begin("AttributeEnd", false)?;
+            sink.end_directive()?;
+        }
         Ok(())
     }
 
@@ -1450,12 +1642,8 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                                 .view
                                 .resource(*id)
                                 .ok_or_else(|| invalid("missing spectrum data resource"))?;
-                            let (wavelengths, values) = spectrum_samples(resource, |asset| {
-                                Ok(match self.snapshot {
-                                    Some(snapshot) => snapshot.asset_path(self.store, asset)?,
-                                    None => self.store.asset_path(asset)?,
-                                })
-                            })?;
+                            let (wavelengths, values) =
+                                spectrum_samples(resource, |asset| self.asset_path(asset))?;
                             // The preview transfer decimates long curves. The text
                             // export's sink never reaches this code.
                             let curve = decimated_preview_curve(
@@ -1494,10 +1682,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         return Err(invalid("missing array asset"));
                     }
                     let mut input =
-                        std::io::BufReader::new(std::fs::File::open(match self.snapshot {
-                            Some(snapshot) => snapshot.asset_path(self.store, *asset)?,
-                            None => self.store.asset_path(*asset)?,
-                        })?);
+                        std::io::BufReader::new(std::fs::File::open(self.asset_path(*asset)?)?);
                     for index in 0..*count {
                         if index % 4096 == 0 {
                             check(self.cancelled)?;
@@ -1822,7 +2007,7 @@ mod tests {
                 snapshot: None,
                 view,
                 evaluated: &evaluated,
-                store: &store,
+                store: Some(&store),
                 assets: &assets,
                 channels: &channels,
                 mirrored_materials: &std::collections::BTreeSet::new(),
@@ -1830,6 +2015,9 @@ mod tests {
                 names: &names,
                 spectra: &spectra,
                 cancelled: &|| false,
+                sequence: None,
+                asset_paths: None,
+                deformed_meshes: &BTreeMap::new(),
             };
             let mut sink = ProgramSink::new();
             emitter.whole_scene(&mut sink)?;

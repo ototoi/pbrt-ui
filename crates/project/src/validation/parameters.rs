@@ -30,11 +30,6 @@ pub(super) fn resource(doc: &ProjectDocument, id: ResourceId, kind: ResourceKind
 pub(super) fn state(doc: &ProjectDocument, operation: &StateOperation) -> Result<()> {
     match operation {
         StateOperation::Transform(t) => transform(t)?,
-        StateOperation::TransformTimes(times)
-            if !times.iter().all(|t| t.is_finite()) || times[0] > times[1] =>
-        {
-            return Err(invalid("invalid transform time interval"));
-        }
         StateOperation::Material(MaterialBinding::Resource(id)) => {
             resource(doc, *id, ResourceKind::Material)?
         }

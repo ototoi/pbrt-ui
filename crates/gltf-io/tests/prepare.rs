@@ -1,5 +1,5 @@
 use gltf_io::{ImportOptions, prepare};
-use project::{EntityKind, NodeKind, ParameterValues, ScopeKind, StateOperation};
+use project::{EntityKind, NodeKind, ParameterValues, StateOperation};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -44,6 +44,37 @@ fn entities(doc: &project::ProjectDocument, kind: EntityKind) -> Vec<&project::N
         .values()
         .filter(|node| matches!(&node.data, NodeKind::Entity { entity, .. } if *entity == kind))
         .collect()
+}
+
+fn shape_mesh(result: &gltf_io::GltfImport, shape: &project::Node) -> mesh::Mesh {
+    let NodeKind::Entity { parameters, .. } = &shape.data else {
+        panic!("shape is not an entity")
+    };
+    let filename = parameters
+        .iter()
+        .find(|parameter| parameter.name == "filename")
+        .unwrap();
+    let ParameterValues::Assets(ids) = &filename.values else {
+        panic!("shape has no mesh asset")
+    };
+    let lease = result.prepared.payload(ids[0]).unwrap();
+    mesh::decode(&fs::read(lease.path()).unwrap()).unwrap()
+}
+
+fn object_root(doc: &project::ProjectDocument) -> &project::Node {
+    let object = doc
+        .resources
+        .values()
+        .find(|resource| resource.kind == project::ResourceKind::ObjectDefinition)
+        .unwrap();
+    &doc.definition_nodes[&object.definition_scope.unwrap()]
+}
+
+fn scope_children(node: &project::Node) -> &[project::NodeId] {
+    match &node.data {
+        NodeKind::Scope { children, .. } => children,
+        _ => panic!("not a scope"),
+    }
 }
 
 fn base_model(materials: Value) -> (Value, Vec<u8>) {
@@ -192,10 +223,18 @@ fn duck_like_glb() {
 }
 
 #[test]
-fn axis_target_adds_one_root_transform() {
+fn axis_target_bakes_into_nodes_and_mesh_without_a_root_transform() {
     let dir = std::env::temp_dir().join(format!("gltf-axis-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let (root, b) = base_model(json!([]));
+    let (mut root, b) = base_model(json!([]));
+    root["nodes"][0]["translation"] = json!([1., 2., 3.]);
+    root["nodes"][0]["rotation"] = json!([
+        0.,
+        0.,
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2
+    ]);
+    root["nodes"][0]["scale"] = json!([1., 2., 3.]);
     let path = write_gltf(&dir, "A.gltf", root, Some(b));
     let converted = prepare_doc(
         &path,
@@ -207,51 +246,166 @@ fn axis_target_adds_one_root_transform() {
             )),
         },
     );
-    let root = converted
-        .prepared
-        .document()
-        .definition_nodes
-        .values()
-        .find(|n| {
-            matches!(
-                &n.data,
-                NodeKind::Scope {
-                    scope: ScopeKind::ObjectDefinition,
-                    ..
-                }
-            )
+    let doc = converted.prepared.document();
+    let root = object_root(doc);
+    // The definition root is the identity: the source root is its first
+    // (and only) child, with no Axis transform in between.
+    let children = scope_children(root);
+    assert_eq!(children.len(), 1);
+    let node = &doc.definition_nodes[&children[0]];
+    assert_eq!(node.label, "Root");
+    assert!(node.base_trs.is_some());
+    let trs = node.base_trs.clone().unwrap();
+    assert_eq!(trs.translation, [1., -3., 2.]);
+    assert_eq!(trs.scale, [1., 3., 2.]);
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    for (actual, expected) in trs.rotation.iter().zip([0., -s, 0., s]) {
+        assert!((actual - expected).abs() < 1e-6, "{trs:?}");
+    }
+    // The node's local matrix is C·M·C⁻¹: a translation by C·t and a
+    // rotation about C·z, with the y/z scale swapped.
+    let local = scope_children(node)
+        .iter()
+        .find_map(|id| match &doc.definition_nodes[id].data {
+            NodeKind::State {
+                operation: StateOperation::Transform(project::TransformOperation::Concat(m)),
+            } => Some(*m),
+            _ => None,
         })
         .unwrap();
-    let children = match &root.data {
-        NodeKind::Scope { children, .. } => children,
-        _ => unreachable!(),
+    let expected = project::math::Mat4::translation(1., -3., 2.)
+        .compose(project::math::Mat4::rotation(90., 0., -1., 0.))
+        .compose(project::math::Mat4::scale(1., 3., 2.))
+        .0;
+    for (actual, expected) in local.iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "{local:?} != {expected:?}"
+        );
+    }
+    // Vertex positions are C·p, so the triangle stands up in the Z-up scene.
+    let shape = entities(doc, EntityKind::Shape)[0];
+    let mesh = shape_mesh(&converted, shape);
+    let positions = match mesh.positions {
+        mesh::Positions::F32(points) => points,
+        _ => panic!("glTF positions stay f32"),
     };
-    assert!(
-        matches!(&converted.prepared.document().definition_nodes[&children[0]].data,NodeKind::State{operation:StateOperation::Transform(project::TransformOperation::Concat(m))} if *m==gltf_io::axis_conversion(project::CoordinateSystem::new(project::Axis::PosZ,project::Handedness::Right)))
+    assert_eq!(positions, vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]]);
+    assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+    assert!(converted.diagnostics.is_empty());
+    assert!(doc.validate().is_ok());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_left_handed_target_reverses_the_triangle_winding() {
+    let dir = std::env::temp_dir().join(format!("gltf-axis-left-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (root, b) = base_model(json!([]));
+    let path = write_gltf(&dir, "A.gltf", root, Some(b));
+    let converted = prepare_doc(
+        &path,
+        &dir,
+        ImportOptions {
+            target: Some(project::CoordinateSystem::new(
+                project::Axis::PosY,
+                project::Handedness::Left,
+            )),
+        },
     );
-    let plain = prepare_doc(&path, &dir, ImportOptions::default());
-    let root = plain
-        .prepared
-        .document()
-        .definition_nodes
-        .values()
-        .find(|n| {
-            matches!(
-                &n.data,
-                NodeKind::Scope {
-                    scope: ScopeKind::ObjectDefinition,
-                    ..
-                }
-            )
-        })
-        .unwrap();
-    let children = match &root.data {
-        NodeKind::Scope { children, .. } => children,
-        _ => unreachable!(),
+    let doc = converted.prepared.document();
+    let shape = entities(doc, EntityKind::Shape)[0];
+    let mesh = shape_mesh(&converted, shape);
+    let positions = match mesh.positions {
+        mesh::Positions::F32(points) => points,
+        _ => panic!("glTF positions stay f32"),
     };
-    assert_ne!(
-        plain.prepared.document().definition_nodes[&children[0]].label,
-        "Axis"
+    assert_eq!(positions, vec![[0., 0., 0.], [-1., 0., 0.], [0., 1., 0.]]);
+    assert_eq!(mesh.triangles, vec![[0, 2, 1]]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn axis_target_transforms_animation_channels() {
+    let dir = std::env::temp_dir().join(format!("gltf-axis-anim-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let translation_offset = bytes.len();
+    for value in [1.0f32, 2.0, 3.0, 1.0, 2.0, 3.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let rotation_offset = bytes.len();
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    for value in [0.0f32, 0.0, s, s, 0.0, 0.0, s, s] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let scale_offset = bytes.len();
+    for value in [1.0f32, 2.0, 3.0, 1.0, 2.0, 3.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":translation_offset,"byteLength":24}),
+        json!({"buffer":0,"byteOffset":rotation_offset,"byteLength":32}),
+        json!({"buffer":0,"byteOffset":scale_offset,"byteLength":24}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}),
+        json!({"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"}),
+        json!({"bufferView":4,"componentType":5126,"count":2,"type":"VEC3"}),
+    ]);
+    root["animations"] = json!([{"name":"Move","samplers":[
+        {"input":1,"output":2,"interpolation":"LINEAR"},
+        {"input":1,"output":3,"interpolation":"LINEAR"},
+        {"input":1,"output":4,"interpolation":"LINEAR"}
+    ],"channels":[
+        {"sampler":0,"target":{"node":0,"path":"translation"}},
+        {"sampler":1,"target":{"node":0,"path":"rotation"}},
+        {"sampler":2,"target":{"node":0,"path":"scale"}}
+    ]}]);
+    let path = write_gltf(&dir, "Animated.gltf", root, Some(bytes));
+    let result = prepare_doc(
+        &path,
+        &dir,
+        ImportOptions {
+            target: Some(project::CoordinateSystem::new(
+                project::Axis::PosZ,
+                project::Handedness::Right,
+            )),
+        },
+    );
+    let doc = result.prepared.document();
+    let clip_asset = doc
+        .assets
+        .values()
+        .find(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
+        .unwrap();
+    let clip: project::AnimationClip = serde_json::from_slice(
+        &fs::read(result.prepared.payload(clip_asset.id).unwrap().path()).unwrap(),
+    )
+    .unwrap();
+    let channel = |property| {
+        clip.channels
+            .iter()
+            .find(|channel| channel.property == property)
+            .unwrap()
+    };
+    assert_eq!(
+        channel(project::AnimationProperty::Translation).keys[0].value,
+        [1., -3., 2.]
+    );
+    let rotation = &channel(project::AnimationProperty::Rotation).keys[0].value;
+    for (actual, expected) in rotation.iter().zip([0., -s as f64, 0., s as f64]) {
+        assert!((actual - expected).abs() < 1e-6, "{rotation:?}");
+    }
+    assert_eq!(
+        channel(project::AnimationProperty::Scale).keys[0].value,
+        [1., 3., 2.]
     );
     fs::remove_dir_all(dir).unwrap();
 }
@@ -389,6 +543,59 @@ fn lights_stay_and_cameras_are_kept_in_the_definition() {
         NodeKind::State { operation: StateOperation::Transform(project::TransformOperation::Concat(matrix)) }
             if *matrix == [1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.]
     ));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn axis_target_bakes_the_camera_frame_and_light_direction() {
+    let dir = std::env::temp_dir().join(format!("gltf-axis-light-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let root = json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"directional"}]}},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],"nodes":[{"camera":0,"extensions":{"KHR_lights_punctual":{"light":0}}}],"scenes":[{"nodes":[0]}]});
+    let path = write_gltf(&dir, "CL.gltf", root, None);
+    let result = prepare_doc(
+        &path,
+        &dir,
+        ImportOptions {
+            target: Some(project::CoordinateSystem::new(
+                project::Axis::PosZ,
+                project::Handedness::Right,
+            )),
+        },
+    );
+    let doc = result.prepared.document();
+    let c = gltf_io::axis_conversion(project::CoordinateSystem::new(
+        project::Axis::PosZ,
+        project::Handedness::Right,
+    ));
+    let flip = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., 0., 0., 0., 0., 1.,
+    ];
+    let expected_flip = project::math::Mat4(c).compose(project::math::Mat4(flip)).0;
+    let camera = entities(doc, EntityKind::Camera)[0];
+    let camera_scope = doc
+        .definition_nodes
+        .values()
+        .find_map(|node| match &node.data {
+            NodeKind::Scope { children, .. } if children.contains(&camera.id) => Some(children),
+            _ => None,
+        })
+        .unwrap();
+    let flip_index = camera_scope.iter().position(|id| *id == camera.id).unwrap();
+    assert!(matches!(
+        &doc.definition_nodes[&camera_scope[flip_index - 1]].data,
+        NodeKind::State { operation: StateOperation::Transform(project::TransformOperation::Concat(m)) }
+            if *m == expected_flip
+    ));
+    let light = entities(doc, EntityKind::Light)[0];
+    let NodeKind::Entity { parameters, .. } = &light.data else {
+        unreachable!()
+    };
+    let to = parameters.iter().find(|p| p.name == "to").unwrap();
+    let ParameterValues::Floats(values) = &to.values else {
+        panic!("to is not a point")
+    };
+    let values = values.iter().map(finite).collect::<Vec<_>>();
+    assert_eq!(values, [0., 1., 0.]);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -679,12 +886,29 @@ fn out_of_range_indices_are_an_error_not_a_panic() {
 #[test]
 fn node_cycles_are_cut_with_a_warning() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut root, bytes) = base_model(json!([]));
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        bytes.extend(value.to_le_bytes());
+    }
     root["meshes"][0]["primitives"][0]
         .as_object_mut()
         .unwrap()
         .remove("material");
     root["nodes"] = json!([{"name":"A","mesh":0,"children":[1]},{"name":"B","children":[0]}]);
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":24}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}),
+    ]);
+    root["animations"] = json!([{"name":"Cycle animation","samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]);
     let path = write_gltf(dir.path(), "Cycle.gltf", root, Some(bytes));
     let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
     assert!(
@@ -692,6 +916,20 @@ fn node_cycles_are_cut_with_a_warning() {
             .diagnostics
             .iter()
             .any(|d| d.code == "gltf_node_cycle")
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf_animation_target_cycle")
+    );
+    assert!(
+        !result
+            .prepared
+            .document()
+            .assets
+            .values()
+            .any(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
     );
 }
 
@@ -731,7 +969,7 @@ fn draco_files_are_refused_for_the_required_extension() {
 }
 
 #[test]
-fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
+fn pointer_channels_and_morph_targets_are_skipped_while_skins_import() {
     let dir = tempfile::tempdir().unwrap();
     let (mut root, bytes) = base_model(json!([]));
     // An animation-pointer channel has no target node, which the gltf crate cannot parse.
@@ -743,18 +981,143 @@ fn animations_skins_and_morph_targets_are_skipped_with_warnings() {
     let path = write_gltf(dir.path(), "Anim.gltf", root, Some(bytes));
     let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
     let codes = codes(&result);
-    for code in [
-        "gltf_animation_skipped",
-        "gltf_skin_skipped",
-        "gltf_morph_skipped",
-    ] {
+    for code in ["gltf_animation_pointer_skipped", "gltf_morph_skipped"] {
         assert_eq!(
             codes.iter().filter(|c| **c == code).count(),
             1,
             "{code}: {codes:?}"
         );
     }
+    assert!(!codes.contains(&"gltf_skin_skipped"), "{codes:?}");
     assert!(!codes.contains(&"gltf_extension_ignored"), "{codes:?}");
+    let document = result.prepared.document();
+    assert!(
+        document
+            .definition_nodes
+            .values()
+            .any(|node| node.skin.is_some())
+    );
+    assert!(
+        document
+            .definition_nodes
+            .values()
+            .any(|node| node.bone.is_some())
+    );
+    document.validate().unwrap();
+}
+
+#[test]
+fn imports_translation_animation_as_a_clip_asset_and_animator_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    for value in [0.0f32, 0.0, 0.0, 1.0, 2.0, 3.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let rotation_offset = bytes.len();
+    for value in [0.0f32; 8] {
+        bytes.extend(value.to_le_bytes());
+    }
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":24}),
+        json!({"buffer":0,"byteOffset":rotation_offset,"byteLength":32}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}),
+        json!({"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"}),
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+    ]);
+    root["animations"] = json!([{"name":"Move","samplers":[{"input":1,"output":2,"interpolation":"LINEAR"},{"input":1,"output":3,"interpolation":"LINEAR"},{"input":1,"output":4,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"rotation"}},{"sampler":2,"target":{"node":0,"path":"scale"}}]}]);
+    root["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"sampler":99,"target":{"node":0,"path":"translation"}}));
+    root["animations"][0]["samplers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"input":1,"output":2,"interpolation":17}));
+    root["animations"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"sampler":3,"target":{"node":0,"path":"unknown"}}));
+    let path = write_gltf(dir.path(), "Animated.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, dir.path(), ImportOptions::default());
+    let doc = result.prepared.document();
+    let object = doc
+        .resources
+        .values()
+        .find(|r| r.kind == project::ResourceKind::ObjectDefinition)
+        .unwrap();
+    let root = doc
+        .definition_nodes
+        .get(&object.definition_scope.unwrap())
+        .unwrap();
+    assert_eq!(root.animator.as_ref().unwrap().binding, "Animated");
+    let clip = doc
+        .assets
+        .values()
+        .find(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
+        .unwrap();
+    let payload = result.prepared.payload(clip.id).unwrap();
+    let clip: project::AnimationClip =
+        serde_json::from_slice(&fs::read(payload.path()).unwrap()).unwrap();
+    assert_eq!(
+        clip.channels.len(),
+        1,
+        "the invalid rotation must not discard its valid sibling channel"
+    );
+    assert_eq!(clip.channels[0].target_path, ["Root"]);
+    assert_eq!(clip.channels[0].keys[1].value, [1.0, 2.0, 3.0]);
+    // A dropped clip lands on the track of the Animator the import made.
+    assert_eq!(clip.default_binding.as_deref(), Some("Animated"));
+    assert!(codes(&result).contains(&"gltf_animation_value_invalid"));
+    assert!(codes(&result).contains(&"gltf_animation_accessor_invalid"));
+    assert!(codes(&result).contains(&"gltf_animation_channel_invalid"));
+}
+
+#[test]
+fn imports_normalized_integer_rotation_animation_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut root, mut bytes) = base_model(json!([]));
+    let input_offset = bytes.len();
+    for value in [0.0f32, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let output_offset = bytes.len();
+    bytes.extend([128u8, 128, 128, 255, 128, 128, 128, 255]);
+    root["bufferViews"].as_array_mut().unwrap().extend([
+        json!({"buffer":0,"byteOffset":input_offset,"byteLength":8}),
+        json!({"buffer":0,"byteOffset":output_offset,"byteLength":8}),
+    ]);
+    root["accessors"].as_array_mut().unwrap().extend([
+        json!({"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}),
+        json!({"bufferView":2,"componentType":5121,"normalized":true,"count":2,"type":"VEC4"}),
+    ]);
+    root["animations"] = json!([{"samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}]}]);
+    let path = write_gltf(dir.path(), "NormalizedRotation.gltf", root, Some(bytes));
+    let result = prepare_doc(&path, dir.path(), ImportOptions::default());
+    let clip_asset = result
+        .prepared
+        .document()
+        .assets
+        .values()
+        .find(|asset| asset.media_type == project::CLIP_MEDIA_TYPE)
+        .unwrap();
+    let clip: project::AnimationClip = serde_json::from_slice(
+        &fs::read(result.prepared.payload(clip_asset.id).unwrap().path()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(clip.channels.len(), 1);
+    assert_eq!(
+        clip.channels[0].property,
+        project::AnimationProperty::Rotation
+    );
 }
 
 #[test]

@@ -12,6 +12,8 @@ use super::frame::outline_selection;
 use super::*;
 use crate::project_preview::{MeshBounds, MeshEditions};
 use protocol::geometry::{DrawRecord, GeometryManifest};
+use protocol::preview_update::{AppliedIds, PreviewUpdate};
+use scene_view::preview::update::ApplyResult;
 
 /// What the coordinator loop hands to the GPU thread.
 pub(super) enum GpuRequest {
@@ -42,13 +44,24 @@ pub(super) enum GpuRequest {
         draws: Vec<DrawRecord>,
         adopt: Option<String>,
     },
+    UpdatePlacements {
+        key: String,
+        adopt: String,
+        draws: Vec<DrawRecord>,
+        lights: Vec<protocol::geometry::LightRecord>,
+    },
+    /// Apply to the installed preview, adopting its replacement key on success.
+    ApplyUpdate {
+        key: Option<String>,
+        adopt: String,
+        update: Box<PreviewUpdate>,
+    },
     Render {
         id: u64,
         key: String,
         camera: ViewerCamera,
         size: [u32; 2],
         mode: PreviewMode,
-        time: f64,
         highlight: BTreeSet<u32>,
     },
     Shutdown,
@@ -96,6 +109,9 @@ pub(super) struct InstalledData {
 /// state, so `Command::Pick`'s frame-id match keeps working.
 pub(super) enum GpuResult {
     Installed(Box<InstalledData>),
+    PlacementFailed {
+        message: String,
+    },
     InstallFailed {
         key: String,
         stage: InstallStage,
@@ -110,10 +126,21 @@ pub(super) enum GpuResult {
     RenderFailed {
         message: String,
     },
-    /// The render above this one ran the deferred lit texture stage
-    /// — the scene's Lit notes, evaluate's and the stage's own, for the
-    /// Console. Sends only when the stage ran; the notes wait for the first
-    /// switch to Lit just like the textures do.
+    RenderSkipped {
+        key: String,
+    },
+    PreviewApplied {
+        key: String,
+        ids: AppliedIds,
+        bounds: Option<BTreeMap<u64, protocol::Bounds>>,
+    },
+    PreviewUpdateFailed {
+        key: String,
+        request_id: u64,
+        message: String,
+        confirmed: Option<AppliedIds>,
+    },
+    /// Lit diagnostics from resource evaluation or the deferred texture stage.
     LitTextures {
         key: String,
         notes: Vec<scene_view::preview::LitNote>,
@@ -196,9 +223,93 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 if installed_key.as_deref() == Some(key.as_str())
                     && let Some(renderer) = renderer.as_mut()
                 {
-                    let _ = renderer.update_draws(&draws);
-                    if let Some(adopted) = adopt.as_deref() {
-                        installed_key = Some(adopted.to_owned());
+                    match renderer.update_draws(&draws) {
+                        Ok(()) => {
+                            if let Some(adopted) = adopt {
+                                installed_key = Some(adopted);
+                            }
+                        }
+                        Err(message) => {
+                            let _ = results.send(GpuResult::PlacementFailed { message });
+                        }
+                    }
+                }
+            }
+            GpuRequest::UpdatePlacements {
+                key,
+                adopt,
+                draws,
+                lights,
+            } => {
+                if installed_key.as_deref() == Some(key.as_str())
+                    && let Some(renderer) = renderer.as_mut()
+                {
+                    match renderer.update_placements(&draws, Some(&lights)) {
+                        Ok(()) => installed_key = Some(adopt),
+                        Err(message) => {
+                            let _ = results.send(GpuResult::PlacementFailed { message });
+                        }
+                    }
+                }
+            }
+            GpuRequest::ApplyUpdate {
+                key,
+                adopt,
+                mut update,
+            } => {
+                let request_id = update.request_id();
+                let resources_changed = matches!(
+                    *update,
+                    PreviewUpdate::InstallBase { .. } | PreviewUpdate::UpdateAppearance { .. }
+                );
+                let result = if installed_key == key {
+                    if renderer.is_none() && matches!(*update, PreviewUpdate::InstallBase { .. }) {
+                        match PreviewRenderer::new() {
+                            Ok(created) => renderer = Some(created),
+                            Err(message) => {
+                                let _ = results.send(GpuResult::PreviewUpdateFailed {
+                                    key: adopt,
+                                    request_id,
+                                    message,
+                                    confirmed: None,
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    renderer
+                        .as_mut()
+                        .ok_or_else(|| "no preview renderer".to_owned().into())
+                        .and_then(|renderer| {
+                            apply_preview_update(renderer, &mut editions, &mut update)
+                        })
+                } else {
+                    Err("the preview changed before the update was applied"
+                        .to_owned()
+                        .into())
+                };
+                match result {
+                    Ok((ids, bounds)) => {
+                        installed_key = Some(adopt.clone());
+                        let _ = results.send(GpuResult::PreviewApplied {
+                            key: adopt.clone(),
+                            ids,
+                            bounds,
+                        });
+                        if resources_changed && let Some(renderer) = &renderer {
+                            let _ = results.send(GpuResult::LitTextures {
+                                key: adopt,
+                                notes: renderer.lit_notes().to_vec(),
+                            });
+                        }
+                    }
+                    Err(PreviewApplyFailure { message, confirmed }) => {
+                        let _ = results.send(GpuResult::PreviewUpdateFailed {
+                            key: adopt,
+                            request_id,
+                            message,
+                            confirmed,
+                        });
                     }
                 }
             }
@@ -236,17 +347,17 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 camera,
                 size,
                 mode,
-                time,
                 highlight,
             } => {
-                if installed_key.as_deref() != Some(key.as_str()) {
-                    continue;
-                }
-                let Some(renderer) = renderer.as_mut() else {
+                let Some(renderer) = renderer
+                    .as_mut()
+                    .filter(|_| installed_key.as_deref() == Some(key.as_str()))
+                else {
+                    let _ = results.send(GpuResult::RenderSkipped { key });
                     continue;
                 };
                 let started = Instant::now();
-                match renderer.render(camera, size[0], size[1], mode, time) {
+                match renderer.render(camera, size[0], size[1], mode, 0.0) {
                     Ok(frame) => {
                         // Design order: render → outline → rgb-a conversion,
                         // then the frame_render record covers the whole
@@ -288,6 +399,63 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
             }
         }
     }
+}
+
+struct PreviewApplyFailure {
+    message: String,
+    confirmed: Option<AppliedIds>,
+}
+
+impl From<String> for PreviewApplyFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            confirmed: None,
+        }
+    }
+}
+
+fn apply_preview_update(
+    renderer: &mut PreviewRenderer,
+    editions: &mut MeshEditions,
+    update: &mut PreviewUpdate,
+) -> Result<(AppliedIds, Option<BTreeMap<u64, protocol::Bounds>>), PreviewApplyFailure> {
+    let staged = if let PreviewUpdate::InstallBase { resources, .. }
+    | PreviewUpdate::UpdateAppearance { resources, .. } = update
+    {
+        let (ledger, mesh_editions) = editions.staged_update(&resources.manifest)?;
+        let bounds = resources.object_bounds.clone();
+        Arc::make_mut(resources).editions = mesh_editions;
+        Some((ledger, bounds))
+    } else {
+        None
+    };
+    match renderer.apply_update(update) {
+        ApplyResult::Applied { ids } => {
+            let bounds = staged.map(|(ledger, bounds)| {
+                *editions = ledger;
+                Arc::unwrap_or_clone(bounds)
+            });
+            Ok((ids, bounds))
+        }
+        ApplyResult::OutOfDate { reason, ids } => Err(PreviewApplyFailure {
+            message: reason,
+            confirmed: Some(ids),
+        }),
+        ApplyResult::Error { reason } => Err(reason.into()),
+    }
+}
+
+pub(super) fn pick_nodes(manifest: &GeometryManifest) -> BTreeMap<u32, String> {
+    manifest
+        .draws
+        .iter()
+        .filter_map(|draw| {
+            draw.entity_id
+                .as_ref()
+                .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
+        })
+        .collect()
 }
 
 /// One install: parse the package, compute the coordinator's metadata, and
@@ -340,15 +508,7 @@ fn install(
     let diagnostics = scene_parse::read_preview_diagnostics(slot)
         .map_err(|error| (InstallStage::Parse, error.to_string()))?;
     preview_timing::record("package_read", started, Some(job_id), key, None);
-    let bindings: BTreeMap<u32, String> = manifest
-        .draws
-        .iter()
-        .filter_map(|draw| {
-            draw.entity_id
-                .as_ref()
-                .map(|entity| (draw.pick_id, entity.as_str().to_owned()))
-        })
-        .collect();
+    let bindings = pick_nodes(&manifest);
     let started = Instant::now();
     let bounds = mesh_bounds
         .object_bounds(&manifest, &blobs)
@@ -500,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_update_draws_is_ignored() {
+    fn stale_updates_and_renders_report_terminal_results() {
         let (handle, results) = spawn();
         handle
             .requests
@@ -512,23 +672,37 @@ mod tests {
             .unwrap();
         handle
             .requests
+            .send(GpuRequest::ApplyUpdate {
+                key: Some("stale".into()),
+                adopt: "new".into(),
+                update: Box::new(PreviewUpdate::UpToDate {
+                    ids: AppliedIds {
+                        request_id: 9,
+                        ..Default::default()
+                    },
+                }),
+            })
+            .unwrap();
+        handle
+            .requests
             .send(GpuRequest::Render {
                 id: 1,
                 key: "stale".into(),
                 camera: ViewerCamera::frame(None, 16. / 9.),
                 size: [8, 8],
                 mode: PreviewMode::Solid,
-                time: 0.,
                 highlight: BTreeSet::new(),
             })
             .unwrap();
-        assert!(
-            results
-                .recv_timeout(std::time::Duration::from_millis(100))
-                .is_err(),
-            "requests with a stale key must be dropped without any result"
-        );
-        // The worker must still be serving after the stale traffic.
+        let timeout = std::time::Duration::from_secs(5);
+        assert!(matches!(
+            results.recv_timeout(timeout).unwrap(),
+            GpuResult::PreviewUpdateFailed { key, request_id: 9, .. } if key == "new"
+        ));
+        assert!(matches!(
+            results.recv_timeout(timeout).unwrap(),
+            GpuResult::RenderSkipped { key } if key == "stale"
+        ));
         handle.stop();
     }
 

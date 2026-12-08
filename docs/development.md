@@ -102,6 +102,18 @@ cargo xtask dist --dev                                      # debug build into t
 
 - **Contents:** it installs `pbrt-ui`, `pbrt-ui-host`, `pbrt-ui-ctl`, `pbrt-ui-capture` and
   `pbrt-ui-mcp` together, with `.exe` on Windows. It also copies `README.md` and `LICENSE`.
+- **macOS app:** on macOS the programs go into `OUT/pbrt-ui.app/Contents/MacOS`, and
+  `README.md` and the licenses stay beside the app.
+  - The app gets an `Info.plist` with the workspace version and the identifier
+    `io.github.ototoi.pbrt-ui`, plus an icon built from `crates/desktop/assets/pbrt-ui.png`
+    (with `sips` and `iconutil`).
+  - The app is signed ad hoc (`codesign --sign -`): the helpers first, then the bundle. It has
+    no Developer ID signature or notarization yet; `sign` in `tools/xtask/src/macos.rs` is the
+    place to add them.
+  - `cargo xtask dmg OUT /path/to/name.dmg` packs `OUT` with an `/Applications` link into a
+    compressed disk image named `name`. The release workflow ships that instead of a tar.gz.
+  - To smoke-test it, pass the programs' folder:
+    `python3 scripts/distribution-smoke.py OUT/pbrt-ui.app/Contents/MacOS`.
 - **Discovery:** the host finds the capture adapter and pbrt-r4 beside its own executable.
   `--renderer-path` overrides that.
 - **Bundling pbrt-r4:** `--bundle-r4` builds it with
@@ -117,14 +129,13 @@ cargo xtask dist --dev                                      # debug build into t
 
 - **Mesh buffers:** the viewport caches object-space vertex and triangle/wireframe index
   buffers per mesh, and shares them across placements.
-  - Camera, mode and animation-time changes reuse those buffers and update only the view and
+  - Camera, mode and animation-pose changes reuse those buffers and update only the view and
     instance data.
   - A changed mesh invalidates only its own cache entries.
 - **Render targets:** they and the readback buffers are reused until the viewport size changes.
 - **Frames:** the desktop keeps only the latest completed viewport frame.
-- **Animation:** animated transforms use PBRT-style translation, quaternion rotation and scale
-  interpolation with 61 shutter samples. The Scene toolbar slider selects the viewport and
-  capture time.
+- **Animation:** the timeline playhead selects the preview pose; the viewport and
+  capture use that same evaluated pose. The legacy view time is always `0`.
 
 ### Preview limits
 

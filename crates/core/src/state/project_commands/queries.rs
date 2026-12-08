@@ -860,6 +860,7 @@ fn list_scene_graph(
             "kind":node_kind(&node.data),"object":kind,
             "child_count":scene_graph::object_children(view, *id).len(),
             "components":components.summary(*id),
+            "animator":node.animator.as_ref().map(|animator| &animator.binding),
             "render_camera":view.scene.render_camera == Some(*id),
             "medium_bound":medium_bound,"medium_sigma_t":medium_sigma_t,
         }));
@@ -891,6 +892,14 @@ pub(super) fn reference_row(
                 "id":resource.id,"label":shortened(&resource.label),
                 "resource_kind":resource.kind,
             },
+            "via":via,
+        });
+    }
+    if let Some(asset_id) = reference.asset {
+        let asset = &document.assets[&asset_id];
+        return json!({
+            "kind":"asset",
+            "asset":{"id":asset.id,"label":shortened(&asset.location),"media_type":asset.media_type},
             "via":via,
         });
     }
@@ -1631,6 +1640,8 @@ mod image_contents_tests {
             sha256: "a".repeat(64),
             size: 1,
             origin: None,
+
+            references: Vec::new(),
         };
         let resource = project::Resource {
             id: project::ResourceId::new(),

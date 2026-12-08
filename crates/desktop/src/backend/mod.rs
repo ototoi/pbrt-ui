@@ -1,4 +1,5 @@
 //! Serial display adapter. Parsing, package I/O and GPU readback stay off GPUI.
+use crate::preview_clipping::PreviewClipping;
 use app_core::CoreHandle;
 use protocol::{Method, Request};
 use scene_view::{PreviewFrame, PreviewMode, PreviewRenderer, ViewerCamera};
@@ -79,6 +80,17 @@ pub enum Command {
     Settings(protocol::jobs::RenderSettings, protocol::Revision),
     ResetLayout,
     Render(bool),
+    /// Start an animation.render_sequence job for the selected timeline.
+    RenderSequence {
+        project: Value,
+        scene: Option<String>,
+        timeline: String,
+        output_dir: String,
+        format: String,
+        start_frame: Option<u64>,
+        end_frame: Option<u64>,
+        samples_per_pixel: Option<u32>,
+    },
     CancelRender,
     /// Jobs panel: cancel one job by id.
     CancelJob(String),
@@ -86,7 +98,8 @@ pub enum Command {
     Mode(PreviewMode),
     /// Show or hide Scene viewport gizmos, light guides and selection outline.
     Overlays(bool),
-    Time(f64),
+    /// Auto (from the current eye and scene bounds) or explicit near/far.
+    PreviewClipping(PreviewClipping),
     FrameAll,
     FrameSelection,
     ViewSceneCamera,
@@ -112,6 +125,39 @@ pub enum Command {
         xy: [f64; 2],
     },
     Project(Method, Value),
+    /// Session-only animation methods (state/play/pause/advance/select).
+    Animation {
+        method: Method,
+        params: Value,
+    },
+    /// A coalesced Timeline-panel scrub; the window keeps at most one in
+    /// flight and replaces the pending position.
+    AnimationSeek {
+        project: Value,
+        time_seconds: f64,
+    },
+    /// List the project's `.timeline` assets for the Timeline picker.
+    AnimationTimelines {
+        project: Value,
+    },
+    /// Read one timeline payload for drawing tracks and placements.
+    AnimationTimeline {
+        project: Value,
+        timeline: String,
+    },
+    /// Follow mode: read the camera's current evaluated pose and frame the
+    /// viewport through it, preserving the camera's roll.
+    FollowCamera {
+        project: Value,
+        node_id: String,
+    },
+    /// Commit the current view to the followed camera as one
+    /// `set_local_matrix` edit: one drag is one undo step, fov untouched.
+    AlignFollowCamera {
+        project: Value,
+        node_id: String,
+        coordinate_system: project::CoordinateSystem,
+    },
     /// Re-import the Viewer's source and keep the current camera.
     ReloadViewer(String),
     ProjectSelect {
@@ -315,6 +361,11 @@ pub enum Follow {
     RevealFirstCreated {
         parent: String,
     },
+    /// A timeline drop with no timeline: after the apply creates the timeline
+    /// (and its first track/placement), select it in the Timeline panel.
+    SelectTimeline {
+        timeline: String,
+    },
     /// Contents ▸ New: select the created resource and enter
     /// rename. `folder` is where the edit aimed the creation.
     SelectResource {
@@ -330,6 +381,12 @@ pub enum Follow {
         ask: u64,
     },
 }
+pub(super) type AnimationTimelinePayload = (
+    project::AnimationTimeline,
+    BTreeMap<String, String>,
+    BTreeMap<String, project::AnimationClip>,
+);
+
 pub enum Update {
     LayoutReset,
     /// `app.quit` was accepted; the window closes without a dialog.
@@ -350,8 +407,10 @@ pub enum Update {
         received: Option<(String, f64)>,
     },
     Mode(PreviewMode),
-    Time(f64),
     Log(String),
+    /// Developer-only detail. The window records it only when
+    /// `PBRT_UI_DEBUG=1`; normal Consoles never see it.
+    Debug(String),
     Status(String),
     /// Why an open or import did not publish. Unlike a status, the editor
     /// keeps it on the Start screen until a document opens.
@@ -360,6 +419,8 @@ pub enum Update {
     RenderRequestFailed(String),
     Project(protocol::project::ProjectState),
     RenderCamera(Option<String>),
+    /// The active Film's width/height for the Scene render-frame overlay.
+    FilmAspect(Option<f64>),
     /// Lazy hierarchy: children of one node, one page at a time.
     ProjectChildren {
         parent: String,
@@ -535,8 +596,34 @@ pub enum Update {
     PreviewUnavailable(Option<String>),
     ProjectPreview {
         key: String,
-        times: Vec<f64>,
-        time: f64,
+        /// Only the animation pose changed; no preview resources were rebuilt.
+        pose_only: bool,
+    },
+    /// World-space Bone gizmo lines for the current preview pose.
+    BoneGizmos(Vec<protocol::preview_update::BoneSegment>),
+    AnimationState {
+        project: Value,
+        state: Value,
+        /// This answer completes a Timeline-panel scrub.
+        seek: bool,
+    },
+    /// Frames wall-clock playback skipped during the current play run.
+    AnimationDropped(u64),
+    AnimationTimelines {
+        project: Value,
+        timelines: Vec<Value>,
+    },
+    AnimationTimeline {
+        project: Value,
+        timeline: String,
+        /// The payload, the file names of the clips it places, and the clip
+        /// payloads the key markers read.
+        payload: Result<AnimationTimelinePayload, String>,
+    },
+    /// A follow query failed (the camera was deleted or is not a camera);
+    /// the editor stops following the node.
+    FollowCameraLost {
+        node: String,
     },
 }
 /// What the window opens at startup.
@@ -611,6 +698,7 @@ impl Drop for Backend {
     }
 }
 
+mod animation;
 mod camera_preservation;
 mod cleanup;
 mod commands;
@@ -624,6 +712,7 @@ mod preview_sweep;
 pub(crate) mod preview_timing;
 mod previews;
 mod project_preview;
+mod resource_preview;
 mod results;
 mod state_sync;
 mod thumbnails;
@@ -673,6 +762,11 @@ pub(super) struct ThumbnailMailbox {
 /// Mutable display state has one owner on the serial display thread.
 struct Display {
     core: CoreHandle,
+    /// Last `(base, appearance_gen, request_id)` confirmed applied on GPU.
+    applied_preview_ids: protocol::preview_update::AppliedIds,
+    /// Monotonic per-request id for `preview_update`.
+    next_preview_request_id: u64,
+    preview_update: Option<resource_preview::PreviewUpdateFlight>,
     tx: mpsc::Sender<Update>,
     frames: Arc<Mutex<Option<FrameUpdate>>>,
     thumbnail_mailbox: Arc<Mutex<ThumbnailMailbox>>,
@@ -682,6 +776,7 @@ struct Display {
     /// A render request is with the GPU worker; the next dirty flag only
     /// reissues after its result arrives. `Command::Pick` gates on this.
     render_in_flight: bool,
+    render_pose_generation: u64,
     /// One install runs on the worker; a newer package waits in the slot.
     install_in_flight: bool,
     /// Latest-wins install slot: plus the
@@ -705,6 +800,9 @@ struct Display {
     /// When the idle, read-only look at the shared view runs next.
     view_watch_due: Option<Instant>,
     mode: PreviewMode,
+    /// Auto follows the eye and scene bounds every frame; Manual keeps the
+    /// user's per-project near/far.
+    preview_clipping: PreviewClipping,
     size: [u32; 2],
     dirty: bool,
     frame_id: u64,
@@ -760,7 +858,44 @@ struct Display {
     project_pick_nodes: BTreeMap<u32, String>,
     project_tree_snapshot: Value,
     project_object_bounds: BTreeMap<u64, protocol::Bounds>,
-    project_time: f64,
+    /// Bind-pose object-space bounds from the installed resources. Frame
+    /// deformations overlay `project_object_bounds`; returning to bind pose
+    /// restores from this map.
+    project_base_object_bounds: BTreeMap<u64, protocol::Bounds>,
+    bone_segments: Vec<protocol::preview_update::BoneSegment>,
+    animation_pose_generation: u64,
+    animation_timeline: Option<String>,
+    animation_time_seconds: f64,
+    animation_frame: u64,
+    animation_fps: Option<u32>,
+    animation_duration_seconds: Option<f64>,
+    animation_playing: bool,
+    animation_looping: bool,
+    /// The frame whose GPU apply completed most recently, the frame an
+    /// advance is waiting to display, and when the shown frame landed.
+    animation_shown_frame: Option<u64>,
+    /// The frame whose pose the GPU applied; the next render shows it.
+    animation_applied_frame: Option<u64>,
+    /// The frame the in-flight render draws, set when it is issued.
+    render_animation_frame: Option<u64>,
+    animation_awaiting_frame: Option<u64>,
+    animation_frame_shown_at: Option<Instant>,
+    /// Wall-clock playback anchor. `animation_play_start_frame` is an
+    /// absolute frame index (it keeps growing across loop wraps), so the
+    /// wanted frame is this frame plus the elapsed frame periods.
+    animation_play_started_at: Option<Instant>,
+    animation_play_start_frame: u64,
+    /// Absolute frame index of the requested frame and of the frame most
+    /// recently shown, for the dropped-frame count.
+    animation_pending_absolute: Option<u64>,
+    animation_shown_absolute: Option<u64>,
+    /// Frames skipped to keep playback on the wall clock this play run.
+    animation_dropped_frames: u64,
+    /// When the next animation.state poll follows external ctl/MCP control.
+    animation_state_due: Option<Instant>,
+    /// Last state sent to the window, so idle polling does not repaint it.
+    animation_state_cache: Value,
+    pose_needs_sync: bool,
     /// Camera change queued a preview submit; fires once after the move settles.
     ipr_due: Option<Instant>,
     /// Debounced push of the live GUI view onto the project's shared native
@@ -770,7 +905,7 @@ struct Display {
     /// preview, and the they were computed for.
     highlight: BTreeSet<u32>,
     overlays_visible: bool,
-    highlight_key: Option<(Option<String>, Option<String>, f64)>,
+    highlight_key: Option<(Option<String>, Option<String>)>,
     /// Lit notes already sent to the Console, so re-uploads after edits do
     /// not repeat them.
     logged_lit_notes: Vec<String>,

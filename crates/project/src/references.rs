@@ -13,6 +13,7 @@ pub enum ReferenceVia {
     MediumOutside,
     Instance,
     Parameter(String),
+    AnimationClip,
 }
 
 impl ReferenceVia {
@@ -25,6 +26,7 @@ impl ReferenceVia {
             Self::MediumOutside => "medium outside".into(),
             Self::Instance => "instance".into(),
             Self::Parameter(name) => format!("parameter:{name}"),
+            Self::AnimationClip => "animation_clip".into(),
         }
     }
 }
@@ -32,6 +34,7 @@ impl ReferenceVia {
 /// A single node or resource that refers to a project item.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReferenceLocation {
+    pub asset: Option<crate::AssetId>,
     pub scene: Option<SceneId>,
     pub node: Option<NodeId>,
     pub resource: Option<ResourceId>,
@@ -76,6 +79,20 @@ impl ReferenceIndex {
                 index.add_node(*scene_id, node);
             }
         }
+        for asset in document.assets.values() {
+            for target in &asset.references {
+                index.add(
+                    ItemId::Asset(*target),
+                    ReferenceLocation {
+                        asset: Some(asset.id),
+                        scene: None,
+                        node: None,
+                        resource: None,
+                        via: ReferenceVia::AnimationClip,
+                    },
+                );
+            }
+        }
         for node in document.definition_nodes.values() {
             index.add_node_node(None, node);
         }
@@ -83,6 +100,7 @@ impl ReferenceIndex {
             for parameter in &resource.parameters {
                 index.add_parameter(
                     &ReferenceLocation {
+                        asset: None,
                         scene: None,
                         node: None,
                         resource: Some(resource.id),
@@ -98,6 +116,7 @@ impl ReferenceIndex {
                     index.add(
                         ItemId::Resource(id),
                         ReferenceLocation {
+                            asset: None,
                             scene: None,
                             node: None,
                             resource: Some(resource.id),
@@ -113,6 +132,7 @@ impl ReferenceIndex {
                         index.add(
                             ItemId::Resource(id),
                             ReferenceLocation {
+                                asset: None,
                                 scene: None,
                                 node: None,
                                 resource: Some(resource.id),
@@ -167,6 +187,7 @@ impl ReferenceIndex {
             self.add(
                 ItemId::Resource(*definition),
                 ReferenceLocation {
+                    asset: None,
                     scene,
                     node: Some(node.id),
                     resource: None,
@@ -178,6 +199,7 @@ impl ReferenceIndex {
             match operation {
                 StateOperation::Material(crate::MaterialBinding::Resource(id)) => {
                     let location = ReferenceLocation {
+                        asset: None,
                         scene,
                         node: Some(node.id),
                         resource: None,
@@ -194,6 +216,7 @@ impl ReferenceIndex {
                             self.add(
                                 ItemId::Resource(id),
                                 ReferenceLocation {
+                                    asset: None,
                                     scene,
                                     node: Some(node.id),
                                     resource: None,
@@ -215,6 +238,7 @@ impl ReferenceIndex {
         for parameter in params {
             self.add_parameter(
                 &ReferenceLocation {
+                    asset: None,
                     scene,
                     node: Some(node.id),
                     resource: None,

@@ -91,7 +91,14 @@ fn import_text(
 
 /// Export a session's project and hand back the exported scene.pbrt path.
 fn export(home: &Path, store: &project::ProjectStore, session: &ProjectSession) -> PathBuf {
-    export_project(&session.snapshot(), store, &home.join("bundle"), || false).unwrap()
+    export_project(
+        &session.snapshot(),
+        store,
+        &home.join("bundle"),
+        None,
+        || false,
+    )
+    .unwrap()
 }
 
 fn reimport(
@@ -226,7 +233,6 @@ fn assert_document_has_no_transform_stream(document: &ProjectDocument, scene: Sc
                 kind(document, scene, id),
                 NodeKind::State {
                     operation: StateOperation::Transform(_)
-                        | StateOperation::ActiveTransform(_)
                         | StateOperation::DefineCoordinates(_)
                         | StateOperation::UseCoordinates(_)
                 }
@@ -489,38 +495,6 @@ WorldEnd\n";
     );
 }
 
-/// A camera group entered under `ActiveTransform StartTime` still gets the
-/// camera pose on both samples, and its children keep the StartTime selector.
-#[test]
-fn camera_child_group_under_a_start_time_selector_round_trips() {
-    let temp = tempfile::tempdir().unwrap();
-    let text = "LookAt 1 2 8  0 0 0  0 1 0\n\
-Camera \"perspective\" \"float fov\" [40]\n\
-Film \"rgb\" \"integer xresolution\" [32] \"integer yresolution\" [32]\n\
-WorldBegin\n\
-ActiveTransform StartTime\n\
-AttributeBegin\n\
-CoordSysTransform \"camera\"\n\
-Translate 0 0 -1\n\
-Shape \"sphere\" \"float radius\" [0.25]\n\
-AttributeEnd\n\
-WorldEnd\n";
-    let (store, session, document) = import_text(temp.path(), "start.pbrt", text);
-    let scene = default_scene_of(&document);
-    let camera = scene_doc(&document, scene).render_camera.unwrap();
-    assert!(
-        world_children(&document, scene)
-            .into_iter()
-            .filter(|id| matches!(kind(&document, scene, *id), NodeKind::Scope { .. }))
-            .any(|id| parent_camera_of(&document, scene, id) == Some(camera)),
-        "the group attaches to the camera"
-    );
-    let exported = export(temp.path(), &store, &session);
-    let (_store2, _session2, reimported) = reimport(temp.path(), "start.pbrt", &exported);
-    assert_resolved_document(&reimported);
-    assert_documents_equivalent(&document, &reimported);
-}
-
 /// A static pose camera exports as `Transform [inverse(pose)]` directly
 /// before its `Camera` directive: one transform, no ActiveTransform dance.
 #[test]
@@ -582,77 +556,6 @@ WorldEnd\n";
         "non-selected camera inverse pose",
     );
     let (_store2, _session2, reimported) = reimport(temp.path(), "staticcamera.pbrt", &exported);
-    assert_resolved_document(&reimported);
-    assert_documents_equivalent(&document, &reimported);
-}
-
-/// matrix-preview shape: only the start sample of the camera transform is
-/// set before `Camera`, so the pose is animated and exports per sample.
-#[test]
-fn an_animated_pose_camera_exports_per_sample_transforms() {
-    let temp = tempfile::tempdir().unwrap();
-    let text = "TransformTimes 0 2\n\
-ActiveTransform StartTime\n\
-LookAt 3 2 6  0 0 0  0 1 0\n\
-Camera \"perspective\" \"float fov\" [45]\n\
-Film \"rgb\" \"integer xresolution\" [16] \"integer yresolution\" [16]\n\
-WorldBegin\n\
-AttributeBegin\n\
-Transform [1 0 0 0  0 1 0 0  0 0 1 0  -1.5 0 0.5 1]\n\
-Shape \"sphere\" \"float radius\" [1]\n\
-AttributeEnd\n\
-ActiveTransform EndTime\n\
-AttributeBegin\n\
-Translate 2 0 0\n\
-Shape \"cylinder\" \"float radius\" [0.25] \"float zmin\" [0] \"float zmax\" [1]\n\
-AttributeEnd\n\
-WorldEnd\n";
-    let (store, session, document) = import_text(temp.path(), "animated.pbrt", text);
-    let camera = options_cameras_of(&document)[0];
-    let pose = camera_pose_of(&document, camera);
-    assert!(pose.start != pose.end, "the camera is animated");
-    let exported = export(temp.path(), &store, &session);
-    let body = std::fs::read_to_string(&exported).unwrap();
-    let camera_at = body
-        .lines()
-        .position(|line| line.starts_with("Camera \"perspective\""))
-        .expect("the camera directive");
-    let lines: Vec<&str> = body.lines().collect();
-    let around = &lines[camera_at.saturating_sub(5)..camera_at + 1];
-    let joined = around.join("\n");
-    assert!(
-        joined.contains("ActiveTransform StartTime")
-            && joined.contains("ActiveTransform EndTime")
-            && joined.contains("ActiveTransform All"),
-        "an animated pose camera writes a per-sample split then All: {joined}"
-    );
-    // The two bracketed transforms before the camera are the inverse poses.
-    let transforms_before: Vec<&str> = lines
-        .iter()
-        .take(camera_at)
-        .rev()
-        .take_while(|line| line.starts_with("Transform [") || line.starts_with("ActiveTransform "))
-        .filter_map(|line| line.starts_with("Transform [").then_some(*line))
-        .collect();
-    assert_eq!(
-        transforms_before.len(),
-        2,
-        "an animated camera writes both samples: {joined}"
-    );
-    let expected_start = project::math::inverse(Mat4(pose.start)).expect("invertible");
-    let expected_end = project::math::inverse(Mat4(pose.end)).expect("invertible");
-    // transforms_before is reversed document order: [end, start].
-    matrices_close(
-        &parsed_matrix(transforms_before[0]),
-        &expected_end.0,
-        "animated end inverse pose",
-    );
-    matrices_close(
-        &parsed_matrix(transforms_before[1]),
-        &expected_start.0,
-        "animated start inverse pose",
-    );
-    let (_store2, _session2, reimported) = reimport(temp.path(), "animated.pbrt", &exported);
     assert_resolved_document(&reimported);
     assert_documents_equivalent(&document, &reimported);
 }

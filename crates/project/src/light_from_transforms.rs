@@ -22,17 +22,14 @@
 //! evaluated rendering is identical: pbrt builds the same frame either
 //! way.
 //!
-//! Lights whose evaluated transform is animated are left unchanged —
-//! the same refusal `set_local_transform` gives them, so a folded light
-//! is always gizmo-editable — and so are lights inside object
-//! definitions, which are not scene nodes. Already-imported projects are
-//! not migrated: the pass runs at parse time.
+//! Lights inside object definitions are left unchanged, which are not
+//! scene nodes. Already-imported projects are not migrated: the pass runs
+//! at parse time.
 
 use crate::session::{ensure_dedicated_group, insert_child_node};
 use crate::{
-    ActiveSamples, EntityKind, EvaluatedScene, FloatValue, GraphicsState, Node, NodeId, NodeKind,
-    Parameter, ProjectDocument, Result, SceneId, StateOperation, TransformOperation, evaluate,
-    invalid,
+    EntityKind, FloatValue, Node, NodeId, NodeKind, Parameter, ProjectDocument, Result, SceneId,
+    StateOperation, TransformOperation, invalid,
 };
 use std::collections::BTreeMap;
 
@@ -56,12 +53,7 @@ pub fn fold_light_from_transforms(document: &mut ProjectDocument, scene: SceneId
     let Some(world) = document.scene(scene).map(|scene| scene.world) else {
         return Err(invalid("scene is missing"));
     };
-    // One evaluation answers every animated question: the light's own
-    // samples, start against end, exactly what `set_local_transform`
-    // refuses — nothing the gizmo could not edit gets folded.
-    let view = document.scene_view(scene)?;
-    let evaluated = evaluate(&view)?;
-    let folds = folds(document, scene, &evaluated);
+    let folds = folds(document, scene);
     let mut changed = BTreeMap::new();
     let mut created = Vec::new();
     for fold in folds {
@@ -109,18 +101,10 @@ pub fn fold_light_from_transforms(document: &mut ProjectDocument, scene: SceneId
     Ok(())
 }
 
-/// Whether the light's own samples diverge — the same refusal
-/// `set_local_transform` gives an animated local (either sample changed,
-/// or a selector still narrows what a new state would write).
-fn animated(state: &GraphicsState) -> bool {
-    state.start != state.end || state.active != ActiveSamples::All
-}
-
 /// The foldable lights in node order: a scene light — never one inside an
 /// object definition — implemented as pbrt's point, spot or distant
-/// light, whose declared `from` is off the origin and whose evaluated
-/// transform is static.
-fn folds(document: &ProjectDocument, scene: SceneId, evaluated: &EvaluatedScene) -> Vec<Fold> {
+/// light, whose declared `from` is off the origin.
+fn folds(document: &ProjectDocument, scene: SceneId) -> Vec<Fold> {
     document
         .scene(scene)
         .into_iter()
@@ -136,15 +120,6 @@ fn folds(document: &ProjectDocument, scene: SceneId, evaluated: &EvaluatedScene)
                 return None;
             };
             if !matches!(implementation.as_str(), "point" | "spot" | "distant") {
-                return None;
-            }
-            // Unverified animation or an animated transform stays as it
-            // is.
-            let static_samples = evaluated
-                .nodes
-                .get(&node.id)
-                .is_some_and(|state| !animated(state));
-            if !static_samples {
                 return None;
             }
             let from = declared_point3(parameters, "from")?;

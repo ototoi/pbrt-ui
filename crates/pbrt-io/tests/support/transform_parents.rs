@@ -3,9 +3,8 @@
 //! equivalence and nothing-remains comparisons.
 use pbrt_io::{ImportOptions, parse_unresolved};
 use project::{
-    ActiveSamples, EntityKind, EvaluatedScene, ImportDiagnostic, Node, NodeId, NodeKind,
-    ProjectDocument, SceneId, ScopeKind, StateOperation, TransformOperation, evaluate,
-    resolve_transform_parents,
+    EntityKind, EvaluatedScene, ImportDiagnostic, Node, NodeId, NodeKind, ProjectDocument, SceneId,
+    ScopeKind, StateOperation, TransformOperation, evaluate, resolve_transform_parents,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -268,7 +267,7 @@ pub fn camera_to_world(
     scene: SceneId,
     evaluated: &EvaluatedScene,
     camera: NodeId,
-) -> ([f64; 16], [f64; 16]) {
+) -> [f64; 16] {
     // The pose is the value a resolved camera carries; a pose-less
     // camera (the unresolved document) derives it from the Options
     // transform stream instead.
@@ -276,20 +275,15 @@ pub fn camera_to_world(
         pose: Some(pose), ..
     } = kind(document, scene, camera)
     {
-        return (pose.start, pose.end);
+        return pose.start;
     }
     let state = evaluated
         .nodes
         .get(&camera)
         .expect("camera state is evaluated");
-    (
-        project::math::inverse(state.start)
-            .expect("camera transform is invertible")
-            .0,
-        project::math::inverse(state.end)
-            .expect("camera transform is invertible")
-            .0,
-    )
+    project::math::inverse(state.transform)
+        .expect("camera transform is invertible")
+        .0
 }
 
 pub fn assert_equivalent(c: &Case, tolerance: Tolerance) {
@@ -308,10 +302,7 @@ pub fn assert_equivalent(c: &Case, tolerance: Tolerance) {
     for id in entities(&c.before, c.scene) {
         let b = before.nodes.get(&id).expect("before: entity is evaluated");
         let a = after.nodes.get(&id).expect("after: entity is evaluated");
-        matrix_close(&b.start.0, &a.start.0, tolerance, "entity world start");
-        matrix_close(&b.end.0, &a.end.0, tolerance, "entity world end");
-        assert_eq!(b.active, a.active, "entity active samples");
-        assert_eq!(b.times, a.times, "entity transform times");
+        matrix_close(&b.transform.0, &a.transform.0, tolerance, "entity world");
         assert_eq!(b.material, a.material, "entity material binding");
         assert_eq!(b.inside_medium, a.inside_medium, "entity inside medium");
         assert_eq!(b.outside_medium, a.outside_medium, "entity outside medium");
@@ -327,13 +318,9 @@ pub fn assert_equivalent(c: &Case, tolerance: Tolerance) {
         );
     }
     for id in cameras(&c.before, c.scene) {
-        let b = before.nodes.get(&id).expect("before: camera is evaluated");
-        let a = after.nodes.get(&id).expect("after: camera is evaluated");
-        assert_eq!(b.times, a.times, "camera transform times");
-        let (bs, be) = camera_to_world(&c.before, c.scene, &before, id);
-        let (as_, ae) = camera_to_world(&c.after, c.scene, &after, id);
-        matrix_close(&bs, &as_, tolerance, "camera to world start");
-        matrix_close(&be, &ae, tolerance, "camera to world end");
+        let b = camera_to_world(&c.before, c.scene, &before, id);
+        let a = camera_to_world(&c.after, c.scene, &after, id);
+        matrix_close(&b, &a, tolerance, "camera to world");
     }
 }
 
@@ -366,7 +353,6 @@ pub fn assert_no_resets(c: &Case) {
                 kind(&c.after, c.scene, id),
                 NodeKind::State {
                     operation: StateOperation::Transform(_)
-                        | StateOperation::ActiveTransform(_)
                         | StateOperation::DefineCoordinates(_)
                         | StateOperation::UseCoordinates(_)
                 }
@@ -542,10 +528,7 @@ fn area_light_key(
 
 struct EntityCard {
     key: String,
-    start: [f64; 16],
-    end: [f64; 16],
-    active: ActiveSamples,
-    times: [f64; 2],
+    transform: [f64; 16],
     material: String,
     inside_medium: Option<String>,
     outside_medium: Option<String>,
@@ -589,10 +572,7 @@ fn entity_cards(
             let state = evaluated.nodes.get(&id).expect("entity is evaluated");
             Some(EntityCard {
                 key,
-                start: state.start.0,
-                end: state.end.0,
-                active: state.active,
-                times: state.times,
+                transform: state.transform.0,
                 material: material_key(&state.material, document),
                 inside_medium: state.inside_medium.map(|id| resource_key(document, id)),
                 outside_medium: state.outside_medium.map(|id| resource_key(document, id)),
@@ -605,9 +585,7 @@ fn entity_cards(
 }
 
 struct CameraCard {
-    start: [f64; 16],
-    end: [f64; 16],
-    times: [f64; 2],
+    transform: [f64; 16],
     key: String,
 }
 
@@ -619,8 +597,7 @@ fn camera_cards(
     options_cameras(document, scene)
         .into_iter()
         .map(|id| {
-            let (start, end) = camera_to_world(document, scene, evaluated, id);
-            let times = evaluated.nodes.get(&id).expect("camera is evaluated").times;
+            let transform = camera_to_world(document, scene, evaluated, id);
             let key = match kind(document, scene, id) {
                 NodeKind::Entity {
                     implementation,
@@ -632,12 +609,7 @@ fn camera_cards(
                 ),
                 other => panic!("expected a camera, got {other:?}"),
             };
-            CameraCard {
-                start,
-                end,
-                times,
-                key,
-            }
+            CameraCard { transform, key }
         })
         .collect()
 }
@@ -666,12 +638,12 @@ pub fn assert_documents_equivalent(before: &ProjectDocument, after: &ProjectDocu
     before_cards.sort_by(|a, b| {
         a.key
             .cmp(&b.key)
-            .then_with(|| matrix_total_order(&a.start, &b.start))
+            .then_with(|| matrix_total_order(&a.transform, &b.transform))
     });
     after_cards.sort_by(|a, b| {
         a.key
             .cmp(&b.key)
-            .then_with(|| matrix_total_order(&a.start, &b.start))
+            .then_with(|| matrix_total_order(&a.transform, &b.transform))
     });
     assert_eq!(
         before_cards.len(),
@@ -680,10 +652,7 @@ pub fn assert_documents_equivalent(before: &ProjectDocument, after: &ProjectDocu
     );
     for (b, a) in before_cards.iter().zip(&after_cards) {
         assert_eq!(b.key, a.key, "entity content changed");
-        matrix_close(&b.start, &a.start, Tolerance::Baked, "entity world start");
-        matrix_close(&b.end, &a.end, Tolerance::Baked, "entity world end");
-        assert_eq!(b.active, a.active, "entity active samples");
-        assert_eq!(b.times, a.times, "entity transform times");
+        matrix_close(&b.transform, &a.transform, Tolerance::Baked, "entity world");
         assert_eq!(b.material, a.material, "entity material content");
         assert_eq!(
             b.inside_medium, a.inside_medium,
@@ -706,12 +675,12 @@ pub fn assert_documents_equivalent(before: &ProjectDocument, after: &ProjectDocu
     before_cameras.sort_by(|a, b| {
         a.key
             .cmp(&b.key)
-            .then_with(|| matrix_total_order(&a.start, &b.start))
+            .then_with(|| matrix_total_order(&a.transform, &b.transform))
     });
     after_cameras.sort_by(|a, b| {
         a.key
             .cmp(&b.key)
-            .then_with(|| matrix_total_order(&a.start, &b.start))
+            .then_with(|| matrix_total_order(&a.transform, &b.transform))
     });
     assert_eq!(
         before_cameras.len(),
@@ -720,13 +689,11 @@ pub fn assert_documents_equivalent(before: &ProjectDocument, after: &ProjectDocu
     );
     for (b, a) in before_cameras.iter().zip(&after_cameras) {
         assert_eq!(b.key, a.key, "camera content changed");
-        assert_eq!(b.times, a.times, "camera transform times");
         matrix_close(
-            &b.start,
-            &a.start,
+            &b.transform,
+            &a.transform,
             Tolerance::Baked,
-            "camera to world start",
+            "camera to world",
         );
-        matrix_close(&b.end, &a.end, Tolerance::Baked, "camera to world end");
     }
 }

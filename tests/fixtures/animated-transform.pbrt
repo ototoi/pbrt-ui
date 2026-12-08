@@ -1,0 +1,8 @@
+# A shape whose two shutter samples differ: import must refuse it.
+WorldBegin
+ActiveTransform StartTime
+Translate 1 0 0
+ActiveTransform EndTime
+Translate 2 0 0
+ActiveTransform All
+Shape "sphere" "float radius" [1]

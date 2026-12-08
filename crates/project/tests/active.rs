@@ -114,6 +114,7 @@ fn structural_conversions_keep_an_off_object_off() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -157,4 +158,71 @@ fn structural_conversions_keep_an_off_object_off() {
         )
         .unwrap();
     assert!(!scene(session.document()).nodes[&change.created[0]].active);
+}
+
+#[test]
+fn turning_a_node_off_changes_the_content_id() {
+    let (document, _, shape) = native_scene();
+    let mut session = ProjectSession::new(document).unwrap();
+    let before = ContentId::of(session.document());
+    set_active(&mut session, shape, false);
+    assert_ne!(ContentId::of(session.document()), before);
+    set_active(&mut session, shape, true);
+    assert_eq!(ContentId::of(session.document()), before);
+}
+
+#[test]
+fn a_keyed_group_made_into_a_definition_keeps_its_animator() {
+    let (document, _, shape) = native_scene();
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    let group_preset = presets::BUILTIN_PRESETS
+        .iter()
+        .find(|preset| preset.name == "group.empty")
+        .unwrap()
+        .id;
+    let group = session
+        .apply(
+            &session.revision(),
+            &[Edit::CreatePreset {
+                preset: group_preset,
+                parent: world,
+                after: None,
+                definition: None,
+                node_id: None,
+                view: None,
+            }],
+        )
+        .unwrap()
+        .created[0];
+    let animator = Animator {
+        binding: "Truck".into(),
+    };
+    session
+        .apply(
+            &session.revision(),
+            &[
+                Edit::MoveNode {
+                    node: shape,
+                    parent: group,
+                    after: None,
+                },
+                Edit::SetAnimator {
+                    node: group,
+                    animator: Some(animator.clone()),
+                    binding_override: None,
+                },
+                Edit::MakeObjectDefinition {
+                    node: group,
+                    label: None,
+                },
+            ],
+        )
+        .unwrap();
+    let instance = scene(session.document())
+        .nodes
+        .values()
+        .find(|node| matches!(node.data, NodeKind::Instance { .. }))
+        .unwrap();
+    assert_eq!(instance.animator, Some(animator));
 }

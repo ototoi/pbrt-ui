@@ -110,6 +110,8 @@ fn resource_reference_kinds_and_asset_paths_are_validated() {
             sha256: "a".repeat(64),
             size: 0,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     assert!(document.validate().is_err());
@@ -382,6 +384,8 @@ fn project_uuid_space_and_item_parent_folders_are_validated() {
         sha256: "0".repeat(64),
         size: 0,
         origin: None,
+
+        references: Vec::new(),
     };
     document.assets.insert(asset.id, asset.clone());
     assert!(document.validate().is_err());
@@ -602,4 +606,26 @@ fn a_camera_attached_group_needs_the_world_and_an_options_camera() {
         misdirected.validate().is_err(),
         "the target must be an options camera"
     );
+}
+
+#[test]
+fn camera_pose_samples_must_match() {
+    let (mut document, _, _) = native_scene();
+    let camera = Node::new(
+        "Camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: Vec::new(),
+            pose: Some(CameraPose {
+                start: project::math::Mat4::identity().0,
+                end: project::math::Mat4::translation(0., 1., 0.).0,
+            }),
+        },
+    );
+    let scene = scene_mut(&mut document);
+    scene.options.push(camera.id);
+    scene.nodes.insert(camera.id, camera);
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("animated"), "{error}");
 }

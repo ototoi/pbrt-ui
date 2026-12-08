@@ -5,10 +5,7 @@
 //! "nothing remains" rule, and the shape of the rewrite.
 mod support;
 
-use project::{
-    ActiveSamples, EntityKind, NodeId, NodeKind, ScopeKind, StateOperation,
-    resolve_transform_parents,
-};
+use project::{EntityKind, NodeId, NodeKind, ScopeKind, StateOperation, resolve_transform_parents};
 use support::transform_parents::*;
 
 // -- fixtures -----------------------------------------------------------------
@@ -46,33 +43,6 @@ fn transform_within_an_object_definition_is_replaced_in_place() {
         "an identity declaration leaves nothing to rebase"
     );
     assert_in_place_concat(&c, wrapped[0]);
-    assert_resolved_exact(&c);
-}
-
-#[test]
-fn in_place_reset_under_active_transform_start_time() {
-    // Only the start sample is reset; the end sample keeps its translation,
-    // so the identity check looks at the affected sample only.
-    let c = case(&format!(
-        "AttributeBegin\nActiveTransform EndTime\nTranslate 0 5 0\n\
-         ActiveTransform StartTime\n{M_PBRT}\nActiveTransform All\n\
-         Shape \"sphere\" \"float radius\" [1]\nAttributeEnd"
-    ));
-    let groups = world_children(&c.after, c.scene);
-    assert_eq!(groups.len(), 1, "no group is created in place");
-    let kids = children(&c.after, c.scene, groups[0]);
-    assert_eq!(
-        labels_of(&c.after, c.scene, &kids),
-        vec![
-            "ActiveTransform",
-            "Translate",
-            "ActiveTransform",
-            "ConcatTransform",
-            "ActiveTransform",
-            "Shape"
-        ]
-    );
-    assert_in_place_concat(&c, kids[3]);
     assert_resolved_exact(&c);
 }
 
@@ -373,66 +343,6 @@ fn split_move_duplicates_the_active_area_light() {
 }
 
 #[test]
-fn split_move_writes_the_active_transform_selector() {
-    let (c, _tail, kids) = materialization_case(
-        "Group",
-        "ActiveTransform StartTime\nTranslate 5 0 0\nActiveTransform EndTime\nRotate 30 0 1 0",
-        &["ActiveTransform", "ConcatTransform", "ActiveTransform"],
-    );
-    // Selector states are preserved verbatim where they still apply.
-    match state_node_at(&c.after, c.scene, kids[0]) {
-        StateOperation::ActiveTransform(ActiveSamples::Start) => {}
-        other => panic!("expected a start selector, got {other:?}"),
-    }
-    match state_node_at(&c.after, c.scene, kids[2]) {
-        StateOperation::ActiveTransform(ActiveSamples::End) => {}
-        other => panic!("expected an end selector, got {other:?}"),
-    }
-    assert_eq!(
-        concat_matrix(&c.after, c.scene, kids[1]),
-        translate(5.0, 0.0, 0.0)
-    );
-    assert_resolved_exact(&c);
-}
-
-#[test]
-fn partial_sample_move_bakes_the_unaffected_sample() {
-    let c = case(&format!(
-        "AttributeBegin\nShape \"sphere\" \"float radius\" [0.25]\n\
-         ActiveTransform StartTime\nTranslate 9 0 0\nActiveTransform EndTime\n\
-         Rotate 30 0 1 0\nActiveTransform StartTime\n{M_PBRT}\nActiveTransform All\n\
-         Shape \"sphere\" \"float radius\" [1]\nAttributeEnd"
-    ));
-    let world = world_children(&c.after, c.scene);
-    assert_eq!(labels_of(&c.after, c.scene, &world), vec!["Group", "Group"]);
-    let tail = world[1];
-    let kids = children(&c.after, c.scene, tail);
-    // The reset applies to the start sample only, so the start sample is
-    // rewritten by the reset itself; the unaffected end sample is carried
-    // over with an explicit write, and the selector ends at the reset's own
-    // value.
-    assert_eq!(
-        labels_of(&c.after, c.scene, &kids),
-        vec![
-            "ActiveTransform",
-            "ConcatTransform",
-            "ActiveTransform",
-            "ConcatTransform",
-            "ActiveTransform",
-            "Shape"
-        ]
-    );
-    assert_eq!(
-        concat_matrix(&c.after, c.scene, kids[1]),
-        rotation(30.0),
-        "the unaffected sample's transform before the reset is baked"
-    );
-    assert_in_place_concat(&c, kids[3]);
-    assert_eq!(kids[5], shape_by_radius(&c.after, c.scene, 1.0));
-    assert_resolved_exact(&c);
-}
-
-#[test]
 fn nested_resets_resolve_in_document_order() {
     let inner = format!(
         "AttributeBegin\nTranslate 2 0 0\n{M_PBRT}\n\
@@ -492,70 +402,6 @@ fn definition_reset_bakes_the_inverse_of_a_non_identity_declaration() {
         "the declaration transform is inverted into the head"
     );
     assert_in_place_concat(&c, kids[1]);
-    assert_resolved_baked(&c);
-}
-
-#[test]
-fn whole_move_bridge_starts_from_the_head_active_selector() {
-    // The second reset's whole move keeps the head's `ActiveTransform
-    // StartTime`; its bridge must not assume `All` there, or the end sample
-    // of the shared inverse(D) write is lost.
-    let c = case(
-        "AttributeBegin\nTranslate 1 2 3\nObjectBegin \"obj\"\n\
-         AttributeBegin\nActiveTransform EndTime\nIdentity\n\
-         ActiveTransform StartTime\nIdentity\n\
-         Shape \"sphere\" \"float radius\" [0.5]\nAttributeEnd\n\
-         ObjectEnd\nAttributeEnd\nObjectInstance \"obj\"",
-    );
-    assert_resolved_baked(&c);
-}
-
-#[test]
-fn definition_reset_bakes_an_animated_declaration_per_sample() {
-    let text = format!(
-        "Camera \"perspective\" \"float fov\" [40]\n\
-         Film \"rgb\" \"integer xresolution\" [320] \"integer yresolution\" [240]\n\
-         TransformTimes 0 1\nWorldBegin\n\
-         AttributeBegin\nActiveTransform StartTime\nTranslate 1 0 0\n\
-         ActiveTransform EndTime\nTranslate 0 0 5\nActiveTransform All\n\
-         ObjectBegin \"obj\"\n{M_PBRT}\n\
-         Shape \"sphere\" \"float radius\" [0.5]\nObjectEnd\nAttributeEnd\n\
-         ObjectInstance \"obj\"\nWorldEnd"
-    );
-    let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("scene.pbrt");
-    std::fs::write(&source, &text).unwrap();
-    let c = resolve_case(&source);
-    let [root] = definition_roots(&c.after)[..] else {
-        panic!("expected exactly one definition")
-    };
-    let wrapper = children(&c.after, c.scene, root)[0];
-    let kids = children(&c.after, c.scene, wrapper);
-    assert_eq!(
-        labels_of(&c.after, c.scene, &kids),
-        vec![
-            "ActiveTransform",
-            "ConcatTransform",
-            "ActiveTransform",
-            "ConcatTransform",
-            "ActiveTransform",
-            "ConcatTransform",
-            "Shape"
-        ]
-    );
-    assert_eq!(
-        concat_matrix(&c.after, c.scene, kids[1]),
-        project::math::inverse(project::math::Mat4(translate(1.0, 0.0, 0.0)))
-            .unwrap()
-            .0
-    );
-    assert_eq!(
-        concat_matrix(&c.after, c.scene, kids[3]),
-        project::math::inverse(project::math::Mat4(translate(0.0, 0.0, 5.0)))
-            .unwrap()
-            .0
-    );
-    assert_in_place_concat(&c, kids[5]);
     assert_resolved_baked(&c);
 }
 
@@ -739,28 +585,6 @@ fn a_mirrored_camera_pose_survives_a_negative_scale() {
     let pose = pose_of(&c.after, c.scene, camera);
     pose_slot_close(pose.start[3], 1.0, "camera-to-world x");
     pose_slot_close(pose.start[11], -3.0, "camera-to-world z");
-    assert_resolved_exact(&c);
-}
-
-#[test]
-fn an_animated_camera_pose_records_both_samples() {
-    let c = camera_case(
-        "TransformTimes 1 2\nActiveTransform StartTime\nTranslate 1 0 0\n\
-         ActiveTransform EndTime\nTranslate 0 0 4\nActiveTransform All",
-        "Shape \"sphere\" \"float radius\" [1]",
-    );
-    assert_eq!(
-        options_labels(&c.after, c.scene),
-        vec!["TransformTimes", "Camera", "Film"],
-        "the times setting is not a transform state"
-    );
-    let [camera] = options_cameras(&c.after, c.scene)[..] else {
-        panic!("expected one camera")
-    };
-    let pose = pose_of(&c.after, c.scene, camera);
-    assert_ne!(pose.start, pose.end, "the two samples differ");
-    assert_eq!(pose.start[3], -1.0, "inverse of the start translate");
-    assert_eq!(pose.end[11], -4.0, "inverse of the end translate");
     assert_resolved_exact(&c);
 }
 

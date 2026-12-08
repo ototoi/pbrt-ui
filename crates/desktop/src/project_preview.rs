@@ -14,10 +14,8 @@ pub fn selected_bounds(
     manifest: &GeometryManifest,
     bindings: &BTreeMap<u32, String>,
     object_bounds: &BTreeMap<u64, Bounds>,
-    time: f64,
     ids: &BTreeSet<String>,
 ) -> Option<Bounds> {
-    let time_index = manifest.supported_times.iter().position(|t| *t == time)?;
     manifest
         .draws
         .iter()
@@ -28,7 +26,7 @@ pub fn selected_bounds(
         })
         .filter_map(|draw| {
             let bounds = object_bounds.get(&draw.mesh_id)?;
-            let matrix = draw.matrix_at(time_index)?;
+            let matrix = draw.matrix_at(0)?;
             Some(placed_bounds(bounds, &matrix))
         })
         .reduce(|a, b| a.union(&b))
@@ -42,6 +40,7 @@ pub fn selected_bounds(
 /// install replaces the whole record wholesale (an override install —
 /// the fast path's own light move — keeps it.
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct TransformBase {
     /// The revision `project.preview_transforms` diffs against.
     pub revision: String,
@@ -117,7 +116,7 @@ pub fn apply_transform_deltas(
     let mut named = std::collections::BTreeSet::new();
     let mut draws = base.to_vec();
     for draw in &mut draws {
-        let Some(entity) = draw.entity_id.as_ref() else {
+        let Some(entity) = draw.instance_use_id.as_ref().or(draw.entity_id.as_ref()) else {
             continue;
         };
         let Some(delta) = deltas.get(entity.as_str()) else {
@@ -375,6 +374,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tree_node_keeps_its_animator_binding() {
+        let node = tree_node(&serde_json::json!({"node_id":"n","animator":"Hero"}));
+        assert_eq!(node["animator"], "Hero");
+    }
+
+    #[test]
     fn a_tree_node_keeps_the_active_flag_for_dimming() {
         let node = tree_node(&serde_json::json!({"node_id":"n","active":false}));
         assert_eq!(node["active"], false);
@@ -460,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn native_instance_selection_and_scope_bounds_follow_the_displayed_time() {
+    fn native_instance_selection_and_scope_bounds_use_the_base_pose() {
         let (_temp, path, mut preview) = scene(
             "WorldBegin\nObjectBegin \"ball\"\nShape \"sphere\"\nObjectEnd\nTranslate 2 0 0\nObjectInstance \"ball\"\nShape \"disk\"\n",
         );
@@ -489,24 +494,17 @@ mod tests {
             .find(|d| d.instance_source.is_some())
             .unwrap();
         assert_eq!(ids[&draw.pick_id], instance);
-        let first = draw.world_from_object[0];
-        let mut last = first;
-        last[3] += 10.;
-        draw.world_from_object = vec![first, last];
-        preview.manifest.supported_times = vec![0., 1.];
         let bounds = MeshBounds::default()
             .object_bounds(&preview.manifest, &preview.blobs)
             .unwrap();
         let scope_ids = BTreeSet::from(["scope".to_owned(), instance.clone()]);
-        let first = selected_bounds(&preview.manifest, &ids, &bounds, 0., &scope_ids).unwrap();
-        let last = selected_bounds(&preview.manifest, &ids, &bounds, 1., &scope_ids).unwrap();
-        assert!((last.center()[0] - first.center()[0] - 10.).abs() < 1e-6);
+        let selected = selected_bounds(&preview.manifest, &ids, &bounds, &scope_ids).unwrap();
+        assert!((selected.center()[0] - 2.).abs() < 1e-6);
         assert!(
             selected_bounds(
                 &preview.manifest,
                 &ids,
                 &bounds,
-                0.,
                 &BTreeSet::from(["unknown".to_owned()])
             )
             .is_none()
@@ -1115,6 +1113,7 @@ pub fn tree_node(record: &serde_json::Value) -> serde_json::Value {
         "medium_bound": record["medium_bound"],
         "medium_sigma_t": record["medium_sigma_t"],
         "render_camera": record["render_camera"],
+        "animator": record["animator"],
         "child_count": record["child_count"],
         "loaded": false,
         "children": [],

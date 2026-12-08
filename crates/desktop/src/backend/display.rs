@@ -21,6 +21,9 @@ pub(super) fn run(
         preview_sweep::remove_own_slots(&temp_dir, pid);
     }
     let mut display = Display {
+        applied_preview_ids: scene_view::preview::update::AppliedIds::default(),
+        next_preview_request_id: 1,
+        preview_update: None,
         core,
         tx,
         frames,
@@ -29,6 +32,7 @@ pub(super) fn run(
         gpu,
         gpu_rx,
         render_in_flight: false,
+        render_pose_generation: 0,
         install_in_flight: false,
         queued_install: None,
         preview_ready: false,
@@ -38,6 +42,7 @@ pub(super) fn run(
         synced_mode: None,
         view_watch_due: None,
         mode: PreviewMode::Solid,
+        preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
@@ -68,7 +73,29 @@ pub(super) fn run(
         project_pick_nodes: BTreeMap::<u32, String>::new(),
         project_tree_snapshot: Value::Null,
         project_object_bounds: BTreeMap::new(),
-        project_time: 0.0,
+        project_base_object_bounds: BTreeMap::new(),
+        bone_segments: Vec::new(),
+        animation_pose_generation: 0,
+        animation_timeline: None,
+        animation_time_seconds: 0.0,
+        animation_frame: 0,
+        animation_fps: None,
+        animation_duration_seconds: None,
+        animation_playing: false,
+        animation_looping: false,
+        animation_shown_frame: None,
+        animation_applied_frame: None,
+        render_animation_frame: None,
+        animation_awaiting_frame: None,
+        animation_frame_shown_at: None,
+        animation_play_started_at: None,
+        animation_play_start_frame: 0,
+        animation_pending_absolute: None,
+        animation_shown_absolute: None,
+        animation_dropped_frames: 0,
+        animation_state_due: None,
+        animation_state_cache: Value::Null,
+        pose_needs_sync: false,
         ipr_due: None,
         view_due: None,
         highlight: BTreeSet::new(),
@@ -103,7 +130,14 @@ pub(super) fn run(
         }
     }
     loop {
-        let first = match rx.recv_timeout(Duration::from_millis(100)) {
+        // Playback advances from the display thread, so poll the frame
+        // period promptly; an idle desktop keeps the low-power timeout.
+        let timeout = if display.animation_playing {
+            Duration::from_millis(4)
+        } else {
+            Duration::from_millis(100)
+        };
+        let first = match rx.recv_timeout(timeout) {
             Ok(command) => Some(command),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -112,7 +146,9 @@ pub(super) fn run(
         if display.stopping {
             break;
         }
+        display.poll_animation();
         display.sync_state();
+        display.poll_preview_update();
         display.poll_import_report();
         display.poll_save_job();
         display.poll_export_warnings();

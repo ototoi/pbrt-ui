@@ -22,6 +22,8 @@ fn add_mr_map(document: &mut ProjectDocument, value: &mut Resource, bytes: &[u8]
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     set(value, map("metallic_roughness_map", id));
@@ -84,7 +86,10 @@ fn output_with(
     let store = ProjectStore::Folder(folder);
     let session = ProjectSession::new(document).unwrap();
     let snapshot = session.snapshot();
-    let path = export_project(&snapshot, &store, &temp.path().join("export"), || false).unwrap();
+    let path = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap();
     let bundle = temp.path().join("direct");
     std::fs::create_dir_all(&bundle).unwrap();
     let assets = pbrt_io::stage_assets(snapshot.document(), &store, &bundle, &|| false).unwrap();
@@ -106,6 +111,8 @@ fn image(document: &mut ProjectDocument, location: &str) -> AssetId {
             sha256: format!("{:x}", sha2::Sha256::digest(PNG)),
             size: PNG.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     id
@@ -745,6 +752,8 @@ fn export_normal_mapped_mesh(mesh: &mesh::Mesh, mirrored: bool) -> String {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let nodes = [
@@ -908,6 +917,8 @@ fn a_tangent_mesh_shape_uses_the_mirrored_binding() {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     let mirror = Node::new(
@@ -1582,6 +1593,8 @@ fn gltf_mr_map_with_an_unreadable_image_fails_export() {
             sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     set(&mut value, map("metallic_roughness_map", asset));
@@ -1598,9 +1611,11 @@ fn gltf_mr_map_with_an_unreadable_image_fails_export() {
         .unwrap();
     let store = ProjectStore::Folder(folder);
     let snapshot = ProjectSession::new(document).unwrap().snapshot();
-    let error = export_project(&snapshot, &store, &temp.path().join("export"), || false)
-        .unwrap_err()
-        .to_string();
+    let error = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("Textures/broken.png"), "{error}");
 }
 
@@ -1835,7 +1850,7 @@ fn gltf_a_corrupted_derived_channel_image_is_rebuilt_on_export() {
     }
     let store = ProjectStore::Folder(FolderStore::open(&temp.path().join("project")).unwrap());
     let again = temp.path().join("again");
-    export_project(&snapshot, &store, &again, || false).unwrap();
+    export_project(&snapshot, &store, &again, None, || false).unwrap();
     let exported = std::fs::read_dir(again.join("assets"))
         .unwrap()
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -2205,6 +2220,8 @@ fn a_tangent_mesh_inline_shape_receives_texture_alpha() {
             sha256: format!("{:x}", sha2::Sha256::digest(&mesh_bytes)),
             size: mesh_bytes.len() as u64,
             origin: None,
+
+            references: Vec::new(),
         },
     );
     add_alpha_shape(

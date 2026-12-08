@@ -142,6 +142,7 @@ fn create_preset_adds_isolated_group_and_undo_removes_it() {
                 parent: world,
                 after: None,
                 definition: None,
+                node_id: None,
                 view: None,
             }],
         )
@@ -370,6 +371,7 @@ fn every_non_instance_preset_builds_a_valid_evaluable_scene() {
                     parent: world,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -428,6 +430,7 @@ fn object_instance_preset_requires_and_uses_a_valid_definition() {
                     parent: world,
                     after: None,
                     definition: None,
+                    node_id: None,
                     view: None,
                 }],
             )
@@ -441,6 +444,7 @@ fn object_instance_preset_requires_and_uses_a_valid_definition() {
                 parent: world,
                 after: None,
                 definition: Some(definition_id),
+                node_id: None,
                 view: None,
             }],
         )
@@ -605,6 +609,8 @@ fn mesh_asset_reference_can_be_replaced_by_id() {
         sha256: "0".repeat(64),
         size: 4,
         origin: None,
+
+        references: Vec::new(),
     };
     let original = make_asset("Meshes/original.ply");
     let replacement = make_asset("Meshes/replacement.ply");
@@ -988,6 +994,7 @@ fn set_instance_definition_repoints_an_instance_and_is_undoable() {
                 parent: world,
                 after: None,
                 definition: Some(first),
+                node_id: None,
                 view: None,
             }],
         )

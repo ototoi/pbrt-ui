@@ -43,14 +43,42 @@ impl Display {
                     }
                     let view = view.then(|| json!({
                         "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-                        "size":self.render_size(),"mode":"solid","time":self.project_time,
+                        "size":self.render_size(),"mode":"solid","time":0.0,
                     }));
                     // Render Scene: the scene's own camera and Film.
                     let camera = if view.is_some() { "view" } else { "scene" };
                     request(&self.core, Method::ProjectRender, json!({"project":project,"expected_settings_revision":state["settings_revision"],"view":view,"camera":camera}))
                 }).map(|_|()),
+                Command::RenderSequence { project, scene, timeline, output_dir, format, start_frame, end_frame, samples_per_pixel } => {
+                    request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
+                        let mut params = json!({
+                            "project": project,
+                            "timeline": timeline,
+                            "output_dir": output_dir,
+                            "format": format,
+                            "expected_settings_revision": state["settings_revision"],
+                        });
+                        if let Some(scene) = scene {
+                            params["scene"] = json!(scene);
+                        }
+                        if let Some(start_frame) = start_frame {
+                            params["start_frame"] = json!(start_frame);
+                        }
+                        if let Some(end_frame) = end_frame {
+                            params["end_frame"] = json!(end_frame);
+                        }
+                        if let Some(samples_per_pixel) = samples_per_pixel {
+                            params["samples_per_pixel"] = json!(samples_per_pixel);
+                        }
+                        let result = request(&self.core, Method::AnimationRenderSequence, params)?;
+                        let frames = result["frames"].as_u64().unwrap_or(0);
+                        let message = format!("Sequence render started: {frames} frames");
+                        let _ = self.tx.send(Update::Status(message));
+                        Ok(())
+                    })
+                }
                 Command::CancelRender=>request(&self.core,Method::JobList,json!({"limit":1000})).and_then(|jobs|{
-                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|job["kind"]=="render" && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
+                    if let Some(job)=jobs["jobs"].as_array().and_then(|jobs|jobs.iter().rev().find(|job|["render","render_sequence"].contains(&job["kind"].as_str().unwrap_or("")) && ["queued","running","cancelling"].contains(&job["state"].as_str().unwrap_or("")))) {
                         request(&self.core,Method::JobCancel,json!({"job_id":job["job_id"]}))?;
                     } Ok(())
                 }),
@@ -71,11 +99,12 @@ impl Display {
                     }
                     Ok(())
                 }
-                Command::Time(value) => {
-                    self.project_time = value;
-                    self.dirty = true;
-                    self.view_due = Some(Instant::now() + Duration::from_millis(300));
-                    let _ = self.tx.send(Update::Time(value));
+                Command::PreviewClipping(clipping) => {
+                    if self.preview_clipping != clipping {
+                        self.preview_clipping = clipping;
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                    }
                     Ok(())
                 }
                 Command::Resize(size) => {
@@ -97,7 +126,7 @@ impl Display {
                         if let Ok(pick) = frame.pick_at(xy) {
                             if let Some(node) = self.project_pick_nodes.get(&pick) {
                                 let ids = BTreeSet::from([node.clone()]);
-                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, self.project_time, &ids)) {
+                                if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry, &self.project_pick_nodes, &self.project_object_bounds, &ids)) {
                                     let centre = bounds.center();
                                     self.camera.retarget_depth(centre).map(|()| { self.dirty = true; self.arm_ipr_submit(); })
                                 } else {
@@ -155,8 +184,7 @@ impl Display {
                         // Orbit turns about the camera's up, so keep the scene's up axis
                         // rather than the camera's own (tilted) up; a rolled camera loses its roll.
                         self.camera.eye=eye; self.camera.target=target; self.camera.up=up_for_view(eye, target, self.scene_up().vector(), camera_up); self.camera.fov_y_degrees=vertical;
-                        let bounds = self.project_geometry.as_ref().and_then(|geometry| geometry.bounds.as_ref());
-                        (self.camera.near, self.camera.far) = clipping_for_eye(eye, bounds);
+                        self.apply_preview_clipping();
                         self.camera.mirror=self.scene_mirror();
                         self.dirty=true; self.arm_ipr_submit(); Ok(())
                     })()
@@ -172,7 +200,7 @@ impl Display {
                         Ok(descendants) => {
                             let mut ids = BTreeSet::from([id]);
                             ids.extend(descendants);
-                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,self.project_time,&ids)) {
+                            if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,&ids)) {
                                 self.camera = ViewerCamera::frame_up(Some(&bounds),self.size[0] as f64 / self.size[1].max(1) as f64, self.scene_up()); self.camera.mirror = self.scene_mirror();
                                 self.dirty = true;
                                 self.arm_ipr_submit();
@@ -290,6 +318,184 @@ impl Display {
                             Ok(())
                         }
                         Err(error) => Err(error.message),
+                    }
+                }
+                Command::Animation { method, params } => {
+                    let project = params["project"].clone();
+                    match request_error(&self.core, method, params) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, false);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationSeek {
+                    project,
+                    time_seconds,
+                } => {
+                    match request_error(
+                        &self.core,
+                        Method::AnimationSeek,
+                        json!({"project":project,"time_seconds":time_seconds}),
+                    ) {
+                        Ok(state) => {
+                            let changed =
+                                self.apply_animation_state_value(&state, Instant::now());
+                            if changed {
+                                self.sync_preview_pose();
+                            }
+                            self.publish_animation_state(project, state, true);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.message.clone()));
+                            let _ = self.tx.send(Update::AnimationState {
+                                project,
+                                state: self.animation_state_cache.clone(),
+                                seek: true,
+                            });
+                            Err(error.message)
+                        }
+                    }
+                }
+                Command::AnimationTimelines { project } => {
+                    match super::animation::animation_timeline_entries(&self.core, &project) {
+                        Ok(timelines) => {
+                            let _ = self.tx.send(Update::AnimationTimelines { project, timelines });
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.tx.send(Update::Status(error.clone()));
+                            Err(error)
+                        }
+                    }
+                }
+                Command::AnimationTimeline { project, timeline } => {
+                    let payload = super::animation::animation_timeline_payload(
+                        &self.core, &project, &timeline,
+                    )
+                    .map(|payload| {
+                        let names =
+                            super::animation::animation_clip_names(&self.core, &project, &payload);
+                        let clips = super::animation::animation_clip_payloads(
+                            &self.core, &project, &payload,
+                        );
+                        (payload, names, clips)
+                    });
+                    let _ = self.tx.send(Update::AnimationTimeline {
+                        project,
+                        timeline,
+                        payload,
+                    });
+                    Ok(())
+                }
+                Command::FollowCamera { project, node_id } => {
+                    let result = (|| -> Result<(), String> {
+                        let value = request_error(
+                            &self.core,
+                            Method::AnimationCamera,
+                            json!({"project":project,"node":node_id}),
+                        )
+                        .map_err(|error| error.message)?;
+                        let matrix: [f64; 16] = serde_json::from_value(
+                            value["camera_to_world"].clone(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                        let fov = value["fov_degrees"]
+                            .as_f64()
+                            .ok_or_else(|| "camera fov is unavailable".to_owned())?;
+                        // Non-perspective cameras report 0, which the viewport cannot draw.
+                        if !(fov > 0.0 && fov < 180.0) {
+                            return Err("Only perspective cameras can be followed".to_owned());
+                        }
+                        let scene_id =
+                            self.last_project["active_scene"].as_str().unwrap_or_default();
+                        let aspect = film_aspect(&self.core, &project, scene_id)
+                            .unwrap_or(self.size[0] as f64 / self.size[1].max(1) as f64);
+                        let distance = ((0..3)
+                            .map(|i| (self.camera.eye[i] - self.camera.target[i]).powi(2))
+                            .sum::<f64>())
+                        .sqrt()
+                        .max(1e-3);
+                        let (eye, target, up, _) =
+                            crate::editor::view_from_camera(&matrix, fov, aspect, distance)
+                                .ok_or_else(|| "The followed camera's transform is degenerate".to_owned())?;
+                        let camera_parameters =
+                            camera_parameter_page(&self.core, &project, &node_id)
+                                .unwrap_or_else(|_| json!({"parameters":[]}));
+                        let parameter = |name: &str| {
+                            camera_parameters["parameters"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|p| p["name"] == name)
+                                .and_then(|p| first_preview_number(&p["values"]))
+                        };
+                        let screenwindow = camera_parameters["parameters"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|p| p["name"] == "screenwindow")
+                            .and_then(|p| preview_numbers(&p["values"]))
+                            .and_then(|values| <[f64; 4]>::try_from(values).ok());
+                        let vertical = protocol::view::camera_fov_y(
+                            Some(fov),
+                            screenwindow,
+                            parameter("frameaspectratio"),
+                            Some(aspect),
+                        );
+                        self.camera.eye = eye;
+                        self.camera.target = target;
+                        self.camera.up = up;
+                        self.camera.fov_y_degrees = vertical;
+                        self.apply_preview_clipping();
+                        self.camera.mirror = self.scene_mirror();
+                        self.dirty = true;
+                        self.arm_ipr_submit();
+                        Ok(())
+                    })();
+                    if let Err(error) = &result {
+                        let _ = self.tx.send(Update::Status(error.clone()));
+                        let _ = self.tx.send(Update::FollowCameraLost {
+                            node: node_id.clone(),
+                        });
+                    }
+                    result
+                }
+                Command::AlignFollowCamera { project, node_id, coordinate_system } => {
+                    let view = project::presets::PresetView {
+                        position: self.camera.eye,
+                        look_at: self.camera.target,
+                    };
+                    // The viewport camera carries the followed camera's
+                    // roll; the preset's scene-up convention would remove it.
+                    match crate::editor::align_camera_edit_with_up(
+                        &node_id,
+                        coordinate_system,
+                        view,
+                        self.camera.up,
+                    ) {
+                        Some(edit) => {
+                            // Reuse the normal Apply path (revision check,
+                            // inspector refresh, one undo step).
+                            self.handle_commands([Command::Apply {
+                                project,
+                                edits: vec![edit],
+                                follow: Follow::Nothing,
+                                form: None,
+                            }]);
+                            Ok(())
+                        }
+                        None => Err("The current view cannot orient a camera".into()),
                     }
                 }
                 Command::ReloadViewer(source) => {
@@ -848,7 +1054,7 @@ impl Display {
 
     /// Open a created scene, or pick the created object to reveal: a shape,
     /// light or instance before its wrapper group.
-    fn follow_apply(&mut self, result: &Value, follow: Follow) {
+    pub(super) fn follow_apply(&mut self, result: &Value, follow: Follow) {
         let created = result["created"].as_array().cloned().unwrap_or_default();
         let project = result["project"].clone();
         match follow {
@@ -865,10 +1071,22 @@ impl Display {
                 }
             }
             Follow::RevealFirstCreated { parent } => {
+                // The created list is not ordered root-first (a group's
+                // Translate can come before it): take the shallowest node.
                 if let Some(node) = created
                     .iter()
-                    .find(|item| item["kind"] == "node")
-                    .and_then(|item| item["id"].as_str())
+                    .filter(|item| item["kind"] == "node")
+                    .filter_map(|item| item["id"].as_str())
+                    .min_by_key(|id| {
+                        request(
+                            &self.core,
+                            Method::ProjectGetNode,
+                            json!({"project":project,"node_id":id}),
+                        )
+                        .ok()
+                        .and_then(|node| node["path"].as_array().map(Vec::len))
+                        .unwrap_or(usize::MAX)
+                    })
                 {
                     let _ = self.tx.send(Update::Created {
                         node: node.to_owned(),
@@ -906,6 +1124,24 @@ impl Display {
                     });
                 }
             }
+            Follow::SelectTimeline { timeline } => {
+                match request_error(
+                    &self.core,
+                    Method::AnimationSelectTimeline,
+                    json!({"project":project,"timeline":timeline}),
+                ) {
+                    Ok(state) => {
+                        let changed = self.apply_animation_state_value(&state, Instant::now());
+                        if changed {
+                            self.sync_preview_pose();
+                        }
+                        self.publish_animation_state(project, state, false);
+                    }
+                    Err(error) => {
+                        let _ = self.tx.send(Update::Status(error.message.clone()));
+                    }
+                }
+            }
             // Contents ▸ New / the node editor's background
             // create): select the created resource in its
             // folder; the Contents flow enters rename, the editor ask
@@ -936,10 +1172,10 @@ impl Display {
                 let _ = self.tx.send(Update::EditorCreateFailed(ask));
             }
         };
-        let Some(resource) = created
-            .iter()
-            .find(|item| item["kind"] == "resource" && item["id"].is_string())
-        else {
+        let Some(resource) = created.iter().find(|item| {
+            item["id"].is_string()
+                && (item["kind"] == "resource" || (editor_ask.is_none() && item["kind"] == "asset"))
+        }) else {
             failed();
             return;
         };
@@ -1073,15 +1309,29 @@ fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<Str
     }
 }
 
-fn clipping_for_eye(eye: [f64; 3], bounds: Option<&protocol::geometry::Bounds>) -> (f64, f64) {
-    let (center, radius) = bounds
-        .map(|bounds| (bounds.center(), bounds.half_diagonal().max(1e-3)))
-        .unwrap_or(([0.; 3], 1.));
-    let distance = (0..3)
-        .map(|axis| (eye[axis] - center[axis]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    ((distance - radius * 2.).max(0.001), distance + radius * 2.)
+pub(super) fn clipping_for_view(
+    eye: [f64; 3],
+    target: [f64; 3],
+    bounds: Option<&protocol::geometry::Bounds>,
+) -> (f64, f64) {
+    crate::preview_clipping::auto_for_view(eye, target, bounds)
+}
+
+impl Display {
+    /// Apply the current preview clipping setting to the camera that the
+    /// next render (and therefore pick/instance drop) will use.
+    pub(super) fn apply_preview_clipping(&mut self) {
+        let bounds = self
+            .project_geometry
+            .as_ref()
+            .and_then(|geometry| geometry.bounds.as_ref());
+        let (near, far) = match self.preview_clipping {
+            PreviewClipping::Auto => clipping_for_view(self.camera.eye, self.camera.target, bounds),
+            manual => manual.resolve(self.camera.eye, self.camera.target, bounds),
+        };
+        self.camera.near = near;
+        self.camera.far = far;
+    }
 }
 
 /// Keep the scene axis as screen-up unless it would make the view basis
@@ -1111,7 +1361,7 @@ fn up_for_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{clipping_for_eye, reveal_candidate, up_for_view};
+    use super::{clipping_for_view, reveal_candidate, up_for_view};
     use serde_json::json;
 
     #[test]
@@ -1154,9 +1404,62 @@ mod tests {
             min: [-1., -1., -1.],
             max: [1., 1., 1.],
         };
-        let (near, far) = clipping_for_eye([0., 0., 1000.], Some(&bounds));
+        let (near, far) = clipping_for_view([0., 0., 1000.], [0., 0., 0.], Some(&bounds));
         assert!(near > 990.);
         assert!(far > 1000.);
+        assert!(near < far);
+    }
+
+    #[test]
+    fn auto_clipping_inside_large_bounds_keeps_a_safe_depth_ratio() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-500_000.; 3],
+            max: [500_000.; 3],
+        };
+        let (near, far) = clipping_for_view([0.; 3], [0., 0., -1.], Some(&bounds));
+        let floor = (far * 1e-5).max(0.001);
+        assert!(far >= 500_000. * 3f64.sqrt(), "far={far}");
+        assert!(
+            (near - floor).abs() <= floor * 1e-12,
+            "near={near} floor={floor} far={far}"
+        );
+        assert!(near / far >= 1e-5, "near={near} far={far}");
+    }
+
+    #[test]
+    fn auto_clipping_after_orbit_contains_the_scene_bounds() {
+        let bounds = protocol::geometry::Bounds {
+            min: [-2., -2., -2.],
+            max: [2., 2., 2.],
+        };
+        let mut camera = scene_view::ViewerCamera::frame(Some(&bounds), 16. / 9.);
+        // Orbit around a target away from the bounds centre: the eye's distance
+        // to the scene changes, so clipping must be recomputed for the new eye.
+        camera.target = [1.5, 0., 0.];
+        camera.orbit(0.9, -0.4).unwrap();
+        let (near, far) = clipping_for_view(camera.eye, camera.target, Some(&bounds));
+        let mut nearest = f64::INFINITY;
+        let mut farthest = 0f64;
+        for x in [bounds.min[0], bounds.max[0]] {
+            for y in [bounds.min[1], bounds.max[1]] {
+                for z in [bounds.min[2], bounds.max[2]] {
+                    let distance = (0..3)
+                        .map(|axis| {
+                            let corner = [x, y, z];
+                            (camera.eye[axis] - corner[axis]).powi(2)
+                        })
+                        .sum::<f64>()
+                        .sqrt();
+                    nearest = nearest.min(distance);
+                    farthest = farthest.max(distance);
+                }
+            }
+        }
+        assert!(
+            near > 0. && near <= nearest,
+            "near={near} nearest={nearest}"
+        );
+        assert!(far >= farthest, "far={far} farthest={farthest}");
         assert!(near < far);
     }
 }

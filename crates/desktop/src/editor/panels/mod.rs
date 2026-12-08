@@ -26,16 +26,21 @@ impl EditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let overlays_path = layout_path
+        let viewport_state_path = layout_path
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|parent| parent.join("viewport-overlays.json"));
-        let overlays_visible = overlays_path
+        let viewport_state = viewport_state_path
             .as_deref()
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| std::fs::read(path).ok());
+        let overlays_visible = viewport_state
             .as_deref()
             .and_then(|bytes| super::layout::overlays_visible(bytes, kind.name()))
             .unwrap_or(true);
+        let snap_enabled = viewport_state
+            .as_deref()
+            .and_then(|bytes| super::layout::snapping_enabled(bytes, kind.name()))
+            .unwrap_or(false);
         let contents_search_project_key = session.read(cx).project_value().to_string();
         cx.observe(&session, |this, _, cx| {
             let session = this.session.read(cx);
@@ -78,6 +83,8 @@ impl EditorPanel {
                     this.fly_clock.reset();
                     this.last_mouse = None;
                     this.navigation_drag = None;
+                    this.follow_drag = false;
+                    this.follow_drag_moved = false;
                     cx.notify();
                 }
             })
@@ -88,9 +95,9 @@ impl EditorPanel {
                 cx.new(|cx| render_settings::SettingsForm::new(session.clone(), window, cx))
             }),
             transform_forms: Vec::new(),
-            animated_transform_form: None,
             parameter_forms: Vec::new(),
             label_input: None,
+            animator_input: None,
             value_edit: None,
             hierarchy: matches!(kind, PanelKind::Hierarchy)
                 .then(|| cx.new(|cx| hierarchy::Hierarchy::new(session.clone(), window, cx))),
@@ -110,6 +117,8 @@ impl EditorPanel {
             object_definition_drag: Rc::default(),
             last_mouse: None,
             navigation_drag: None,
+            follow_drag: false,
+            follow_drag_moved: false,
             fly_keys: scene::FlyKeys::default(),
             fly_clock: scene::FlyClock::default(),
             gizmo_hover: None,
@@ -119,11 +128,15 @@ impl EditorPanel {
             gizmo_tool: scene_view::preview::gizmo::Tool::Move,
             gizmo_space: scene::Space::Local,
             gizmo_center: false,
+            snap_enabled,
             overlays_visible,
-            overlays_path: matches!(kind, PanelKind::Scene)
-                .then_some(overlays_path)
+            viewport_state_path: matches!(kind, PanelKind::Scene)
+                .then_some(viewport_state_path)
                 .flatten(),
+            render_frame_visible: true,
             job_times: Default::default(),
+            timeline: super::timeline::TimelinePanel::new(),
+            timeline_start_input: None,
         }
     }
 }
@@ -181,6 +194,7 @@ impl Render for EditorPanel {
             PanelKind::Inspector => self.inspector(cx),
             PanelKind::Contents => self.contents(cx),
             PanelKind::Jobs => self.jobs_panel(cx),
+            PanelKind::Timeline => self.timeline_panel(cx),
             PanelKind::Console => div()
                 .id("console-body")
                 .size_full()
@@ -200,6 +214,28 @@ impl Render for EditorPanel {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .when(matches!(self.kind, PanelKind::Timeline), |panel| {
+                panel
+                    .key_context("Timeline")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        this.timeline_key_down(event, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackPlayPause, _, cx| {
+                        this.toggle_playback(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameBack, _, cx| {
+                        this.timeline_step_frame(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameForward, _, cx| {
+                        this.timeline_step_frame(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackStart, _, cx| {
+                        this.timeline_go_to_start(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackEnd, _, cx| {
+                        this.timeline_go_to_end(cx);
+                    }))
+            })
             .when(matches!(self.kind, PanelKind::Scene), |panel| {
                 panel
                     .key_context("SceneViewport")
@@ -207,7 +243,17 @@ impl Render for EditorPanel {
                     // with no drag in progress the same key retires the
                     // selection instead — the drag cancellation wins.
                     .on_action(cx.listener(|this, _: &super::CancelGizmo, _, cx| {
-                        if this.gizmo_cancel(cx) {
+                        let cancelled = this.gizmo_cancel(cx);
+                        // Esc also leaves camera follow, from either the
+                        // Scene panel or the gizmo it was dragging.
+                        if this.session.read(cx).follow_camera.is_some() {
+                            this.follow_drag = false;
+                            this.follow_drag_moved = false;
+                            this.session
+                                .update(cx, |session, cx| session.stop_follow_camera(cx));
+                            return;
+                        }
+                        if cancelled {
                             return;
                         }
                         this.session
@@ -250,6 +296,21 @@ impl Render for EditorPanel {
                         if this.fly_keys.gizmo_shortcuts_allowed() {
                             this.gizmo_toggle_pivot(cx);
                         }
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackPlayPause, _, cx| {
+                        this.toggle_playback(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameBack, _, cx| {
+                        this.timeline_step_frame(-1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackFrameForward, _, cx| {
+                        this.timeline_step_frame(1, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackStart, _, cx| {
+                        this.timeline_go_to_start(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &super::PlaybackEnd, _, cx| {
+                        this.timeline_go_to_end(cx);
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if !this.fly_keys.is_down() {

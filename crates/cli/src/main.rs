@@ -50,6 +50,9 @@ const QUERY_OPTIONS: &[&str] = &[
     "size",
     "axes",
     "time",
+    "timeline",
+    "format",
+    "frames",
 ];
 
 fn arguments() -> clap::Command {
@@ -82,6 +85,7 @@ fn arguments() -> clap::Command {
         "capture",
         "debug-albedo",
         "debug-ao",
+        "loop",
     ] {
         command = command.arg(Arg::new(flag).long(flag).action(ArgAction::SetTrue));
     }
@@ -97,7 +101,7 @@ fn arguments() -> clap::Command {
 }
 
 fn help() -> Value {
-    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH] [--time T]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--time T"]})
+    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID] [--timeline ID --time T]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout|quit [--discard-unsaved]|animation state|camera NODE|select-timeline ID|unselect|seek T|play [--loop]|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--timeline ID","--time T","--loop"]})
 }
 
 fn run() -> Result<Value, ClientError> {
@@ -121,6 +125,7 @@ fn run() -> Result<Value, ClientError> {
     let capture_after = args.get_flag("capture");
     let debug_albedo = args.get_flag("debug-albedo");
     let debug_ao = args.get_flag("debug-ao");
+    let looping = args.get_flag("loop");
     let positional = args
         .remove_many::<std::ffi::OsString>("positional")
         .map_or_else(Vec::new, Iterator::collect);
@@ -187,11 +192,22 @@ fn run() -> Result<Value, ClientError> {
         "reset-layout" => 1,
         "state" | "capabilities" | "hello" | "jobs" | "quit" => 1,
         "job" | "cancel" | "events" => 2,
+        "animation" => match argument(1)? {
+            "state" | "unselect" | "deselect" | "play" | "pause" => 2,
+            "camera" | "select-timeline" | "seek" | "advance" => 3,
+            "render-sequence" => 4,
+            _ => return Err(invalid("unknown animation subcommand")),
+        },
         "raw" => 3,
         _ => return Err(invalid("unknown command")),
     };
     if positional.len() != expected {
         return Err(invalid("wrong number of command arguments"));
+    }
+    if command == "project" && argument(1)? == "view" && query_options.contains_key("time") {
+        return Err(invalid(
+            "project view --time was removed; use `pbrt-ui-ctl animation seek T` (animation.seek) instead",
+        ));
     }
     // The query options each command takes (all of them optional).
     let allowed: &[&str] = if query_options.is_empty() {
@@ -204,14 +220,16 @@ fn run() -> Result<Value, ClientError> {
                 "create" => &["parent", "after", "definition"],
                 "new" => &["title", "up", "handedness"],
                 "render" | "capture" => &["scene", "camera"],
-                "pick" | "export" => &["scene"],
+                "pick" => &["scene"],
+                "export" => &["scene", "timeline", "time"],
                 "import-scene" | "import-resource" => &["folder"],
                 "import-gltf" => &["folder", "axes"],
                 "spectrum-color" => &["role"],
-                "view" => &["mode", "size", "time"],
+                "view" => &["mode", "size"],
                 _ => &[],
             },
             "ipr" if argument(1)? == "submit" => &["scene"],
+            "animation" if argument(1)? == "render-sequence" => &["format", "frames", "scene"],
             _ => &[],
         }
     };
@@ -376,10 +394,10 @@ fn run() -> Result<Value, ClientError> {
                     // state or
                     // a project.get_view result; its camera goes to
                     // set_camera (the CLI resolves the current revision
-                    // through project.get_view first), and --mode/--size/
-                    // --time, which win over the JSON, to configure_view
-                    // chained on the previous call's revision and skipped
-                    // when there is nothing to configure.
+                    // through project.get_view first), and --mode/--size,
+                    // which win over the JSON, to configure_view chained on
+                    // the previous call's revision and skipped when there is
+                    // nothing to configure.
                     let current =
                         client.call(Method::ProjectGetView, json!({"project":reference}))?;
                     let json = if positional.len() == 3 {
@@ -391,7 +409,6 @@ fn run() -> Result<Value, ClientError> {
                         json.as_ref(),
                         query_options.get("mode").and_then(Value::as_str),
                         query_options.get("size").and_then(Value::as_str),
-                        query_options.get("time").and_then(Value::as_str),
                     )?;
                     if update.camera.is_none() && update.nothing_to_configure() {
                         return Ok(current);
@@ -437,10 +454,25 @@ fn run() -> Result<Value, ClientError> {
                         json!({"project":reference,"normalized_xy":[coordinate(2)?,coordinate(3)?],"scene":query_options.get("scene")}),
                     )
                 }
-                "export" => (
-                    Method::ProjectExport,
-                    json!({"project":reference,"destination":path(2)?,"scene":query_options.get("scene")}),
-                ),
+                "export" => {
+                    let mut params = json!({
+                        "project": reference,
+                        "destination": path(2)?,
+                        "scene": query_options.get("scene"),
+                    });
+                    if let Some(timeline) = query_options.get("timeline") {
+                        params["timeline"] = timeline.clone();
+                    }
+                    if let Some(time) = query_options.get("time").and_then(Value::as_str) {
+                        let time = time
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|time| time.is_finite())
+                            .ok_or_else(|| invalid("--time must be a finite number"))?;
+                        params["time_seconds"] = json!(time);
+                    }
+                    (Method::ProjectExport, params)
+                }
                 "undo" => (Method::ProjectUndo, json!({"project":reference})),
                 "redo" => (Method::ProjectRedo, json!({"project":reference})),
                 "apply" => (
@@ -732,6 +764,95 @@ fn run() -> Result<Value, ClientError> {
         "jobs" => (Method::JobList, json!({})),
         "cancel" => (Method::JobCancel, json!({"job_id":argument(1)?})),
         "events" => (Method::EventsRead, json!({"after":argument(1)?})),
+        "animation" => {
+            let state = client.call(Method::ProjectGetState, json!({}))?;
+            let project = state["context"]["project"].clone();
+            match argument(1)? {
+                "state" => (Method::AnimationState, json!({"project":project})),
+                "camera" => (
+                    Method::AnimationCamera,
+                    json!({"project":project,"node":argument(2)?}),
+                ),
+                "select-timeline" => {
+                    let timeline = if argument(2)? == "null" {
+                        Value::Null
+                    } else {
+                        json!(argument(2)?)
+                    };
+                    (
+                        Method::AnimationSelectTimeline,
+                        json!({"project":project,"timeline":timeline}),
+                    )
+                }
+                "unselect" | "deselect" => (
+                    Method::AnimationSelectTimeline,
+                    json!({"project":project,"timeline":Value::Null}),
+                ),
+                "seek" => {
+                    let time = argument(2)?
+                        .parse::<f64>()
+                        .map_err(|_| invalid("animation time must be a number"))?;
+                    (
+                        Method::AnimationSeek,
+                        json!({"project":project,"time_seconds":time}),
+                    )
+                }
+                "play" => (
+                    Method::AnimationPlay,
+                    json!({"project":project,"loop":looping}),
+                ),
+                "pause" => (Method::AnimationPause, json!({"project":project})),
+                "advance" => {
+                    let frame = argument(2)?
+                        .parse::<u64>()
+                        .map_err(|_| invalid("animation frame must be a nonnegative integer"))?;
+                    (
+                        Method::AnimationAdvance,
+                        json!({"project":project,"from_frame":frame}),
+                    )
+                }
+                "render-sequence" => {
+                    let format = query_options
+                        .get("format")
+                        .and_then(Value::as_str)
+                        .unwrap_or("exr");
+                    if !["exr", "png"].contains(&format) {
+                        return Err(invalid("--format must be exr or png"));
+                    }
+                    let output_dir = std::path::absolute(argument(3)?)
+                        .map_err(|error| invalid(error.to_string()))?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| invalid("sequence output path is not UTF-8"))?;
+                    let mut params = json!({
+                        "project": project,
+                        "timeline": argument(2)?,
+                        "output_dir": output_dir,
+                        "format": format,
+                    });
+                    if let Some(scene) = query_options.get("scene") {
+                        params["scene"] = scene.clone();
+                    }
+                    if let Some(frames) = query_options.get("frames").and_then(Value::as_str) {
+                        let (start, end) = frames
+                            .split_once(':')
+                            .ok_or_else(|| invalid("--frames must be A:B"))?;
+                        let start = start
+                            .parse::<u64>()
+                            .map_err(|_| invalid("sequence frame start must be an integer"))?;
+                        let end = end
+                            .parse::<u64>()
+                            .map_err(|_| invalid("sequence frame end must be an integer"))?;
+                        params["start_frame"] = json!(start);
+                        params["end_frame"] = json!(end);
+                    }
+                    let settings = client.call(Method::RenderGetSettings, json!({}))?;
+                    params["expected_settings_revision"] = settings["settings_revision"].clone();
+                    (Method::AnimationRenderSequence, params)
+                }
+                _ => return Err(invalid("unknown animation subcommand")),
+            }
+        }
         "raw" => {
             let method: Method = serde_json::from_value(json!(argument(1)?))?;
             let params: Value = protocol::ndjson::decode(argument(2)?.as_bytes())?;
