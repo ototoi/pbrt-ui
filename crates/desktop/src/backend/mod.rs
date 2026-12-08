@@ -361,6 +361,11 @@ pub enum Follow {
     RevealFirstCreated {
         parent: String,
     },
+    /// A timeline drop with no timeline: after the apply creates the timeline
+    /// (and its first track/placement), select it in the Timeline panel.
+    SelectTimeline {
+        timeline: String,
+    },
     /// Contents ▸ New: select the created resource and enter
     /// rename. `folder` is where the edit aimed the creation.
     SelectResource {

@@ -1124,6 +1124,24 @@ impl Display {
                     });
                 }
             }
+            Follow::SelectTimeline { timeline } => {
+                match request_error(
+                    &self.core,
+                    Method::AnimationSelectTimeline,
+                    json!({"project":project,"timeline":timeline}),
+                ) {
+                    Ok(state) => {
+                        let changed = self.apply_animation_state_value(&state, Instant::now());
+                        if changed {
+                            self.sync_preview_pose();
+                        }
+                        self.publish_animation_state(project, state, false);
+                    }
+                    Err(error) => {
+                        let _ = self.tx.send(Update::Status(error.message.clone()));
+                    }
+                }
+            }
             // Contents ▸ New / the node editor's background
             // create): select the created resource in its
             // folder; the Contents flow enters rename, the editor ask

@@ -517,6 +517,7 @@ fn creates_and_saves_an_empty_timeline_asset() {
         .apply(
             &session.revision(),
             &[Edit::CreateAnimationTimeline {
+                id: None,
                 location: "Shot.timeline".into(),
             }],
         )
@@ -549,6 +550,77 @@ fn creates_and_saves_an_empty_timeline_asset() {
     assert_eq!(
         serde_json::from_slice::<AnimationTimeline>(&bytes).unwrap(),
         empty
+    );
+}
+
+#[test]
+fn timeline_creation_honors_a_caller_id_and_rejects_a_duplicate() {
+    let temp = tempfile::tempdir().unwrap();
+    let document = ProjectDocument::new_project("Timeline ids");
+    let mut session = ProjectSession::new(document).unwrap();
+    session
+        .enable_temporary_payload_staging(&temp.path().join("Assets"))
+        .unwrap();
+    let id = AssetId::new();
+    let changes = session
+        .apply(
+            &session.revision(),
+            &[Edit::CreateAnimationTimeline {
+                id: Some(id),
+                location: "Shot.timeline".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(changes.created_items, [ItemId::Asset(id)]);
+    assert!(session.document().assets.contains_key(&id));
+
+    let duplicate = session.apply(
+        &session.revision(),
+        &[Edit::CreateAnimationTimeline {
+            id: Some(id),
+            location: "Other.timeline".into(),
+        }],
+    );
+    assert!(duplicate.is_err(), "a caller id must be unique");
+}
+
+#[test]
+fn creating_a_timeline_and_its_first_track_is_one_undo_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let document = ProjectDocument::new_project("Timeline drop");
+    let mut session = ProjectSession::new(document).unwrap();
+    session
+        .enable_temporary_payload_staging(&temp.path().join("Assets"))
+        .unwrap();
+    let id = AssetId::new();
+    session
+        .apply(
+            &session.revision(),
+            &[
+                Edit::CreateAnimationTimeline {
+                    id: Some(id),
+                    location: "Shot.timeline".into(),
+                },
+                Edit::EditAnimationTimeline {
+                    timeline: id,
+                    operation: AnimationTimelineOperation::AddTrack {
+                        binding: "Hero".into(),
+                        name: None,
+                    },
+                },
+            ],
+        )
+        .unwrap();
+    let lease = session.snapshot().payload_by(id).unwrap().clone();
+    let timeline: AnimationTimeline =
+        serde_json::from_slice(&std::fs::read(lease.path()).unwrap()).unwrap();
+    assert_eq!(timeline.tracks.len(), 1);
+    assert_eq!(timeline.tracks[0].binding, "Hero");
+
+    session.undo(&session.revision()).unwrap();
+    assert!(
+        !session.document().assets.contains_key(&id),
+        "one undo removes the timeline and its first track"
     );
 }
 

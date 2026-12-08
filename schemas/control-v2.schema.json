@@ -1911,6 +1911,10 @@
                   "kind": {
                     "const": "create_animation_timeline"
                   },
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
                   "location": {
                     "type": "string"
                   }

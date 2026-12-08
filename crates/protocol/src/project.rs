@@ -766,6 +766,11 @@ pub enum ProjectEdit {
         path: String,
     },
     CreateAnimationTimeline {
+        /// Optional caller-chosen id, so a create and its first timeline edit
+        /// can share one apply (and one undo step).
+        #[serde(default)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
         location: String,
     },
     EditAnimationTimeline {

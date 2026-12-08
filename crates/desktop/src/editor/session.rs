@@ -218,6 +218,19 @@ pub(super) fn record_status(status: &mut String, messages: &mut Vec<String>, nex
     }
 }
 
+/// A preview failure is a Console line as well as a viewport toast. The
+/// backend also sends the reason as status; recording it here first means
+/// `record_status` dedupes that copy, so the Console shows it exactly once.
+pub(super) fn record_preview_unavailable(
+    status: &mut String,
+    messages: &mut Vec<String>,
+    reason: &Option<String>,
+) {
+    if let Some(reason) = reason {
+        record_status(status, messages, reason.clone());
+    }
+}
+
 /// Developer detail reaches the Console only with `PBRT_UI_DEBUG=1`. Like
 /// status lines it is recorded once until the detail changes, so a value
 /// repeated by every state poll does not flood the log.
@@ -287,7 +300,8 @@ mod status_tests {
     use super::{
         animation_diagnostic_line, camera_command_stops_follow,
         clear_project_tree_on_activation_change, follow_navigation_preserves_follow,
-        follow_needs_query, new_animation_diagnostic_lines, record_debug, record_status,
+        follow_needs_query, new_animation_diagnostic_lines, record_debug,
+        record_preview_unavailable, record_status,
     };
     use crate::backend::Command;
 
@@ -518,6 +532,22 @@ mod status_tests {
 
         record_debug(&mut last, &mut messages, true, "[debug] changed".into());
         assert_eq!(messages, ["[debug] detail", "[debug] changed"]);
+    }
+
+    #[test]
+    fn preview_failures_reach_the_console_once() {
+        let mut status = String::new();
+        let mut messages = Vec::new();
+        let reason = Some("Preview failed: no GPU adapter".to_owned());
+
+        record_preview_unavailable(&mut status, &mut messages, &reason);
+        // The backend's accompanying Status carries the same text; the
+        // status dedupe keeps the Console line single.
+        record_status(&mut status, &mut messages, reason.clone().unwrap());
+        record_preview_unavailable(&mut status, &mut messages, &reason);
+
+        assert_eq!(messages, ["Preview failed: no GPU adapter"]);
+        assert_eq!(status, "Preview failed: no GPU adapter");
     }
 
     #[test]
@@ -1963,7 +1993,7 @@ impl Session {
                                             project.active_scene,
                                         );
                                         if same_scene {
-                                            this.stale_frame = true;
+                                            this.stale_frame = this.image.is_some();
                                         } else {
                                             if let Some(image) = this.image.take() {
                                                 let _ = window.drop_image(image);
@@ -2375,6 +2405,11 @@ impl Session {
                                     this.film_aspect = aspect;
                                 }
                                 Update::PreviewUnavailable(reason) => {
+                                    record_preview_unavailable(
+                                        &mut this.status,
+                                        &mut this.messages,
+                                        &reason,
+                                    );
                                     this.preview_update = PreviewUpdate::Idle;
                                     this.stale_frame = this.image.is_some();
                                     this.preview_error = reason;

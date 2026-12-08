@@ -93,11 +93,38 @@ fn project_apply_creates_a_selectable_and_undoable_timeline() {
     assert_eq!(selected["fps"], 24);
     assert_eq!(selected["duration_seconds"], 0.0);
 
+    // An empty track changes no pose, but clients refresh on the generation.
+    let tracked = call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":created["project"],"edits":[{"kind":"edit_animation_timeline",
+            "timeline":timeline,"operation":{"kind":"add_track","binding":"Camera"}}]}),
+    );
+    let state = call(
+        &core,
+        Method::AnimationState,
+        json!({"project":tracked["project"]}),
+    );
+    assert!(state["pose_generation"].as_u64() > selected["pose_generation"].as_u64());
+
     call(
         &core,
         Method::ProjectUndo,
-        json!({"project":created["project"]}),
+        json!({"project":tracked["project"]}),
     );
+    call(
+        &core,
+        Method::ProjectUndo,
+        json!({"project":project_state()["context"]["project"]}),
+    );
+    // Undoing the selected timeline's creation clears the selection.
+    let state = call(
+        &core,
+        Method::AnimationState,
+        json!({"project":project_state()["context"]["project"]}),
+    );
+    assert!(state["timeline"].is_null());
+    assert_eq!(state["diagnostics"], json!([]));
     let missing = core.request(request(
         Method::AnimationSelectTimeline,
         json!({"project":project_state()["context"]["project"],"timeline":timeline}),

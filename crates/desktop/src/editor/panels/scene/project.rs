@@ -33,6 +33,13 @@ fn preview_progress_visible(debug: bool, pending: bool) -> bool {
     debug && pending
 }
 
+/// A stale frame is only a failure once no preview update is in flight.
+/// While one is pending, the debug-only progress badge is the only status;
+/// normal users see the current frame until the replacement arrives.
+fn preview_failure_visible(stale_frame: bool, updating: bool) -> bool {
+    stale_frame && !updating
+}
+
 #[derive(Default)]
 pub(in crate::editor) struct FlyClock {
     tick: Option<Instant>,
@@ -782,38 +789,43 @@ impl EditorPanel {
         }
         root.child(toolbar)
             .child(
-                viewport.when(show_progress || stale_frame || preview_error.is_some(), |view| {
-                // Deferred draws the badge after the gizmo's paths,
-                // so the gizmo can no longer paint over it. The badge has
-                // no mouse handlers, so the viewport keeps its events.
-                view.child(deferred(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .right_2()
-                        .p_2()
-                        .bg(rgb(0x303238))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        // Non-blocking status: a small spinner beside the
-                        // "Updating preview…" text.
-                        .when(show_progress && preview_error.is_none(), |row| {
-                            row.child(Spinner::new().small())
-                        })
-                        .child(if let Some(error) = preview_error {
-                            if stale_frame {
-                                format!("{error} · showing last frame")
+                viewport.when(
+                    show_progress
+                        || preview_failure_visible(stale_frame, updating)
+                        || preview_error.is_some(),
+                    |view| {
+                    // Deferred draws the badge after the gizmo's paths,
+                    // so the gizmo can no longer paint over it. The badge has
+                    // no mouse handlers, so the viewport keeps its events.
+                    view.child(deferred(
+                        div()
+                            .absolute()
+                            .top_2()
+                            .right_2()
+                            .p_2()
+                            .bg(rgb(0x303238))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            // Non-blocking status: a small spinner beside the
+                            // "Updating preview…" text.
+                            .when(show_progress && preview_error.is_none(), |row| {
+                                row.child(Spinner::new().small())
+                            })
+                            .child(if let Some(error) = preview_error {
+                                if stale_frame {
+                                    format!("{error} · showing last frame")
+                                } else {
+                                    error
+                                }
+                            } else if preview_failure_visible(stale_frame, updating) {
+                                "Preview update failed · showing last frame".to_owned()
                             } else {
-                                error
-                            }
-                        } else if stale_frame && !show_progress {
-                            "Preview update failed · showing last frame".to_owned()
-                        } else {
-                            "Updating preview…".to_owned()
-                        }),
-                ))
-            }),
+                                "Updating preview…".to_owned()
+                            }),
+                    ))
+                },
+                ),
             )
             .child(
                 // The gizmo's paths paint after this layer's quads,
@@ -1033,7 +1045,7 @@ fn paint_drop_marker(
 mod tests {
     use super::{
         FlyClock, FlyKeys, LightKind, debug_flag_enabled, effective_snap, gizmo_space_face,
-        light_drag_hint, preview_progress_visible,
+        light_drag_hint, preview_failure_visible, preview_progress_visible,
     };
     use gpui_kit::assets;
     use std::ffi::OsStr;
@@ -1060,6 +1072,14 @@ mod tests {
         assert!(!preview_progress_visible(false, true));
         assert!(!preview_progress_visible(true, false));
         assert!(!preview_progress_visible(false, false));
+    }
+
+    #[test]
+    fn a_pending_preview_is_not_reported_as_a_failure() {
+        assert!(preview_failure_visible(true, false));
+        assert!(!preview_failure_visible(true, true));
+        assert!(!preview_failure_visible(false, false));
+        assert!(!preview_failure_visible(false, true));
     }
 
     /// The icon and tooltip follow the space the toggle switches

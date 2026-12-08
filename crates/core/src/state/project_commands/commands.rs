@@ -758,7 +758,9 @@ impl CoreState {
                 };
                 let output_dir = std::path::PathBuf::from(&p.output_dir);
                 if !output_dir.is_absolute() {
-                    return Err(invalid("sequence output_dir must be absolute"));
+                    return Err(invalid(
+                        "Choose an absolute folder path for the sequence output.",
+                    ));
                 }
                 std::fs::create_dir_all(&output_dir)
                     .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
