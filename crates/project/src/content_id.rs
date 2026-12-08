@@ -30,6 +30,9 @@ struct CanonicalNode<'a> {
     id: &'a NodeId,
     label: &'a str,
     origin: &'a Option<Origin>,
+    // Skipped when true so active nodes hash as before.
+    #[serde(skip_serializing_if = "is_true")]
+    active: bool,
     animator: &'a Option<Animator>,
     binding_override: &'a Option<String>,
     skin: &'a Option<crate::Skin>,
@@ -124,6 +127,7 @@ impl ContentId {
                             id: &node.id,
                             label: &node.label,
                             origin: &node.origin,
+                            active: node.active,
                             animator: &node.animator,
                             binding_override: &node.binding_override,
                             skin: &node.skin,
@@ -138,6 +142,7 @@ impl ContentId {
                     id: &node.id,
                     label: &node.label,
                     origin: &node.origin,
+                    active: node.active,
                     animator: &node.animator,
                     binding_override: &node.binding_override,
                     skin: &node.skin,
@@ -232,4 +237,8 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
     }
     text
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
