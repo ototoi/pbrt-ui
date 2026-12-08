@@ -79,6 +79,9 @@ pub struct ExportTarget {
     /// writer handle targets that have no transform run to replace.
     pub node: NodeId,
     pub run_start: usize,
+    /// Whether `local` belongs to the node alone and must be emitted in an
+    /// attribute scope, so it does not leak into following siblings.
+    pub isolate_local: bool,
 }
 
 /// The exportable pose of one frame: every target's local replacement plus
@@ -685,6 +688,19 @@ impl PreparedAnimation {
                     .unwrap_or(target.base_local),
                 node: target.node,
                 run_start: target.run_start,
+                isolate_local: target.transform_ids.is_empty()
+                    && scene
+                        .and_then(|scene| scene.nodes.get(&target.node))
+                        .is_some_and(|node| {
+                            !matches!(
+                                node.data,
+                                NodeKind::Scope { .. }
+                                    | NodeKind::Entity {
+                                        entity: EntityKind::AreaLight,
+                                        ..
+                                    }
+                            )
+                        }),
             })
             .collect();
         let camera = self.render_camera();
@@ -894,6 +910,23 @@ fn evaluate_pose(
         ) {
             continue;
         }
+        // A non-dedicated object's local transform belongs to the object
+        // alone, so apply it at the object instead of leaving it in the
+        // parent scope for following siblings.
+        if target.transform_ids.is_empty()
+            && !matches!(
+                scene.nodes.get(&target.node).map(|n| &n.data),
+                Some(
+                    NodeKind::Scope { .. }
+                        | NodeKind::Entity {
+                            entity: EntityKind::AreaLight,
+                            ..
+                        }
+                )
+            )
+        {
+            continue;
+        }
         removed_transforms.extend(target.transform_ids.iter().copied());
         injections
             .entry(target.scope)
@@ -952,6 +985,31 @@ fn apply_pose_node(
         .nodes
         .get(&id)
         .ok_or_else(|| invalid("missing node"))?;
+    let isolated_local = if matches!(
+        node.data,
+        NodeKind::Scope { .. }
+            | NodeKind::Entity {
+                entity: EntityKind::Camera | EntityKind::AreaLight,
+                ..
+            }
+    ) {
+        None
+    } else {
+        overrides
+            .targets
+            .iter()
+            .find(|target| target.node == id && target.transform_ids.is_empty())
+            .and_then(|target| {
+                overrides
+                    .replacements
+                    .get(&id)
+                    .map(|replacement| prepared_local(target, replacement))
+            })
+    };
+    let inherited_transform = state.transform;
+    if let Some(local) = isolated_local {
+        state.apply(&crate::TransformOperation::Concat(local.0))?;
+    }
     match &node.data {
         NodeKind::Scope {
             scope,
@@ -1069,6 +1127,9 @@ fn apply_pose_node(
         _ => {}
     }
     eval.nodes.insert(id, state.clone());
+    if isolated_local.is_some() {
+        state.transform = inherited_transform;
+    }
     Ok(())
 }
 
@@ -1533,9 +1594,13 @@ fn prepare_target(
         let local = inverse(entry)
             .ok_or("singular parent transform")?
             .compose(local);
+        let run_start = transform_ids
+            .first()
+            .and_then(|first| run.iter().position(|id| id == first))
+            .unwrap_or(0);
         (
             scope,
-            0,
+            run_start,
             transform_ids.clone(),
             entry,
             local,
@@ -1672,6 +1737,10 @@ fn contiguous_transform_run(
                     | StateOperation::Medium { .. }
                     | StateOperation::ReverseOrientation
                     | StateOperation::ColorSpace(_),
+            })
+            | Some(NodeKind::Entity {
+                entity: EntityKind::AreaLight,
+                ..
             }) => continue,
             _ => break,
         }
@@ -1726,10 +1795,7 @@ fn is_object_node(node: &Node) -> bool {
     matches!(
         &node.data,
         NodeKind::Entity {
-            entity: EntityKind::Shape
-                | EntityKind::Light
-                | EntityKind::AreaLight
-                | EntityKind::Camera,
+            entity: EntityKind::Shape | EntityKind::Light | EntityKind::Camera,
             ..
         } | NodeKind::Instance { .. }
             | NodeKind::Scope {
