@@ -123,6 +123,14 @@ impl EditorPanel {
         if self.gizmo_tool == Tool::None {
             return None;
         }
+        // The handles sit on the authored transform; playback poses the object elsewhere.
+        if session
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.playing)
+        {
+            return None;
+        }
         if session.document().is_read_only() {
             return Some(Err("Viewer is read-only".into()));
         }
