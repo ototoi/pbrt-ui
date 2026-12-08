@@ -204,6 +204,16 @@ pub(super) fn key_times(clip: &project::AnimationClip) -> Vec<f64> {
     times
 }
 
+/// Typing replaces a field opened by a click. The field is drawn one frame
+/// after the click, so select its text the frame after that.
+fn select_all_when_drawn(window: &mut Window) {
+    window.on_next_frame(|window, _| {
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+        });
+    });
+}
+
 /// The length field's text: seconds, with an optional trailing "s".
 pub(super) fn parse_duration(text: &str) -> Option<f64> {
     let text = text.trim();
@@ -2215,9 +2225,7 @@ impl EditorPanel {
         })
         .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
-        window.on_next_frame(|window, cx| {
-            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
-        });
+        select_all_when_drawn(window);
         self.timeline.renaming = Some(TrackRename {
             binding,
             name,
@@ -2236,9 +2244,7 @@ impl EditorPanel {
         })
         .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
-        window.on_next_frame(|window, cx| {
-            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
-        });
+        select_all_when_drawn(window);
         self.timeline.duration_edit = Some(input);
         cx.notify();
     }
@@ -2265,9 +2271,7 @@ impl EditorPanel {
         })
         .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
-        window.on_next_frame(|window, cx| {
-            window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
-        });
+        select_all_when_drawn(window);
         self.timeline.fps_edit = Some(input);
         cx.notify();
     }
