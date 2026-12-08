@@ -520,7 +520,7 @@ fn animation_timeline_operation(
     }
 }
 
-fn camera_key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperation {
+fn key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperation {
     match operation {
         dto::CameraKeyOperation::Record { time_seconds } => {
             project::CameraKeyOperation::Record { time_seconds }
@@ -620,7 +620,7 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
         } => Edit::EditCameraKeys {
             timeline: project::AssetId(timeline),
             binding,
-            operation: camera_key_operation(operation),
+            operation: key_operation(operation),
         },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },

@@ -530,8 +530,8 @@ impl PreparedAnimation {
         &self.base_frame
     }
 
-    /// Track bindings and the scene nodes each one resolves to. Used by the
-    /// Timeline panel to tell a camera track from the other tracks.
+    /// Track bindings and the scene nodes each one resolves to, for the
+    /// Timeline panel's key controls.
     pub fn binding_nodes(&self) -> Vec<(String, Vec<(NodeId, String)>)> {
         let Some(scene) = self.document.scene(Some(self.scene_id)) else {
             return Vec::new();
@@ -1736,7 +1736,7 @@ fn base_trs_from_local(local: Mat4, hint: Option<BaseTrs>) -> Option<LocalTrs> {
     }
     // A camera's pose is the authoritative local matrix; imported glTF
     // nodes carry a hint. For a pose without one, the same TRS
-    // decomposition the camera key editor records is the fallback.
+    // decomposition the key editor records is the fallback.
     let trs = transform_trs::decompose(&local).ok()?;
     Some(LocalTrs {
         translation: trs.translation,

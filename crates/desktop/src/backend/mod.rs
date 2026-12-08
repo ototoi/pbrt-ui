@@ -617,7 +617,7 @@ pub enum Update {
         project: Value,
         timeline: String,
         /// The payload, the file names of the clips it places, and the clip
-        /// payloads the camera key markers read.
+        /// payloads the key markers read.
         payload: Result<AnimationTimelinePayload, String>,
     },
     /// A follow query failed (the camera was deleted or is not a camera);
