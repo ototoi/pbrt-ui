@@ -728,11 +728,13 @@ mod tests {
 
     #[test]
     fn sequence_start_defaults_to_the_whole_timeline_and_no_sample_override() {
-        let options = parse_sequence_start("/tmp/frames", "0", "48", "", 48).unwrap();
+        let output = std::env::temp_dir().join("frames");
+        let output = output.to_str().unwrap();
+        let options = parse_sequence_start(output, "0", "48", "", 48).unwrap();
         assert_eq!(
             options,
             SequenceStart {
-                output_dir: "/tmp/frames".into(),
+                output_dir: output.into(),
                 start_frame: 0,
                 end_frame: 48,
                 samples_per_pixel: None,
@@ -742,11 +744,13 @@ mod tests {
 
     #[test]
     fn sequence_start_accepts_a_range_and_sample_override() {
-        let options = parse_sequence_start(" /tmp/frames ", "2", "5", "16", 48).unwrap();
+        let output = std::env::temp_dir().join("frames");
+        let output = output.to_str().unwrap();
+        let options = parse_sequence_start(&format!(" {output} "), "2", "5", "16", 48).unwrap();
         assert_eq!(
             options,
             SequenceStart {
-                output_dir: "/tmp/frames".into(),
+                output_dir: output.into(),
                 start_frame: 2,
                 end_frame: 5,
                 samples_per_pixel: Some(16),
