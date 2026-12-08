@@ -3140,6 +3140,9 @@ impl ProjectSession {
                         },
                     );
                     instance.active = group.active;
+                    // The instance takes the group's place, so its tracks follow it.
+                    instance.animator = group.animator.clone();
+                    instance.binding_override = group.binding_override.clone();
                     let wrapper = Node::new(
                         group.label.clone(),
                         NodeKind::Scope {
