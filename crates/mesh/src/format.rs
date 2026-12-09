@@ -1,14 +1,15 @@
 //! `.mesh`: little endian; a header (`PUIMESH\0`, version `u32`, chunk count
 //! `u32`) and chunks (kind `[u8; 4]`, flags `u32`, length `u64`, data).
 //! Unknown chunks are skipped by length unless flag bit 0 (required) is set.
-use crate::{Mesh, MeshError, Positions};
+use crate::{Mesh, MeshError, MorphTarget, Positions};
 use std::io::Write;
 
 pub(crate) const MAGIC: &[u8; 8] = b"PUIMESH\0";
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 pub(crate) const REQUIRED: u32 = 1;
-pub(crate) const KNOWN: [[u8; 4]; 9] = [
+pub(crate) const KNOWN: [[u8; 4]; 10] = [
     *b"VERT", *b"TRIS", *b"QUAD", *b"NORM", *b"TANG", *b"UV00", *b"FIDX", *b"JOIN", *b"WGHT",
+    *b"MRPH",
 ];
 
 /// Validates `mesh`, then writes it.
@@ -63,12 +64,26 @@ pub fn encode_unchecked(mesh: &Mesh, mut out: impl Write) -> Result<(), MeshErro
     if let Some(weights) = &mesh.weights {
         chunks.push((*b"WGHT", flat(weights.iter().flatten(), f32::to_le_bytes)));
     }
+    if !mesh.morph_targets.is_empty() {
+        let mut data = Vec::new();
+        data.extend((mesh.morph_targets.len() as u32).to_le_bytes());
+        for target in &mesh.morph_targets {
+            data.extend((target.name.len() as u32).to_le_bytes());
+            data.extend(target.name.as_bytes());
+            data.push(u8::from(target.normals.is_some()));
+            data.extend(flat(target.positions.iter().flatten(), f32::to_le_bytes));
+            if let Some(normals) = &target.normals {
+                data.extend(flat(normals.iter().flatten(), f32::to_le_bytes));
+            }
+        }
+        chunks.push((*b"MRPH", data));
+    }
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&(chunks.len() as u32).to_le_bytes())?;
     for (kind, data) in chunks {
         out.write_all(&kind)?;
-        // Every version-2 reader knows every version-2 chunk, so marking
+        // Every version-3 reader knows every version-3 chunk, so marking
         // them all required costs nothing.
         out.write_all(&REQUIRED.to_le_bytes())?;
         out.write_all(&(data.len() as u64).to_le_bytes())?;
@@ -112,6 +127,49 @@ impl<'a> Reader<'a> {
     fn array<const N: usize>(&mut self) -> Result<[u8; N], MeshError> {
         Ok(self.take(N as u64)?.try_into().unwrap())
     }
+
+    fn morph_targets(
+        &mut self,
+        data: &[u8],
+        vertices: usize,
+    ) -> Result<Vec<MorphTarget>, MeshError> {
+        let mut input = Reader { bytes: data };
+        let count = u32::from_le_bytes(input.array()?) as usize;
+        let mut targets = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name_len = u32::from_le_bytes(input.array()?) as usize;
+            let name = std::str::from_utf8(input.take(name_len as u64)?)
+                .map_err(|_| MeshError::BadChunkLength(*b"MRPH"))?
+                .to_owned();
+            let has_normals = input.array::<1>()?[0];
+            if has_normals > 1 {
+                return Err(MeshError::BadChunkLength(*b"MRPH"));
+            }
+            let positions = values::<f32, 4, 3>(
+                *b"MRPH",
+                input.take((vertices * 12) as u64)?,
+                f32::from_le_bytes,
+            )?;
+            let normals = if has_normals == 1 {
+                Some(values::<f32, 4, 3>(
+                    *b"MRPH",
+                    input.take((vertices * 12) as u64)?,
+                    f32::from_le_bytes,
+                )?)
+            } else {
+                None
+            };
+            targets.push(MorphTarget {
+                name,
+                positions,
+                normals,
+            });
+        }
+        if !input.bytes.is_empty() {
+            return Err(MeshError::BadChunkLength(*b"MRPH"));
+        }
+        Ok(targets)
+    }
 }
 
 /// Splits `data` into `N`-byte values, then groups them `K` at a time.
@@ -152,13 +210,13 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
     }
     reader.take(MAGIC.len() as u64)?;
     let version = u32::from_le_bytes(reader.array()?);
-    // A version-1 file is a version-2 file without the skin chunks.
-    if !(1..=VERSION).contains(&version) {
+    if version != VERSION {
         return Err(MeshError::UnsupportedVersion(version));
     }
     let count = u32::from_le_bytes(reader.array()?);
     let mut seen: Vec<[u8; 4]> = Vec::new();
     let mut mesh = Mesh::default();
+    let mut morph_data = None;
     let (mut has_positions, mut has_faces) = (false, false);
     for _ in 0..count {
         let kind: [u8; 4] = reader.array()?;
@@ -203,6 +261,7 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
             }
             b"JOIN" => mesh.joints = Some(values(kind, data, u16::from_le_bytes)?),
             b"WGHT" => mesh.weights = Some(values(kind, data, f32::from_le_bytes)?),
+            b"MRPH" => morph_data = Some(data),
             _ if flags & REQUIRED != 0 => return Err(MeshError::UnknownRequiredChunk(kind)),
             _ => {}
         }
@@ -212,6 +271,9 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
     }
     if !has_faces {
         return Err(MeshError::MissingChunk("TRIS/QUAD"));
+    }
+    if let Some(data) = morph_data {
+        mesh.morph_targets = reader.morph_targets(data, mesh.vertex_count())?;
     }
     mesh.validate()?;
     Ok(mesh)

@@ -329,6 +329,17 @@ fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
                 "VRM humanoid bone `{bone}` references node {id} outside its scene"
             )));
         }
+        if let Some(scene) = scene {
+            let members = node_subtree(node.id, &scene.nodes);
+            validate_vrm_expressions(vrm, &members)?;
+        }
+    }
+    if node
+        .morph_weights
+        .as_ref()
+        .is_some_and(|weights| weights.iter().any(|weight| !weight.is_finite()))
+    {
+        return Err(invalid("morph weights must be finite"));
     }
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
@@ -689,10 +700,11 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
         }
         // Any node of the definition may carry the VRM humanoid (a copied
         // unpacked group sits below the new root); its bones stay inside.
-        for vrm in definition_nodes
-            .iter()
-            .filter_map(|id| doc.definition_nodes[id].vrm.as_ref())
-        {
+        for id in &definition_nodes {
+            let owner = &doc.definition_nodes[id];
+            let Some(vrm) = owner.vrm.as_ref() else {
+                continue;
+            };
             if !vrm.humanoid.contains_key("hips") {
                 return Err(invalid("VRM humanoid is missing required hips bone"));
             }
@@ -705,12 +717,56 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     "VRM humanoid bone `{bone}` references node {id} outside its Object Definition"
                 )));
             }
+            let members = node_subtree(*id, &doc.definition_nodes);
+            validate_vrm_expressions(vrm, &members)?;
         }
     }
     if seen.len() != doc.definition_nodes.len() {
         return Err(invalid("unreachable definition nodes"));
     }
     Ok(())
+}
+
+fn validate_vrm_expressions(vrm: &crate::Vrm, members: &BTreeSet<NodeId>) -> Result<()> {
+    for (name, weight) in &vrm.expression_weights {
+        if !vrm.expressions.contains_key(name)
+            || !weight.is_finite()
+            || !(0.0..=1.0).contains(weight)
+        {
+            return Err(invalid("VRM expression weight is invalid"));
+        }
+    }
+    for expression in vrm.expressions.values() {
+        for bind in &expression.binds {
+            if !members.contains(&bind.node) {
+                return Err(invalid(
+                    "VRM expression bind references a node outside its definition or scene",
+                ));
+            }
+            if !bind.weight.is_finite() {
+                return Err(invalid("VRM morph bind weight must be finite"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn node_subtree(root: NodeId, nodes: &BTreeMap<NodeId, Node>) -> BTreeSet<NodeId> {
+    let mut result = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !result.insert(id) {
+            continue;
+        }
+        if let Some(Node {
+            data: NodeKind::Scope { children, .. },
+            ..
+        }) = nodes.get(&id)
+        {
+            stack.extend(children.iter().copied());
+        }
+    }
+    result
 }
 
 fn validate_owned_object(

@@ -638,6 +638,8 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         spec_version: "1.0".into(),
         humanoid: BTreeMap::new(),
         meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
     });
     assert!(
         missing_hips
@@ -663,6 +665,8 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         spec_version: "1.0".into(),
         humanoid: BTreeMap::from([("hips".into(), foreign_node)]),
         meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
     });
     assert!(
         foreign

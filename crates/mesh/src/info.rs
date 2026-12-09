@@ -38,8 +38,7 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
         return Err(MeshError::NotAMesh);
     }
     let version = u32::from_le_bytes(array(&mut reader)?);
-    // A version-1 file is a version-2 file without the skin chunks.
-    if !(1..=VERSION).contains(&version) {
+    if version != VERSION {
         return Err(MeshError::UnsupportedVersion(version));
     }
     let count = u32::from_le_bytes(array(&mut reader)?);
@@ -94,6 +93,7 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
             b"FIDX" => info.face_indices = true,
             b"JOIN" => info.joints = true,
             b"WGHT" => info.weights = true,
+            b"MRPH" => {}
             _ if flags & REQUIRED != 0 => return Err(MeshError::UnknownRequiredChunk(kind)),
             _ => {}
         }
