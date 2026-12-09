@@ -818,7 +818,7 @@ impl ProjectSession {
             })
             .map(|lease| lease.asset())
             .collect::<BTreeSet<_>>();
-        let edited_timelines = self
+        let edited_payloads = self
             .live_payloads
             .iter()
             .filter_map(|(id, lease)| {
@@ -826,7 +826,7 @@ impl ProjectSession {
                     .assets
                     .get(id)
                     .is_some_and(|asset| {
-                        asset.media_type == TIMELINE_MEDIA_TYPE
+                        session_edited(asset)
                             && asset.sha256 == lease.sha256()
                             && asset.size == lease.size()
                     })
@@ -861,10 +861,10 @@ impl ProjectSession {
                 }
                 _ => BTreeMap::new(),
             };
-            // Unsaved timeline edits are the current record even while the old
-            // persisted body remains on disk. Other history leases stand in
+            // Unsaved timeline and clip edits are the current record even while
+            // the old persisted body remains on disk. Other history leases stand in
             // only when their file is gone.
-            held.retain(|id| edited_timelines.contains(id) || !files.contains_key(id));
+            held.retain(|id| edited_payloads.contains(id) || !files.contains_key(id));
             let missing = self
                 .document
                 .assets
@@ -881,7 +881,7 @@ impl ProjectSession {
                 let persisted = files.remove(&id);
                 let staged = match self.stage_asset_at(&asset, persisted.clone(), true) {
                     Err(error @ ProjectError::SourceChanged(_))
-                        if persisted.is_some() && asset.media_type == TIMELINE_MEDIA_TYPE =>
+                        if persisted.is_some() && session_edited(&asset) =>
                     {
                         return Err(error);
                     }
@@ -7589,4 +7589,10 @@ fn bump(revision: &Revision) -> Result<Revision> {
         .checked_add(1)
         .map(Revision::from_u64)
         .ok_or_else(|| invalid("record edition overflow"))
+}
+
+/// Payloads the session rewrites itself: their staged bytes win over the
+/// saved file until the next save.
+fn session_edited(asset: &Asset) -> bool {
+    asset.media_type == TIMELINE_MEDIA_TYPE || asset.media_type == CLIP_MEDIA_TYPE
 }

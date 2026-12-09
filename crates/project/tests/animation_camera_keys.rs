@@ -1747,3 +1747,33 @@ fn a_posed_camera_under_an_option_transform_keeps_its_world_pose() {
         &pose
     ));
 }
+
+#[test]
+fn recording_after_a_save_updates_the_saved_clip() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let mut store = FolderStore::open(&_temp.path().join("project")).unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    let id = only_clip(&session);
+    let clip = clip_payload(&mut session, id);
+    assert_eq!(clip.channels[0].keys.len(), 2, "{clip:?}");
+}
