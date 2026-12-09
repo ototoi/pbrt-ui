@@ -135,6 +135,11 @@ impl<'a> Reader<'a> {
     ) -> Result<Vec<MorphTarget>, MeshError> {
         let mut input = Reader { bytes: data };
         let count = u32::from_le_bytes(input.array()?) as usize;
+        // Each target needs at least a name length, a flag and its positions.
+        let smallest = 5 + vertices.saturating_mul(12);
+        if count.saturating_mul(smallest) > input.bytes.len() {
+            return Err(MeshError::Truncated);
+        }
         let mut targets = Vec::with_capacity(count);
         for _ in 0..count {
             let name_len = u32::from_le_bytes(input.array()?) as usize;

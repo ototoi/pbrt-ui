@@ -37,6 +37,7 @@ struct CanonicalNode<'a> {
     binding_override: &'a Option<String>,
     skin: &'a Option<crate::Skin>,
     vrm: &'a Option<crate::Vrm>,
+    morph_weights: &'a Option<Vec<f32>>,
     bone: &'a Option<crate::Bone>,
     data: &'a NodeKind,
 }
@@ -133,6 +134,7 @@ impl ContentId {
                             binding_override: &node.binding_override,
                             skin: &node.skin,
                             vrm: &node.vrm,
+                            morph_weights: &node.morph_weights,
                             bone: &node.bone,
                             data: &node.data,
                         })
@@ -149,6 +151,7 @@ impl ContentId {
                     binding_override: &node.binding_override,
                     skin: &node.skin,
                     vrm: &node.vrm,
+                    morph_weights: &node.morph_weights,
                     bone: &node.bone,
                     data: &node.data,
                 })

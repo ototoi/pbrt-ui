@@ -218,3 +218,11 @@ fn many_unknown_chunks_decode_quickly() {
         start.elapsed()
     );
 }
+
+#[test]
+fn rejects_a_morph_count_larger_than_its_chunk() {
+    let mut mesh = full();
+    mesh.morph_targets.clear();
+    let out = with_chunk(bytes(&mesh), b"MRPH", 1, &u32::MAX.to_le_bytes());
+    assert!(matches!(decode(&out), Err(MeshError::Truncated)));
+}

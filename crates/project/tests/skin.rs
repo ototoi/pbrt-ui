@@ -525,3 +525,12 @@ fn duplicate_scene_remaps_skin_joints_to_the_copied_scene() {
     );
     document.validate().unwrap();
 }
+
+#[test]
+fn morph_weights_are_part_of_the_content_identity() {
+    let (mut document, _, shape_id) = native_scene();
+    let baseline = ContentId::of(&document);
+    let scene = scene_mut(&mut document);
+    scene.nodes.get_mut(&shape_id).unwrap().morph_weights = Some(vec![0.5]);
+    assert_ne!(baseline, ContentId::of(&document));
+}
