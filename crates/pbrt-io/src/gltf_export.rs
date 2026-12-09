@@ -346,6 +346,9 @@ fn dielectric_f0(ior: f64, specular: f64, color: &[f64]) -> [f64; 3] {
     [0, 1, 2].map(|index| (base * color[index]).min(1.))
 }
 
+// At or above this constant roughness the F0 0.04 GGX highlight is negligible next to coateddiffuse's coat loss.
+const ROUGH_DIELECTRIC_AS_DIFFUSE: f64 = 0.5;
+
 pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
@@ -637,6 +640,22 @@ pub(crate) fn declarations(
         let root = f0_luminance.sqrt();
         dielectric.push(floats("eta", [(1. + root) / (1. - root)]));
     }
+    // A constant rough dielectric keeps more light as plain diffuse than
+    // through coateddiffuse's coat; glossy or textured roughness keeps it.
+    let (dielectric_implementation, dielectric_parameters) =
+        if roughness_texture.is_none() && roughness >= ROUGH_DIELECTRIC_AS_DIFFUSE {
+            let mut parameters = vec![reflectance.clone()];
+            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+                parameters.push(param(
+                    "normalmap",
+                    "string",
+                    ParameterValues::Assets(vec![normal]),
+                ));
+            }
+            ("diffuse", parameters)
+        } else {
+            ("coateddiffuse", dielectric.clone())
+        };
     let mut metal = vec![
         reflectance.clone(),
         roughness_texture.as_ref().map_or_else(
@@ -673,8 +692,8 @@ pub(crate) fn declarations(
         declarations.push(Declaration {
             name: opaque_name.clone(),
             kind: DeclarationKind::Material,
-            implementation: "coateddiffuse".into(),
-            parameters: dielectric.clone(),
+            implementation: dielectric_implementation.into(),
+            parameters: dielectric_parameters.clone(),
         });
     } else if metallic < 1. || metallic_texture.is_some() {
         let dname = unique(format!("{name}:dielectric"), &mut used);
@@ -682,8 +701,8 @@ pub(crate) fn declarations(
         declarations.push(Declaration {
             name: dname.clone(),
             kind: DeclarationKind::Material,
-            implementation: "coateddiffuse".into(),
-            parameters: dielectric.clone(),
+            implementation: dielectric_implementation.into(),
+            parameters: dielectric_parameters.clone(),
         });
         declarations.push(Declaration {
             name: mname.clone(),
