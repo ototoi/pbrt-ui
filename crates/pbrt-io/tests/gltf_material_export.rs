@@ -517,16 +517,117 @@ fn export_still_approximates_gltf_materials() {
 }
 
 #[test]
-fn gltf_dielectric_exports_as_coateddiffuse() {
+fn gltf_glossy_dielectric_exports_as_coateddiffuse() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF material");
-    let value = material("Dielectric", 0.);
+    let mut value = material("Dielectric", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     document.resources.insert(value.id, value);
     let (text, _) = output(document, &temp);
     assert!(text.contains("\"coateddiffuse\""));
+    assert!(!text.contains("\"string type\" [\"diffuse\"]"));
     assert!(text.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"));
-    assert!(text.contains("\"float roughness\" [ 0.25 ]"));
+    assert!(text.contains("\"float roughness\" [ 0.09 ]"));
     assert!(text.contains("\"bool remaproughness\" [ false ]"));
+}
+
+#[test]
+fn gltf_rough_dielectric_exports_as_diffuse_with_reflectance_and_normalmap() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF rough dielectric");
+    let normal = image(&mut document, "Textures/Normal.png");
+    let mut value = material("Rough", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, map("normal_map", normal));
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(normal, PNG)]);
+    let declaration = declaration_of(&text, "Rough");
+    assert!(
+        declaration.contains("\"string type\" [\"diffuse\"]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"string normalmap\""),
+        "{declaration}"
+    );
+    assert!(!declaration.contains("roughness"), "{declaration}");
+    assert!(!declaration.contains("remaproughness"), "{declaration}");
+    assert!(!declaration.contains("eta"), "{declaration}");
+}
+
+#[test]
+fn gltf_roughness_texture_keeps_coateddiffuse() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF roughness texture");
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let declaration = declaration_of(&text, "N");
+    assert!(
+        declaration.contains("\"string type\" [\"coateddiffuse\"]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"texture roughness\""),
+        "{declaration}"
+    );
+}
+
+#[test]
+fn gltf_rough_clearcoat_and_transmission_keep_their_own_variants() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [0.5]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    set(&mut value, Parameter::floats("transmission", [0.5]));
+    let (text, _) = export_gltf_value(value, &[]);
+    // The opaque share follows the rough-dielectric rule...
+    let opaque = declaration_of(&text, "N:opaque");
+    assert!(opaque.contains("\"string type\" [\"diffuse\"]"), "{opaque}");
+    // ...while the glass and the clearcoat keep their own materials.
+    let base = declaration_of(&text, "N:base");
+    assert!(
+        base.contains("\"string materials\" [ \"N:opaque\" \"N:glass\" ]"),
+        "{base}"
+    );
+    let glass = declaration_of(&text, "N:glass");
+    assert!(glass.contains("thindielectric"), "{glass}");
+    let coated = declaration_of(&text, "N:clearcoat");
+    assert!(
+        coated.contains("\"string type\" [\"coateddiffuse\"]"),
+        "{coated}"
+    );
+    assert!(coated.contains("\"float roughness\" [ 0.09 ]"), "{coated}");
+}
+
+#[test]
+fn gltf_rough_metallic_mix_uses_a_diffuse_dielectric() {
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let (text, _) = export_gltf_value(value, &[]);
+    let dielectric = declaration_of(&text, "N:dielectric");
+    assert!(
+        dielectric.contains("\"string type\" [\"diffuse\"]"),
+        "{dielectric}"
+    );
+    assert!(
+        dielectric.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"),
+        "{dielectric}"
+    );
+    assert!(!dielectric.contains("roughness"), "{dielectric}");
+    let metal = declaration_of(&text, "N:metal");
+    assert!(metal.contains("\"string type\" [\"conductor\"]"), "{metal}");
+    assert!(
+        text.contains("\"string materials\" [ \"N:dielectric\" \"N:metal\" ]"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1506,7 +1607,7 @@ fn gltf_without_a_mr_map_exports_as_before() {
     for (metallic, declaration) in [
         (
             0.,
-            "MakeNamedMaterial \"N\" \"string type\" [\"coateddiffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+            "MakeNamedMaterial \"N\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ]",
         ),
         (
             0.4,
@@ -1679,8 +1780,19 @@ fn gltf_metal_does_not_transmit() {
 }
 
 #[test]
+fn rough_gltf_with_a_high_ior_keeps_its_coat() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("ior", [2.5]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("[\"coateddiffuse\"]"), "{text}");
+    assert!(!text.contains("[\"diffuse\"]"), "{text}");
+}
+
+#[test]
 fn gltf_ior_and_specular_set_the_coat_eta() {
     let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     set(&mut value, Parameter::floats("ior", [2.]));
     let (text, _) = export_gltf_value(value.clone(), &[]);
     let eta = text
@@ -1764,6 +1876,7 @@ fn gltf_clearcoat_on_a_partial_metal_keeps_the_dielectric_parameters() {
 fn gltf_zero_dielectric_f0_sets_eta_one() {
     // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
     let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     set(&mut value, Parameter::floats("specular", [0.]));
     let (text, _) = export_gltf_value(value, &[]);
     assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
