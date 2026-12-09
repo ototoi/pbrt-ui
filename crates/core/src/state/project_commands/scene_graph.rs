@@ -437,6 +437,9 @@ impl<'a> Components<'a> {
         if node.bone.is_some() {
             components.push(json!({"kind":"bone"}));
         }
+        if let Some(vrm) = &node.vrm {
+            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"meta":vrm.meta}));
+        }
         components
     }
 

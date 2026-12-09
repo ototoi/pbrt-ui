@@ -1324,6 +1324,66 @@ impl EditorPanel {
                         .into_any_element(),
                 );
             }
+            "vrm" => {
+                body.push(
+                    row(
+                        "Spec Version",
+                        component["spec_version"].as_str().unwrap_or("").to_owned(),
+                    )
+                    .into_any_element(),
+                );
+                body.push(
+                    row(
+                        "Humanoid Bones",
+                        component["humanoid_bone_count"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .to_string(),
+                    )
+                    .into_any_element(),
+                );
+                for (key, label) in [
+                    ("name", "Name"),
+                    ("version", "Version"),
+                    ("authors", "Authors"),
+                    ("copyright_information", "Copyright"),
+                    ("contact_information", "Contact"),
+                    ("references", "References"),
+                    ("third_party_licenses", "Third Party Licenses"),
+                    ("license_url", "License URL"),
+                    ("other_license_url", "Other License URL"),
+                    ("avatar_permission", "Avatar Permission"),
+                    ("allow_excessively_violent_usage", "Violent Usage"),
+                    ("allow_excessively_sexual_usage", "Sexual Usage"),
+                    ("commercial_usage", "Commercial Usage"),
+                    (
+                        "allow_political_or_religious_usage",
+                        "Political or Religious Usage",
+                    ),
+                    ("allow_antisocial_or_hate_usage", "Antisocial or Hate Usage"),
+                    ("credit_notation", "Credit Notation"),
+                    ("allow_redistribution", "Redistribution"),
+                    ("modification", "Modification"),
+                ] {
+                    let value = &component["meta"][key];
+                    if value.is_null() {
+                        continue;
+                    }
+                    let text = value.as_str().map(str::to_owned).unwrap_or_else(|| {
+                        value
+                            .as_array()
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_else(|| value.to_string())
+                    });
+                    body.push(row(label, text).into_any_element());
+                }
+            }
             "object_instance" => {
                 if let Some(id) = component["definition"].as_str() {
                     body.push(

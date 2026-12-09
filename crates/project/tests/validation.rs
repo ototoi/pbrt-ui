@@ -629,3 +629,46 @@ fn camera_pose_samples_must_match() {
     let error = document.validate().unwrap_err();
     assert!(error.to_string().contains("animated"), "{error}");
 }
+
+#[test]
+fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
+    let mut missing_hips = ProjectDocument::new("VRM missing hips");
+    let (_, root) = object_definition(&mut missing_hips);
+    missing_hips.definition_nodes.get_mut(&root).unwrap().vrm = Some(Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::new(),
+        meta: VrmMeta::default(),
+    });
+    assert!(
+        missing_hips
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("hips")
+    );
+
+    let mut foreign = ProjectDocument::new("VRM foreign bone");
+    let (_, root) = object_definition(&mut foreign);
+    let (other_definition, other_root) = object_definition(&mut foreign);
+    foreign
+        .resources
+        .get_mut(&other_definition)
+        .unwrap()
+        .location = "Objects/other.object".into();
+    let foreign_node = match &foreign.definition_nodes[&other_root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    foreign.definition_nodes.get_mut(&root).unwrap().vrm = Some(Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), foreign_node)]),
+        meta: VrmMeta::default(),
+    });
+    assert!(
+        foreign
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("outside its Object Definition")
+    );
+}

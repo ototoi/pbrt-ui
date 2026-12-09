@@ -308,6 +308,11 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
 
 fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
+    if node.vrm.is_some() && !doc.definition_nodes.contains_key(&node.id) {
+        return Err(invalid(
+            "VRM metadata is only supported on Object Definition roots",
+        ));
+    }
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
     }
@@ -607,6 +612,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
             ));
         }
         let mut stack = vec![(root, 0usize)];
+        let mut definition_nodes = BTreeSet::new();
         while let Some((id, depth)) = stack.pop() {
             if depth > MAX_DEPTH {
                 return Err(ProjectError::ResourceLimit("project scope depth".into()));
@@ -616,6 +622,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     "definition node has multiple owners or forms a cycle",
                 ));
             }
+            definition_nodes.insert(id);
             let node = doc
                 .definition_nodes
                 .get(&id)
@@ -662,6 +669,32 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                 }
                 _ => {}
             }
+        }
+        if let Some(vrm) = doc
+            .definition_nodes
+            .get(&root)
+            .and_then(|node| node.vrm.as_ref())
+        {
+            if !vrm.humanoid.contains_key("hips") {
+                return Err(invalid("VRM humanoid is missing required hips bone"));
+            }
+            if let Some((bone, id)) = vrm
+                .humanoid
+                .iter()
+                .find(|(_, id)| !definition_nodes.contains(id))
+            {
+                return Err(invalid(format!(
+                    "VRM humanoid bone `{bone}` references node {id} outside its Object Definition"
+                )));
+            }
+        }
+        if definition_nodes
+            .iter()
+            .any(|id| *id != root && doc.definition_nodes[id].vrm.is_some())
+        {
+            return Err(invalid(
+                "VRM metadata is only supported on Object Definition roots",
+            ));
         }
     }
     if seen.len() != doc.definition_nodes.len() {
