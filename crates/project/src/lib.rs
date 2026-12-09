@@ -34,6 +34,7 @@ pub mod transform_parents;
 pub mod transform_trs;
 pub use store::meta_v2;
 mod validation;
+pub mod vrma;
 
 /// Flush `path` to disk: a file's data, or a directory's entries after a
 /// create or rename. Windows cannot open a directory as a `File` (and NTFS

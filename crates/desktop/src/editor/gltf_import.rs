@@ -7,17 +7,23 @@ pub(super) fn is_gltf_import_path(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "gltf" | "glb" | "vrm"
+                "gltf" | "glb" | "vrm" | "vrma"
             )
         })
 }
 
+pub(super) fn is_vrma_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vrma"))
+}
+
 pub(super) fn dropped_source(paths: &[PathBuf]) -> Result<&Path, &'static str> {
     let [path] = paths else {
-        return Err("Drop one .gltf, .glb or .vrm file at a time");
+        return Err("Drop one .gltf, .glb, .vrm or .vrma file at a time");
     };
     if !is_gltf_import_path(path) || path.is_dir() {
-        return Err("Choose a .gltf, .glb or .vrm file");
+        return Err("Choose a .gltf, .glb, .vrm or .vrma file");
     }
     Ok(path)
 }
@@ -28,7 +34,7 @@ mod tests {
 
     #[test]
     fn drops_accept_gltf_and_glb_case_insensitively() {
-        for name in ["model.gltf", "model.GLB", "avatar.VRM"] {
+        for name in ["model.gltf", "model.GLB", "avatar.VRM", "walk.vrma"] {
             let paths = [PathBuf::from(name)];
             assert_eq!(dropped_source(&paths), Ok(Path::new(name)));
         }

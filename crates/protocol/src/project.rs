@@ -1129,6 +1129,10 @@ pub struct GltfImportParams {
     pub folder: String,
     #[serde(default = "default_true")]
     pub match_axes: bool,
+    /// A `.vrma`'s target: the VRM group node in the active scene its motion
+    /// is retargeted onto. Required for a `.vrma`, refused otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_target: Option<Uuid>,
 }
 
 fn default_true() -> bool {
