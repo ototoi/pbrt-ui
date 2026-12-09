@@ -124,6 +124,11 @@ pub(crate) enum AddImportKind {
     Gltf {
         target: Option<project::CoordinateSystem>,
     },
+    /// A `.vrma` retargeted onto the rig taken from the session.
+    Vrma {
+        target: Option<project::CoordinateSystem>,
+        rig: project::vrma::RetargetTarget,
+    },
 }
 pub(crate) struct IoTask {
     pub control: LoadTask,

@@ -181,7 +181,7 @@ def generate():
         'project.import':obj({**switch,'source_path':text,'destination':nullable(text)},['expected_current','source_path']),
         'project.import_scene':obj({**common_project,'source_path':text,'folder':nullable(text)},['project','source_path']),
         'project.import_resource':obj({**common_project,'source_path':text,'folder':text},['project','source_path','folder']),
-        'project.import_gltf':obj({**common_project,'source_path':text,'folder':text,'match_axes':{'type':'boolean','default':True}},['project','source_path']),
+        'project.import_gltf':obj({**common_project,'source_path':text,'folder':text,'match_axes':{'type':'boolean','default':True},'vrm_target':identifier},['project','source_path']),
         'project.open':obj({**switch,'path':text},['expected_current','path']),
         'project.create':obj({**switch,'path':text,'title':text,
                                'coordinate_system':nullable(obj({'up':{'enum':['+X','-X','+Y','-Y','+Z','-Z']},'handedness':{'enum':['left','right']}},[]))},

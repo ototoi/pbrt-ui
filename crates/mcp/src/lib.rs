@@ -109,7 +109,7 @@ fn describe(method: &str) -> String {
             "Adds an image or PLY mesh as one asset in the given folder (required) as one undoable job. Creates no Texture; does not place it in a scene or save the project."
         }
         "project.import_gltf" => {
-            "Imports a .gltf, .glb, or VRM 1.0 .vrm into the given folder (default the Assets root) as one undoable job: an Object Definition with its meshes, materials and textures under <folder>/<name>/. match_axes (default true) converts glTF's +Y-up right-handed axes to the project's. Does not place an instance or save the project."
+            "Imports a .gltf, .glb, or VRM 1.0 .vrm into the given folder (default the Assets root) as one undoable job: an Object Definition with its meshes, materials and textures under <folder>/<name>/. match_axes (default true) converts glTF's +Y-up right-handed axes to the project's. Does not place an instance or save the project. A VRM 1.0 .vrma motion needs vrm_target, the id of a VRM group node in the active scene: it is retargeted onto that model as one animation clip asset in folder, keyed to the group's Animator binding; drop it on that binding's timeline track to play it."
         }
         "project.open" => {
             "Opens a native project at path. Needs expected_current; refuses to drop unsaved edits unless discard_unsaved is true."

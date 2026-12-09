@@ -210,6 +210,34 @@ impl CoreState {
                         .map(|scene| scene.coordinate_system)
                         .unwrap_or_default()
                 });
+                let is_vrma = std::path::Path::new(&p.source_path)
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("vrma"));
+                let kind = match (is_vrma, p.vrm_target) {
+                    (true, Some(group)) => {
+                        let scene = active
+                            .session
+                            .active_scene()
+                            .ok_or_else(|| invalid("a .vrma import needs an open scene"))?;
+                        let view = active
+                            .session
+                            .document()
+                            .scene_view(scene)
+                            .map_err(crate::project_io::project_error)?;
+                        let rig = project::vrma::retarget_target(&view, project::NodeId(group))
+                            .map_err(crate::project_io::project_error)?;
+                        AddImportKind::Vrma { target, rig }
+                    }
+                    (true, None) => {
+                        return Err(invalid("a .vrma import needs vrm_target (a VRM group)"));
+                    }
+                    (false, Some(_)) => {
+                        return Err(invalid("vrm_target applies only to a .vrma import"));
+                    }
+                    (false, None) => AddImportKind::Gltf { target },
+                };
+                let nested = matches!(kind, AddImportKind::Gltf { .. });
                 let store_id = active.store_id;
                 Ok(self.project_job(
                     "project.import_gltf",
@@ -217,7 +245,7 @@ impl CoreState {
                     Some(p.project.clone()),
                     Work::AddImport {
                         source: p.source_path,
-                        kind: AddImportKind::Gltf { target },
+                        kind,
                         staging_base: crate::import_prepare::staging_base(
                             (active.mode == dto::ProjectMode::Project)
                                 .then_some(active.path.as_deref())
@@ -232,7 +260,7 @@ impl CoreState {
                         reference: p.project,
                         store_id,
                         folder: Some(p.folder),
-                        nested: true,
+                        nested,
                     },
                 ))
             }

@@ -1294,6 +1294,7 @@ impl Workspace {
                                 &path,
                                 None,
                                 None,
+                                None,
                                 cx,
                             );
                         } else {
@@ -1324,7 +1325,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF, GLB, VRM, image, PLY or SPD".into()),
+                prompt: Some("Import glTF, GLB, VRM, VRMA, image, PLY or SPD".into()),
             },
             home_directory(),
             cx,
@@ -1345,6 +1346,7 @@ impl Workspace {
                                 Method::ProjectImportResource,
                                 &path,
                                 Some(folder.clone()),
+                                None,
                                 None,
                                 cx,
                             );
@@ -1375,7 +1377,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF, GLB or VRM".into()),
+                prompt: Some("Import glTF, GLB, VRM or VRMA".into()),
             },
             home_directory(),
             cx,
@@ -1387,7 +1389,7 @@ impl Workspace {
                         if is_gltf_import_path(&path) {
                             this.confirm_gltf_import(path, folder, window, cx);
                         } else {
-                            this.set_status("Choose a .gltf, .glb or .vrm file".into(), cx);
+                            this.set_status("Choose a .gltf, .glb, .vrm or .vrma file".into(), cx);
                         }
                     });
                 }
@@ -1409,6 +1411,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A motion lands on the selected VRM model. It asks for axes like a
+        // model import: the choice must match the one the model was given.
+        let vrm_target = if super::gltf_import::is_vrma_path(&path) {
+            let Some(target) = self.session.read(cx).selected_project_node.clone() else {
+                self.set_status(
+                    "Select a VRM model in the Hierarchy, then import the .vrma".into(),
+                    cx,
+                );
+                return;
+            };
+            Some(target)
+        } else {
+            None
+        };
         let workspace = cx.entity();
         prompt::gltf_import(window, cx, move |match_axes, _, app| {
             workspace.update(app, |this, cx| {
@@ -1417,6 +1433,7 @@ impl Workspace {
                     &path,
                     Some(folder.clone()),
                     Some(match_axes),
+                    vrm_target.clone(),
                     cx,
                 )
             });
@@ -1431,6 +1448,7 @@ impl Workspace {
         source: &std::path::Path,
         folder: Option<String>,
         match_axes: Option<bool>,
+        vrm_target: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let session = self.session.read(cx);
@@ -1449,6 +1467,9 @@ impl Workspace {
         }
         if let Some(match_axes) = match_axes {
             params["match_axes"] = serde_json::json!(match_axes);
+        }
+        if let Some(target) = vrm_target {
+            params["vrm_target"] = serde_json::json!(target);
         }
         self.set_status("Importing…".into(), cx);
         self.send_project(method, params, cx);

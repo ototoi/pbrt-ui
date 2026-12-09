@@ -935,6 +935,10 @@
         "match_axes": {
           "type": "boolean",
           "default": true
+        },
+        "vrm_target": {
+          "type": "string",
+          "format": "uuid"
         }
       },
       "required": [

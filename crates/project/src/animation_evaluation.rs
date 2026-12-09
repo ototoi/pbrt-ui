@@ -1835,7 +1835,7 @@ fn scope_children(scene: &SceneDocument, id: NodeId) -> &[NodeId] {
     }
 }
 
-fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)> {
+pub(crate) fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)> {
     for (id, node) in &scene.nodes {
         if let NodeKind::Scope { children, .. } = &node.data
             && let Some(index) = children.iter().position(|child| *child == target)

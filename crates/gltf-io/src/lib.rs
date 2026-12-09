@@ -5,6 +5,9 @@ mod meshes;
 mod nodes;
 mod skins;
 mod source;
+mod vrma;
+
+pub use vrma::prepare_vrma;
 
 use std::path::Path;
 
@@ -36,6 +39,8 @@ pub enum GltfError {
     Cancelled,
     #[error("VRM 0.x is not supported; use a VRM 1.0 file")]
     VrmZeroUnsupported,
+    #[error("VRMA import: {0}")]
+    Vrma(String),
 }
 
 pub fn axis_conversion(target: project::CoordinateSystem) -> [f64; 16] {
@@ -59,6 +64,11 @@ pub fn prepare(
     let bytes = std::fs::read(source)?;
     let mut diagnostics = Vec::new();
     let (gltf, raw_json) = parse(&bytes, &mut diagnostics)?;
+    if vrma::is_vrma(&raw_json) {
+        return Err(GltfError::Vrma(
+            "a .vrma is a motion; import it onto a VRM model (vrm_target)".into(),
+        ));
+    }
     if source
         .extension()
         .and_then(|v| v.to_str())
