@@ -9,6 +9,7 @@ fn oversized_clips_are_diagnosed_before_asset_creation() {
         channels: vec![AnimationChannel {
             target_path: vec!["x".repeat(project::MAX_ANIMATION_ASSET_BYTES as usize)],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![AnimationKey {
                 time_seconds: 0.0,

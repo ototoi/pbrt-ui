@@ -57,6 +57,8 @@ pub(super) fn execute(
                 start: frame.start,
                 end: frame.end,
                 world_from_node: frame.world_from_node,
+                morph_weights: frame.morph_weights,
+                expression_weights: frame.expression_weights,
             },
         ) {
             Ok(path) => path,

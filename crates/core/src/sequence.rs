@@ -21,6 +21,8 @@ pub struct SequenceFrameRequest {
     pub end: Option<project::ExportFrame>,
     /// World matrix of every scene node at the frame's start sample.
     pub world_from_node: BTreeMap<project::NodeId, project::math::Mat4>,
+    pub morph_weights: BTreeMap<project::NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<project::NodeId, BTreeMap<String, f32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +80,8 @@ impl SequencePlan {
             start,
             end,
             world_from_node: start_pose.world_from_node,
+            morph_weights: start_pose.morph_weights,
+            expression_weights: start_pose.expression_weights,
         }
     }
 

@@ -1,5 +1,6 @@
 use crate::{NodeId, Vrm};
 use mesh::{Mesh, Positions};
+use std::collections::BTreeMap;
 
 /// Apply glTF morph deltas before skinning.
 pub fn apply_morph(mesh: &Mesh, weights: &[f32]) -> Mesh {
@@ -54,15 +55,26 @@ pub fn effective_morph_weights(
     base: Option<&[f32]>,
     target_count: usize,
     vrms: &[&Vrm],
+    frame_weights: Option<&[f32]>,
+    frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
 ) -> Vec<f32> {
     let mut result = vec![0.0; target_count];
-    if let Some(base) = base {
+    if let Some(base) = frame_weights.or(base) {
         for (dst, src) in result.iter_mut().zip(base) {
             *dst = *src;
         }
     }
     for vrm in vrms {
         let mut values = vrm.expression_weights.clone();
+        if let Some(frame_values) = frame_expression_weights {
+            for expression_values in frame_values.values() {
+                values.extend(
+                    expression_values
+                        .iter()
+                        .map(|(name, weight)| (name.clone(), *weight)),
+                );
+            }
+        }
         for (name, expression) in &vrm.expressions {
             let raw = values.get(name).copied().unwrap_or(0.0);
             values.insert(
@@ -186,7 +198,7 @@ mod tests {
             expressions,
             expression_weights: BTreeMap::from([("happy".into(), 0.7), ("aa".into(), 0.8)]),
         };
-        let weights = effective_morph_weights(node, Some(&[0.1, 0.1]), 2, &[&vrm]);
+        let weights = effective_morph_weights(node, Some(&[0.1, 0.1]), 2, &[&vrm], None, None);
         assert_eq!(weights, vec![0.6, 0.1]);
     }
 
@@ -225,7 +237,7 @@ mod tests {
             expression_weights: BTreeMap::from([("happy".into(), 1.0), ("blink".into(), 0.9)]),
         };
         assert_eq!(
-            effective_morph_weights(node, None, 2, &[&vrm]),
+            effective_morph_weights(node, None, 2, &[&vrm], None, None),
             vec![1.0, 0.0]
         );
     }
@@ -272,7 +284,7 @@ mod tests {
         };
         // 1 - max(0.5, 0.25) = 0.5; a product would give 0.375.
         assert_eq!(
-            effective_morph_weights(node, None, 3, &[&vrm]),
+            effective_morph_weights(node, None, 3, &[&vrm], None, None),
             vec![0.0, 0.0, 0.5]
         );
     }

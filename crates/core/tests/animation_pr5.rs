@@ -255,6 +255,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![key(0.0, vec![0.0, 0.0, 0.0]), key(3.0, vec![3.0, 0.0, 0.0])],
         }],

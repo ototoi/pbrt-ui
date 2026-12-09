@@ -98,6 +98,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
             AnimationChannel {
                 target_path: Vec::new(),
                 property: AnimationProperty::Translation,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: vec![
                     AnimationKey {
@@ -117,6 +118,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
             AnimationChannel {
                 target_path: Vec::new(),
                 property: AnimationProperty::Fov,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: vec![
                     AnimationKey {

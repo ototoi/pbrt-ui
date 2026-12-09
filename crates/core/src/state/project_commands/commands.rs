@@ -419,6 +419,8 @@ impl CoreState {
                             start,
                             end: Some(prepared.sample_export(end_sample)),
                             world_from_node: start_pose.world_from_node,
+                            morph_weights: start_pose.morph_weights,
+                            expression_weights: start_pose.expression_weights,
                         })
                     }
                     (None, None) => None,

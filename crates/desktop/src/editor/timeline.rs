@@ -2436,6 +2436,7 @@ mod tests {
         clip.channels.push(project::AnimationChannel {
             target_path: vec!["Child".into()],
             property: project::AnimationProperty::Fov,
+            expression: None,
             interpolation: project::AnimationInterpolation::Linear,
             keys: vec![project::AnimationKey {
                 time_seconds: 0.25,

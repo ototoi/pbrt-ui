@@ -19,6 +19,8 @@ pub struct FramePoses {
     /// World matrix of every scene node at the start sample. Empty means
     /// the export uses the evaluated base pose.
     pub world_from_node: BTreeMap<NodeId, project::math::Mat4>,
+    pub morph_weights: BTreeMap<NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>>,
 }
 
 /// A self-contained sequence input directory: assets are staged once, then
@@ -110,6 +112,8 @@ impl<'a> SequenceExport<'a> {
                 prefix: &prefix,
             },
             Some(&poses.world_from_node),
+            Some(&poses.morph_weights),
+            Some(&poses.expression_weights),
             |asset| {
                 self.source_paths
                     .get(&asset)
@@ -293,6 +297,8 @@ fn split_deformed_uv(
 fn write_deformed_meshes(
     output: DeformOutput<'_, '_>,
     frame_world: Option<&BTreeMap<NodeId, project::math::Mat4>>,
+    frame_morph_weights: Option<&BTreeMap<NodeId, Vec<f32>>>,
+    frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
     source_path: impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<NodeId, crate::emit::DeformedMesh>> {
@@ -318,6 +324,8 @@ fn write_deformed_meshes(
                 shape_world: *shape_world,
                 joint_world,
             },
+            frame_morph_weights,
+            frame_expression_weights,
             &source_path,
             cancelled,
         )? {
@@ -340,6 +348,8 @@ fn write_deformed_meshes(
                 shape_world: *shape_world,
                 joint_world: &base_world,
             },
+            frame_morph_weights,
+            frame_expression_weights,
             &source_path,
             cancelled,
         )? {
@@ -355,6 +365,8 @@ fn write_deformed_mesh(
     node: &Node,
     skin: Option<&Skin>,
     pose: SkinPose<'_>,
+    frame_morph_weights: Option<&BTreeMap<NodeId, Vec<f32>>>,
+    frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
     source_path: &impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Option<crate::emit::DeformedMesh>> {
@@ -399,6 +411,8 @@ fn write_deformed_mesh(
         node.morph_weights.as_deref(),
         source.morph_targets.len(),
         &vrms,
+        frame_morph_weights.and_then(|weights| weights.get(&id).map(Vec::as_slice)),
+        frame_expression_weights,
     );
     let has_morph = weights.iter().any(|weight| *weight != 0.0);
     if !has_morph && skin.is_none() {
@@ -550,6 +564,8 @@ pub fn export_project(
             prefix: "",
         },
         frame.map(|poses| &poses.world_from_node),
+        frame.map(|poses| &poses.morph_weights),
+        frame.map(|poses| &poses.expression_weights),
         |asset| Ok(snapshot.asset_path(store, asset)?),
         &cancelled,
     )?;

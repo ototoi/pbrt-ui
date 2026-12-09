@@ -7327,6 +7327,7 @@ fn upsert_key(clip: &mut AnimationClip, property: AnimationProperty, time: f64, 
             clip.channels.push(AnimationChannel {
                 target_path: Vec::new(),
                 property,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: Vec::new(),
             });

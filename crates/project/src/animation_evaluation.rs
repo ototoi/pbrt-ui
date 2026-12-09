@@ -63,6 +63,8 @@ pub struct FramePose {
     pub world_from_light: BTreeMap<NodeId, Mat4>,
     pub camera_to_world: BTreeMap<NodeId, Mat4>,
     pub fov_degrees: BTreeMap<NodeId, f64>,
+    pub morph_weights: BTreeMap<NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>>,
     pub diagnostics: Vec<AnimationDiagnostic>,
 }
 
@@ -719,6 +721,8 @@ impl PreparedAnimation {
     fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
         let mut diagnostics = Vec::new();
         let mut replacements: BTreeMap<NodeId, Replacements> = BTreeMap::new();
+        let mut morph_weights = BTreeMap::new();
+        let mut expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>> = BTreeMap::new();
         if !time_seconds.is_finite() || time_seconds < 0.0 {
             diagnostics.push(diag(
                 "animation_time_invalid",
@@ -822,6 +826,18 @@ impl PreparedAnimation {
                         replacement.scale = Some([component[0], component[1], component[2]])
                     }
                     AnimationProperty::Fov => replacement.fov = Some(component[0]),
+                    AnimationProperty::MorphWeights => {
+                        morph_weights
+                            .insert(target.node, component.iter().map(|v| *v as f32).collect());
+                    }
+                    AnimationProperty::Expression => {
+                        if let Some(name) = channel.expression.as_ref() {
+                            expression_weights
+                                .entry(target.node)
+                                .or_default()
+                                .insert(name.clone(), component[0] as f32);
+                        }
+                    }
                 }
             }
         }
@@ -854,6 +870,9 @@ impl PreparedAnimation {
                 ..self.base_frame.clone()
             },
         };
+        let mut frame = frame;
+        frame.morph_weights = morph_weights;
+        frame.expression_weights = expression_weights;
         (frame, replacements)
     }
 }
@@ -1325,6 +1344,8 @@ fn frame_from_pose(
         world_from_light,
         camera_to_world,
         fov_degrees,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -2139,6 +2160,8 @@ fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> Fr
         world_from_light,
         camera_to_world,
         fov_degrees,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -2227,6 +2250,8 @@ fn property_name(property: AnimationProperty) -> &'static str {
         AnimationProperty::Rotation => "rotation",
         AnimationProperty::Scale => "scale",
         AnimationProperty::Fov => "fov",
+        AnimationProperty::MorphWeights => "morph_weights",
+        AnimationProperty::Expression => "expression",
     }
 }
 

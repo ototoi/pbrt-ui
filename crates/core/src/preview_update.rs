@@ -296,6 +296,8 @@ pub(crate) fn deform_skinned_meshes(
             source.morph_weights.as_deref(),
             source.mesh.morph_targets.len(),
             &refs,
+            frame.and_then(|frame| frame.morph_weights.get(&source.node).map(Vec::as_slice)),
+            frame.map(|frame| &frame.expression_weights),
         );
         let morph_active = weights.iter().any(|weight| *weight != 0.0);
         if source.skin.is_none() && !morph_active {
