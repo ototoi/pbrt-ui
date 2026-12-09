@@ -168,6 +168,8 @@ impl Edit {
             Self::SetLocalBinding { .. } => "set_local_binding",
             Self::RenameNode { .. } => "rename_node",
             Self::SetNodeActive { .. } => "set_node_active",
+            Self::SetVrmExpressionWeight { .. } => "set_vrm_expression_weight",
+            Self::SetMorphWeight { .. } => "set_morph_weight",
             Self::RenameResource { .. } => "rename_resource",
             Self::SetTextureValueType { .. } => "set_texture_value_type",
             Self::SetTransform { .. } => "set_transform",

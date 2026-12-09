@@ -320,6 +320,16 @@ pub enum Edit {
         node: NodeId,
         active: bool,
     },
+    SetVrmExpressionWeight {
+        node: NodeId,
+        expression: String,
+        weight: f32,
+    },
+    SetMorphWeight {
+        node: NodeId,
+        index: usize,
+        weight: f32,
+    },
     RenameResource {
         resource: ResourceId,
         label: String,
@@ -3702,6 +3712,15 @@ impl ProjectSession {
                         for id in vrm.humanoid.values_mut() {
                             *id = fresh[id];
                         }
+                        for bind in vrm
+                            .expressions
+                            .values_mut()
+                            .flat_map(|expression| &mut expression.binds)
+                        {
+                            if let Some(mapped) = fresh.get(&bind.node) {
+                                bind.node = *mapped;
+                            }
+                        }
                     }
                     group.vrm = vrm;
                     let mut updated = document.scene(active).unwrap().clone();
@@ -4596,6 +4615,61 @@ impl ProjectSession {
                         target.active = *value;
                         node_ids.insert(*target_node, location);
                     }
+                }
+                Edit::SetVrmExpressionWeight {
+                    node: target_node,
+                    expression,
+                    weight,
+                } => {
+                    if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                        return Err(invalid(
+                            "VRM expression weight must be finite and between 0 and 1",
+                        ));
+                    }
+                    let location = {
+                        let (target, location) = node_mut(&mut document, active, *target_node)?;
+                        let vrm = target
+                            .vrm
+                            .as_mut()
+                            .ok_or_else(|| invalid("node has no VRM expressions"))?;
+                        if !vrm.expressions.contains_key(expression) {
+                            return Err(invalid("unknown VRM expression"));
+                        }
+                        vrm.expression_weights.insert(expression.clone(), *weight);
+                        location
+                    };
+                    node_ids.insert(*target_node, location);
+                }
+                Edit::SetMorphWeight {
+                    node: target_node,
+                    index,
+                    weight,
+                } => {
+                    if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                        return Err(invalid("morph weight must be finite and between 0 and 1"));
+                    }
+                    let location = {
+                        let (target, location) = node_mut(&mut document, active, *target_node)?;
+                        if !matches!(
+                            target.data,
+                            NodeKind::Entity {
+                                entity: EntityKind::Shape,
+                                ..
+                            }
+                        ) {
+                            return Err(invalid("morph weights can only be set on a shape"));
+                        }
+                        let values = target
+                            .morph_weights
+                            .as_mut()
+                            .ok_or_else(|| invalid("shape has no morph weights"))?;
+                        let value = values
+                            .get_mut(*index)
+                            .ok_or_else(|| invalid("morph weight index is out of range"))?;
+                        *value = *weight;
+                        location
+                    };
+                    node_ids.insert(*target_node, location);
                 }
                 Edit::RenameResource { resource, label } => {
                     document
@@ -6025,6 +6099,15 @@ fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
         for id in vrm.humanoid.values_mut() {
             if let Some(mapped) = ids.get(id) {
                 *id = *mapped;
+            }
+        }
+        for bind in vrm
+            .expressions
+            .values_mut()
+            .flat_map(|expression| &mut expression.binds)
+        {
+            if let Some(mapped) = ids.get(&bind.node) {
+                bind.node = *mapped;
             }
         }
     }

@@ -163,6 +163,18 @@ pub(crate) fn partition(mesh: &mesh::Mesh, mirrored: bool) -> mesh::Mesh {
             .weights
             .as_ref()
             .map(|values| select(values, &vertices)),
+        morph_targets: mesh
+            .morph_targets
+            .iter()
+            .map(|target| mesh::MorphTarget {
+                name: target.name.clone(),
+                positions: select(&target.positions, &vertices),
+                normals: target
+                    .normals
+                    .as_ref()
+                    .map(|values| select(values, &vertices)),
+            })
+            .collect(),
     }
 }
 

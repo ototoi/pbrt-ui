@@ -108,3 +108,60 @@ fn warns_when_vrm_features_are_skipped() {
     assert!(codes.contains(&"vrm_features_skipped"));
     assert!(codes.contains(&"vrm_thumbnail_skipped"));
 }
+
+#[test]
+fn imports_morph_targets_weights_and_expands_vrm_binds_per_primitive() {
+    let mut root = json!({
+        "asset":{"version":"2.0"},
+        "buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/","byteLength":72}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"}],
+        "meshes":[{"weights":[0.25],"extras":{"targetNames":["smile"]},"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]},{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]}]}],
+        "nodes":[{"name":"Hips","mesh":0,"weights":[0.5]}],"scenes":[{"nodes":[0]}],"scene":0,
+        "extensionsUsed":["VRMC_vrm"],
+        "extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":0.7}]}}}}}
+    });
+    root["nodes"][0]["weights"] = json!([0.5]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("morph.vrm");
+    glb(&path, root);
+    let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf_morph_skipped")
+    );
+    let document = result.prepared.document();
+    let root = document
+        .definition_nodes
+        .values()
+        .find(|node| node.vrm.is_some())
+        .unwrap();
+    let expression = &root.vrm.as_ref().unwrap().expressions["happy"];
+    assert_eq!(expression.binds.len(), 2);
+    let shapes = document
+        .definition_nodes
+        .values()
+        .filter(|node| node.morph_weights.is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(shapes.len(), 2);
+    assert!(
+        shapes
+            .iter()
+            .all(|shape| shape.morph_weights.as_deref() == Some(&[0.5][..]))
+    );
+    let lease = result
+        .prepared
+        .payload(match &shapes[0].data {
+            project::NodeKind::Entity { parameters, .. } => match &parameters[0].values {
+                project::ParameterValues::Assets(ids) => ids[0],
+                _ => panic!(),
+            },
+            _ => panic!(),
+        })
+        .unwrap();
+    let mesh = mesh::decode(&fs::read(lease.path()).unwrap()).unwrap();
+    assert_eq!(mesh.morph_targets[0].name, "smile");
+    assert_eq!(mesh.morph_targets[0].positions[0], [0.0, 0.0, 1.0]);
+}

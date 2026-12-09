@@ -15,6 +15,7 @@ use crate::editor::{parameter_field, parameter_rows, transform_form::TransformFo
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants as _},
@@ -1316,6 +1317,32 @@ impl EditorPanel {
                     cx,
                 ));
             }
+            "morph_weights" => {
+                for item in component["values"].as_array().into_iter().flatten() {
+                    let index = item["index"].as_u64().unwrap_or(0) as usize;
+                    let weight = item["weight"].as_f64().unwrap_or(0.0);
+                    let slider = cx.new(|_| {
+                        SliderState::new()
+                            .min(0.)
+                            .max(1.)
+                            .step(0.01)
+                            .default_value(weight as f32)
+                    });
+                    let session = self.session.clone();
+                    let node = node_id.clone();
+                    cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
+                        if let SliderEvent::Release(value) = event {
+                            let _ = value;
+                            let weight = crate::editor::colour_wheel::slider_value(event);
+                            apply(&session, "morph-weight", json!({"kind":"set_morph_weight","node_id":node,"index":index,"weight":weight}), cx);
+                        }
+                    }).detach();
+                    body.push(
+                        row(format!("Target {index}"), div().child(Slider::new(&slider)))
+                            .into_any_element(),
+                    );
+                }
+            }
             "bone" => {
                 body.push(
                     div()
@@ -1382,6 +1409,54 @@ impl EditorPanel {
                             .unwrap_or_else(|| value.to_string())
                     });
                     body.push(row(label, text).into_any_element());
+                }
+                let mut expressions = component["expressions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                expressions.sort_by(|left, right| {
+                    let a = left["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                left["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    let b = right["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                right["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    a.cmp(&b)
+                });
+                for expression in expressions {
+                    let name = expression["name"].as_str().unwrap_or_default().to_owned();
+                    let weight = expression["weight"].as_f64().unwrap_or(0.0);
+                    let slider = cx.new(|_| {
+                        SliderState::new()
+                            .min(0.)
+                            .max(1.)
+                            .step(0.01)
+                            .default_value(weight as f32)
+                    });
+                    let session = self.session.clone();
+                    let node = node_id.clone();
+                    let expression_name = name.clone();
+                    cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
+                        if matches!(event, SliderEvent::Release(_)) {
+                            let weight = crate::editor::colour_wheel::slider_value(event);
+                            apply(&session, "vrm-expression", json!({"kind":"set_vrm_expression_weight","node_id":node,"expression":expression_name,"weight":weight}), cx);
+                        }
+                    }).detach();
+                    body.push(row(name, div().child(Slider::new(&slider))).into_any_element());
                 }
             }
             "object_instance" => {

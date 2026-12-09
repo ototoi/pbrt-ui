@@ -303,9 +303,6 @@ fn write_deformed_meshes(
         if !node.active {
             continue;
         }
-        let Some(skin) = &node.skin else {
-            continue;
-        };
         let Some((shape_world, joint_world)) = frame_world
             .and_then(|world| world.get(id).map(|shape| (shape, world)))
             .or_else(|| base_world.get(id).map(|shape| (shape, &base_world)))
@@ -316,7 +313,7 @@ fn write_deformed_meshes(
             &output,
             *id,
             node,
-            skin,
+            node.skin.as_ref(),
             SkinPose {
                 shape_world: *shape_world,
                 joint_world,
@@ -331,9 +328,6 @@ fn write_deformed_meshes(
         if !node.active {
             continue;
         }
-        let Some(skin) = &node.skin else {
-            continue;
-        };
         let Some(shape_world) = base_world.get(id) else {
             continue;
         };
@@ -341,7 +335,7 @@ fn write_deformed_meshes(
             &output,
             *id,
             node,
-            skin,
+            node.skin.as_ref(),
             SkinPose {
                 shape_world: *shape_world,
                 joint_world: &base_world,
@@ -359,7 +353,7 @@ fn write_deformed_mesh(
     output: &DeformOutput<'_, '_>,
     id: NodeId,
     node: &Node,
-    skin: &Skin,
+    skin: Option<&Skin>,
     pose: SkinPose<'_>,
     source_path: &impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
@@ -379,18 +373,46 @@ fn write_deformed_mesh(
     check(cancelled)?;
     let source_path = source_path(asset_id)?;
     let source = crate::mesh_uv::read_verified(asset, &source_path)?;
-    if split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv) {
-        let standard = write_deformed_group(output, id, &source, skin, pose, false, cancelled)?;
-        let mirrored = write_deformed_group(output, id, &source, skin, pose, true, cancelled)?;
+    let vrms = output
+        .view
+        .scene
+        .nodes
+        .values()
+        .chain(output.view.document.definition_nodes.values())
+        .filter_map(|node| node.vrm.as_ref())
+        .collect::<Vec<_>>();
+    let weights = project::effective_morph_weights(
+        id,
+        node.morph_weights.as_deref(),
+        source.morph_targets.len(),
+        &vrms,
+    );
+    let has_morph = weights.iter().any(|weight| *weight != 0.0);
+    if !has_morph && skin.is_none() {
+        return Ok(None);
+    }
+    let morphed = if has_morph {
+        project::apply_morph(&source, &weights)
+    } else {
+        source.clone()
+    };
+    if let Some(skin) = skin
+        && split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv)
+    {
+        let standard = write_deformed_group(output, id, &morphed, skin, pose, false, cancelled)?;
+        let mirrored = write_deformed_group(output, id, &morphed, skin, pose, true, cancelled)?;
         Ok(Some(crate::emit::DeformedMesh::Split {
             standard,
             mirrored,
         }))
     } else {
-        let deformed =
-            project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
+        let deformed = if let Some(skin) = skin {
+            project::linear_blend_skinning(&morphed, skin, pose.shape_world, pose.joint_world).mesh
+        } else {
+            morphed
+        };
         let name = format!("{}skin_{id}.ply", output.prefix);
-        write_deformed_ply(output, &name, &deformed.mesh)?;
+        write_deformed_ply(output, &name, &deformed)?;
         Ok(Some(crate::emit::DeformedMesh::Whole(name)))
     }
 }

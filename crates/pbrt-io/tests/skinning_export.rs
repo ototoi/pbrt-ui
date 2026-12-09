@@ -143,6 +143,38 @@ fn fixture_with_mesh(
     base_rotation_degrees: f64,
     normal_mapped: bool,
 ) -> Fixture {
+    fixture_with_options(
+        source,
+        timeline,
+        base_rotation_degrees,
+        normal_mapped,
+        true,
+        None,
+    )
+}
+
+fn morph_fixture(expression_weight: f32) -> Fixture {
+    let source = mesh::Mesh {
+        positions: mesh::Positions::F32(vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+        triangles: vec![[0, 1, 2]],
+        morph_targets: vec![mesh::MorphTarget {
+            name: "raise".into(),
+            positions: vec![[0., 0., 1.]; 3],
+            normals: None,
+        }],
+        ..Default::default()
+    };
+    fixture_with_options(source, false, 0.0, false, false, Some(expression_weight))
+}
+
+fn fixture_with_options(
+    source: mesh::Mesh,
+    timeline: bool,
+    base_rotation_degrees: f64,
+    normal_mapped: bool,
+    with_skin: bool,
+    expression_weight: Option<f32>,
+) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("Skinned export");
     let scene_id = document.default_scene.unwrap();
@@ -245,10 +277,12 @@ fn fixture_with_mesh(
             pose: None,
         },
     );
-    shape.skin = Some(Skin {
-        joints: vec![joint0.id, joint1.id],
-        inverse_bind: vec![IDENTITY, IDENTITY],
-    });
+    if with_skin {
+        shape.skin = Some(Skin {
+            joints: vec![joint0.id, joint1.id],
+            inverse_bind: vec![IDENTITY, IDENTITY],
+        });
+    }
     let shape_id = shape.id;
 
     let mut rig_children = vec![rig_transform.id, joint0.id, joint1.id];
@@ -266,6 +300,28 @@ fn fixture_with_mesh(
         },
     );
     rig.bone = None;
+    if let Some(weight) = expression_weight {
+        rig.vrm = Some(Vrm {
+            spec_version: "1.0".into(),
+            humanoid: BTreeMap::from([("hips".into(), joint0.id)]),
+            meta: Default::default(),
+            expressions: BTreeMap::from([(
+                "happy".into(),
+                VrmExpression {
+                    binds: vec![MorphBind {
+                        node: shape_id,
+                        index: 0,
+                        weight: 1.0,
+                    }],
+                    is_binary: false,
+                    override_blink: "none".into(),
+                    override_look_at: "none".into(),
+                    override_mouth: "none".into(),
+                },
+            )]),
+            expression_weights: BTreeMap::from([("happy".into(), weight)]),
+        });
+    }
     let world = scene.world;
     let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
         unreachable!()
@@ -462,6 +518,45 @@ fn static_export_writes_a_deformed_ply_outside_the_asset_folder() {
     assert_position(positions[0], [0., 1., 0.]);
     assert_position(positions[1], [-1., 0., 0.]);
     assert_position(positions[2], [0.5, 0.5, 0.]);
+}
+
+#[test]
+fn expression_exports_a_morphed_ply_for_an_unskinned_shape_only_when_active() {
+    let fixture = morph_fixture(0.5);
+    let destination = fixture._temp.path().join("morph-export");
+    let scene = export_project(
+        &fixture.snapshot,
+        &fixture.store,
+        &destination,
+        None,
+        || false,
+    )
+    .unwrap();
+    let name = deformed_name(fixture.shape);
+    assert!(
+        std::fs::read_to_string(scene)
+            .unwrap()
+            .contains(&format!("\"{name}\""))
+    );
+    let positions = positions(&read_ply(&destination.join(name)));
+    assert_position(positions[0], [0.0, 0.0, 0.5]);
+
+    let fixture = morph_fixture(0.0);
+    let destination = fixture._temp.path().join("zero-morph-export");
+    let scene = export_project(
+        &fixture.snapshot,
+        &fixture.store,
+        &destination,
+        None,
+        || false,
+    )
+    .unwrap();
+    assert!(
+        !std::fs::read_to_string(scene)
+            .unwrap()
+            .contains(&format!("\"{}\"", deformed_name(fixture.shape)))
+    );
+    assert!(!destination.join(deformed_name(fixture.shape)).exists());
 }
 
 #[test]

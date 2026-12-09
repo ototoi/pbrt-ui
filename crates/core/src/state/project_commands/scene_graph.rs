@@ -331,6 +331,17 @@ impl<'a> Components<'a> {
                         _ => statistics(implementation, parameters),
                     },
                 }));
+                if !node.morph_weights.as_ref().is_none_or(Vec::is_empty) {
+                    let morph_weights = node
+                        .morph_weights
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, weight)| json!({"index":index,"weight":weight}))
+                        .collect::<Vec<_>>();
+                    components.push(json!({"kind":"morph_weights","values":morph_weights}));
+                }
                 if let Some(skin) = &node.skin {
                     let joint_labels = skin
                         .joints
@@ -438,7 +449,7 @@ impl<'a> Components<'a> {
             components.push(json!({"kind":"bone"}));
         }
         if let Some(vrm) = &node.vrm {
-            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"meta":vrm.meta}));
+            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"meta":vrm.meta,"expressions":vrm.expressions.iter().map(|(name, _expr)| json!({"name":name,"weight":vrm.expression_weights.get(name).copied().unwrap_or(0.0),"order":preset_expression_order(name)})).collect::<Vec<_>>() }));
         }
         components
     }
@@ -838,6 +849,31 @@ impl<'a> Components<'a> {
             "local":self.local(id, state.and_then(|state| state.medium_node)),
         })
     }
+}
+
+fn preset_expression_order(name: &str) -> Option<usize> {
+    [
+        "happy",
+        "angry",
+        "sad",
+        "relaxed",
+        "surprised",
+        "aa",
+        "ih",
+        "ou",
+        "ee",
+        "oh",
+        "blink",
+        "blinkLeft",
+        "blinkRight",
+        "lookUp",
+        "lookDown",
+        "lookLeft",
+        "lookRight",
+        "neutral",
+    ]
+    .iter()
+    .position(|preset| *preset == name)
 }
 
 /// A PLY or mesh asset's header counts and attributes as the wire shows them

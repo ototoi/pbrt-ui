@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use project::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 const IDENTITY: [f64; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
@@ -228,6 +229,21 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
         spec_version: "1.0".into(),
         humanoid: [("hips".to_owned(), hip.id)].into(),
         meta: Default::default(),
+        expressions: BTreeMap::from([(
+            "happy".into(),
+            project::VrmExpression {
+                binds: vec![project::MorphBind {
+                    node: shape.id,
+                    index: 0,
+                    weight: 1.0,
+                }],
+                is_binary: false,
+                override_blink: "none".into(),
+                override_look_at: "none".into(),
+                override_mouth: "none".into(),
+            },
+        )]),
+        expression_weights: Default::default(),
     });
     let definition = Resource {
         id: ResourceId::new(),
@@ -278,6 +294,15 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
         copied_root.vrm.as_ref().unwrap().humanoid["hips"],
         copied_hip.id
     );
+    let copied_shape = scene
+        .nodes
+        .values()
+        .find(|node| node.label == "Skinned" && node.id != shape.id)
+        .unwrap();
+    assert_eq!(
+        copied_root.vrm.as_ref().unwrap().expressions["happy"].binds[0].node,
+        copied_shape.id
+    );
     session.document().validate().unwrap();
 
     // The unpacked group can become an Object Definition again.
@@ -302,6 +327,15 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
         document
             .definition_nodes
             .contains_key(&copied.vrm.as_ref().unwrap().humanoid["hips"])
+    );
+    let copied_shape = document
+        .definition_nodes
+        .values()
+        .find(|node| node.label == "Skinned" && node.id != shape.id)
+        .unwrap();
+    assert_eq!(
+        copied.vrm.as_ref().unwrap().expressions["happy"].binds[0].node,
+        copied_shape.id
     );
 }
 
