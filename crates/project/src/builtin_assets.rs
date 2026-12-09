@@ -15,8 +15,8 @@ pub const CUBE_MESH: BuiltinAsset = BuiltinAsset {
     location: "@builtin/Cube.mesh",
     label: "Cube",
     media_type: mesh::MEDIA_TYPE,
-    // Version 2 of the mesh format; the geometry is the original Cube.
-    sha256: "c96ed5d41dd0cae7194bdf3192b82ac65614bbf98dba25576eb54f304ca09211",
+    // Version 3 of the mesh format; the geometry is the original Cube.
+    sha256: "ec7985f144b95b11fbfc3575e63b2cd5828c2ae2419ca61e84a987a87d9764bc",
     bytes: include_bytes!("builtin_assets/Cube.mesh"),
 };
 pub const BUILTIN_ASSETS: &[BuiltinAsset] = &[CUBE_MESH];
@@ -77,7 +77,7 @@ mod tests {
         );
         assert_eq!(
             CUBE_MESH.sha256,
-            "c96ed5d41dd0cae7194bdf3192b82ac65614bbf98dba25576eb54f304ca09211"
+            "ec7985f144b95b11fbfc3575e63b2cd5828c2ae2419ca61e84a987a87d9764bc"
         );
         let mesh = mesh::decode(CUBE_MESH.bytes).unwrap();
         assert_eq!(

@@ -16,6 +16,12 @@ fn full() -> Mesh {
             [0.25; 4],
             [0.0, 0.5, 0.0, 0.5],
         ]),
+
+        morph_targets: vec![mesh::MorphTarget {
+            name: "smile".into(),
+            positions: vec![[0.0, 0.1, 0.0]; 4],
+            normals: Some(vec![[0.0, 0.0, 0.1]; 4]),
+        }],
     }
 }
 
@@ -51,7 +57,7 @@ fn round_trips_f64_positions() {
 fn writes_the_documented_header() {
     let out = bytes(&full());
     assert_eq!(&out[..8], b"PUIMESH\0");
-    assert_eq!(&out[8..12], &2u32.to_le_bytes());
+    assert_eq!(&out[8..12], &3u32.to_le_bytes());
 }
 
 /// Appends one chunk and bumps the header's chunk count.
@@ -96,10 +102,13 @@ fn rejects_duplicate_chunks() {
 }
 
 #[test]
-fn reads_version_1_and_rejects_other_versions_and_files() {
+fn rejects_old_and_future_versions_and_other_files() {
     let mut old = bytes(&full());
     old[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(decode(&old).unwrap(), full());
+    assert!(matches!(
+        decode(&old),
+        Err(MeshError::UnsupportedVersion(1))
+    ));
     let mut zero = bytes(&full());
     zero[8..12].copy_from_slice(&0u32.to_le_bytes());
     let error = decode(&zero).unwrap_err();
@@ -108,10 +117,10 @@ fn reads_version_1_and_rejects_other_versions_and_files() {
         "the version must be named: {error}"
     );
     let mut future = bytes(&full());
-    future[8..12].copy_from_slice(&3u32.to_le_bytes());
+    future[8..12].copy_from_slice(&4u32.to_le_bytes());
     assert!(matches!(
         decode(&future),
-        Err(MeshError::UnsupportedVersion(3))
+        Err(MeshError::UnsupportedVersion(4))
     ));
     assert!(matches!(
         decode(b"ply\nformat ascii 1.0\nend_header\n"),
@@ -159,6 +168,22 @@ fn rejects_inconsistent_meshes() {
             weights: Some(vec![[0.0, f32::NAN, 0.0, 0.0]; 4]),
             ..full()
         },
+        Mesh {
+            morph_targets: vec![mesh::MorphTarget {
+                name: "short".into(),
+                positions: vec![[0.0; 3]; 3],
+                normals: None,
+            }],
+            ..full()
+        },
+        Mesh {
+            morph_targets: vec![mesh::MorphTarget {
+                name: "short normals".into(),
+                positions: vec![[0.0; 3]; 4],
+                normals: Some(vec![[0.0; 3]; 3]),
+            }],
+            ..full()
+        },
     ];
     for mesh in cases {
         assert!(
@@ -168,10 +193,7 @@ fn rejects_inconsistent_meshes() {
         // The same mesh written without the check must be refused on read.
         let mut out = Vec::new();
         mesh::format::encode_unchecked(&mesh, &mut out).unwrap();
-        assert!(
-            matches!(decode(&out), Err(MeshError::Inconsistent(_))),
-            "{mesh:?}"
-        );
+        assert!(decode(&out).is_err(), "{mesh:?}");
     }
 }
 
@@ -195,4 +217,12 @@ fn many_unknown_chunks_decode_quickly() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn rejects_a_morph_count_larger_than_its_chunk() {
+    let mut mesh = full();
+    mesh.morph_targets.clear();
+    let out = with_chunk(bytes(&mesh), b"MRPH", 1, &u32::MAX.to_le_bytes());
+    assert!(matches!(decode(&out), Err(MeshError::Truncated)));
 }

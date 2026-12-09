@@ -19,6 +19,7 @@ pub mod light_from_transforms;
 pub mod math;
 pub mod mesh_arrays;
 mod model;
+mod morph;
 pub mod mtoon_material;
 mod payload;
 pub mod presets;
@@ -55,6 +56,7 @@ pub use evaluator::{
 pub use history::{History, HistoryEntry, OperationLabel};
 pub use light_from_transforms::fold_light_from_transforms;
 pub use model::*;
+pub use morph::{apply_morph, effective_morph_weights};
 pub use payload::PayloadLease;
 pub use protocol::Revision;
 pub use references::{ReferenceIndex, ReferenceLocation, ReferenceVia};

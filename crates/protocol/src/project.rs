@@ -798,6 +798,16 @@ pub enum ProjectEdit {
         node_id: Uuid,
         active: bool,
     },
+    SetVrmExpressionWeight {
+        node_id: Uuid,
+        expression: String,
+        weight: f32,
+    },
+    SetMorphWeight {
+        node_id: Uuid,
+        index: usize,
+        weight: f32,
+    },
     /// Attach (or with `null`, remove) the node's Animator binding.
     SetAnimator {
         node_id: Uuid,

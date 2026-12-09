@@ -446,6 +446,28 @@ pub struct Vrm {
     pub spec_version: String,
     pub humanoid: std::collections::BTreeMap<String, NodeId>,
     pub meta: VrmMeta,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expressions: std::collections::BTreeMap<String, VrmExpression>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expression_weights: std::collections::BTreeMap<String, f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VrmExpression {
+    pub binds: Vec<MorphBind>,
+    pub is_binary: bool,
+    pub override_blink: String,
+    pub override_look_at: String,
+    pub override_mouth: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MorphBind {
+    pub node: NodeId,
+    pub index: usize,
+    pub weight: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -491,6 +513,8 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<Skin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph_weights: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrm: Option<Vrm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bone: Option<Bone>,
@@ -517,6 +541,7 @@ impl Node {
             binding_override: None,
             base_trs: None,
             skin: None,
+            morph_weights: None,
             vrm: None,
             bone: None,
             data,

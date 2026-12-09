@@ -969,7 +969,7 @@ fn draco_files_are_refused_for_the_required_extension() {
 }
 
 #[test]
-fn pointer_channels_and_morph_targets_are_skipped_while_skins_import() {
+fn pointer_channels_are_skipped_while_morph_targets_and_skins_import() {
     let dir = tempfile::tempdir().unwrap();
     let (mut root, bytes) = base_model(json!([]));
     // An animation-pointer channel has no target node, which the gltf crate cannot parse.
@@ -981,13 +981,14 @@ fn pointer_channels_and_morph_targets_are_skipped_while_skins_import() {
     let path = write_gltf(dir.path(), "Anim.gltf", root, Some(bytes));
     let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
     let codes = codes(&result);
-    for code in ["gltf_animation_pointer_skipped", "gltf_morph_skipped"] {
+    for code in ["gltf_animation_pointer_skipped"] {
         assert_eq!(
             codes.iter().filter(|c| **c == code).count(),
             1,
             "{code}: {codes:?}"
         );
     }
+    assert!(!codes.contains(&"gltf_morph_skipped"), "{codes:?}");
     assert!(!codes.contains(&"gltf_skin_skipped"), "{codes:?}");
     assert!(!codes.contains(&"gltf_extension_ignored"), "{codes:?}");
     let document = result.prepared.document();

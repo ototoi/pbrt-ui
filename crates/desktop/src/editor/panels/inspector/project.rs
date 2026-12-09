@@ -15,6 +15,7 @@ use crate::editor::{parameter_field, parameter_rows, transform_form::TransformFo
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants as _},
@@ -87,7 +88,7 @@ fn inspector_uses_label_input(action: crate::editor::hierarchy::NodeMenuAction) 
 }
 
 /// Send one edit; the Viewer never gets here because its forms are hidden.
-fn apply(session: &Entity<Session>, form: &str, edit: Value, cx: &mut App) {
+pub(super) fn apply(session: &Entity<Session>, form: &str, edit: Value, cx: &mut App) {
     apply_all(session, form, vec![edit], cx)
 }
 
@@ -396,6 +397,15 @@ impl EditorPanel {
 
     /// A collapsed-by-default section. Open/closed state lives in the
     /// session's UI-only set, never in the project or the fold file.
+    /// The cached slider for one weight control of `node`.
+    fn weight_slider(&self, node: &str, control: &str, weight: f64) -> Option<Entity<SliderState>> {
+        let key = super::weight_slider_key(node, control, weight);
+        self.weight_sliders
+            .iter()
+            .find(|(cached, _)| *cached == key)
+            .map(|(_, slider)| slider.clone())
+    }
+
     fn collapsible_section(
         &self,
         key: String,
@@ -1316,6 +1326,21 @@ impl EditorPanel {
                     cx,
                 ));
             }
+            "morph_weights" => {
+                for item in component["values"].as_array().into_iter().flatten() {
+                    let index = item["index"].as_u64().unwrap_or(0) as usize;
+                    let weight = item["weight"].as_f64().unwrap_or(0.0);
+                    let Some(slider) =
+                        self.weight_slider(&node_id, &format!("morph:{index}"), weight)
+                    else {
+                        continue;
+                    };
+                    body.push(
+                        row(format!("Target {index}"), div().child(Slider::new(&slider)))
+                            .into_any_element(),
+                    );
+                }
+            }
             "bone" => {
                 body.push(
                     div()
@@ -1382,6 +1407,43 @@ impl EditorPanel {
                             .unwrap_or_else(|| value.to_string())
                     });
                     body.push(row(label, text).into_any_element());
+                }
+                let mut expressions = component["expressions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                expressions.sort_by(|left, right| {
+                    let a = left["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                left["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    let b = right["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                right["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    a.cmp(&b)
+                });
+                for expression in expressions {
+                    let name = expression["name"].as_str().unwrap_or_default().to_owned();
+                    let weight = expression["weight"].as_f64().unwrap_or(0.0);
+                    let Some(slider) =
+                        self.weight_slider(&node_id, &format!("expression:{name}"), weight)
+                    else {
+                        continue;
+                    };
+                    body.push(row(name, div().child(Slider::new(&slider))).into_any_element());
                 }
             }
             "object_instance" => {

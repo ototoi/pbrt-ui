@@ -49,6 +49,15 @@ pub struct Mesh {
     pub joints: Option<Vec<[u16; 4]>>,
     /// Skin blend weights, four per vertex, matching `joints`.
     pub weights: Option<Vec<[f32; 4]>>,
+    /// Named glTF morph target deltas.
+    pub morph_targets: Vec<MorphTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphTarget {
+    pub name: String,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Option<Vec<[f32; 3]>>,
 }
 
 impl Mesh {
@@ -80,6 +89,23 @@ impl Mesh {
             {
                 return Err(MeshError::Inconsistent(format!(
                     "{len} {name} for {vertices} vertices"
+                )));
+            }
+        }
+        for target in &self.morph_targets {
+            if target.positions.len() != vertices {
+                return Err(MeshError::Inconsistent(format!(
+                    "{} morph position deltas for {vertices} vertices",
+                    target.positions.len()
+                )));
+            }
+            if target
+                .normals
+                .as_ref()
+                .is_some_and(|normals| normals.len() != vertices)
+            {
+                return Err(MeshError::Inconsistent(format!(
+                    "morph normal delta count does not match {vertices} vertices"
                 )));
             }
         }

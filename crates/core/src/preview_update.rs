@@ -11,11 +11,13 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// CPU source for one skinned preview mesh. The `.mesh` asset is read once
-/// per prepared base; frames only run the shared LBS over it.
+/// CPU source for one deformed preview mesh. The `.mesh` asset is read once
+/// per prepared base; frames apply morphs and then the shared LBS when skinned.
 pub(crate) struct PreparedSkin {
     pub node: project::NodeId,
-    pub skin: project::Skin,
+    pub skin: Option<project::Skin>,
+    pub morph_weights: Option<Vec<f32>>,
+    pub vrms: Vec<project::Vrm>,
     pub mesh: mesh::Mesh,
     pub origin: [f64; 3],
     /// The bind-pose vertex data from the authored `.mesh` asset.
@@ -46,13 +48,29 @@ pub(crate) fn prepare_skinning(
     preview: &scene_parse::ResolvedPreview,
 ) -> BTreeMap<u64, PreparedSkin> {
     let document = snapshot.document();
-    let has_skin = document
+    let vrms = document
         .scenes
         .values()
         .flat_map(|scene| scene.nodes.values())
         .chain(document.definition_nodes.values())
-        .any(|node| node.skin.is_some());
-    if !has_skin {
+        .filter_map(|node| node.vrm.clone())
+        .collect::<Vec<_>>();
+    // Only shapes a skin, a weight or an expression can move are read.
+    let bound = vrms
+        .iter()
+        .flat_map(|vrm| vrm.expressions.values())
+        .flat_map(|expression| expression.binds.iter().map(|bind| bind.node))
+        .collect::<std::collections::BTreeSet<_>>();
+    let movable = |node: &project::Node| {
+        node.skin.is_some() || node.morph_weights.is_some() || bound.contains(&node.id)
+    };
+    if !document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values())
+        .any(|node| movable(node))
+    {
         return BTreeMap::new();
     }
     let mut skins = BTreeMap::new();
@@ -62,12 +80,9 @@ pub(crate) fn prepare_skinning(
         .flat_map(|scene| scene.nodes.values())
         .chain(document.definition_nodes.values());
     for node in nodes {
-        if !node.active {
+        if !node.active || !movable(node) {
             continue;
         }
-        let Some(skin) = &node.skin else {
-            continue;
-        };
         let Some(asset_id) = shape_mesh_asset(node) else {
             continue;
         };
@@ -103,7 +118,7 @@ pub(crate) fn prepare_skinning(
         let Ok(source) = mesh::decode(&bytes) else {
             continue;
         };
-        if source.joints.is_none() || source.weights.is_none() {
+        if node.skin.is_none() && source.morph_targets.is_empty() {
             continue;
         }
         let base_vertices = project::deformed_vertices(&source, origin);
@@ -111,7 +126,9 @@ pub(crate) fn prepare_skinning(
             mesh_id,
             PreparedSkin {
                 node: node.id,
-                skin: skin.clone(),
+                skin: node.skin.clone(),
+                morph_weights: node.morph_weights.clone(),
+                vrms: vrms.clone(),
                 mesh: source,
                 origin,
                 base_vertices,
@@ -273,9 +290,28 @@ pub(crate) fn deform_skinned_meshes(
                 (shape_world, &skinning.base_world)
             }
         };
-        let deformed =
-            project::linear_blend_skinning(&source.mesh, &source.skin, *shape_world, joint_world);
-        let vertices = project::deformed_vertices(&deformed.mesh, source.origin);
+        let refs = source.vrms.iter().collect::<Vec<_>>();
+        let weights = project::effective_morph_weights(
+            source.node,
+            source.morph_weights.as_deref(),
+            source.mesh.morph_targets.len(),
+            &refs,
+        );
+        let morph_active = weights.iter().any(|weight| *weight != 0.0);
+        if source.skin.is_none() && !morph_active {
+            continue;
+        }
+        let morphed = if morph_active {
+            project::apply_morph(&source.mesh, &weights)
+        } else {
+            source.mesh.clone()
+        };
+        let deformed_mesh = if let Some(skin) = &source.skin {
+            project::linear_blend_skinning(&morphed, skin, *shape_world, joint_world).mesh
+        } else {
+            morphed
+        };
+        let vertices = project::deformed_vertices(&deformed_mesh, source.origin);
         // The GPU already holds the bind-pose buffer; send only a deformation
         // that actually differs from the authored LBS source. Skipping the
         // update is also what preserves the parser-generated resident normals:
@@ -703,10 +739,12 @@ mod tests {
                 7,
                 PreparedSkin {
                     node: joint,
-                    skin: project::Skin {
+                    skin: Some(project::Skin {
                         joints: vec![joint],
                         inverse_bind: vec![project::math::Mat4::identity().0],
-                    },
+                    }),
+                    morph_weights: None,
+                    vrms: Vec::new(),
                     mesh: source,
                     origin,
                     base_vertices,
@@ -748,10 +786,12 @@ mod tests {
                 7,
                 PreparedSkin {
                     node: joint,
-                    skin: project::Skin {
+                    skin: Some(project::Skin {
                         joints: vec![joint],
                         inverse_bind: vec![project::math::Mat4::identity().0],
-                    },
+                    }),
+                    morph_weights: None,
+                    vrms: Vec::new(),
                     mesh: source.clone(),
                     origin,
                     base_vertices: project::deformed_vertices(&source, origin),

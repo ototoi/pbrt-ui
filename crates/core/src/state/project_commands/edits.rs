@@ -648,6 +648,24 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             node: project::NodeId(node_id),
             active,
         },
+        dto::ProjectEdit::SetVrmExpressionWeight {
+            node_id,
+            expression,
+            weight,
+        } => Edit::SetVrmExpressionWeight {
+            node: project::NodeId(node_id),
+            expression,
+            weight,
+        },
+        dto::ProjectEdit::SetMorphWeight {
+            node_id,
+            index,
+            weight,
+        } => Edit::SetMorphWeight {
+            node: project::NodeId(node_id),
+            index,
+            weight,
+        },
         dto::ProjectEdit::SetTextureValueType { resource_id, value } => Edit::SetTextureValueType {
             resource: project::ResourceId(resource_id),
             value: match value {
