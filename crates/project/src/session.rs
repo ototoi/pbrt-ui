@@ -3407,6 +3407,7 @@ impl ProjectSession {
                         return Err(invalid("instance definition body is not a scope"));
                     };
                     let body = body.clone();
+                    let mut vrm = root.vrm.clone();
                     let evaluated = crate::evaluate(&document.scene_view(active)?)?;
                     let site = evaluated
                         .nodes
@@ -3696,6 +3697,13 @@ impl ProjectSession {
                     );
                     group.active = instance.active;
                     group.animator = replacement_animator;
+                    // The group stands in for the definition root, so it keeps the VRM humanoid.
+                    if let Some(vrm) = &mut vrm {
+                        for id in vrm.humanoid.values_mut() {
+                            *id = fresh[id];
+                        }
+                    }
+                    group.vrm = vrm;
                     let mut updated = document.scene(active).unwrap().clone();
                     let NodeKind::Scope { children, .. } = &mut updated
                         .nodes

@@ -308,10 +308,27 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
 
 fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
-    if node.vrm.is_some() && !doc.definition_nodes.contains_key(&node.id) {
-        return Err(invalid(
-            "VRM metadata is only supported on Object Definition roots",
-        ));
+    // Definition roots are checked in validate_definitions; an unpacked
+    // group carries the humanoid into its scene.
+    if let Some(vrm) = &node.vrm
+        && !doc.definition_nodes.contains_key(&node.id)
+    {
+        if !vrm.humanoid.contains_key("hips") {
+            return Err(invalid("VRM humanoid is missing required hips bone"));
+        }
+        let scene = doc
+            .scenes
+            .values()
+            .find(|scene| scene.nodes.contains_key(&node.id));
+        if let Some((bone, id)) = vrm
+            .humanoid
+            .iter()
+            .find(|(_, id)| !scene.is_some_and(|scene| scene.nodes.contains_key(id)))
+        {
+            return Err(invalid(format!(
+                "VRM humanoid bone `{bone}` references node {id} outside its scene"
+            )));
+        }
     }
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;

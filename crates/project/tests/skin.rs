@@ -210,6 +210,77 @@ fn unpack_remaps_skin_joints_across_the_definition_body() {
 }
 
 #[test]
+fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
+    let (mut document, _, _) = native_scene();
+    let hip = joint("Hip");
+    let shape = skinned_shape("Skinned", hip.id);
+    let mut root = Node::new(
+        "Rig",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: vec![hip.id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    root.vrm = Some(project::Vrm {
+        spec_version: "1.0".into(),
+        humanoid: [("hips".to_owned(), hip.id)].into(),
+        meta: Default::default(),
+    });
+    let definition = Resource {
+        id: ResourceId::new(),
+        label: "Rig".into(),
+        location: "Objects/Rig.object".into(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    document.definition_nodes.insert(hip.id, hip.clone());
+    document.definition_nodes.insert(shape.id, shape.clone());
+    document.definition_nodes.insert(root.id, root);
+    let definition_id = definition.id;
+    document.resources.insert(definition_id, definition);
+    let instance = Node::new(
+        "Rig instance",
+        NodeKind::Instance {
+            definition: definition_id,
+        },
+    );
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+
+    let scene = scene(session.document());
+    let copied_hip = scene
+        .nodes
+        .values()
+        .find(|node| node.label == "Hip" && node.id != hip.id)
+        .unwrap();
+    let copied_root = scene
+        .nodes
+        .values()
+        .find(|node| node.vrm.is_some())
+        .unwrap();
+    assert_eq!(
+        copied_root.vrm.as_ref().unwrap().humanoid["hips"],
+        copied_hip.id
+    );
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn duplicate_node_remaps_skin_joints_inside_the_copy() {
     let (mut document, _, _) = native_scene();
     let hip = joint("Hip");
