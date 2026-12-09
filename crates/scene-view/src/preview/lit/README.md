@@ -39,7 +39,22 @@ branches on them.
    coat are scaled by the AO at the pixel; other lights keep their shadow
    maps. Glass follows, tested `Greater`, with AO 1: glass and transmitting
    mixes neither cast nor receive AO, and a note says so.
-4. **Output**: film exposure, or the debug albedo or AO image.
+4. **MToon outline**: after the opaque draws, draws whose material is VRM
+   MToon with an outline width go again through `vs_outline`/`fs_outline`:
+   the inverted hull, pushed out along the mesh normal (world: scene units;
+   screen: a share of the view height at that depth, times the width
+   multiply map's G), tested and written `Greater`. The fragment drops the
+   hull's eye-facing side instead of culling by winding, so a flipped mesh
+   still gets a rim. Its color is the outline color mixed with the base
+   color under the lights' irradiance.
+5. **Output**: film exposure, or the debug albedo or AO image.
+
+MToon itself shades inside the Lit pass (`mtoon_surface`, a glTF lobe
+flagged `LOBE_MTOON`): per light, a toon step between the shade and lit
+colors on `N·L` plus the shading shift; the image-based and uniform lights
+are its GI, evened by the GI equalization; then the matcap (sampled from the
+view-space normal) and parametric rim. UV animation and render queue are not
+drawn.
 
 The vertex position is `@invariant`, so both passes produce the same depth.
 Solid, Normal and Wireframe skip PreZ. With PreZ, the reference scenes

@@ -34,6 +34,14 @@ struct Out {
     @location(6) n0: vec4<f32>, @location(7) n1: vec4<f32>, @location(8) n2: vec4<f32>,
     @location(9) info: vec4<u32>,
 ) -> Out {
+    return vertex_out(position, nominal, texel, w0, w1, w2, n0, n1, n2, info);
+}
+fn vertex_out(
+    position: vec3<f32>, nominal: vec3<f32>, texel: vec2<f32>,
+    w0: vec4<f32>, w1: vec4<f32>, w2: vec4<f32>,
+    n0: vec4<f32>, n1: vec4<f32>, n2: vec4<f32>,
+    info: vec4<u32>,
+) -> Out {
     let p=vec4<f32>(position,1.0);
     let world=vec4<f32>(dot(w0,p),dot(w1,p),dot(w2,p),1.0);
     let transformed=vec3<f32>(dot(n0.xyz,nominal),dot(n1.xyz,nominal),dot(n2.xyz,nominal));

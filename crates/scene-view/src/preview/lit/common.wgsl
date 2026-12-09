@@ -25,6 +25,7 @@ const KIND_GLTF: u32 = 5u;
 const LOBE_REFLECTANCE_IS_F0: u32 = 1u;
 const LOBE_REMAP_ROUGHNESS: u32 = 2u;
 const LOBE_GLTF_BLEND: u32 = 4u;
+const LOBE_MTOON: u32 = 8u;
 // pbrt's default material is diffuse with reflectance 0.5.
 const DEFAULT_ALBEDO: vec3<f32> = vec3<f32>(0.5);
 
@@ -57,6 +58,15 @@ struct Lobe {
     programs_b: vec4<u32>,
     // x: LOBE_* bits.
     flags: vec4<u32>,
+    // LOBE_MTOON: see `lobe::GpuLobe`.
+    mtoon_shade: vec4<f32>,
+    mtoon_params: vec4<f32>,
+    mtoon_rim: vec4<f32>,
+    mtoon_matcap: vec4<f32>,
+    mtoon_outline: vec4<f32>,
+    mtoon_outline_width: vec4<f32>,
+    programs_c: vec4<u32>,
+    programs_d: vec4<u32>,
 };
 
 // Mirrors `lit::shadow::ShadowGpu`; indexed like `lights`. Positions and

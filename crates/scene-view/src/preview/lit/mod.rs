@@ -78,6 +78,8 @@ pub(crate) const KIND_INVISIBLE: u32 = 3;
 pub(crate) const KIND_MIX: u32 = 4;
 pub(crate) const KIND_GLTF: u32 = 5;
 pub(crate) const LOBE_GLTF_BLEND: u32 = lobe::LOBE_GLTF_BLEND;
+pub(crate) const LOBE_MTOON: u32 = lobe::LOBE_MTOON;
+pub(crate) const OUTLINE_NONE: f32 = lobe::OUTLINE_NONE;
 /// Lobes one `mix` tree may blend; the shader shades each one.
 pub(crate) const MAX_MIX_LEAVES: usize = 8;
 
@@ -857,6 +859,30 @@ fn link_material_inputs(
                 lobe.programs_a[slot] = program;
             } else {
                 lobe.programs_b[slot - 4] = program;
+            }
+        }
+    }
+    if implementation == "mtoon" {
+        use texture_vm::ValueType::{Float, Spectrum};
+        for (name, slot, value_type) in [
+            ("shade_multiply_map", 0, Spectrum),
+            ("shading_shift_map", 1, Float),
+            ("matcap_map", 2, Spectrum),
+            ("rim_multiply_map", 3, Spectrum),
+            ("outline_width_multiply_map", 4, Float),
+        ] {
+            let Some(program) = p
+                .iter()
+                .find(|v| v.matches(name))
+                .and_then(texture_root)
+                .and_then(|root| linker.root(root, value_type, material, draws))
+            else {
+                continue;
+            };
+            if slot < 4 {
+                lobe.programs_c[slot] = program;
+            } else {
+                lobe.programs_d[slot - 4] = program;
             }
         }
     }
@@ -3658,6 +3684,7 @@ mod tests {
             ("LOBE_REFLECTANCE_IS_F0", lobe::LOBE_REFLECTANCE_IS_F0),
             ("LOBE_REMAP_ROUGHNESS", lobe::LOBE_REMAP_ROUGHNESS),
             ("LOBE_GLTF_BLEND", LOBE_GLTF_BLEND),
+            ("LOBE_MTOON", LOBE_MTOON),
             ("TEX_FLOAT", texture_vm::OP_FLOAT),
             ("TEX_SPECTRUM", texture_vm::OP_SPECTRUM),
             ("TEX_IMAGE", texture_vm::OP_IMAGE),
