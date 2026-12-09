@@ -275,9 +275,10 @@ fn mtoon_surface(base: Lobe, lobe: Lobe, i: Out, point: TexturePoint, ao: f32) -
     if dot(n, v) < 0.0 {
         n = -n;
     }
-    // The matcap's view-space normal: up in the image is up on screen.
-    let x = safe_normalize(view.ray_right.xyz - v * dot(v, view.ray_right.xyz));
-    let y = cross(v, x);
+    // The matcap's view-space normal: up in the image is the camera's up,
+    // right is the screen's right (a mirrored camera mirrors it too).
+    let y = safe_normalize(view.ray_up.xyz - v * dot(v, view.ray_up.xyz));
+    let x = safe_normalize(view.ray_right.xyz - v * dot(v, view.ray_right.xyz) - y * dot(y, view.ray_right.xyz));
     let matcap_uv = vec2<f32>(dot(x, n), dot(y, n)) * 0.495 + 0.5;
     // Shade multiply, shading shift, matcap, rim multiply: one call site.
     var maps = array<vec3<f32>, 4>(vec3<f32>(1.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -495,8 +496,9 @@ fn prez_facet(i: Out) -> vec3<f32> {
         width *= program_value(lobe.programs_d.x, at).x;
     }
     if mode > 1.5 {
-        // The view's height at this depth is 2·d / projection[1][1].
-        width *= 2.0 * length(out.world) / view.projection[1][1];
+        // The view's height at this depth: 2 · depth · tan(fov/2), the
+        // length of `ray_up`.
+        width *= 2.0 * max(dot(out.world, view.ray_forward.xyz), 0.0) * length(view.ray_up.xyz);
     }
     if mode < 0.5 {
         width = 0.0;
