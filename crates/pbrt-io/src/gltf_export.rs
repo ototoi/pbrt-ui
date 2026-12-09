@@ -348,6 +348,8 @@ fn dielectric_f0(ior: f64, specular: f64, color: &[f64]) -> [f64; 3] {
 
 // At or above this constant roughness the F0 0.04 GGX highlight is negligible next to coateddiffuse's coat loss.
 const ROUGH_DIELECTRIC_AS_DIFFUSE: f64 = 0.5;
+// Up to this F0 (the glTF default is 0.04); a higher IOR or specular keeps its reflection.
+const DIFFUSE_DIELECTRIC_MAX_F0: f64 = 0.05;
 
 pub(crate) fn declarations(
     resource: &Resource,
@@ -642,20 +644,22 @@ pub(crate) fn declarations(
     }
     // A constant rough dielectric keeps more light as plain diffuse than
     // through coateddiffuse's coat; glossy or textured roughness keeps it.
-    let (dielectric_implementation, dielectric_parameters) =
-        if roughness_texture.is_none() && roughness >= ROUGH_DIELECTRIC_AS_DIFFUSE {
-            let mut parameters = vec![reflectance.clone()];
-            if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
-                parameters.push(param(
-                    "normalmap",
-                    "string",
-                    ParameterValues::Assets(vec![normal]),
-                ));
-            }
-            ("diffuse", parameters)
-        } else {
-            ("coateddiffuse", dielectric.clone())
-        };
+    let (dielectric_implementation, dielectric_parameters) = if roughness_texture.is_none()
+        && roughness >= ROUGH_DIELECTRIC_AS_DIFFUSE
+        && f0_luminance <= DIFFUSE_DIELECTRIC_MAX_F0
+    {
+        let mut parameters = vec![reflectance.clone()];
+        if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+            parameters.push(param(
+                "normalmap",
+                "string",
+                ParameterValues::Assets(vec![normal]),
+            ));
+        }
+        ("diffuse", parameters)
+    } else {
+        ("coateddiffuse", dielectric.clone())
+    };
     let mut metal = vec![
         reflectance.clone(),
         roughness_texture.as_ref().map_or_else(

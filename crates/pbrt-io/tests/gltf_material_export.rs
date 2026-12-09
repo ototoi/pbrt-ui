@@ -1780,6 +1780,16 @@ fn gltf_metal_does_not_transmit() {
 }
 
 #[test]
+fn rough_gltf_with_a_high_ior_keeps_its_coat() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("ior", [2.5]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("[\"coateddiffuse\"]"), "{text}");
+    assert!(!text.contains("[\"diffuse\"]"), "{text}");
+}
+
+#[test]
 fn gltf_ior_and_specular_set_the_coat_eta() {
     let mut value = material("N", 0.);
     set(&mut value, Parameter::floats("roughness", [0.3]));
