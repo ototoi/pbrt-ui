@@ -6013,6 +6013,13 @@ fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
             }
         }
     }
+    if let Some(vrm) = &mut node.vrm {
+        for id in vrm.humanoid.values_mut() {
+            if let Some(mapped) = ids.get(id) {
+                *id = *mapped;
+            }
+        }
+    }
 }
 
 /// Ids in one scene subtree, root first.
