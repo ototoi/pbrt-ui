@@ -245,6 +245,89 @@ fn resolved_lobe(base: Lobe, point: TexturePoint) -> Lobe {
     return lobe;
 }
 
+// MToon 1.0's direction to a light, w = 1; w = 0 for the image-based and
+// uniform lights, which MToon takes as global illumination.
+fn mtoon_light_direction(light: Light, p: vec3<f32>) -> vec4<f32> {
+    switch light.kind.x {
+        case LIGHT_DISTANT: { return vec4<f32>(light.direction.xyz, 1.0); }
+        case LIGHT_INFINITE, LIGHT_ENVIRONMENT: { return vec4<f32>(0.0); }
+        case LIGHT_POLYGON: {
+            // Toward the emitter's vertex average.
+            var center = vec3<f32>(0.0);
+            for (var t = 0u; t < light.kind.w; t += 1u) {
+                center += emitter_vertices[light.kind.z + t].xyz;
+            }
+            return vec4<f32>(safe_normalize(center / f32(max(light.kind.w, 1u)) - p), 1.0);
+        }
+        default: { return vec4<f32>(safe_normalize(light.position.xyz - p), 1.0); }
+    }
+}
+
+// VRM MToon 1.0: a toon step between the shade and lit colors per light, GI
+// evened toward its average by the equalization, then the rim (matcap and
+// parametric). `lobe` is `base` resolved by `gltf_lobe`: its diffuse is the
+// lit color. A light's color is its irradiance toward it over pi, so a lit
+// face reads like Lambert at normal incidence.
+fn mtoon_surface(base: Lobe, lobe: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec3<f32> {
+    var n = normalize(i.normal);
+    if gltf_extra.normal.w > 0.5 { n = gltf_extra.normal.xyz; }
+    let v = normalize(-i.world);
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    // The matcap's view-space normal: up in the image is the camera's up,
+    // right is the screen's right (a mirrored camera mirrors it too).
+    let y = safe_normalize(view.ray_up.xyz - v * dot(v, view.ray_up.xyz));
+    let x = safe_normalize(view.ray_right.xyz - v * dot(v, view.ray_right.xyz) - y * dot(y, view.ray_right.xyz));
+    let matcap_uv = vec2<f32>(dot(x, n), dot(y, n)) * 0.495 + 0.5;
+    // Shade multiply, shading shift, matcap, rim multiply: one call site.
+    var maps = array<vec3<f32>, 4>(vec3<f32>(1.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    let programs = array<u32, 4>(base.programs_c.x, base.programs_c.y, base.programs_c.z, base.programs_c.w);
+    for (var k = 0u; k < 4u; k += 1u) {
+        if programs[k] != 0u {
+            var at = point;
+            if k == 2u {
+                // No screen derivatives here (non-uniform flow): level 0.
+                at.uv = matcap_uv;
+                at.uv_dx = vec2<f32>(0.0);
+                at.uv_dy = vec2<f32>(0.0);
+            }
+            maps[k] = program_value(programs[k], at);
+        }
+    }
+    let shade = base.mtoon_shade.rgb * maps[0];
+    let shift = base.mtoon_shade.w + maps[1].x * base.mtoon_params.z;
+    let toony = base.mtoon_params.x;
+    var direct = vec3<f32>(0.0);
+    var light_color = vec3<f32>(0.0);
+    var gi = vec3<f32>(0.0);
+    for (var index = 0u; index < view.mode.y; index = index + 1u) {
+        let visibility = shadow_visibility(index, i.world, n);
+        let light = lights[index];
+        let direction = mtoon_light_direction(light, i.world);
+        if direction.w == 0.0 {
+            let front = light_irradiance(light, i.world, n);
+            let back = light_irradiance(light, i.world, -n);
+            gi += mix(front, 0.5 * (front + back), base.mtoon_params.y) * (visibility * ao / PI);
+            continue;
+        }
+        let color = light_irradiance(light, i.world, direction.xyz) / PI;
+        let edge = -1.0 + toony;
+        let shading = clamp((dot(n, direction.xyz) + shift - edge) / max(-2.0 * edge, 1e-4), 0.0, 1.0)
+            * visibility;
+        direct += mix(shade, lobe.diffuse, shading) * color;
+        light_color += color;
+    }
+    var rim = vec3<f32>(0.0);
+    if programs[2] != 0u {
+        rim = base.mtoon_matcap.rgb * maps[2];
+    }
+    let fresnel = pow(clamp(1.0 - dot(n, v) + base.mtoon_rim.w, 0.0, 1.0), max(base.mtoon_params.w, 1e-5));
+    rim = (rim + fresnel * base.mtoon_rim.rgb) * maps[3]
+        * mix(vec3<f32>(1.0), light_color + gi, base.mtoon_matcap.w);
+    return direct + gi * lobe.diffuse + rim;
+}
+
 // One non-mix material: radiance, and how opaque it is at this pixel.
 fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
     if base.kind == KIND_INVISIBLE {
@@ -263,7 +346,13 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
     // `surface` call site for every leaf.
     let gltf = base.kind == KIND_GLTF;
     let coverage = select(1.0, gltf_extra.coverage, gltf);
-    var color = surface(lobe, i, select(ao, ao * gltf_extra.occlusion, gltf));
+    let occlusion = select(ao, ao * gltf_extra.occlusion, gltf);
+    var color: vec3<f32>;
+    if gltf && (base.flags.x & LOBE_MTOON) != 0u {
+        color = mtoon_surface(base, lobe, i, point, occlusion);
+    } else {
+        color = surface(lobe, i, occlusion);
+    }
     if gltf {
         color = (color + gltf_extra.emission) * coverage;
     }
@@ -383,4 +472,65 @@ fn prez_facet(i: Out) -> vec3<f32> {
         discard;
     }
     return prez_normal(i, facet);
+}
+
+// MToon outline: the inverted hull. The mesh is pushed out along its own
+// normal by the outline width (world: scene units; screen: a share of the
+// view's height at that depth) and only its faces turned away from the eye
+// are kept, which leaves a rim outside the silhouette whatever the winding.
+@vertex fn vs_outline(
+    @location(0) position: vec3<f32>, @location(1) nominal: vec3<f32>, @location(2) texel: vec2<f32>,
+    @location(3) w0: vec4<f32>, @location(4) w1: vec4<f32>, @location(5) w2: vec4<f32>,
+    @location(6) n0: vec4<f32>, @location(7) n1: vec4<f32>, @location(8) n2: vec4<f32>,
+    @location(9) info: vec4<u32>,
+) -> Out {
+    var out = vertex_out(position, nominal, texel, w0, w1, w2, n0, n1, n2, info);
+    var lobe: Lobe;
+    if out.appearance < view.mode.z {
+        lobe = appearances[out.appearance];
+    }
+    let mode = lobe.mtoon_outline_width.y;
+    var width = lobe.mtoon_outline_width.x;
+    if lobe.programs_d.x != 0u {
+        let at = TexturePoint(texel, vec2<f32>(0.0), vec2<f32>(0.0), out.normal, out.world, vec3<f32>(0.0), vec3<f32>(0.0));
+        width *= program_value(lobe.programs_d.x, at).x;
+    }
+    if mode > 1.5 {
+        // The view's height at this depth: 2 · depth · tan(fov/2), the
+        // length of `ray_up`.
+        width *= 2.0 * max(dot(out.world, view.ray_forward.xyz), 0.0) * length(view.ray_up.xyz);
+    }
+    if mode < 0.5 {
+        width = 0.0;
+    }
+    out.world = out.world + out.normal * out.mesh_side * width;
+    out.clip = view.projection * vec4<f32>(out.world, 1.0);
+    return out;
+}
+
+@fragment fn fs_outline(i: Out) -> Fragment {
+    // The hull's near side would cover the model: keep the far side only.
+    if dot(i.normal * i.mesh_side, -i.world) > 0.0 {
+        discard;
+    }
+    let point = texture_point(i);
+    if i.alpha != 0u && program_value(i.alpha, point).x < 0.5 {
+        discard;
+    }
+    var lobe: Lobe;
+    if i.appearance < view.mode.z {
+        lobe = appearances[i.appearance];
+    }
+    // Lit color for the lighting mix: the base color factor under the
+    // lights' irradiance (no maps, no toon step).
+    var irradiance = vec3<f32>(0.0);
+    let n = normalize(i.normal * i.mesh_side);
+    for (var index = 0u; index < view.mode.y; index = index + 1u) {
+        irradiance += light_irradiance(lights[index], i.world, n);
+    }
+    let lit = lobe.diffuse * irradiance / PI;
+    var out: Fragment;
+    out.color = vec4<f32>(lobe.mtoon_outline.rgb * mix(vec3<f32>(1.0), lit, lobe.mtoon_outline.w), 1.0);
+    out.pick = i.pick;
+    return out;
 }

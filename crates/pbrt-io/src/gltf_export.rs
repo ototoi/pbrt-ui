@@ -96,6 +96,58 @@ pub(crate) fn preview_declarations(
             1.,
         ),
     ];
+    let mtoon = resource.implementation == project::mtoon_material::IMPLEMENTATION;
+    if mtoon {
+        use project::mtoon_material as mt;
+        // MToon 1.0 reads the shading shift from R and the outline width from G.
+        reads.extend([
+            (
+                mt::SHADE_MULTIPLY_MAP,
+                "shade_multiply",
+                "shade_multiply_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::SHADING_SHIFT_MAP,
+                "shading_shift",
+                "shading_shift_map",
+                "float",
+                "linear",
+                Some("r"),
+                1.,
+            ),
+            (
+                mt::MATCAP_MAP,
+                "matcap",
+                "matcap_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::RIM_MULTIPLY_MAP,
+                "rim_multiply",
+                "rim_multiply_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::OUTLINE_WIDTH_MULTIPLY_MAP,
+                "outline_width",
+                "outline_width_multiply_map",
+                "float",
+                "linear",
+                Some("g"),
+                1.,
+            ),
+        ]);
+    }
     match mode.as_str() {
         "blend" => reads.push((
             gltf::BASE_COLOR_MAP,
@@ -220,11 +272,47 @@ pub(crate) fn preview_declarations(
         ),
         strings("alpha_mode", [mode]),
     ];
+    if mtoon {
+        use project::mtoon_material as mt;
+        // MToon 1.0 defaults for the values a file leaves out.
+        for (key, default) in [
+            (mt::SHADE_COLOR, [1.; 3]),
+            (mt::MATCAP_COLOR, [1.; 3]),
+            (mt::RIM_COLOR, [0.; 3]),
+            (mt::OUTLINE_COLOR, [0.; 3]),
+        ] {
+            let value = floats_for(resource, key).unwrap_or_else(|| default.to_vec());
+            parameters.push(param(
+                key,
+                "rgb",
+                ParameterValues::Floats(
+                    value.into_iter().map(project::FloatValue::Finite).collect(),
+                ),
+            ));
+        }
+        for (key, default) in [
+            (mt::SHADING_SHIFT, 0.),
+            (mt::SHADING_SHIFT_MAP_SCALE, 1.),
+            (mt::SHADING_TOONY, 0.9),
+            (mt::GI_EQUALIZATION, 0.9),
+            (mt::RIM_FRESNEL_POWER, 5.),
+            (mt::RIM_LIFT, 0.),
+            (mt::RIM_LIGHTING_MIX, 1.),
+            (mt::OUTLINE_WIDTH, 0.),
+            (mt::OUTLINE_LIGHTING_MIX, 1.),
+        ] {
+            parameters.push(floats(key, [scalar(resource, key, default)]));
+        }
+        let outline = words(resource, mt::OUTLINE_WIDTH_MODE)
+            .and_then(|values| values.first().cloned())
+            .unwrap_or_else(|| "none".into());
+        parameters.push(strings(mt::OUTLINE_WIDTH_MODE, [outline]));
+    }
     parameters.extend(maps);
     declarations.push(Declaration {
         name: name.into(),
         kind: DeclarationKind::Material,
-        implementation: "gltf".into(),
+        implementation: if mtoon { "mtoon" } else { "gltf" }.into(),
         parameters,
     });
     (declarations, mask)

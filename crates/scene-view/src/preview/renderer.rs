@@ -321,6 +321,7 @@ pub struct PreviewRenderer {
     prez_alpha_pipeline: wgpu::RenderPipeline,
     /// Glass: drawn after the opaque draws, far to near.
     lit_transparent_pipeline: wgpu::RenderPipeline,
+    lit_outline_pipeline: wgpu::RenderPipeline,
     /// Mixes with a transparent leaf: blended, but mostly opaque where a solid
     /// leaf dominates, so they write depth to hide their own far side.
     lit_mix_pipeline: wgpu::RenderPipeline,
@@ -499,10 +500,11 @@ impl PreviewRenderer {
                 },
             ],
         });
+        // The vertex stage reads them too: MToon's outline width map.
         let texture_entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: if binding_array_capacity.is_some() {
@@ -516,13 +518,13 @@ impl PreviewRenderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -1077,6 +1079,7 @@ impl PreviewRenderer {
         let environment_downsample_pipeline = environment_filter_pipeline("fs_downsample");
         let environment_prefilter_pipeline = environment_filter_pipeline("fs_prefilter");
         let lit_transparent_pipeline = lit_pipeline(&device, &lit_shader, &lit_layout, true, false);
+        let lit_outline_pipeline = outline_pipeline(&device, &lit_shader, &lit_layout);
         let lit_mix_pipeline = lit_pipeline(&device, &lit_shader, &lit_layout, true, true);
         let lit_pipeline = lit_pipeline(&device, &lit_shader, &lit_layout, false, false);
         let prez_alpha_pipeline = prez_pipeline(&device, &lit_shader, &lit_layout, "fs_prez_alpha");
@@ -1295,6 +1298,7 @@ impl PreviewRenderer {
             prez_pipeline,
             prez_alpha_pipeline,
             lit_transparent_pipeline,
+            lit_outline_pipeline,
             lit_mix_pipeline,
             environment_layout,
             environment_sampler,
@@ -3851,6 +3855,23 @@ impl PreviewRenderer {
                 );
                 pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
             }
+            if lit_mode && !debug_albedo {
+                pass.set_pipeline(&self.lit_outline_pipeline);
+                for i in 0..scene.draws.len() {
+                    let outlined = opaque_lit(i)
+                        && lobe_of(scene, i).is_some_and(|lobe| {
+                            lobe.flags[0] & lit::LOBE_MTOON != 0
+                                && lobe.mtoon_outline_width[1] != lit::OUTLINE_NONE
+                        });
+                    let mesh = &scene.meshes[&scene.draws[i].mesh_id];
+                    if !outlined || mesh.triangle_count == 0 {
+                        continue;
+                    }
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.triangle_count, 0, i as u32..i as u32 + 1);
+                }
+            }
             if lit_mode {
                 // Glass, far to near: object-level ordering (no OIT).
                 for i in glass_far_to_near(scene, camera.eye, time_index) {
@@ -4359,6 +4380,53 @@ fn lit_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(if transparent { "fs_lit_transparent" } else { "fs_lit" }),
+            compilation_options: Default::default(),
+            targets: &[
+                Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend, write_mask: wgpu::ColorWrites::ALL }),
+                Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+            ],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// MToon outlines: `vs_outline`/`fs_outline` over the opaque Lit result.
+fn outline_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let (transparent, depth_write) = (false, true);
+    // Opaque draws only shade the surface the PreZ pass left in front.
+    // The hull tests and writes depth like any surface; `fs_outline`
+    // drops its near side.
+    let compare = wgpu::CompareFunction::Greater;
+    let blend = transparent.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("preview-lit-outline-pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_outline"),
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2] }),
+                Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Uint32x4] }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(depth_write),
+            depth_compare: Some(compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_outline"),
             compilation_options: Default::default(),
             targets: &[
                 Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend, write_mask: wgpu::ColorWrites::ALL }),

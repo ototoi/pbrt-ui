@@ -20,6 +20,23 @@ pub(crate) struct GpuLobe {
     pub programs_b: [u32; 4],
     /// x: `LOBE_*` bits.
     pub flags: [u32; 4],
+    /// MToon (`LOBE_MTOON`), the rest of the record zero otherwise.
+    /// rgb: shade color; w: shading shift.
+    pub mtoon_shade: [f32; 4],
+    /// Toony, GI equalization, shading shift map scale, rim fresnel power.
+    pub mtoon_params: [f32; 4],
+    /// rgb: parametric rim color; w: rim lift.
+    pub mtoon_rim: [f32; 4],
+    /// rgb: matcap factor; w: rim lighting mix.
+    pub mtoon_matcap: [f32; 4],
+    /// rgb: outline color; w: outline lighting mix.
+    pub mtoon_outline: [f32; 4],
+    /// x: outline width; y: `OUTLINE_*` mode.
+    pub mtoon_outline_width: [f32; 4],
+    /// Shade multiply, shading shift, matcap and rim multiply maps.
+    pub programs_c: [u32; 4],
+    /// x: outline width multiply map.
+    pub programs_d: [u32; 4],
 }
 
 /// The reflectance program gives a metal's F0 rather than the diffuse color.
@@ -28,6 +45,11 @@ pub(crate) const LOBE_REFLECTANCE_IS_F0: u32 = 1;
 pub(crate) const LOBE_REMAP_ROUGHNESS: u32 = 2;
 /// A glTF alpha-mode blend, distinct from its transmission share.
 pub(crate) const LOBE_GLTF_BLEND: u32 = 4;
+/// A KIND_GLTF lobe shaded as VRM MToon 1.0.
+pub(crate) const LOBE_MTOON: u32 = 8;
+pub(crate) const OUTLINE_NONE: f32 = 0.;
+pub(crate) const OUTLINE_WORLD: f32 = 1.;
+pub(crate) const OUTLINE_SCREEN: f32 = 2.;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LitNote {
@@ -472,6 +494,9 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
                 out.flags[0] |= LOBE_GLTF_BLEND;
             }
             out.transmission = float(p, "transmission").unwrap_or(0.) as f32;
+            if name == "mtoon" {
+                mtoon_values(&mut out, p);
+            }
         }
         "diffuse" => out.diffuse = color("reflectance", [0.5; 3]).map(|x| x as f32),
         // Lit has no transmission through diffusers: only the reflected part.
@@ -565,6 +590,37 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
 fn find<'a>(p: &'a [PreviewParameter], n: &str) -> Option<&'a PreviewParameter> {
     p.iter().find(|v| v.matches(n))
 }
+/// MToon's values from the preview's `mtoon` material (defaults as export writes them).
+fn mtoon_values(out: &mut GpuLobe, p: &[PreviewParameter]) {
+    let f = |key, default: f64| float(p, key).unwrap_or(default) as f32;
+    let c = |key, default| rgb_of(p, key, default).map(|x| x as f32);
+    out.flags[0] |= LOBE_MTOON;
+    let [r, g, b] = c("shade_color", [1.; 3]);
+    out.mtoon_shade = [r, g, b, f("shading_shift", 0.)];
+    out.mtoon_params = [
+        f("shading_toony", 0.9),
+        f("gi_equalization", 0.9),
+        f("shading_shift_map_scale", 1.),
+        f("rim_fresnel_power", 5.),
+    ];
+    let [r, g, b] = c("rim_color", [0.; 3]);
+    out.mtoon_rim = [r, g, b, f("rim_lift", 0.)];
+    let [r, g, b] = c("matcap_color", [1.; 3]);
+    out.mtoon_matcap = [r, g, b, f("rim_lighting_mix", 1.)];
+    let [r, g, b] = c("outline_color", [0.; 3]);
+    out.mtoon_outline = [r, g, b, f("outline_lighting_mix", 1.)];
+    let mode = match find(p, "outline_width_mode")
+        .and_then(|v| v.texts.first())
+        .map(String::as_str)
+    {
+        Some("worldCoordinates") => OUTLINE_WORLD,
+        Some("screenCoordinates") => OUTLINE_SCREEN,
+        _ => OUTLINE_NONE,
+    };
+    let width = f("outline_width", 0.);
+    out.mtoon_outline_width = [width, if width > 0. { mode } else { OUTLINE_NONE }, 0., 0.];
+}
+
 fn float(p: &[PreviewParameter], n: &str) -> Option<f64> {
     p.iter().find_map(|v| v.float(n))
 }
