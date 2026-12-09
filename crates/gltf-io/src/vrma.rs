@@ -186,7 +186,10 @@ fn read_motion(
         }
         Some(matrix)
     };
-    let mut motion = VrmaMotion::default();
+    let mut motion = VrmaMotion {
+        up: basis.vector([0.0, 1.0, 0.0]),
+        ..Default::default()
+    };
     for (&node, name) in &bones {
         let parent_frame = match parents.get(&node) {
             Some(&parent) => world(parent),

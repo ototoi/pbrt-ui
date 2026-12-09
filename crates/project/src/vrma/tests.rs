@@ -166,3 +166,29 @@ fn missing_bones_and_expressions_are_reported() {
     assert_eq!(clip.channels.len(), 1);
     assert_eq!(clip.channels[0].expression.as_deref(), Some("happy"));
 }
+
+#[test]
+fn hips_height_ignores_a_sideways_offset() {
+    // Equal heights, the target's hips offset sideways: a rest key stays put.
+    let motion = VrmaMotion {
+        bones: BTreeMap::from([(
+            "hips".to_owned(),
+            RestBone {
+                world: Mat4::translation(0., 1.0, 0.),
+                parent_frame: Mat4::identity(),
+            },
+        )]),
+        hips_translation: Some(keys(&[vec![0., 1.0, 0.]])),
+        ..Default::default()
+    };
+    let target = target(vec![(
+        "hips",
+        RestBone {
+            world: Mat4::translation(0.5, 1.0, 0.),
+            parent_frame: Mat4::identity(),
+        },
+    )]);
+    let (clip, _) = retarget(&motion, &target);
+    let value = &clip.channels[0].keys[0].value;
+    assert!((value[1] - 1.0).abs() < 1e-9, "{value:?}");
+}

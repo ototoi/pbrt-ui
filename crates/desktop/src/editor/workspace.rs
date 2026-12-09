@@ -1411,9 +1411,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if super::gltf_import::is_vrma_path(&path) {
-            // A motion lands on the selected VRM model, in the same axes
-            // the model import defaults to.
+        // A motion lands on the selected VRM model. It asks for axes like a
+        // model import: the choice must match the one the model was given.
+        let vrm_target = if super::gltf_import::is_vrma_path(&path) {
             let Some(target) = self.session.read(cx).selected_project_node.clone() else {
                 self.set_status(
                     "Select a VRM model in the Hierarchy, then import the .vrma".into(),
@@ -1421,16 +1421,10 @@ impl Workspace {
                 );
                 return;
             };
-            self.import_into_project(
-                Method::ProjectImportGltf,
-                &path,
-                Some(folder),
-                Some(true),
-                Some(target),
-                cx,
-            );
-            return;
-        }
+            Some(target)
+        } else {
+            None
+        };
         let workspace = cx.entity();
         prompt::gltf_import(window, cx, move |match_axes, _, app| {
             workspace.update(app, |this, cx| {
@@ -1439,7 +1433,7 @@ impl Workspace {
                     &path,
                     Some(folder.clone()),
                     Some(match_axes),
-                    None,
+                    vrm_target.clone(),
                     cx,
                 )
             });

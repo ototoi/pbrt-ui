@@ -40,6 +40,9 @@ pub struct VrmaMotion {
     /// Expression name -> weight keys (value `[w]`).
     pub expressions: BTreeMap<String, VrmaKeys>,
     pub duration_seconds: f64,
+    /// The model's up direction in the import's basis (glTF +Y converted);
+    /// zero means +Y.
+    pub up: [f64; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,10 +197,13 @@ pub fn retarget(motion: &VrmaMotion, target: &RetargetTarget) -> (AnimationClip,
         motion.bones.get("hips"),
         target.bones.get("hips"),
     ) {
-        let height = |m: &Mat4| {
-            let [x, y, z] = [m.0[3], m.0[7], m.0[11]];
-            (x * x + y * y + z * z).sqrt()
+        // Height along the model's up axis: a sideways hips offset is not height.
+        let up = if motion.up == [0.0; 3] {
+            [0.0, 1.0, 0.0]
+        } else {
+            motion.up
         };
+        let height = |m: &Mat4| m.0[3] * up[0] + m.0[7] * up[1] + m.0[11] * up[2];
         let source_height = height(&source.world);
         let ratio = if source_height > 1e-9 {
             height(&target_hips.rest.world) / source_height
