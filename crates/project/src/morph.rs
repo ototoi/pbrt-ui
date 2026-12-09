@@ -54,7 +54,7 @@ pub fn effective_morph_weights(
     node: NodeId,
     base: Option<&[f32]>,
     target_count: usize,
-    vrms: &[&Vrm],
+    vrms: &[(NodeId, &Vrm)],
     frame_weights: Option<&[f32]>,
     frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
 ) -> Vec<f32> {
@@ -64,16 +64,15 @@ pub fn effective_morph_weights(
             *dst = *src;
         }
     }
-    for vrm in vrms {
+    for (group, vrm) in vrms {
         let mut values = vrm.expression_weights.clone();
-        if let Some(frame_values) = frame_expression_weights {
-            for expression_values in frame_values.values() {
-                values.extend(
-                    expression_values
-                        .iter()
-                        .map(|(name, weight)| (name.clone(), *weight)),
-                );
-            }
+        // Keyed values of this VRM group win over its own values.
+        if let Some(frame_values) = frame_expression_weights.and_then(|frame| frame.get(group)) {
+            values.extend(
+                frame_values
+                    .iter()
+                    .map(|(name, weight)| (name.clone(), *weight)),
+            );
         }
         for (name, expression) in &vrm.expressions {
             let raw = values.get(name).copied().unwrap_or(0.0);
@@ -206,7 +205,14 @@ mod tests {
             expressions,
             expression_weights: BTreeMap::from([("happy".into(), 0.7), ("aa".into(), 0.8)]),
         };
-        let weights = effective_morph_weights(node, Some(&[0.1, 0.1]), 2, &[&vrm], None, None);
+        let weights = effective_morph_weights(
+            node,
+            Some(&[0.1, 0.1]),
+            2,
+            &[(NodeId::new(), &vrm)],
+            None,
+            None,
+        );
         assert_eq!(weights, vec![0.6, 0.1]);
     }
 
@@ -245,7 +251,7 @@ mod tests {
             expression_weights: BTreeMap::from([("happy".into(), 1.0), ("blink".into(), 0.9)]),
         };
         assert_eq!(
-            effective_morph_weights(node, None, 2, &[&vrm], None, None),
+            effective_morph_weights(node, None, 2, &[(NodeId::new(), &vrm)], None, None),
             vec![1.0, 0.0]
         );
     }
@@ -292,7 +298,7 @@ mod tests {
         };
         // 1 - max(0.5, 0.25) = 0.5; a product would give 0.375.
         assert_eq!(
-            effective_morph_weights(node, None, 3, &[&vrm], None, None),
+            effective_morph_weights(node, None, 3, &[(NodeId::new(), &vrm)], None, None),
             vec![0.0, 0.0, 0.5]
         );
     }

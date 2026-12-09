@@ -1669,6 +1669,27 @@ impl Session {
         );
     }
 
+    /// Key one VRM expression's current value at the playhead.
+    pub(super) fn record_expression_key(
+        &mut self,
+        binding: String,
+        expression: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(time_seconds) = self
+            .animation_state
+            .as_ref()
+            .map(|state| state.time_seconds)
+        else {
+            return;
+        };
+        self.key_operation(
+            binding,
+            json!({"kind":"record_expression","time_seconds":time_seconds,"expression":expression}),
+            cx,
+        );
+    }
+
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let animation_playing = self
             .animation_state

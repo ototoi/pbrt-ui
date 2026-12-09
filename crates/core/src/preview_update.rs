@@ -17,7 +17,7 @@ pub(crate) struct PreparedSkin {
     pub node: project::NodeId,
     pub skin: Option<project::Skin>,
     pub morph_weights: Option<Vec<f32>>,
-    pub vrms: Vec<project::Vrm>,
+    pub vrms: Vec<(project::NodeId, project::Vrm)>,
     pub mesh: mesh::Mesh,
     pub origin: [f64; 3],
     /// The bind-pose vertex data from the authored `.mesh` asset.
@@ -53,12 +53,12 @@ pub(crate) fn prepare_skinning(
         .values()
         .flat_map(|scene| scene.nodes.values())
         .chain(document.definition_nodes.values())
-        .filter_map(|node| node.vrm.clone())
+        .filter_map(|node| node.vrm.clone().map(|vrm| (node.id, vrm)))
         .collect::<Vec<_>>();
     // Only shapes a skin, a weight or an expression can move are read.
     let bound = vrms
         .iter()
-        .flat_map(|vrm| vrm.expressions.values())
+        .flat_map(|(_, vrm)| vrm.expressions.values())
         .flat_map(|expression| expression.binds.iter().map(|bind| bind.node))
         .collect::<std::collections::BTreeSet<_>>();
     let movable = |node: &project::Node| {
@@ -290,7 +290,11 @@ pub(crate) fn deform_skinned_meshes(
                 (shape_world, &skinning.base_world)
             }
         };
-        let refs = source.vrms.iter().collect::<Vec<_>>();
+        let refs = source
+            .vrms
+            .iter()
+            .map(|(id, vrm)| (*id, vrm))
+            .collect::<Vec<_>>();
         let weights = project::effective_morph_weights(
             source.node,
             source.morph_weights.as_deref(),

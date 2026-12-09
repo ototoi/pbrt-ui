@@ -1443,7 +1443,44 @@ impl EditorPanel {
                     else {
                         continue;
                     };
-                    body.push(row(name, div().child(Slider::new(&slider))).into_any_element());
+                    // ◆ keys the expression's value on the node's Animator track.
+                    let binding = node["components"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|component| component["kind"] == "animator")
+                        .and_then(|component| component["binding"].as_str())
+                        .map(str::to_owned);
+                    let keyable = binding.is_some()
+                        && !read_only
+                        && self.session.read(cx).animation_timeline_id.is_some();
+                    let session = self.session.clone();
+                    let key_name = name.clone();
+                    let key = Button::new(SharedString::from(format!("expression-key-{name}")))
+                        .label("◆")
+                        .xsmall()
+                        .tooltip("Key this expression at the playhead")
+                        .accessibility_label("Key expression")
+                        .disabled(!keyable)
+                        .on_click(move |_, _, cx| {
+                            if let Some(binding) = binding.clone() {
+                                session.update(cx, |session, cx| {
+                                    session.record_expression_key(binding, key_name.clone(), cx)
+                                });
+                            }
+                        });
+                    body.push(
+                        row(
+                            name,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().flex_1().child(Slider::new(&slider)))
+                                .child(key),
+                        )
+                        .into_any_element(),
+                    );
                 }
             }
             "object_instance" => {

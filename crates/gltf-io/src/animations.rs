@@ -36,25 +36,28 @@ pub fn prepare(
                     ));
                     continue;
                 }
-                if channel.target().property() == gltf::animation::Property::MorphTargetWeights {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_weights_skipped",
-                        "Morph weight animation is not supported.",
-                    ));
-                    continue;
-                }
+                // A weights channel carries one value per morph target of the node's mesh.
+                let targets = channel
+                    .target()
+                    .node()
+                    .mesh()
+                    .and_then(|mesh| mesh.primitives().next())
+                    .map_or(0, |primitive| primitive.morph_targets().len());
                 let property = match channel.target().property() {
                     gltf::animation::Property::Translation => AnimationProperty::Translation,
                     gltf::animation::Property::Rotation => AnimationProperty::Rotation,
                     gltf::animation::Property::Scale => AnimationProperty::Scale,
-                    gltf::animation::Property::MorphTargetWeights => continue,
+                    gltf::animation::Property::MorphTargetWeights => AnimationProperty::MorphWeights,
                 };
-                let expected_dimensions = if property == AnimationProperty::Rotation {
-                    gltf::accessor::Dimensions::Vec4
+                let expected_dimensions = match property {
+                    AnimationProperty::Rotation => gltf::accessor::Dimensions::Vec4,
+                    AnimationProperty::MorphWeights => gltf::accessor::Dimensions::Scalar,
+                    _ => gltf::accessor::Dimensions::Vec3,
+                };
+                let per_key = if property == AnimationProperty::MorphWeights {
+                    targets
                 } else {
-                    gltf::accessor::Dimensions::Vec3
+                    1
                 };
                 let input_accessor = channel.sampler().input();
                 let output_accessor = channel.sampler().output();
@@ -68,7 +71,10 @@ pub fn prepare(
                 let input_type_valid = input_accessor.data_type() == gltf::accessor::DataType::F32;
                 let output_type = output_accessor.data_type();
                 let output_type_valid = output_type == gltf::accessor::DataType::F32
-                    || (property == AnimationProperty::Rotation
+                    || (matches!(
+                        property,
+                        AnimationProperty::Rotation | AnimationProperty::MorphWeights
+                    )
                         && output_accessor.normalized()
                         && matches!(
                             output_type,
@@ -77,16 +83,18 @@ pub fn prepare(
                                 | gltf::accessor::DataType::I16
                                 | gltf::accessor::DataType::U16
                         ));
-                let expected_output_count = input_accessor.count().checked_mul(
-                    if interpolation == AnimationInterpolation::CubicSpline {
+                let expected_output_count = input_accessor
+                    .count()
+                    .checked_mul(if interpolation == AnimationInterpolation::CubicSpline {
                         3
                     } else {
                         1
-                    },
-                );
+                    })
+                    .and_then(|count| count.checked_mul(per_key));
                 if !input_type_valid
                     || input_accessor.dimensions() != gltf::accessor::Dimensions::Scalar
                     || !output_type_valid
+                    || per_key == 0
                     || output_accessor.dimensions() != expected_dimensions
                     || !accessor_layout_valid(&input_accessor)
                     || !accessor_layout_valid(&output_accessor)
@@ -136,7 +144,13 @@ pub fn prepare(
                         .into_f32()
                         .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
                         .collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::MorphTargetWeights(_) => continue,
+                    gltf::animation::util::ReadOutputs::MorphTargetWeights(values) => values
+                        .into_f32()
+                        .map(f64::from)
+                        .collect::<Vec<_>>()
+                        .chunks(per_key)
+                        .map(<[f64]>::to_vec)
+                        .collect::<Vec<_>>(),
                 };
                 let cubic = interpolation == AnimationInterpolation::CubicSpline;
                 if samples.len() != times.len() * if cubic { 3 } else { 1 } {

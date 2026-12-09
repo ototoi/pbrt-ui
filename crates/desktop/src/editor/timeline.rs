@@ -2407,6 +2407,7 @@ mod tests {
 
     fn channel(property: project::AnimationProperty, times: &[f64]) -> project::AnimationChannel {
         project::AnimationChannel {
+            expression: None,
             target_path: Vec::new(),
             property,
             interpolation: project::AnimationInterpolation::Linear,

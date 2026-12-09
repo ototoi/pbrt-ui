@@ -388,10 +388,10 @@ fn write_deformed_mesh(
         .nodes
         .values()
         .chain(output.view.document.definition_nodes.values())
-        .filter_map(|node| node.vrm.as_ref())
+        .filter_map(|node| node.vrm.as_ref().map(|vrm| (node.id, vrm)))
         .collect::<Vec<_>>();
     // Read the mesh only for shapes a skin, a weight or an expression can move.
-    let bound = vrms.iter().any(|vrm| {
+    let bound = vrms.iter().any(|(_, vrm)| {
         vrm.expressions
             .values()
             .any(|expression| expression.binds.iter().any(|bind| bind.node == id))
@@ -400,7 +400,8 @@ fn write_deformed_mesh(
         .morph_weights
         .as_ref()
         .is_some_and(|weights| weights.iter().any(|weight| *weight != 0.0));
-    if skin.is_none() && !bound && !weighted {
+    let animated = frame_morph_weights.is_some_and(|weights| weights.contains_key(&id));
+    if skin.is_none() && !bound && !weighted && !animated {
         return Ok(None);
     }
     check(cancelled)?;

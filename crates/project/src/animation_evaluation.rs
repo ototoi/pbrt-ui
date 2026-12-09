@@ -122,6 +122,8 @@ struct PreparedSource {
     track_index: usize,
     placement_index: usize,
     channel: AnimationChannel,
+    /// MorphWeights only: the shapes the weights drive.
+    morph_shapes: Vec<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -414,10 +416,30 @@ impl PreparedAnimation {
                                 }
                             }
                         }
+                        let morph_shapes = if channel.property == AnimationProperty::MorphWeights {
+                            let count = channel.keys.first().map_or(0, |key| key.value.len());
+                            let shapes = morph_shapes(scene_nodes, target, count);
+                            if shapes.is_empty() {
+                                diagnostics.push(context(diag(
+                                    "animation_morph_target_invalid",
+                                    "the morph weight channel reaches no shape with that many morph targets; the channel is ignored"
+                                        .into(),
+                                    Some(target),
+                                    Some(track.binding.clone()),
+                                    channel.target_path.clone(),
+                                    Some(channel.property),
+                                )));
+                                continue;
+                            }
+                            shapes
+                        } else {
+                            Vec::new()
+                        };
                         let source = PreparedSource {
                             track_index,
                             placement_index,
                             channel: channel.clone(),
+                            morph_shapes,
                         };
                         if let Some(existing) = targets.iter_mut().find(|t| t.node == target) {
                             existing.sources.push(source);
@@ -810,6 +832,26 @@ impl PreparedAnimation {
                         continue;
                     }
                 };
+                // Weights and expressions move vertices, not the target's transform.
+                match property {
+                    AnimationProperty::MorphWeights => {
+                        let weights = component.iter().map(|v| *v as f32).collect::<Vec<_>>();
+                        for shape in &source.morph_shapes {
+                            morph_weights.insert(*shape, weights.clone());
+                        }
+                        continue;
+                    }
+                    AnimationProperty::Expression => {
+                        if let Some(name) = channel.expression.as_ref() {
+                            expression_weights
+                                .entry(target.node)
+                                .or_default()
+                                .insert(name.clone(), component[0] as f32);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 let replacement = replacements.entry(target.node).or_default();
                 match property {
                     AnimationProperty::Translation => {
@@ -839,18 +881,7 @@ impl PreparedAnimation {
                         replacement.scale = Some([component[0], component[1], component[2]])
                     }
                     AnimationProperty::Fov => replacement.fov = Some(component[0]),
-                    AnimationProperty::MorphWeights => {
-                        morph_weights
-                            .insert(target.node, component.iter().map(|v| *v as f32).collect());
-                    }
-                    AnimationProperty::Expression => {
-                        if let Some(name) = channel.expression.as_ref() {
-                            expression_weights
-                                .entry(target.node)
-                                .or_default()
-                                .insert(name.clone(), component[0] as f32);
-                        }
-                    }
+                    AnimationProperty::MorphWeights | AnimationProperty::Expression => {}
                 }
             }
         }
@@ -2273,5 +2304,69 @@ fn target_path_text(path: &[String]) -> String {
         "the Animator root".to_owned()
     } else {
         path.join(" / ")
+    }
+}
+
+/// The shapes a MorphWeights channel on `target` drives: the target itself
+/// when it is a shape, else the shapes one scope below it (a glTF node's
+/// primitives), each with `count` morph weights.
+fn morph_shapes(
+    nodes: &BTreeMap<NodeId, crate::Node>,
+    target: NodeId,
+    count: usize,
+) -> Vec<NodeId> {
+    let fits = |id: &NodeId| {
+        nodes
+            .get(id)
+            .and_then(|node| node.morph_weights.as_ref())
+            .is_some_and(|weights| weights.len() == count && count > 0)
+    };
+    if fits(&target) {
+        return vec![target];
+    }
+    let children = |id: &NodeId| match nodes.get(id).map(|node| &node.data) {
+        Some(NodeKind::Scope { children, .. }) => children.clone(),
+        _ => Vec::new(),
+    };
+    children(&target)
+        .iter()
+        .flat_map(|child| children(child))
+        .filter(fits)
+        .collect()
+}
+
+#[cfg(test)]
+mod morph_shape_tests {
+    use super::*;
+    use crate::{Node, ScopeKind};
+
+    fn scope(children: Vec<NodeId>) -> Node {
+        Node::new(
+            "Scope",
+            NodeKind::Scope {
+                scope: ScopeKind::Attribute,
+                children,
+                owned_object: None,
+                parent_camera: None,
+            },
+        )
+    }
+
+    #[test]
+    fn morph_weights_reach_the_primitive_shapes_with_that_target_count() {
+        let mut fits = scope(Vec::new());
+        fits.morph_weights = Some(vec![0.0, 0.0]);
+        let mut other = scope(Vec::new());
+        other.morph_weights = Some(vec![0.0]);
+        let primitive = scope(vec![fits.id, other.id]);
+        let target = scope(vec![primitive.id]);
+        let (want, target_id) = (fits.id, target.id);
+        let nodes = [fits, other, primitive, target]
+            .into_iter()
+            .map(|node| (node.id, node))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(morph_shapes(&nodes, target_id, 2), vec![want]);
+        assert_eq!(morph_shapes(&nodes, want, 2), vec![want]);
+        assert!(morph_shapes(&nodes, target_id, 3).is_empty());
     }
 }

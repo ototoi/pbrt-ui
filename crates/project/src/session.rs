@@ -1622,10 +1622,15 @@ impl ProjectSession {
                     let vrm = node(document, NodeLocation::Scene(scene_id), keyed_node)
                         .and_then(|node| node.vrm.as_ref())
                         .ok_or_else(|| invalid("expression keys need a VRM group"))?;
+                    if !vrm.expressions.contains_key(expression) {
+                        return Err(invalid("unknown VRM expression"));
+                    }
+                    // An expression never set is at rest.
                     Some(
-                        *vrm.expression_weights
+                        vrm.expression_weights
                             .get(expression)
-                            .ok_or_else(|| invalid("unknown VRM expression"))?,
+                            .copied()
+                            .unwrap_or(0.0),
                     )
                 } else {
                     None
