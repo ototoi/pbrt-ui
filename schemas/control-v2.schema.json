@@ -2146,6 +2146,28 @@
                         "type": "object",
                         "properties": {
                           "kind": {
+                            "const": "record_expression"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "expression": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds",
+                          "expression"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
                             "const": "delete"
                           },
                           "time_seconds": {

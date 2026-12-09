@@ -7345,6 +7345,7 @@ fn is_key_property(property: AnimationProperty) -> bool {
             | AnimationProperty::Rotation
             | AnimationProperty::Scale
             | AnimationProperty::Fov
+            | AnimationProperty::Expression
     )
 }
 

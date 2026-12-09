@@ -191,6 +191,7 @@ pub(super) fn key_times(clip: &project::AnimationClip) -> Vec<f64> {
                     | project::AnimationProperty::Rotation
                     | project::AnimationProperty::Scale
                     | project::AnimationProperty::Fov
+                    | project::AnimationProperty::Expression
             )
         {
             continue;

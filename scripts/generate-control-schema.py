@@ -102,6 +102,7 @@ def generate():
     ]}
     camera_key_operation = {'oneOf': [
         obj({'kind': {'const': 'record'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
+        obj({'kind': {'const': 'record_expression'}, 'time_seconds': {'type': 'number', 'minimum': 0}, 'expression': {'type': 'string', 'minLength': 1}}, ['kind', 'time_seconds', 'expression']),
         obj({'kind': {'const': 'delete'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
         obj({'kind': {'const': 'move'}, 'from_seconds': {'type': 'number', 'minimum': 0}, 'to_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'from_seconds', 'to_seconds']),
     ]}

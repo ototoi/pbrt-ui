@@ -148,6 +148,8 @@ struct PreparedTrack {
 struct ConflictKey {
     node: NodeId,
     property: AnimationProperty,
+    /// Expression channels on one group conflict only per expression.
+    expression: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -798,6 +800,7 @@ impl PreparedAnimation {
                 let key = ConflictKey {
                     node: target.node,
                     property,
+                    expression: channel.expression.clone(),
                 };
                 let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
                     ranges
@@ -2083,6 +2086,7 @@ fn find_conflicts(
                         .entry(ConflictKey {
                             node: target,
                             property: channel.property,
+                            expression: channel.expression.clone(),
                         })
                         .or_default()
                         .push((
