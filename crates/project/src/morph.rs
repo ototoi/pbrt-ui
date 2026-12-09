@@ -147,6 +147,14 @@ mod tests {
     }
 
     #[test]
+    fn frame_morph_weights_replace_the_node_defaults() {
+        let node = NodeId::new();
+        let weights =
+            effective_morph_weights(node, Some(&[0.1, 0.2]), 2, &[], Some(&[0.7, 0.8]), None);
+        assert_eq!(weights, vec![0.7, 0.8]);
+    }
+
+    #[test]
     fn apply_morph_changes_positions_and_normalizes_normals() {
         let source = Mesh {
             positions: Positions::F32(vec![[1.0, 0.0, 0.0]]),

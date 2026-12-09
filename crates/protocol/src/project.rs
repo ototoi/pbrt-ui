@@ -708,9 +708,20 @@ pub enum AnimationTimelineOperation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {
-    Record { time_seconds: f64 },
-    Delete { time_seconds: f64 },
-    Move { from_seconds: f64, to_seconds: f64 },
+    Record {
+        time_seconds: f64,
+    },
+    RecordExpression {
+        time_seconds: f64,
+        expression: String,
+    },
+    Delete {
+        time_seconds: f64,
+    },
+    Move {
+        from_seconds: f64,
+        to_seconds: f64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

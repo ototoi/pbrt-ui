@@ -363,6 +363,19 @@ impl PreparedAnimation {
                         )) {
                             // Same channel reached twice is checked by `conflicts`.
                         }
+                        if channel.property == AnimationProperty::Expression
+                            && !channel.target_path.is_empty()
+                        {
+                            diagnostics.push(context(diag(
+                                "animation_expression_target_invalid",
+                                "expression channels must target the Animator node itself".into(),
+                                Some(target),
+                                Some(track.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(channel.property),
+                            )));
+                            continue;
+                        }
                         if channel.property == AnimationProperty::Fov {
                             let camera_implementation =
                                 scene_nodes.get(&target).and_then(|node| match &node.data {
