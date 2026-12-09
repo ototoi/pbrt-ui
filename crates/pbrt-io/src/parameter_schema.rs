@@ -1392,6 +1392,7 @@ const SHAPES: &[ImplementationSchema] = &[
 const MATERIALS: &[ImplementationSchema] = &[
     // This table describes the app's editable glTF source values; it is not copied from r4.
     fixed("gltf", &[], GLTF_MATERIAL),
+    fixed("mtoon", &[], MTOON_MATERIAL),
     fixed("diffuse", &[], DIFFUSE),
     fixed("thindielectric", &[], THINDIELECTRIC),
     fixed("hair", &[], HAIR),
@@ -1464,6 +1465,83 @@ const GLTF_MATERIAL: &[ParameterSpec] = &[
         &["rgb"],
         Some(DefaultValue::Floats(&[1., 1., 1.])),
     ),
+];
+
+const MTOON_MATERIAL: &[ParameterSpec] = &[
+    value(
+        "base_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[1., 1., 1.])),
+    ),
+    float_row("alpha", &[1.]),
+    file("base_color_map", &["string"], None),
+    float_row("normal_scale", &[1.]),
+    file("normal_map", &["string"], None),
+    value(
+        "emissive",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[0., 0., 0.])),
+    ),
+    file("emissive_map", &["string"], None),
+    float_row("emissive_strength", &[1.]),
+    ParameterSpec {
+        choices: &["opaque", "mask", "blend"],
+        ..value(
+            "alpha_mode",
+            &["string"],
+            Some(DefaultValue::Strings(&["opaque"])),
+        )
+    },
+    float_row("alpha_cutoff", &[0.5]),
+    bool_row("double_sided", &[false]),
+    value(
+        "shade_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[1., 1., 1.])),
+    ),
+    file("shade_multiply_map", &["string"], None),
+    float_row("shading_shift", &[0.]),
+    file("shading_shift_map", &["string"], None),
+    float_row("shading_shift_map_scale", &[1.]),
+    float_row("shading_toony", &[0.9]),
+    float_row("gi_equalization", &[0.9]),
+    value(
+        "matcap_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[0., 0., 0.])),
+    ),
+    file("matcap_map", &["string"], None),
+    value(
+        "rim_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[0., 0., 0.])),
+    ),
+    float_row("rim_fresnel_power", &[5.]),
+    float_row("rim_lift", &[0.]),
+    file("rim_multiply_map", &["string"], None),
+    float_row("rim_lighting_mix", &[1.]),
+    ParameterSpec {
+        choices: &["none", "worldCoordinates", "screenCoordinates"],
+        ..value(
+            "outline_width_mode",
+            &["string"],
+            Some(DefaultValue::Strings(&["none"])),
+        )
+    },
+    float_row("outline_width", &[0.]),
+    file("outline_width_multiply_map", &["string"], None),
+    value(
+        "outline_color",
+        &["rgb"],
+        Some(DefaultValue::Floats(&[0., 0., 0.])),
+    ),
+    float_row("outline_lighting_mix", &[1.]),
+    file("uv_animation_mask_map", &["string"], None),
+    float_row("uv_animation_scroll_x", &[0.]),
+    float_row("uv_animation_scroll_y", &[0.]),
+    float_row("uv_animation_rotation", &[0.]),
+    bool_row("transparent_with_z_write", &[false]),
+    float_row("render_queue_offset", &[0.]),
 ];
 
 const LIGHTS: &[ImplementationSchema] = &[

@@ -810,7 +810,7 @@ fn link_material_inputs(
         "coateddiffuse" | "subsurface" => (true, None, Some("")),
         "coatedconductor" => (true, Some("conductor."), Some("interface.")),
         // Everything else shows as diffuse with its reflectance, if it has one.
-        "gltf" => (false, None, None),
+        "gltf" | "mtoon" => (false, None, None),
         _ => (true, None, None),
     };
     if has_reflectance {
@@ -832,7 +832,7 @@ fn link_material_inputs(
             }
         }
     }
-    if implementation == "gltf" {
+    if matches!(implementation.as_str(), "gltf" | "mtoon") {
         // The slots `resolved_lobe` reads for KIND_GLTF; the preview declares
         // single-channel reads as float textures.
         use texture_vm::ValueType::{Float, Spectrum};

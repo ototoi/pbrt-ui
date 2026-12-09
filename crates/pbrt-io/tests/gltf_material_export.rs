@@ -2354,3 +2354,47 @@ fn a_tangent_mesh_inline_shape_receives_texture_alpha() {
         "{text}"
     );
 }
+
+#[test]
+fn mtoon_exports_as_diffuse_with_base_color_reflectance() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("MToon export");
+    let mut value = material("Toon", 0.);
+    value.implementation = "mtoon".into();
+    value
+        .parameters
+        .iter_mut()
+        .find(|p| p.name == "roughness")
+        .unwrap()
+        .values = ParameterValues::Floats(vec![FloatValue::Finite(1.)]);
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (text, _) = output(document, &temp);
+    assert!(text.contains("\"diffuse\""), "{text}");
+    assert!(!text.contains("\"gltf\""), "{text}");
+    assert!(text.contains("reflectance"), "{text}");
+}

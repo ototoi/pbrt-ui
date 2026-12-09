@@ -267,7 +267,7 @@ fn split_deformed_uv(
         Some(MaterialBinding::Resource(material)) => {
             view.resource(*material).is_some_and(|resource| {
                 resource.kind == ResourceKind::Material
-                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && project::gltf_material::is_gltf_like(&resource.implementation)
                     && resource.parameters.iter().any(|parameter| {
                         parameter.name == project::gltf_material::NORMAL_MAP
                             && matches!(
@@ -457,7 +457,7 @@ fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope:
                     && let MaterialBinding::Resource(material) = &state.material
                     && let Some(resource) = view.resource(*material)
                     && resource.kind == ResourceKind::Material
-                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && project::gltf_material::is_gltf_like(&resource.implementation)
                     && crate::gltf_export::emissive(resource).is_some()
                 {
                     return true;
@@ -835,7 +835,7 @@ fn channel_keys(
     for resource in document
         .resources
         .values()
-        .filter(|r| r.implementation == project::gltf_material::IMPLEMENTATION)
+        .filter(|r| project::gltf_material::is_gltf_like(&r.implementation))
     {
         if mirrored.contains(&asset) && resource.parameters.iter().any(|p| {
             p.name == project::gltf_material::NORMAL_MAP
@@ -885,7 +885,7 @@ fn normal_map_plan(
         };
         let Some(resource) = view.resource(material_id).filter(|resource| {
             resource.kind == ResourceKind::Material
-                && resource.implementation == project::gltf_material::IMPLEMENTATION
+                && project::gltf_material::is_gltf_like(&resource.implementation)
         }) else {
             continue;
         };
@@ -958,7 +958,7 @@ fn channel_assets<'a>(
 ) -> BTreeMap<AssetId, &'a Asset> {
     let mut assets = metallic_roughness_assets(document);
     for resource in document.resources.values() {
-        if resource.implementation != project::gltf_material::IMPLEMENTATION {
+        if !project::gltf_material::is_gltf_like(&resource.implementation) {
             continue;
         }
         let normal = resource
@@ -1005,7 +1005,7 @@ fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &A
         .values()
         .filter(|resource| {
             resource.kind == ResourceKind::Material
-                && resource.implementation == project::gltf_material::IMPLEMENTATION
+                && project::gltf_material::is_gltf_like(&resource.implementation)
         })
         .filter_map(|resource| {
             resource
@@ -1341,7 +1341,7 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         .collect::<std::collections::BTreeSet<_>>();
     for resource in snapshot.document().resources.values().filter(|resource| {
         resource.kind == ResourceKind::Material
-            && resource.implementation == project::gltf_material::IMPLEMENTATION
+            && project::gltf_material::is_gltf_like(&resource.implementation)
     }) {
         let (_, lost, _) = crate::gltf_export::declarations(
             resource,

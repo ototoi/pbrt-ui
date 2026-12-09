@@ -382,7 +382,7 @@ impl Builder<'_> {
         let parameters = Parameters { resource, rows };
         let p = &parameters;
         Ok(match resource.implementation.as_str() {
-            "gltf" => {
+            "gltf" | "mtoon" => {
                 use scene_parse::texture_eval::Texture;
                 let times = |map: Option<Arc<Texture>>, factor: Operand| match map {
                     Some(map) => Operand::Texture(Arc::new(Texture::Scale {
@@ -398,14 +398,20 @@ impl Builder<'_> {
                 let alpha = self.operand(p, gltf::ALPHA, [1.; 3], depth)?;
                 // The metallic-roughness map: roughness in G, metallic in B.
                 let map = self.gltf_map(resource, gltf::METALLIC_ROUGHNESS_MAP, "linear", depth)?;
-                let metallic = times(
-                    map.as_ref().map(|map| with_image_channel(map, 2)),
-                    self.operand(p, gltf::METALLIC, [1.; 3], depth)?,
-                );
-                let roughness = times(
-                    map.as_ref().map(|map| with_image_channel(map, 1)),
-                    self.operand(p, gltf::ROUGHNESS, [1.; 3], depth)?,
-                );
+                let (metallic, roughness) = if resource.implementation == "mtoon" {
+                    (Operand::Constant([0.; 3]), Operand::Constant([1.; 3]))
+                } else {
+                    (
+                        times(
+                            map.as_ref().map(|map| with_image_channel(map, 2)),
+                            self.operand(p, gltf::METALLIC, [1.; 3], depth)?,
+                        ),
+                        times(
+                            map.as_ref().map(|map| with_image_channel(map, 1)),
+                            self.operand(p, gltf::ROUGHNESS, [1.; 3], depth)?,
+                        ),
+                    )
+                };
                 let strength = p.float(gltf::EMISSIVE_STRENGTH, 1.);
                 let emissive = times(
                     self.gltf_map(resource, gltf::EMISSIVE_MAP, "sRGB", depth)?,
