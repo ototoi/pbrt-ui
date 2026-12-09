@@ -4,15 +4,20 @@ use std::path::{Path, PathBuf};
 pub(super) fn is_gltf_import_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "gltf" | "glb"))
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "gltf" | "glb" | "vrm"
+            )
+        })
 }
 
 pub(super) fn dropped_source(paths: &[PathBuf]) -> Result<&Path, &'static str> {
     let [path] = paths else {
-        return Err("Drop one .gltf or .glb file at a time");
+        return Err("Drop one .gltf, .glb or .vrm file at a time");
     };
     if !is_gltf_import_path(path) || path.is_dir() {
-        return Err("Choose a .gltf or .glb file");
+        return Err("Choose a .gltf, .glb or .vrm file");
     }
     Ok(path)
 }
@@ -23,7 +28,7 @@ mod tests {
 
     #[test]
     fn drops_accept_gltf_and_glb_case_insensitively() {
-        for name in ["model.gltf", "model.GLB"] {
+        for name in ["model.gltf", "model.GLB", "avatar.VRM"] {
             let paths = [PathBuf::from(name)];
             assert_eq!(dropped_source(&paths), Ok(Path::new(name)));
         }

@@ -69,6 +69,7 @@ pub(crate) fn implementations(directive: &str) -> &'static [&'static str] {
         ],
         "Material" | "MakeNamedMaterial" => &[
             "gltf",
+            "mtoon",
             "diffuse",
             "diffusetransmission",
             "dielectric",
@@ -468,11 +469,13 @@ pub(crate) fn check_node_exportable(node: &Node) -> crate::Result<()> {
 
 /// Exportability of one resource; see `check_node_exportable`.
 pub(crate) fn check_resource_exportable(r: &Resource) -> crate::Result<()> {
-    if r.kind == ResourceKind::Material
-        && r.implementation == project::gltf_material::IMPLEMENTATION
-    {
-        return project::gltf_material::validate(&r.parameters)
-            .map_err(|error| crate::invalid(error.to_string()));
+    if r.kind == ResourceKind::Material && project::gltf_material::is_gltf_like(&r.implementation) {
+        return if r.implementation == project::mtoon_material::IMPLEMENTATION {
+            project::mtoon_material::validate(&r.parameters)
+        } else {
+            project::gltf_material::validate(&r.parameters)
+        }
+        .map_err(|error| crate::invalid(error.to_string()));
     }
     // Spectrum data has no PBRT declaration: the samples are written as
     // `spds/<name>.spd` (or inline pairs) at each reference site, so the

@@ -789,7 +789,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         match r.kind {
             ResourceKind::ObjectDefinition => self.object_definition(sink, r),
             ResourceKind::Material => {
-                if r.implementation == project::gltf_material::IMPLEMENTATION {
+                if project::gltf_material::is_gltf_like(&r.implementation) {
                     let occupied = self
                         .names
                         .values()
@@ -1350,7 +1350,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         MaterialBinding::Resource(resource) => {
                             self.view.resource(*resource).filter(|r| {
                                 r.kind == ResourceKind::Material
-                                    && r.implementation == project::gltf_material::IMPLEMENTATION
+                                    && project::gltf_material::is_gltf_like(&r.implementation)
                             })
                         }
                         _ => None,

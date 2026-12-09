@@ -2,6 +2,96 @@ use crate::GltfError;
 use project::*;
 use std::collections::BTreeMap;
 
+pub fn append_mtoon_parameters(
+    value: &serde_json::Value,
+    root: &serde_json::Value,
+    image_assets: &BTreeMap<usize, AssetId>,
+    out: &mut Vec<Parameter>,
+) {
+    use project::mtoon_material as mt;
+    let scalar = [
+        ("shadingShiftFactor", mt::SHADING_SHIFT),
+        ("shadingShiftTexture.scale", mt::SHADING_SHIFT_MAP_SCALE),
+        ("shadingToonyFactor", mt::SHADING_TOONY),
+        ("giEqualizationFactor", mt::GI_EQUALIZATION),
+        ("parametricRimFresnelPowerFactor", mt::RIM_FRESNEL_POWER),
+        ("parametricRimLiftFactor", mt::RIM_LIFT),
+        ("rimLightingMixFactor", mt::RIM_LIGHTING_MIX),
+        ("outlineWidthFactor", mt::OUTLINE_WIDTH),
+        ("outlineLightingMixFactor", mt::OUTLINE_LIGHTING_MIX),
+        ("uvAnimationScrollXSpeedFactor", mt::UV_ANIMATION_SCROLL_X),
+        ("uvAnimationScrollYSpeedFactor", mt::UV_ANIMATION_SCROLL_Y),
+        ("uvAnimationRotationSpeedFactor", mt::UV_ANIMATION_ROTATION),
+        ("renderQueueOffsetNumber", mt::RENDER_QUEUE_OFFSET),
+    ];
+    for (key, name) in scalar {
+        let pointer = format!("/{}", key.replace('.', "/"));
+        if let Some(number) = value.pointer(&pointer).and_then(serde_json::Value::as_f64) {
+            out.push(Parameter::floats(name, [number]));
+        }
+    }
+    for (key, name) in [
+        ("shadeColorFactor", mt::SHADE_COLOR),
+        ("matcapFactor", mt::MATCAP_COLOR),
+        ("parametricRimColorFactor", mt::RIM_COLOR),
+        ("outlineColorFactor", mt::OUTLINE_COLOR),
+    ] {
+        if let Some(rgb) = value
+            .get(key)
+            .and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok())
+        {
+            out.push(rgb_parameter(name, rgb));
+        }
+    }
+    if let Some(mode) = value
+        .get("outlineWidthMode")
+        .and_then(serde_json::Value::as_str)
+    {
+        out.push(string(mt::OUTLINE_WIDTH_MODE, &[mode]));
+    }
+    if let Some(flag) = value
+        .get("transparentWithZWrite")
+        .and_then(serde_json::Value::as_bool)
+    {
+        out.push(bool_param(mt::TRANSPARENT_WITH_Z_WRITE, flag));
+    }
+    for (key, name) in [
+        ("shadeMultiplyTexture", mt::SHADE_MULTIPLY_MAP),
+        ("shadingShiftTexture", mt::SHADING_SHIFT_MAP),
+        ("matcapTexture", mt::MATCAP_MAP),
+        ("rimMultiplyTexture", mt::RIM_MULTIPLY_MAP),
+        (
+            "outlineWidthMultiplyTexture",
+            mt::OUTLINE_WIDTH_MULTIPLY_MAP,
+        ),
+        ("uvAnimationMaskTexture", mt::UV_ANIMATION_MASK_MAP),
+    ] {
+        if let Some(asset) = value
+            .get(key)
+            .and_then(|info| info.get("index"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| {
+                root.pointer(&format!("/textures/{index}/source"))
+                    .and_then(serde_json::Value::as_u64)
+            })
+            .map(|index| index as usize)
+            .and_then(|index| image_assets.get(&index))
+            .copied()
+        {
+            out.push(Parameter {
+                value_type: "string".into(),
+                name: name.into(),
+                color_space: project::ColorSpaceBinding::Inherit,
+                values: project::ParameterValues::Assets(vec![asset]),
+            });
+        }
+    }
+}
+
+fn rgb_parameter(name: &str, value: [f32; 3]) -> Parameter {
+    rgb(name, value)
+}
+
 pub fn material_parameters(
     material: &gltf::Material<'_>,
     image_assets: &BTreeMap<usize, AssetId>,

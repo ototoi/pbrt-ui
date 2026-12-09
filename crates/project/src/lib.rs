@@ -19,6 +19,7 @@ pub mod light_from_transforms;
 pub mod math;
 pub mod mesh_arrays;
 mod model;
+pub mod mtoon_material;
 mod payload;
 pub mod presets;
 mod references;

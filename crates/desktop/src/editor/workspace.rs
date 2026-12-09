@@ -1324,7 +1324,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF, GLB, image, PLY or SPD".into()),
+                prompt: Some("Import glTF, GLB, VRM, image, PLY or SPD".into()),
             },
             home_directory(),
             cx,
@@ -1350,7 +1350,7 @@ impl Workspace {
                             );
                         } else {
                             this.set_status(
-                                "Choose a glTF, GLB, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
+                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
                                 cx,
                             );
                         }
@@ -1375,7 +1375,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF or GLB".into()),
+                prompt: Some("Import glTF, GLB or VRM".into()),
             },
             home_directory(),
             cx,
@@ -1387,7 +1387,7 @@ impl Workspace {
                         if is_gltf_import_path(&path) {
                             this.confirm_gltf_import(path, folder, window, cx);
                         } else {
-                            this.set_status("Choose a .gltf or .glb file".into(), cx);
+                            this.set_status("Choose a .gltf, .glb or .vrm file".into(), cx);
                         }
                     });
                 }

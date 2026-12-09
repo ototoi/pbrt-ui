@@ -442,6 +442,37 @@ pub struct Bone {}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Vrm {
+    pub spec_version: String,
+    pub humanoid: std::collections::BTreeMap<String, NodeId>,
+    pub meta: VrmMeta,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VrmMeta {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub authors: Vec<String>,
+    pub copyright_information: Option<String>,
+    pub contact_information: Option<String>,
+    pub references: Vec<String>,
+    pub third_party_licenses: Option<String>,
+    pub license_url: Option<String>,
+    pub other_license_url: Option<String>,
+    pub avatar_permission: Option<String>,
+    pub allow_excessively_violent_usage: Option<bool>,
+    pub allow_excessively_sexual_usage: Option<bool>,
+    pub commercial_usage: Option<String>,
+    pub allow_political_or_religious_usage: Option<bool>,
+    pub allow_antisocial_or_hate_usage: Option<bool>,
+    pub credit_notation: Option<String>,
+    pub allow_redistribution: Option<bool>,
+    pub modification: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: NodeId,
     pub label: String,
@@ -459,6 +490,8 @@ pub struct Node {
     pub base_trs: Option<crate::BaseTrs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<Skin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm: Option<Vrm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bone: Option<Bone>,
     pub data: NodeKind,
@@ -484,6 +517,7 @@ impl Node {
             binding_override: None,
             base_trs: None,
             skin: None,
+            vrm: None,
             bone: None,
             data,
         }

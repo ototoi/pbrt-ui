@@ -34,6 +34,8 @@ pub enum GltfError {
     Io(#[from] std::io::Error),
     #[error("glTF import cancelled")]
     Cancelled,
+    #[error("VRM 0.x is not supported; use a VRM 1.0 file")]
+    VrmZeroUnsupported,
 }
 
 pub fn axis_conversion(target: project::CoordinateSystem) -> [f64; 16] {
@@ -56,12 +58,28 @@ pub fn prepare(
     }
     let bytes = std::fs::read(source)?;
     let mut diagnostics = Vec::new();
-    let gltf = parse(&bytes, &mut diagnostics)?;
+    let (gltf, raw_json) = parse(&bytes, &mut diagnostics)?;
+    if source
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("vrm"))
+        && raw_json.pointer("/extensions/VRMC_vrm").is_none()
+    {
+        diagnostics.push(project::ImportDiagnostic::warning(
+            "vrm_extension_missing",
+            ".vrm file does not contain VRMC_vrm; imported as ordinary glTF.",
+            None,
+        ));
+    }
     let supported = [
         "KHR_lights_punctual",
         "KHR_texture_transform",
         "KHR_materials_emissive_strength",
         "KHR_mesh_quantization",
+        "VRMC_vrm",
+        "VRMC_materials_mtoon",
+        "VRMC_springBone",
+        "VRMC_node_constraint",
     ];
     let required = gltf
         .document
@@ -131,9 +149,28 @@ pub fn prepare(
             "Default"
         });
         let location = namer.take(&format!("{title}/Materials"), label, "material");
-        let parameters =
+        let raw_material = raw_json.pointer(&format!(
+            "/materials/{}",
+            material.index().unwrap_or(usize::MAX)
+        ));
+        let mtoon =
+            raw_material.and_then(|value| value.pointer("/extensions/VRMC_materials_mtoon"));
+        let mut parameters =
             materials::material_parameters(&material, &image_assets, &mut diagnostics)?;
-        project::gltf_material::validate(&parameters)?;
+        if let Some(mtoon) = mtoon {
+            parameters.retain(|parameter| {
+                !matches!(
+                    parameter.name.as_str(),
+                    project::gltf_material::METALLIC
+                        | project::gltf_material::ROUGHNESS
+                        | project::gltf_material::METALLIC_ROUGHNESS_MAP
+                )
+            });
+            materials::append_mtoon_parameters(mtoon, &raw_json, &image_assets, &mut parameters);
+            project::mtoon_material::validate(&parameters)?;
+        } else {
+            project::gltf_material::validate(&parameters)?;
+        }
         document.resources.insert(
             id,
             project::Resource {
@@ -143,7 +180,12 @@ pub fn prepare(
                 edition: project::Revision::initial(),
                 kind: project::ResourceKind::Material,
                 texture_value_type: None,
-                implementation: project::gltf_material::IMPLEMENTATION.into(),
+                implementation: if mtoon.is_some() {
+                    project::mtoon_material::IMPLEMENTATION
+                } else {
+                    project::gltf_material::IMPLEMENTATION
+                }
+                .into(),
                 parameters,
                 definition_scope: None,
                 declared_in: None,
@@ -246,6 +288,9 @@ pub fn prepare(
         };
         let (mut resource, mut root) =
             nodes::object_definition(label.clone(), built.roots, &mut built.nodes);
+        if scene_index == 0 && raw_json.pointer("/extensions/VRMC_vrm").is_some() {
+            root.vrm = Some(read_vrm(&raw_json, &built.node_map)?);
+        }
         root.animator = Some(project::Animator {
             binding: title.clone(),
         });
@@ -279,7 +324,10 @@ pub fn prepare(
 }
 
 /// Pointer channels are filtered because this import stage only supports node TRS.
-fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf::Gltf, GltfError> {
+fn parse(
+    bytes: &[u8],
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Result<(gltf::Gltf, serde_json::Value), GltfError> {
     let parse_error = |e: &dyn std::fmt::Display| GltfError::Parse(e.to_string());
     let (json, blob) = if bytes.starts_with(b"glTF") {
         let glb = gltf::Glb::from_slice(bytes).map_err(|e| parse_error(&e))?;
@@ -289,6 +337,73 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
     };
     let mut value: serde_json::Value =
         serde_json::from_slice(&json).map_err(|e| parse_error(&e))?;
+    let used = value
+        .pointer("/extensionsUsed")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if used.iter().any(|name| name.as_str() == Some("VRM")) {
+        return Err(GltfError::VrmZeroUnsupported);
+    }
+    if value.pointer("/extensions/VRMC_vrm").is_some() {
+        let spec = value
+            .pointer("/extensions/VRMC_vrm/specVersion")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !spec.starts_with("1.") {
+            return Err(GltfError::Parse(format!(
+                "unsupported VRM specVersion `{spec}`"
+            )));
+        }
+    }
+    for name in ["VRMC_springBone", "VRMC_node_constraint"] {
+        if used.iter().any(|value| value.as_str() == Some(name)) {
+            warn.push(project::ImportDiagnostic::warning(
+                "vrm_extension_skipped",
+                format!("{name} is not supported and was skipped."),
+                None,
+            ));
+        }
+    }
+    if value.pointer("/extensions/VRMC_vrm/expressions").is_some()
+        || value.pointer("/extensions/VRMC_vrm/lookAt").is_some()
+        || value.pointer("/extensions/VRMC_vrm/firstPerson").is_some()
+    {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_features_skipped",
+            "VRM expressions, lookAt, and firstPerson settings are not supported and were skipped.",
+            None,
+        ));
+    }
+    if value
+        .pointer("/extensions/VRMC_vrm/meta/thumbnailImage")
+        .is_some()
+    {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_thumbnail_skipped",
+            "VRM meta thumbnailImage was skipped.",
+            None,
+        ));
+    }
+    if let Some(meta) = value.pointer("/extensions/VRMC_vrm/meta") {
+        let concern = meta
+            .get("creditNotation")
+            .and_then(serde_json::Value::as_str)
+            == Some("required")
+            || meta.get("modification").and_then(serde_json::Value::as_str) == Some("prohibited")
+            || meta
+                .get("allowRedistribution")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            || meta
+                .get("commercialUsage")
+                .and_then(serde_json::Value::as_str)
+                == Some("personalNonProfit");
+        if concern {
+            warn.push(project::ImportDiagnostic::warning("vrm_license_restrictions", "VRM license metadata requires credit or restricts modification, redistribution, or commercial use; review the model's license.", None));
+        }
+    }
+    let original = value.clone();
     let accessor_count = value
         .get("accessors")
         .and_then(serde_json::Value::as_array)
@@ -406,9 +521,90 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
         }
     }
     let root: gltf::json::Root = serde_json::from_value(value).map_err(|e| parse_error(&e))?;
-    Ok(gltf::Gltf {
-        document: gltf::Document::from_json_without_validation(root),
-        blob,
+    Ok((
+        gltf::Gltf {
+            document: gltf::Document::from_json_without_validation(root),
+            blob,
+        },
+        original,
+    ))
+}
+
+fn read_vrm(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+) -> Result<project::Vrm, GltfError> {
+    let extension = value
+        .pointer("/extensions/VRMC_vrm")
+        .ok_or_else(|| GltfError::Parse("VRMC_vrm extension is missing".into()))?;
+    let spec_version = extension
+        .get("specVersion")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut humanoid = std::collections::BTreeMap::new();
+    if let Some(bones) = extension
+        .pointer("/humanoid/humanBones")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (name, entry) in bones {
+            let index = entry
+                .get("node")
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v as usize)
+                .ok_or_else(|| {
+                    GltfError::Parse(format!("VRM humanoid bone `{name}` has no valid node"))
+                })?;
+            let id = node_map.get(&index).copied().ok_or_else(|| {
+                GltfError::Parse(format!(
+                    "VRM humanoid bone `{name}` references a node outside the imported scene"
+                ))
+            })?;
+            humanoid.insert(name.clone(), id);
+        }
+    }
+    let meta = extension.get("meta").cloned().unwrap_or_default();
+    let strings = |key: &str| {
+        meta.get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let optional_string = |key: &str| {
+        meta.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let optional_bool = |key: &str| meta.get(key).and_then(serde_json::Value::as_bool);
+    let metadata = project::VrmMeta {
+        name: optional_string("name"),
+        version: optional_string("version"),
+        authors: strings("authors"),
+        copyright_information: optional_string("copyrightInformation"),
+        contact_information: optional_string("contactInformation"),
+        references: strings("references"),
+        third_party_licenses: optional_string("thirdPartyLicenses"),
+        license_url: optional_string("licenseUrl"),
+        other_license_url: optional_string("otherLicenseUrl"),
+        avatar_permission: optional_string("avatarPermission"),
+        allow_excessively_violent_usage: optional_bool("allowExcessivelyViolentUsage"),
+        allow_excessively_sexual_usage: optional_bool("allowExcessivelySexualUsage"),
+        commercial_usage: optional_string("commercialUsage"),
+        allow_political_or_religious_usage: optional_bool("allowPoliticalOrReligiousUsage"),
+        allow_antisocial_or_hate_usage: optional_bool("allowAntisocialOrHateUsage"),
+        credit_notation: optional_string("creditNotation"),
+        allow_redistribution: optional_bool("allowRedistribution"),
+        modification: optional_string("modification"),
+    };
+    Ok(project::Vrm {
+        spec_version,
+        humanoid,
+        meta: metadata,
     })
 }
 

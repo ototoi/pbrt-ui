@@ -447,7 +447,7 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
         out.flags[0] |= LOBE_REMAP_ROUGHNESS;
     }
     match name.as_str() {
-        "gltf" => {
+        "gltf" | "mtoon" => {
             out.kind = KIND_GLTF;
             out.diffuse = color("base_color", [1.; 3]).map(|x| x as f32);
             out.spec_alpha = float(p, "roughness").unwrap_or(1.) as f32;
@@ -460,7 +460,7 @@ pub(crate) fn material_lobe(record: &MaterialRecord, notes: &mut Vec<LitNote>) -
                 0.,
             ];
             out.coat = [
-                float(p, "metallic").unwrap_or(1.) as f32,
+                float(p, "metallic").unwrap_or(if name == "mtoon" { 0. } else { 1. }) as f32,
                 float(p, "occlusion_strength").unwrap_or(1.) as f32,
                 float(p, "normal_scale").unwrap_or(1.) as f32,
                 float(p, "base_alpha").unwrap_or(1.) as f32,

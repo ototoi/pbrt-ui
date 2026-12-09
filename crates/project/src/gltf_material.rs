@@ -1,6 +1,9 @@
 use crate::{Parameter, ParameterValues, Result};
 
 pub const IMPLEMENTATION: &str = "gltf";
+pub fn is_gltf_like(implementation: &str) -> bool {
+    implementation == IMPLEMENTATION || implementation == super::mtoon_material::IMPLEMENTATION
+}
 pub const BASE_COLOR: &str = "base_color";
 pub const ALPHA: &str = "alpha";
 pub const BASE_COLOR_MAP: &str = "base_color_map";

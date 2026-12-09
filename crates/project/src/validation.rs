@@ -308,6 +308,28 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
 
 fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
+    // Definition nodes are checked in validate_definitions; an unpacked
+    // group carries the humanoid into its scene.
+    if let Some(vrm) = &node.vrm
+        && !doc.definition_nodes.contains_key(&node.id)
+    {
+        if !vrm.humanoid.contains_key("hips") {
+            return Err(invalid("VRM humanoid is missing required hips bone"));
+        }
+        let scene = doc
+            .scenes
+            .values()
+            .find(|scene| scene.nodes.contains_key(&node.id));
+        if let Some((bone, id)) = vrm
+            .humanoid
+            .iter()
+            .find(|(_, id)| !scene.is_some_and(|scene| scene.nodes.contains_key(id)))
+        {
+            return Err(invalid(format!(
+                "VRM humanoid bone `{bone}` references node {id} outside its scene"
+            )));
+        }
+    }
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
     }
@@ -607,6 +629,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
             ));
         }
         let mut stack = vec![(root, 0usize)];
+        let mut definition_nodes = BTreeSet::new();
         while let Some((id, depth)) = stack.pop() {
             if depth > MAX_DEPTH {
                 return Err(ProjectError::ResourceLimit("project scope depth".into()));
@@ -616,6 +639,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     "definition node has multiple owners or forms a cycle",
                 ));
             }
+            definition_nodes.insert(id);
             let node = doc
                 .definition_nodes
                 .get(&id)
@@ -661,6 +685,25 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     ));
                 }
                 _ => {}
+            }
+        }
+        // Any node of the definition may carry the VRM humanoid (a copied
+        // unpacked group sits below the new root); its bones stay inside.
+        for vrm in definition_nodes
+            .iter()
+            .filter_map(|id| doc.definition_nodes[id].vrm.as_ref())
+        {
+            if !vrm.humanoid.contains_key("hips") {
+                return Err(invalid("VRM humanoid is missing required hips bone"));
+            }
+            if let Some((bone, id)) = vrm
+                .humanoid
+                .iter()
+                .find(|(_, id)| !definition_nodes.contains(id))
+            {
+                return Err(invalid(format!(
+                    "VRM humanoid bone `{bone}` references node {id} outside its Object Definition"
+                )));
             }
         }
     }

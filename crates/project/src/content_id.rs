@@ -36,6 +36,7 @@ struct CanonicalNode<'a> {
     animator: &'a Option<Animator>,
     binding_override: &'a Option<String>,
     skin: &'a Option<crate::Skin>,
+    vrm: &'a Option<crate::Vrm>,
     bone: &'a Option<crate::Bone>,
     data: &'a NodeKind,
 }
@@ -131,6 +132,7 @@ impl ContentId {
                             animator: &node.animator,
                             binding_override: &node.binding_override,
                             skin: &node.skin,
+                            vrm: &node.vrm,
                             bone: &node.bone,
                             data: &node.data,
                         })
@@ -146,6 +148,7 @@ impl ContentId {
                     animator: &node.animator,
                     binding_override: &node.binding_override,
                     skin: &node.skin,
+                    vrm: &node.vrm,
                     bone: &node.bone,
                     data: &node.data,
                 })

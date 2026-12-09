@@ -176,7 +176,16 @@ pub(crate) fn preview_declarations(
             ParameterValues::Floats(color(resource).map(project::FloatValue::Finite).into()),
         ),
         floats("base_alpha", [base_alpha]),
-        floats("metallic", [scalar(resource, gltf::METALLIC, 1.)]),
+        floats(
+            "metallic",
+            [
+                if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+                    0.
+                } else {
+                    scalar(resource, gltf::METALLIC, 1.)
+                },
+            ],
+        ),
         floats("roughness", [scalar(resource, gltf::ROUGHNESS, 1.)]),
         floats(
             "occlusion_strength",
@@ -359,8 +368,16 @@ pub(crate) fn declarations(
 ) -> (Vec<Declaration>, Vec<String>, Option<Parameter>) {
     let mut used = occupied.clone();
     let base_color = color(resource);
-    let roughness = scalar(resource, gltf::ROUGHNESS, 1.);
-    let metallic = scalar(resource, gltf::METALLIC, 1.);
+    let roughness = if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+        1.
+    } else {
+        scalar(resource, gltf::ROUGHNESS, 1.)
+    };
+    let metallic = if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+        0.
+    } else {
+        scalar(resource, gltf::METALLIC, 1.)
+    };
     let transmission = scalar(resource, gltf::TRANSMISSION, 0.);
     let ior = scalar(resource, gltf::IOR, 1.5);
     let thickness = scalar(resource, gltf::THICKNESS, 0.);
