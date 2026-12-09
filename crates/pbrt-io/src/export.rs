@@ -370,9 +370,6 @@ fn write_deformed_mesh(
     if asset.media_type != mesh::MEDIA_TYPE {
         return Ok(None);
     }
-    check(cancelled)?;
-    let source_path = source_path(asset_id)?;
-    let source = crate::mesh_uv::read_verified(asset, &source_path)?;
     let vrms = output
         .view
         .scene
@@ -381,6 +378,22 @@ fn write_deformed_mesh(
         .chain(output.view.document.definition_nodes.values())
         .filter_map(|node| node.vrm.as_ref())
         .collect::<Vec<_>>();
+    // Read the mesh only for shapes a skin, a weight or an expression can move.
+    let bound = vrms.iter().any(|vrm| {
+        vrm.expressions
+            .values()
+            .any(|expression| expression.binds.iter().any(|bind| bind.node == id))
+    });
+    let weighted = node
+        .morph_weights
+        .as_ref()
+        .is_some_and(|weights| weights.iter().any(|weight| *weight != 0.0));
+    if skin.is_none() && !bound && !weighted {
+        return Ok(None);
+    }
+    check(cancelled)?;
+    let source_path = source_path(asset_id)?;
+    let source = crate::mesh_uv::read_verified(asset, &source_path)?;
     let weights = project::effective_morph_weights(
         id,
         node.morph_weights.as_deref(),
@@ -396,9 +409,7 @@ fn write_deformed_mesh(
     } else {
         source.clone()
     };
-    if let Some(skin) = skin
-        && split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv)
-    {
+    if split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv) {
         let standard = write_deformed_group(output, id, &morphed, skin, pose, false, cancelled)?;
         let mirrored = write_deformed_group(output, id, &morphed, skin, pose, true, cancelled)?;
         Ok(Some(crate::emit::DeformedMesh::Split {
@@ -421,18 +432,23 @@ fn write_deformed_group(
     output: &DeformOutput<'_, '_>,
     id: NodeId,
     source: &mesh::Mesh,
-    skin: &Skin,
+    skin: Option<&Skin>,
     pose: SkinPose<'_>,
     mirrored: bool,
     cancelled: &impl Fn() -> bool,
 ) -> Result<String> {
     check(cancelled)?;
     let partition = crate::mesh_uv::partition(source, mirrored);
-    let deformed =
-        project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world);
+    let deformed = match skin {
+        Some(skin) => {
+            project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world)
+                .mesh
+        }
+        None => partition,
+    };
     let group = if mirrored { "mirrored" } else { "standard" };
     let name = format!("{}skin_{id}_{group}.ply", output.prefix);
-    write_deformed_ply(output, &name, &deformed.mesh)?;
+    write_deformed_ply(output, &name, &deformed)?;
     Ok(name)
 }
 

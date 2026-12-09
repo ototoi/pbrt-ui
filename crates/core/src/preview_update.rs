@@ -55,6 +55,24 @@ pub(crate) fn prepare_skinning(
         .chain(document.definition_nodes.values())
         .filter_map(|node| node.vrm.clone())
         .collect::<Vec<_>>();
+    // Only shapes a skin, a weight or an expression can move are read.
+    let bound = vrms
+        .iter()
+        .flat_map(|vrm| vrm.expressions.values())
+        .flat_map(|expression| expression.binds.iter().map(|bind| bind.node))
+        .collect::<std::collections::BTreeSet<_>>();
+    let movable = |node: &project::Node| {
+        node.skin.is_some() || node.morph_weights.is_some() || bound.contains(&node.id)
+    };
+    if !document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values())
+        .any(|node| movable(node))
+    {
+        return BTreeMap::new();
+    }
     let mut skins = BTreeMap::new();
     let nodes = document
         .scenes
@@ -62,7 +80,7 @@ pub(crate) fn prepare_skinning(
         .flat_map(|scene| scene.nodes.values())
         .chain(document.definition_nodes.values());
     for node in nodes {
-        if !node.active {
+        if !node.active || !movable(node) {
             continue;
         }
         let Some(asset_id) = shape_mesh_asset(node) else {

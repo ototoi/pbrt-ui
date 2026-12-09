@@ -81,22 +81,25 @@ pub fn effective_morph_weights(
             }),
             (&["aa", "ih", "ou", "ee", "oh"], |e| &e.override_mouth),
         ];
+        // VRM 1.0: each category is scaled once by 1 - the strongest
+        // override, measured on the values before any override.
+        let before = values.clone();
         for (names, override_mode) in categories {
-            for (source_name, expression) in &vrm.expressions {
-                let mode = override_mode(expression).as_str();
-                let source_value = values.get(source_name).copied().unwrap_or(0.0);
-                if source_value == 0.0 {
-                    continue;
-                }
-                if mode == "block" {
-                    for name in names {
-                        values.insert((*name).into(), 0.0);
+            let amount = vrm
+                .expressions
+                .iter()
+                .map(|(source, expression)| {
+                    let value = before.get(source).copied().unwrap_or(0.0);
+                    match override_mode(expression).as_str() {
+                        "block" if value > 0.0 => 1.0,
+                        "blend" => value,
+                        _ => 0.0,
                     }
-                } else if mode == "blend" {
-                    for name in names {
-                        let old = values.get(*name).copied().unwrap_or(0.0);
-                        values.insert((*name).into(), old * (1.0 - source_value));
-                    }
+                })
+                .fold(0.0_f32, f32::max);
+            for name in names {
+                if let Some(value) = values.get_mut(*name) {
+                    *value *= 1.0 - amount;
                 }
             }
         }
@@ -224,6 +227,53 @@ mod tests {
         assert_eq!(
             effective_morph_weights(node, None, 2, &[&vrm]),
             vec![1.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn overrides_take_the_strongest_amount_once() {
+        let node = NodeId::new();
+        let mut expressions = BTreeMap::new();
+        for (name, index) in [("happy", 0), ("sad", 1)] {
+            let mut source = expression(
+                MorphBind {
+                    node,
+                    index,
+                    weight: 0.0,
+                },
+                false,
+                "blend",
+            );
+            source.override_mouth = "blend".into();
+            expressions.insert(name.to_owned(), source);
+        }
+        expressions.insert(
+            "aa".into(),
+            expression(
+                MorphBind {
+                    node,
+                    index: 2,
+                    weight: 1.0,
+                },
+                false,
+                "none",
+            ),
+        );
+        let vrm = Vrm {
+            spec_version: "1.0".into(),
+            humanoid: BTreeMap::new(),
+            meta: Default::default(),
+            expressions,
+            expression_weights: BTreeMap::from([
+                ("happy".into(), 0.5),
+                ("sad".into(), 0.25),
+                ("aa".into(), 1.0),
+            ]),
+        };
+        // 1 - max(0.5, 0.25) = 0.5; a product would give 0.375.
+        assert_eq!(
+            effective_morph_weights(node, None, 3, &[&vrm]),
+            vec![0.0, 0.0, 0.5]
         );
     }
 }
