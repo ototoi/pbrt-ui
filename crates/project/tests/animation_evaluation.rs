@@ -9,6 +9,7 @@ fn clip() -> AnimationClip {
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![
                 AnimationKey {
@@ -300,6 +301,7 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Rotation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![AnimationKey {
                 time_seconds: 0.0,
@@ -352,5 +354,90 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
     assert_eq!(
         base.world_from_node[&shape_id].0[1], 1.0,
         "shear is not arbitrarily decomposed"
+    );
+}
+
+#[test]
+fn two_expressions_in_one_clip_both_animate() {
+    let mut document = ProjectDocument::new("expressions");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let mut group = Node::new(
+        "Face",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: Vec::new(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    group.animator = Some(Animator {
+        binding: "Face".into(),
+    });
+    let group_id = group.id;
+    scene.nodes.insert(group_id, group);
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
+        children.push(group_id);
+    }
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    let channel = |name: &str, value: f64| AnimationChannel {
+        target_path: Vec::new(),
+        property: AnimationProperty::Expression,
+        expression: Some(name.into()),
+        interpolation: AnimationInterpolation::Linear,
+        keys: vec![AnimationKey {
+            time_seconds: 0.0,
+            value: vec![value],
+            in_tangent: None,
+            out_tangent: None,
+        }],
+    };
+    let clip_id = AssetId::new();
+    document.folders.insert("Animations".into());
+    document.assets.insert(
+        clip_id,
+        Asset {
+            id: clip_id,
+            location: "Animations/Face.animclip".into(),
+            media_type: CLIP_MEDIA_TYPE.into(),
+            sha256: "0".repeat(64),
+            size: 0,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let clip = AnimationClip {
+        default_binding: None,
+        format: 1,
+        duration_seconds: 1.0,
+        channels: vec![channel("blink", 1.0), channel("happy", 0.5)],
+    };
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: None,
+            binding: "Face".into(),
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    let frame = prepared.sample(0.5);
+    assert!(
+        prepared.diagnostics().is_empty(),
+        "{:?}",
+        prepared.diagnostics()
+    );
+    assert_eq!(
+        frame.expression_weights[&group_id],
+        BTreeMap::from([("blink".to_owned(), 1.0), ("happy".to_owned(), 0.5)])
     );
 }

@@ -18,6 +18,7 @@ fn channel(property: AnimationProperty, keys: Vec<AnimationKey>) -> AnimationCha
     AnimationChannel {
         target_path: Vec::new(),
         property,
+        expression: None,
         interpolation: AnimationInterpolation::Linear,
         keys,
     }
@@ -411,6 +412,8 @@ fn write_frame(
                 start,
                 end,
                 world_from_node,
+                morph_weights: BTreeMap::new(),
+                expression_weights: BTreeMap::new(),
             },
         )
         .expect("frame writes");
@@ -684,6 +687,8 @@ fn area_light_inside_a_referenced_definition_uses_only_the_start_pose() {
                 start,
                 end: Some(end),
                 world_from_node,
+                morph_weights: BTreeMap::new(),
+                expression_weights: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -756,6 +761,8 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
                 start,
                 end: Some(end),
                 world_from_node: BTreeMap::new(),
+                morph_weights: BTreeMap::new(),
+                expression_weights: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -801,6 +808,8 @@ fn export_with_frame(fixture: &Fixture, start_time: f64, end_time: f64) -> Strin
         start: fixture.prepared.sample_export(start_time),
         end: Some(fixture.prepared.sample_export(end_time)),
         world_from_node: fixture.prepared.sample(start_time).world_from_node,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
     };
     let scene = pbrt_io::export_project(
         &fixture.snapshot,

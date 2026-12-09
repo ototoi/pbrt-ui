@@ -701,6 +701,8 @@ pub(crate) fn wire_diagnostic(
                 project::AnimationProperty::Rotation => "rotation",
                 project::AnimationProperty::Scale => "scale",
                 project::AnimationProperty::Fov => "fov",
+                project::AnimationProperty::MorphWeights => "morph_weights",
+                project::AnimationProperty::Expression => "expression",
             }
             .into()
         }),

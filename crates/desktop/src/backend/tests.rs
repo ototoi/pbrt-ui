@@ -4658,6 +4658,7 @@ fn animation_ready_display_with_timing(
         channels: vec![project::AnimationChannel {
             target_path: vec![],
             property: project::AnimationProperty::Translation,
+            expression: None,
             interpolation: project::AnimationInterpolation::Linear,
             keys: vec![
                 project::AnimationKey {

@@ -305,6 +305,7 @@ mod evaluation_tests {
         let linear = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: keys.clone(),
         };
@@ -323,6 +324,7 @@ mod evaluation_tests {
         let channel = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::CubicSpline,
             keys: vec![
                 key(0.0, &[0.0], &[0.0], &[1.0]),
@@ -375,6 +377,7 @@ mod evaluation_tests {
         AnimationChannel {
             target_path: Vec::new(),
             property,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: keys
                 .into_iter()
@@ -566,6 +569,7 @@ mod evaluation_tests {
         let cubic = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Rotation,
+            expression: None,
             interpolation: AnimationInterpolation::CubicSpline,
             keys: vec![
                 key(0.0, &a, &[0.0; 4], &[0.0; 4]),

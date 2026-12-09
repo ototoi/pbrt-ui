@@ -348,6 +348,7 @@ fn fixture_with_options(
             channels: vec![AnimationChannel {
                 target_path: Vec::new(),
                 property: AnimationProperty::Rotation,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: vec![
                     key(0.0, vec![0., 0., 0., 1.]),
@@ -492,6 +493,8 @@ fn frame_poses(prepared: &PreparedAnimation, start_time: f64, end_time: Option<f
         start,
         end,
         world_from_node,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
     }
 }
 

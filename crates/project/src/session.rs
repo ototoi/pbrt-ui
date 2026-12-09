@@ -818,7 +818,7 @@ impl ProjectSession {
             })
             .map(|lease| lease.asset())
             .collect::<BTreeSet<_>>();
-        let edited_timelines = self
+        let edited_payloads = self
             .live_payloads
             .iter()
             .filter_map(|(id, lease)| {
@@ -826,7 +826,7 @@ impl ProjectSession {
                     .assets
                     .get(id)
                     .is_some_and(|asset| {
-                        asset.media_type == TIMELINE_MEDIA_TYPE
+                        session_edited(asset)
                             && asset.sha256 == lease.sha256()
                             && asset.size == lease.size()
                     })
@@ -861,10 +861,10 @@ impl ProjectSession {
                 }
                 _ => BTreeMap::new(),
             };
-            // Unsaved timeline edits are the current record even while the old
-            // persisted body remains on disk. Other history leases stand in
+            // Unsaved timeline and clip edits are the current record even while
+            // the old persisted body remains on disk. Other history leases stand in
             // only when their file is gone.
-            held.retain(|id| edited_timelines.contains(id) || !files.contains_key(id));
+            held.retain(|id| edited_payloads.contains(id) || !files.contains_key(id));
             let missing = self
                 .document
                 .assets
@@ -881,7 +881,7 @@ impl ProjectSession {
                 let persisted = files.remove(&id);
                 let staged = match self.stage_asset_at(&asset, persisted.clone(), true) {
                     Err(error @ ProjectError::SourceChanged(_))
-                        if persisted.is_some() && asset.media_type == TIMELINE_MEDIA_TYPE =>
+                        if persisted.is_some() && session_edited(&asset) =>
                     {
                         return Err(error);
                     }
@@ -1612,7 +1612,29 @@ impl ProjectSession {
             .ok_or_else(|| invalid("timeline track not found"))?;
         let fps = timeline.fps.max(1);
         match operation {
-            CameraKeyOperation::Record { time_seconds } => {
+            CameraKeyOperation::Record { time_seconds }
+            | CameraKeyOperation::RecordExpression { time_seconds, .. } => {
+                let expression = match operation {
+                    CameraKeyOperation::RecordExpression { expression, .. } => Some(expression),
+                    _ => None,
+                };
+                let expression_value = if let Some(expression) = expression {
+                    let vrm = node(document, NodeLocation::Scene(scene_id), keyed_node)
+                        .and_then(|node| node.vrm.as_ref())
+                        .ok_or_else(|| invalid("expression keys need a VRM group"))?;
+                    if !vrm.expressions.contains_key(expression) {
+                        return Err(invalid("unknown VRM expression"));
+                    }
+                    // An expression never set is at rest.
+                    Some(
+                        vrm.expression_weights
+                            .get(expression)
+                            .copied()
+                            .unwrap_or(0.0),
+                    )
+                } else {
+                    None
+                };
                 let time = snap_key_time(*time_seconds, fps)?;
                 let placement_index = {
                     let track = &timeline.tracks[track_index];
@@ -1660,17 +1682,22 @@ impl ProjectSession {
                             created_items,
                         )?;
                         let values = node_key_values(document, scene_id, keyed_node, binding)?;
-                        if clip.channels.iter().any(|channel| {
-                            channel.target_path.is_empty()
-                                && values.properties().contains(&channel.property)
-                                && channel.interpolation != AnimationInterpolation::Linear
-                        }) {
+                        if expression.is_none()
+                            && clip.channels.iter().any(|channel| {
+                                channel.target_path.is_empty()
+                                    && values.properties().contains(&channel.property)
+                                    && channel.interpolation != AnimationInterpolation::Linear
+                            })
+                        {
                             return Err(invalid("keys can only be recorded into linear channels"));
                         }
-                        set_node_keys(&mut clip, clip_time, values);
+                        if let (Some(name), Some(value)) = (expression, expression_value) {
+                            set_expression_key(&mut clip, name, clip_time, value);
+                        } else {
+                            set_node_keys(&mut clip, clip_time, values);
+                        }
                         (clip_time, clip, Some(clip_id), false, duplicated)
                     } else {
-                        let values = node_key_values(document, scene_id, keyed_node, binding)?;
                         let clip_time = time;
                         let mut clip = AnimationClip {
                             default_binding: Some(binding.to_owned()),
@@ -1678,7 +1705,12 @@ impl ProjectSession {
                             duration_seconds: 0.0,
                             channels: Vec::new(),
                         };
-                        set_node_keys(&mut clip, clip_time, values);
+                        if let (Some(name), Some(value)) = (expression, expression_value) {
+                            set_expression_key(&mut clip, name, clip_time, value);
+                        } else {
+                            let values = node_key_values(document, scene_id, keyed_node, binding)?;
+                            set_node_keys(&mut clip, clip_time, values);
+                        }
                         (clip_time, clip, None, true, false)
                     };
                 let mut placement = match original_placement.clone() {
@@ -7313,6 +7345,7 @@ fn is_key_property(property: AnimationProperty) -> bool {
             | AnimationProperty::Rotation
             | AnimationProperty::Scale
             | AnimationProperty::Fov
+            | AnimationProperty::Expression
     )
 }
 
@@ -7327,6 +7360,7 @@ fn upsert_key(clip: &mut AnimationClip, property: AnimationProperty, time: f64, 
             clip.channels.push(AnimationChannel {
                 target_path: Vec::new(),
                 property,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: Vec::new(),
             });
@@ -7371,6 +7405,46 @@ fn set_node_keys(clip: &mut AnimationClip, time: f64, values: NodeKeyValues) {
     upsert_key(clip, AnimationProperty::Scale, time, values.scale.to_vec());
     if let Some(fov) = values.fov {
         upsert_key(clip, AnimationProperty::Fov, time, vec![fov]);
+    }
+}
+
+fn set_expression_key(clip: &mut AnimationClip, expression: &str, time: f64, value: f32) {
+    let channel = match clip.channels.iter_mut().find(|channel| {
+        channel.target_path.is_empty()
+            && channel.property == AnimationProperty::Expression
+            && channel.expression.as_deref() == Some(expression)
+    }) {
+        Some(channel) => channel,
+        None => {
+            clip.channels.push(AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Expression,
+                expression: Some(expression.to_owned()),
+                interpolation: AnimationInterpolation::Linear,
+                keys: Vec::new(),
+            });
+            clip.channels.last_mut().expect("just pushed")
+        }
+    };
+    if let Some(key) = channel
+        .keys
+        .iter_mut()
+        .find(|key| (key.time_seconds - time).abs() < 1e-9)
+    {
+        key.value = vec![f64::from(value)];
+        key.in_tangent = None;
+        key.out_tangent = None;
+    } else {
+        let index = channel.keys.partition_point(|key| key.time_seconds < time);
+        channel.keys.insert(
+            index,
+            AnimationKey {
+                time_seconds: time,
+                value: vec![f64::from(value)],
+                in_tangent: None,
+                out_tangent: None,
+            },
+        );
     }
 }
 
@@ -7515,4 +7589,10 @@ fn bump(revision: &Revision) -> Result<Revision> {
         .checked_add(1)
         .map(Revision::from_u64)
         .ok_or_else(|| invalid("record edition overflow"))
+}
+
+/// Payloads the session rewrites itself: their staged bytes win over the
+/// saved file until the next save.
+fn session_edited(asset: &Asset) -> bool {
+    asset.media_type == TIMELINE_MEDIA_TYPE || asset.media_type == CLIP_MEDIA_TYPE
 }

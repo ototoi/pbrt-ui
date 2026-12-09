@@ -525,6 +525,13 @@ fn key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperat
         dto::CameraKeyOperation::Record { time_seconds } => {
             project::CameraKeyOperation::Record { time_seconds }
         }
+        dto::CameraKeyOperation::RecordExpression {
+            time_seconds,
+            expression,
+        } => project::CameraKeyOperation::RecordExpression {
+            time_seconds,
+            expression,
+        },
         dto::CameraKeyOperation::Delete { time_seconds } => {
             project::CameraKeyOperation::Delete { time_seconds }
         }

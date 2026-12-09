@@ -34,6 +34,8 @@ pub enum AnimationProperty {
     Rotation,
     Scale,
     Fov,
+    MorphWeights,
+    Expression,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub struct AnimationChannel {
     /// Node labels from the Animator node, inclusive. Empty addresses its root.
     pub target_path: Vec<String>,
     pub property: AnimationProperty,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
     pub interpolation: AnimationInterpolation,
     pub keys: Vec<AnimationKey>,
 }
@@ -111,9 +115,20 @@ pub struct AnimationTimeline {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {
-    Record { time_seconds: f64 },
-    Delete { time_seconds: f64 },
-    Move { from_seconds: f64, to_seconds: f64 },
+    Record {
+        time_seconds: f64,
+    },
+    RecordExpression {
+        time_seconds: f64,
+        expression: String,
+    },
+    Delete {
+        time_seconds: f64,
+    },
+    Move {
+        from_seconds: f64,
+        to_seconds: f64,
+    },
 }
 
 /// One undoable edit of a timeline payload. The session applies it to the
@@ -362,8 +377,22 @@ impl AnimationClip {
         finite_nonnegative(self.duration_seconds, "clip duration")?;
         let mut targets = BTreeSet::new();
         for channel in &self.channels {
+            if (channel.property == AnimationProperty::Expression) != channel.expression.is_some()
+                || channel
+                    .expression
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(invalid(
+                    "expression channels require a nonempty expression name",
+                ));
+            }
             if channel.keys.is_empty()
-                || !targets.insert((channel.target_path.clone(), channel.property))
+                || !targets.insert((
+                    channel.target_path.clone(),
+                    channel.property,
+                    channel.expression.clone(),
+                ))
             {
                 return Err(invalid("animation channel is empty or duplicated"));
             }
@@ -371,6 +400,10 @@ impl AnimationClip {
                 AnimationProperty::Rotation => 4,
                 AnimationProperty::Fov => 1,
                 AnimationProperty::Translation | AnimationProperty::Scale => 3,
+                AnimationProperty::MorphWeights => {
+                    channel.keys.first().map_or(0, |key| key.value.len())
+                }
+                AnimationProperty::Expression => 1,
             };
             let mut previous = None;
             for key in &channel.keys {
@@ -386,6 +419,11 @@ impl AnimationClip {
                 if key.value.len() != dimension || !key.value.iter().all(|v| v.is_finite()) {
                     return Err(invalid(
                         "animation key value has an invalid dimension or non-finite value",
+                    ));
+                }
+                if channel.property == AnimationProperty::MorphWeights && dimension == 0 {
+                    return Err(invalid(
+                        "morph weight animation must have at least one target",
                     ));
                 }
                 if channel.property == AnimationProperty::Rotation

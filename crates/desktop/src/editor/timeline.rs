@@ -191,6 +191,7 @@ pub(super) fn key_times(clip: &project::AnimationClip) -> Vec<f64> {
                     | project::AnimationProperty::Rotation
                     | project::AnimationProperty::Scale
                     | project::AnimationProperty::Fov
+                    | project::AnimationProperty::Expression
             )
         {
             continue;
@@ -2407,6 +2408,7 @@ mod tests {
 
     fn channel(property: project::AnimationProperty, times: &[f64]) -> project::AnimationChannel {
         project::AnimationChannel {
+            expression: None,
             target_path: Vec::new(),
             property,
             interpolation: project::AnimationInterpolation::Linear,
@@ -2436,6 +2438,7 @@ mod tests {
         clip.channels.push(project::AnimationChannel {
             target_path: vec!["Child".into()],
             property: project::AnimationProperty::Fov,
+            expression: None,
             interpolation: project::AnimationInterpolation::Linear,
             keys: vec![project::AnimationKey {
                 time_seconds: 0.25,

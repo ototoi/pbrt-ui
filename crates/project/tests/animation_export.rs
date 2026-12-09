@@ -24,6 +24,7 @@ fn channel(property: AnimationProperty, keys: Vec<AnimationKey>) -> AnimationCha
     AnimationChannel {
         target_path: Vec::new(),
         property,
+        expression: None,
         interpolation: AnimationInterpolation::Linear,
         keys,
     }
