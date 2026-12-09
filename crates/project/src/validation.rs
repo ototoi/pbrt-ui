@@ -308,7 +308,7 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
 
 fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
-    // Definition roots are checked in validate_definitions; an unpacked
+    // Definition nodes are checked in validate_definitions; an unpacked
     // group carries the humanoid into its scene.
     if let Some(vrm) = &node.vrm
         && !doc.definition_nodes.contains_key(&node.id)
@@ -687,10 +687,11 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                 _ => {}
             }
         }
-        if let Some(vrm) = doc
-            .definition_nodes
-            .get(&root)
-            .and_then(|node| node.vrm.as_ref())
+        // Any node of the definition may carry the VRM humanoid (a copied
+        // unpacked group sits below the new root); its bones stay inside.
+        for vrm in definition_nodes
+            .iter()
+            .filter_map(|id| doc.definition_nodes[id].vrm.as_ref())
         {
             if !vrm.humanoid.contains_key("hips") {
                 return Err(invalid("VRM humanoid is missing required hips bone"));
@@ -704,14 +705,6 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     "VRM humanoid bone `{bone}` references node {id} outside its Object Definition"
                 )));
             }
-        }
-        if definition_nodes
-            .iter()
-            .any(|id| *id != root && doc.definition_nodes[id].vrm.is_some())
-        {
-            return Err(invalid(
-                "VRM metadata is only supported on Object Definition roots",
-            ));
         }
     }
     if seen.len() != doc.definition_nodes.len() {

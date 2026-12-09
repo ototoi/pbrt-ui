@@ -223,6 +223,7 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
             parent_camera: None,
         },
     );
+    let root_id = root.id;
     root.vrm = Some(project::Vrm {
         spec_version: "1.0".into(),
         humanoid: [("hips".to_owned(), hip.id)].into(),
@@ -278,6 +279,30 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
         copied_hip.id
     );
     session.document().validate().unwrap();
+
+    // The unpacked group can become an Object Definition again.
+    let group = copied_root.id;
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CopyObjectDefinition {
+                node: group,
+                folder: "Objects".into(),
+                label: Some("Rig again".into()),
+            }],
+        )
+        .unwrap();
+    let document = session.document();
+    let copied = document
+        .definition_nodes
+        .values()
+        .find(|node| node.vrm.is_some() && node.id != root_id)
+        .unwrap();
+    assert!(
+        document
+            .definition_nodes
+            .contains_key(&copied.vrm.as_ref().unwrap().humanoid["hips"])
+    );
 }
 
 #[test]
