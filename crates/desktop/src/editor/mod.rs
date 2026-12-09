@@ -336,6 +336,9 @@ struct EditorPanel {
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
     /// The Animator component's binding field, keyed by node and binding.
     animator_input: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
+    /// The selected node's VRM expression and morph weight sliders, keyed by
+    /// node, control and value so they survive renders until the value moves.
+    weight_sliders: Vec<(String, Entity<gpui_kit::component::slider::SliderState>)>,
     /// The Inspector header's label field.
     label_input: Option<(
         String,

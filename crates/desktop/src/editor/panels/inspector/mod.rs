@@ -421,6 +421,79 @@ impl EditorPanel {
         }
         self.transform_forms = transforms;
 
+        // Expression and morph weight sliders: built once per value, applied on release.
+        let node = details["node"]["node_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let mut sliders = Vec::new();
+        for component in details["node"]["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let controls: Vec<(String, f64, Value)> = match component["kind"].as_str() {
+                Some("vrm") => component["expressions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|expression| {
+                        let name = expression["name"].as_str()?.to_owned();
+                        Some((
+                            format!("expression:{name}"),
+                            expression["weight"].as_f64().unwrap_or(0.),
+                            serde_json::json!({"kind":"set_vrm_expression_weight",
+                                "node_id":node,"expression":name}),
+                        ))
+                    })
+                    .collect(),
+                Some("morph_weights") => component["values"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        let index = item["index"].as_u64().unwrap_or(0);
+                        (
+                            format!("morph:{index}"),
+                            item["weight"].as_f64().unwrap_or(0.),
+                            serde_json::json!({"kind":"set_morph_weight",
+                                "node_id":node,"index":index}),
+                        )
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (control, weight, edit) in controls {
+                let key = weight_slider_key(&node, &control, weight);
+                if let Some(kept) = self.weight_sliders.iter().find(|(old, _)| *old == key) {
+                    sliders.push(kept.clone());
+                    continue;
+                }
+                let slider = cx.new(|_| {
+                    gpui_kit::component::slider::SliderState::new()
+                        .min(0.)
+                        .max(1.)
+                        .step(0.01)
+                        .default_value(weight as f32)
+                });
+                let session = self.session.clone();
+                cx.subscribe(
+                    &slider,
+                    move |_, _, event: &gpui_kit::component::slider::SliderEvent, cx| {
+                        if matches!(event, gpui_kit::component::slider::SliderEvent::Release(_)) {
+                            let mut edit = edit.clone();
+                            edit["weight"] =
+                                crate::editor::colour_wheel::slider_value(event).into();
+                            project::apply(&session, "weight-slider", edit, cx);
+                        }
+                    },
+                )
+                .detach();
+                sliders.push((key, slider));
+            }
+        }
+        self.weight_sliders = sliders;
+
         // Animator binding: Enter or blur rebinds; tracks keep their names.
         let animator = details["node"]["components"]
             .as_array()
@@ -651,4 +724,10 @@ impl EditorPanel {
             .child(body)
             .into_any_element()
     }
+}
+
+/// A weight slider's cache key: a new value (an undo, another client) builds
+/// a fresh slider at that value.
+pub(super) fn weight_slider_key(node: &str, control: &str, weight: f64) -> String {
+    format!("{node}:{control}:{weight}")
 }
