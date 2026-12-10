@@ -244,6 +244,7 @@ fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
             },
         )]),
         expression_weights: Default::default(),
+        spring_bone: None,
     });
     let definition = Resource {
         id: ResourceId::new(),

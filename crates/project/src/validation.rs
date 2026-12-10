@@ -748,6 +748,85 @@ fn validate_vrm_expressions(vrm: &crate::Vrm, members: &BTreeSet<NodeId>) -> Res
             }
         }
     }
+    if let Some(spring_bone) = &vrm.spring_bone {
+        validate_vrm_spring_bone(spring_bone, members)?;
+    }
+    Ok(())
+}
+
+fn validate_vrm_spring_bone(
+    spring_bone: &crate::VrmSpringBone,
+    members: &BTreeSet<NodeId>,
+) -> Result<()> {
+    let finite = |values: &[f64]| values.iter().all(|v| v.is_finite());
+    for collider in &spring_bone.colliders {
+        if !members.contains(&collider.node) {
+            return Err(invalid(
+                "VRM spring collider references a node outside its definition or scene",
+            ));
+        }
+        let valid = match &collider.shape {
+            crate::SpringShape::Sphere { offset, radius } => {
+                finite(offset) && radius.is_finite() && *radius >= 0.0
+            }
+            crate::SpringShape::Capsule {
+                offset,
+                radius,
+                tail,
+            } => finite(offset) && finite(tail) && radius.is_finite() && *radius >= 0.0,
+        };
+        if !valid {
+            return Err(invalid("VRM spring collider shape is invalid"));
+        }
+    }
+    if spring_bone
+        .collider_groups
+        .iter()
+        .flatten()
+        .any(|index| *index >= spring_bone.colliders.len())
+    {
+        return Err(invalid("VRM spring collider group index is out of range"));
+    }
+    for spring in &spring_bone.springs {
+        if spring.joints.len() < 2 {
+            return Err(invalid("a VRM spring needs at least two joints"));
+        }
+        if spring
+            .collider_groups
+            .iter()
+            .any(|index| *index >= spring_bone.collider_groups.len())
+        {
+            return Err(invalid("VRM spring collider group is out of range"));
+        }
+        if spring
+            .center
+            .is_some_and(|center| !members.contains(&center))
+        {
+            return Err(invalid(
+                "VRM spring center references a node outside its definition or scene",
+            ));
+        }
+        for joint in &spring.joints {
+            if !members.contains(&joint.node) {
+                return Err(invalid(
+                    "VRM spring joint references a node outside its definition or scene",
+                ));
+            }
+            if !finite(&[
+                joint.hit_radius,
+                joint.stiffness,
+                joint.gravity_power,
+                joint.drag_force,
+            ]) || !finite(&joint.gravity_dir)
+                || joint.hit_radius < 0.0
+                || joint.stiffness < 0.0
+                || joint.gravity_power < 0.0
+                || !(0.0..=1.0).contains(&joint.drag_force)
+            {
+                return Err(invalid("VRM spring joint settings are invalid"));
+            }
+        }
+    }
     Ok(())
 }
 

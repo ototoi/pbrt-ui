@@ -27,6 +27,7 @@ mod references;
 mod session;
 pub mod skinning;
 mod spectrum_data;
+pub mod spring_bone;
 mod store;
 mod temp_stage;
 pub use temp_stage::{Stage, jobs_tempdir_in, viewer_tempdir_in};

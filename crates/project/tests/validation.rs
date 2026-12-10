@@ -640,6 +640,7 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         meta: VrmMeta::default(),
         expressions: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
+        spring_bone: None,
     });
     assert!(
         missing_hips
@@ -667,6 +668,7 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         meta: VrmMeta::default(),
         expressions: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
+        spring_bone: None,
     });
     assert!(
         foreign
@@ -675,4 +677,54 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
             .to_string()
             .contains("outside its Object Definition")
     );
+}
+
+#[test]
+fn vrm_spring_joints_must_stay_inside_their_object_definition() {
+    let mut document = ProjectDocument::new("VRM spring");
+    let (_, root) = object_definition(&mut document);
+    let (other_definition, other_root) = object_definition(&mut document);
+    document
+        .resources
+        .get_mut(&other_definition)
+        .unwrap()
+        .location = "Objects/other.object".into();
+    let own = match &document.definition_nodes[&root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let foreign = match &document.definition_nodes[&other_root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let joint = |node| project::SpringJoint {
+        node,
+        hit_radius: 0.0,
+        stiffness: 1.0,
+        gravity_power: 0.0,
+        gravity_dir: [0.0, -1.0, 0.0],
+        drag_force: 0.5,
+    };
+    let vrm = |tail| Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), own)]),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: Some(project::VrmSpringBone {
+            colliders: Vec::new(),
+            collider_groups: Vec::new(),
+            springs: vec![project::Spring {
+                name: None,
+                joints: vec![joint(root), joint(tail)],
+                collider_groups: Vec::new(),
+                center: None,
+            }],
+        }),
+    };
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(own));
+    document.validate().unwrap();
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(foreign));
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("spring joint"), "{error}");
 }

@@ -204,6 +204,7 @@ mod tests {
             meta: Default::default(),
             expressions,
             expression_weights: BTreeMap::from([("happy".into(), 0.7), ("aa".into(), 0.8)]),
+            spring_bone: None,
         };
         let weights = effective_morph_weights(
             node,
@@ -249,6 +250,7 @@ mod tests {
             meta: Default::default(),
             expressions,
             expression_weights: BTreeMap::from([("happy".into(), 1.0), ("blink".into(), 0.9)]),
+            spring_bone: None,
         };
         assert_eq!(
             effective_morph_weights(node, None, 2, &[(NodeId::new(), &vrm)], None, None),
@@ -295,6 +297,7 @@ mod tests {
                 ("sad".into(), 0.25),
                 ("aa".into(), 1.0),
             ]),
+            spring_bone: None,
         };
         // 1 - max(0.5, 0.25) = 0.5; a product would give 0.375.
         assert_eq!(

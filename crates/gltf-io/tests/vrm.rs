@@ -165,3 +165,52 @@ fn imports_morph_targets_weights_and_expands_vrm_binds_per_primitive() {
     assert_eq!(mesh.morph_targets[0].name, "smile");
     assert_eq!(mesh.morph_targets[0].positions[0], [0.0, 0.0, 1.0]);
 }
+
+#[test]
+fn imports_spring_bones_and_skips_springs_outside_the_scene() {
+    let mut root = json!({"asset":{"version":"2.0"},
+        "nodes":[{"name":"Hips","children":[1]},{"name":"Hair","translation":[0,1,0],"children":[2]},{"name":"HairTip","translation":[0,0.2,0]}],
+        "scenes":[{"nodes":[0]}],"scene":0});
+    root["extensionsUsed"] = json!(["VRMC_vrm", "VRMC_springBone"]);
+    root["extensions"] = json!({
+        "VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}}}},
+        "VRMC_springBone":{"specVersion":"1.0",
+            "colliders":[{"node":0,"shape":{"sphere":{"offset":[0,0.5,0],"radius":0.1}}},{"node":9,"shape":{"sphere":{"radius":1}}}],
+            "colliderGroups":[{"colliders":[0,1]}],
+            "springs":[
+                {"name":"hair","joints":[{"node":1,"stiffness":2.0,"dragForce":3.0},{"node":2}],"colliderGroups":[0],"center":0},
+                {"joints":[{"node":1},{"node":9}]}
+            ]}
+    });
+    let result = import(root, "springs.vrm").unwrap();
+    let document = result.prepared.document();
+    let vrm = document
+        .definition_nodes
+        .values()
+        .find_map(|node| node.vrm.as_ref())
+        .unwrap();
+    let spring_bone = vrm.spring_bone.as_ref().unwrap();
+    // The collider and the spring naming node 9 are dropped; the group keeps the rest.
+    assert_eq!(spring_bone.colliders.len(), 1);
+    assert_eq!(spring_bone.collider_groups, vec![vec![0]]);
+    assert_eq!(spring_bone.springs.len(), 1);
+    let spring = &spring_bone.springs[0];
+    assert_eq!(spring.name.as_deref(), Some("hair"));
+    assert_eq!(spring.collider_groups, vec![0]);
+    assert_eq!(
+        document.definition_nodes[&spring.center.unwrap()].label,
+        "Hips"
+    );
+    let hair = &document.definition_nodes[&spring.joints[0].node];
+    assert_eq!(hair.label, "Hair");
+    let joint = &spring.joints[0];
+    assert_eq!(joint.stiffness, 2.0);
+    // Out of range drag is clamped; the gravity default is unit length.
+    assert_eq!(joint.drag_force, 1.0);
+    let g = joint.gravity_dir;
+    assert!(((g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt() - 1.0).abs() < 1e-9);
+    let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"vrm_springs_skipped"));
+    assert!(!codes.contains(&"vrm_extension_skipped"));
+    assert!(codes.contains(&"vrm_spring_center_ignored"));
+}

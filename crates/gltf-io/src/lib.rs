@@ -313,12 +313,10 @@ pub fn prepare(
         let (mut resource, mut root) =
             nodes::object_definition(label.clone(), built.roots, &mut built.nodes);
         if scene_index == 0 && raw_json.pointer("/extensions/VRMC_vrm").is_some() {
-            root.vrm = Some(read_vrm(
-                &raw_json,
-                &built.node_map,
-                &built.shapes,
-                &mut diagnostics,
-            )?);
+            let mut vrm = read_vrm(&raw_json, &built.node_map, &built.shapes, &mut diagnostics)?;
+            vrm.spring_bone =
+                read_spring_bone(&raw_json, &built.node_map, &basis, &mut diagnostics);
+            root.vrm = Some(vrm);
         }
         root.animator = Some(project::Animator {
             binding: title.clone(),
@@ -385,14 +383,15 @@ fn parse(
             )));
         }
     }
-    for name in ["VRMC_springBone", "VRMC_node_constraint"] {
-        if used.iter().any(|value| value.as_str() == Some(name)) {
-            warn.push(project::ImportDiagnostic::warning(
-                "vrm_extension_skipped",
-                format!("{name} is not supported and was skipped."),
-                None,
-            ));
-        }
+    if used
+        .iter()
+        .any(|value| value.as_str() == Some("VRMC_node_constraint"))
+    {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_extension_skipped",
+            "VRMC_node_constraint is not supported and was skipped.",
+            None,
+        ));
     }
     if value.pointer("/extensions/VRMC_vrm/lookAt").is_some()
         || value.pointer("/extensions/VRMC_vrm/firstPerson").is_some()
@@ -719,6 +718,169 @@ fn read_vrm(
         meta: metadata,
         expressions,
         expression_weights: std::collections::BTreeMap::new(),
+        spring_bone: None,
+    })
+}
+
+/// `VRMC_springBone` 1.0 with its nodes resolved and its vectors in the
+/// import's basis. A spring or collider naming a node outside the imported
+/// scene is skipped with a warning; values out of range are clamped as the
+/// spec's defaults and limits say.
+fn read_spring_bone(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+    basis: &axis::BasisChange,
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Option<project::VrmSpringBone> {
+    use serde_json::Value;
+    let extension = value.pointer("/extensions/VRMC_springBone")?;
+    let node = |entry: &Value| {
+        entry
+            .get("node")
+            .and_then(Value::as_u64)
+            .and_then(|index| node_map.get(&(index as usize)).copied())
+    };
+    let number = |entry: &Value, key: &str, default: f64| {
+        entry
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
+    };
+    let vector = |entry: &Value, key: &str, default: [f64; 3]| {
+        entry
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|items| items.len() == 3)
+            .and_then(|items| {
+                let v: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
+                (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
+            })
+            .unwrap_or(default)
+    };
+    let array = |key: &str| {
+        extension
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut skipped = 0usize;
+    // Old collider index -> kept index, so groups follow skipped colliders.
+    let mut collider_index = std::collections::BTreeMap::new();
+    let mut colliders = Vec::new();
+    for (index, entry) in array("colliders").iter().enumerate() {
+        let Some(node) = node(entry) else {
+            skipped += 1;
+            continue;
+        };
+        let shape = if let Some(sphere) = entry.pointer("/shape/sphere") {
+            project::SpringShape::Sphere {
+                offset: basis.vector(vector(sphere, "offset", [0.0; 3])),
+                radius: number(sphere, "radius", 0.0).max(0.0),
+            }
+        } else if let Some(capsule) = entry.pointer("/shape/capsule") {
+            project::SpringShape::Capsule {
+                offset: basis.vector(vector(capsule, "offset", [0.0; 3])),
+                radius: number(capsule, "radius", 0.0).max(0.0),
+                tail: basis.vector(vector(capsule, "tail", [0.0; 3])),
+            }
+        } else {
+            skipped += 1;
+            continue;
+        };
+        collider_index.insert(index, colliders.len());
+        colliders.push(project::SpringCollider { node, shape });
+    }
+    let collider_groups: Vec<Vec<usize>> = array("colliderGroups")
+        .iter()
+        .map(|group| {
+            group
+                .get("colliders")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|index| collider_index.get(&(index as usize)).copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut springs = Vec::new();
+    for entry in array("springs") {
+        let joints: Option<Vec<project::SpringJoint>> = entry
+            .get("joints")
+            .and_then(Value::as_array)
+            .and_then(|joints| {
+                joints
+                    .iter()
+                    .map(|joint| {
+                        Some(project::SpringJoint {
+                            node: node(joint)?,
+                            hit_radius: number(joint, "hitRadius", 0.0).max(0.0),
+                            stiffness: number(joint, "stiffness", 1.0).max(0.0),
+                            gravity_power: number(joint, "gravityPower", 0.0).max(0.0),
+                            gravity_dir: basis.vector(vector(
+                                joint,
+                                "gravityDir",
+                                [0.0, -1.0, 0.0],
+                            )),
+                            drag_force: number(joint, "dragForce", 0.5).clamp(0.0, 1.0),
+                        })
+                    })
+                    .collect()
+            });
+        let Some(joints) = joints.filter(|joints| joints.len() >= 2) else {
+            skipped += 1;
+            continue;
+        };
+        let center = entry
+            .get("center")
+            .map(|index| node(&serde_json::json!({ "node": index })));
+        if center == Some(None) {
+            skipped += 1;
+            continue;
+        }
+        springs.push(project::Spring {
+            name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
+            joints,
+            collider_groups: entry
+                .get("colliderGroups")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .map(|index| index as usize)
+                        .filter(|index| *index < collider_groups.len())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            center: center.flatten(),
+        });
+    }
+    if skipped > 0 {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_springs_skipped",
+            format!(
+                "{skipped} VRM spring(s) or collider(s) name a node outside the imported scene or have no shape, and were skipped."
+            ),
+            None,
+        ));
+    }
+    if springs.iter().any(|spring| spring.center.is_some()) {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_spring_center_ignored",
+            "Some VRM springs set a center node; spring bones are simulated in world space.",
+            None,
+        ));
+    }
+    (!springs.is_empty()).then_some(project::VrmSpringBone {
+        colliders,
+        collider_groups,
+        springs,
     })
 }
 
