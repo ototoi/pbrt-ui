@@ -151,6 +151,40 @@ fn hips_translation_scales_by_hips_height() {
 }
 
 #[test]
+fn hips_at_the_target_origin_keep_the_motion_unscaled() {
+    let motion = VrmaMotion {
+        bones: BTreeMap::from([(
+            "hips".to_owned(),
+            RestBone {
+                world: Mat4::translation(0., 1.0, 0.),
+                parent_frame: Mat4::identity(),
+            },
+        )]),
+        hips_translation: Some(keys(&[vec![0., 1.0, 0.], vec![0.5, 1.0, 0.]])),
+        ..Default::default()
+    };
+    // A model whose origin is its hips: height 0 must not collapse the keys.
+    let target = target(vec![(
+        "hips",
+        RestBone {
+            world: Mat4::identity(),
+            parent_frame: Mat4::identity(),
+        },
+    )]);
+    let (clip, _) = retarget(&motion, &target);
+    let values = clip.channels[0]
+        .keys
+        .iter()
+        .map(|key| key.value.clone())
+        .collect::<Vec<_>>();
+    for (value, expected) in values.iter().zip([[0., 1.0, 0.], [0.5, 1.0, 0.]]) {
+        for (a, b) in value.iter().zip(expected) {
+            assert!((a - b).abs() < 1e-9, "{values:?}");
+        }
+    }
+}
+
+#[test]
 fn missing_bones_and_expressions_are_reported() {
     let motion = VrmaMotion {
         rotations: BTreeMap::from([("leftToes".to_owned(), keys(&[vec![0., 0., 0., 1.]]))]),
