@@ -629,6 +629,10 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             binding,
             operation: key_operation(operation),
         },
+        dto::ProjectEdit::BakeSpringBones { timeline, group } => Edit::BakeSpringBones {
+            timeline: project::AssetId(timeline),
+            group: project::NodeId(group),
+        },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {

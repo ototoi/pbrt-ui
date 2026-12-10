@@ -214,6 +214,13 @@ pub enum Edit {
         binding: String,
         operation: CameraKeyOperation,
     },
+    /// Simulate the VRM group's spring bones over the timeline and put the
+    /// swing on its own track, `<group binding>.springs`, bound to an
+    /// Animator added on the armature root. Baking again replaces the clip.
+    BakeSpringBones {
+        timeline: AssetId,
+        group: NodeId,
+    },
     SetAnimator {
         node: NodeId,
         animator: Option<Animator>,
@@ -1583,6 +1590,129 @@ impl ProjectSession {
         Ok((copy.id, clip, true))
     }
 
+    /// [`Edit::BakeSpringBones`]; returns the armature root it bound.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_spring_bake(
+        &self,
+        document: &mut ProjectDocument,
+        timeline_id: AssetId,
+        group: NodeId,
+        scene_id: SceneId,
+        staged_payloads: &mut Vec<Arc<PayloadLease>>,
+        asset_records: &mut BTreeSet<AssetId>,
+        created_items: &mut Vec<ItemId>,
+    ) -> Result<NodeId> {
+        let current_timeline = document
+            .assets
+            .get(&timeline_id)
+            .cloned()
+            .ok_or_else(|| invalid("missing timeline asset"))?;
+        if current_timeline.media_type != TIMELINE_MEDIA_TYPE {
+            return Err(invalid("asset is not an animation timeline"));
+        }
+        let mut timeline = self.timeline_for_edit(&current_timeline, staged_payloads)?;
+        let group_binding = node(document, NodeLocation::Scene(scene_id), group)
+            .and_then(|node| node.animator.as_ref())
+            .map(|animator| animator.binding.clone())
+            .ok_or_else(|| invalid("spring bones need a VRM group with an Animator"))?;
+        let binding = format!("{group_binding}.springs");
+        // Simulate under every other track, so the old swing does not feed back.
+        let mut others = timeline.clone();
+        others.tracks.retain(|track| track.binding != binding);
+        let ids = others
+            .tracks
+            .iter()
+            .flat_map(|track| &track.placements)
+            .map(|placement| placement.clip)
+            .collect();
+        let clips = self.animation_clips_for_edit(document, ids, staged_payloads)?;
+        let baked = {
+            let view = document.scene_view(Some(scene_id))?;
+            crate::spring_bone::bake(&view, &others, &clips, group, &binding)?
+        };
+        let (root, _) = node_mut(document, Some(scene_id), baked.root)?;
+        match &root.animator {
+            Some(animator) if animator.binding != binding => {
+                return Err(invalid(
+                    "the armature root already has another Animator binding",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                root.animator = Some(Animator {
+                    binding: binding.clone(),
+                })
+            }
+        }
+        let mut clip = baked.clip;
+        clip.default_binding = Some(binding.clone());
+        let track_index = match timeline.tracks.iter().position(|t| t.binding == binding) {
+            Some(index) => index,
+            None => {
+                timeline.tracks.push(AnimationTrack {
+                    binding: binding.clone(),
+                    name: None,
+                    placements: Vec::new(),
+                });
+                timeline.tracks.len() - 1
+            }
+        };
+        // Overwrite the clip of an earlier bake when nothing else uses it.
+        let reusable = match timeline.tracks[track_index].placements.as_slice() {
+            [placement]
+                if !Self::clip_is_shared(document, timeline_id, &timeline, placement.clip) =>
+            {
+                document
+                    .assets
+                    .get(&placement.clip)
+                    .filter(|asset| asset.media_type == CLIP_MEDIA_TYPE)
+                    .cloned()
+            }
+            _ => None,
+        };
+        let clip_id = if let Some(asset) = reusable {
+            let updated = self.stage_clip_payload(&asset, &clip, staged_payloads)?;
+            document.assets.insert(asset.id, updated);
+            asset_records.insert(asset.id);
+            asset.id
+        } else {
+            let folder = current_timeline
+                .location
+                .rsplit_once('/')
+                .map(|(folder, _)| folder)
+                .unwrap_or("");
+            let mut namer = crate::layout::LocationNamer::new();
+            for scene in document.scenes.values() {
+                namer.reserve(&scene.location);
+            }
+            for resource in document.resources.values() {
+                namer.reserve(&resource.location);
+            }
+            for asset in document.assets.values() {
+                namer.reserve(&asset.location);
+            }
+            let location = namer.take(folder, &binding, "animclip");
+            let asset = self.stage_new_clip(location, &clip, staged_payloads)?;
+            document.assets.insert(asset.id, asset.clone());
+            asset_records.insert(asset.id);
+            created_items.push(ItemId::Asset(asset.id));
+            asset.id
+        };
+        timeline.tracks[track_index].placements = vec![AnimationPlacement {
+            id: uuid::Uuid::new_v4(),
+            clip: clip_id,
+            start_seconds: 0.0,
+            source_start_seconds: 0.0,
+            duration_seconds: clip.duration_seconds,
+        }];
+        timeline.duration_seconds = timeline.duration_seconds.max(clip.duration_seconds);
+        let updated =
+            self.stage_timeline_payload(document, &current_timeline, &timeline, staged_payloads)?;
+        document.assets.insert(timeline_id, updated);
+        asset_records.insert(timeline_id);
+        Ok(baked.root)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_key_edit(
         &self,
@@ -2538,6 +2668,19 @@ impl ProjectSession {
                         &mut asset_records,
                         &mut created_items,
                     )?;
+                }
+                Edit::BakeSpringBones { timeline, group } => {
+                    let scene = active.ok_or_else(|| invalid("no active scene"))?;
+                    let root = self.apply_spring_bake(
+                        &mut document,
+                        *timeline,
+                        *group,
+                        scene,
+                        &mut staged_payloads,
+                        &mut asset_records,
+                        &mut created_items,
+                    )?;
+                    node_ids.insert(root, NodeLocation::Scene(scene));
                 }
                 Edit::SetAnimator {
                     node,

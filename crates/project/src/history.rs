@@ -154,6 +154,7 @@ impl Edit {
             Self::SetAnimationTimeline { .. } => "set_animation_timeline",
             Self::EditAnimationTimeline { .. } => "edit_animation_timeline",
             Self::EditCameraKeys { .. } => "edit_camera_keys",
+            Self::BakeSpringBones { .. } => "bake_spring_bones",
             Self::SetAnimator { .. } => "set_animator",
             Self::CreateAnimationTimeline { .. } => "create_animation_timeline",
             Self::CreatePreset { .. } => "create_preset",

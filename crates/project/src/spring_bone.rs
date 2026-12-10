@@ -234,6 +234,149 @@ impl SpringSimulation {
     }
 }
 
+/// The swing of one VRM group's springs over a timeline, as one clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpringBake {
+    /// The armature root that carries the clip's Animator.
+    pub root: NodeId,
+    pub clip: crate::AnimationClip,
+    /// Springs left out, with why.
+    pub skipped: Vec<String>,
+}
+
+/// Simulate the springs of the VRM group `group` over `timeline` (which
+/// must not hold the springs' own track) at its fps, from 0 to its end, and
+/// return one linear rotation channel per joint, addressed from the
+/// armature root: the group's child that holds every joint.
+pub fn bake(
+    view: &crate::SceneView<'_>,
+    timeline: &crate::AnimationTimeline,
+    clips: &std::collections::BTreeMap<crate::AssetId, crate::AnimationClip>,
+    group: NodeId,
+    binding: &str,
+) -> crate::Result<SpringBake> {
+    use crate::animation_evaluation::find_parent;
+    use crate::{AnimationChannel, AnimationInterpolation, AnimationKey, AnimationProperty};
+    let invalid = |message: String| crate::ProjectError::Invalid(message);
+    let scene = view.scene;
+    let spring_bone = scene
+        .nodes
+        .get(&group)
+        .and_then(|node| node.vrm.as_ref())
+        .ok_or_else(|| invalid("spring bones need a VRM group".into()))?
+        .spring_bone
+        .as_ref()
+        .ok_or_else(|| invalid("the VRM model has no spring bones".into()))?;
+    let parent = |node: NodeId| find_parent(scene, node).map(|(parent, _)| parent);
+    // The group's child above every joint.
+    let child_of_group = |node: NodeId| {
+        let mut current = node;
+        loop {
+            let up = parent(current)?;
+            if up == group {
+                return Some(current);
+            }
+            current = up;
+        }
+    };
+    let mut roots = spring_bone
+        .springs
+        .iter()
+        .flat_map(|spring| &spring.joints)
+        .map(|joint| child_of_group(joint.node));
+    let root = roots
+        .next()
+        .flatten()
+        .ok_or_else(|| invalid("the spring joints are not inside the VRM group".into()))?;
+    if roots.any(|other| other != Some(root)) {
+        return Err(invalid(
+            "the spring joints do not share one armature root below the VRM group".into(),
+        ));
+    }
+    let evaluated = crate::evaluate(view)?;
+    let rest = |node: NodeId| {
+        crate::animation_evaluation::key_base_trs(view, &evaluated, node, binding)
+            .ok()
+            .map(|trs| BaseTrs {
+                translation: trs.translation,
+                rotation: trs.rotation,
+                scale: trs.scale,
+            })
+    };
+    let prepared = crate::PreparedAnimation::prepare(view, timeline, clips);
+    let fps = timeline.fps.max(1);
+    let frames = (timeline.duration_seconds * fps as f64).round() as usize + 1;
+    let first = prepared.sample(0.0);
+    let (mut simulation, skipped) = SpringSimulation::new(spring_bone, &rest, &parent, &|node| {
+        first.world_from_node.get(&node).copied()
+    });
+    let mut skipped: Vec<String> = skipped
+        .into_iter()
+        .map(|skip| {
+            let name = spring_bone.springs[skip.index]
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("#{}", skip.index));
+            format!("spring {name}: {}", skip.reason)
+        })
+        .collect();
+    let mut keys: std::collections::BTreeMap<NodeId, Vec<AnimationKey>> = Default::default();
+    for frame in 0..frames {
+        let time = frame as f64 / fps as f64;
+        let pose = if frame == 0 {
+            first.clone()
+        } else {
+            prepared.sample(time)
+        };
+        let world = |node: NodeId| pose.world_from_node.get(&node).copied();
+        for (node, rotation) in simulation.step(&world, 1.0 / fps as f64) {
+            keys.entry(node).or_default().push(AnimationKey {
+                time_seconds: time,
+                value: rotation.to_vec(),
+                in_tangent: None,
+                out_tangent: None,
+            });
+        }
+    }
+    let mut channels = Vec::new();
+    for (node, keys) in keys {
+        let Some(path) = crate::vrma::label_path(view, root, node) else {
+            let label = scene
+                .nodes
+                .get(&node)
+                .map(|n| n.label.as_str())
+                .unwrap_or("?");
+            skipped.push(format!(
+                "joint {label}: a node on its path shares its name with a sibling"
+            ));
+            continue;
+        };
+        channels.push(AnimationChannel {
+            target_path: path,
+            property: AnimationProperty::Rotation,
+            expression: None,
+            interpolation: AnimationInterpolation::Linear,
+            keys,
+        });
+    }
+    if channels.is_empty() {
+        return Err(invalid(format!(
+            "no spring joint could be baked: {}",
+            skipped.join("; ")
+        )));
+    }
+    Ok(SpringBake {
+        root,
+        clip: crate::AnimationClip {
+            format: 1,
+            duration_seconds: (frames - 1) as f64 / fps as f64,
+            channels,
+            default_binding: None,
+        },
+        skipped,
+    })
+}
+
 fn local_matrix(rest: &BaseTrs, rotation: [f64; 4]) -> Mat4 {
     Mat4::translation(
         rest.translation[0],

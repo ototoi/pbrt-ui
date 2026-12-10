@@ -2230,6 +2230,28 @@
                 "type": "object",
                 "properties": {
                   "kind": {
+                    "const": "bake_spring_bones"
+                  },
+                  "timeline": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "group": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "timeline",
+                  "group"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
                     "const": "move_folder"
                   },
                   "from": {
