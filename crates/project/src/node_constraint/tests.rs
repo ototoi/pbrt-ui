@@ -240,3 +240,56 @@ fn aim_under_a_constrained_parent_reads_its_solved_pose() {
     let pointed = rotate(results[&aimer], [1.0, 0.0, 0.0]);
     assert!((pointed[1] + 1.0).abs() < 1e-9, "{pointed:?}");
 }
+
+#[test]
+fn rotation_from_a_descendant_source_is_not_a_loop() {
+    // `node` copies the turn of `source`, its own child.
+    let [root, node, source] = [(); 3].map(|_| NodeId::new());
+    let parents = BTreeMap::from([(node, root), (source, node)]);
+    let (solver, skipped) = ConstraintSolver::new(
+        &[NodeConstraint {
+            node,
+            source,
+            kind: NodeConstraintKind::Rotation,
+            weight: 1.0,
+        }],
+        &|_| Some(rest_at([0.0; 3])),
+        &|n| parents.get(&n).copied(),
+    );
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let q = turn(30.0, [0.0, 1.0, 0.0]);
+    let results = solver.solve(&|n| {
+        Some(if n == source {
+            crate::animation_evaluation::quaternion_matrix(q)
+        } else {
+            Mat4::identity()
+        })
+    });
+    assert!(close(results[0].1, q));
+}
+
+#[test]
+fn posed_world_keeps_the_frame_translation_and_scale() {
+    let [root, node] = [(); 2].map(|_| NodeId::new());
+    // Rests at the origin, but this frame moves it to (2, 0, 0) and scales it 3×.
+    let frame = Mat4::translation(2.0, 0.0, 0.0).compose(Mat4::scale(3.0, 3.0, 3.0));
+    let solved = BTreeMap::from([(node, turn(90.0, [0.0, 0.0, 1.0]))]);
+    let rests = BTreeMap::from([(node, rest_at([0.0; 3]))]);
+    let world = posed_world(
+        node,
+        &|n| Some(if n == node { frame } else { Mat4::identity() }),
+        &|n| (n == node).then_some(root),
+        &solved,
+        &rests,
+        &mut BTreeMap::new(),
+    )
+    .unwrap();
+    let origin = world.transform_point([0.0; 3]);
+    let x = world.transform_point([1.0, 0.0, 0.0]);
+    assert!((origin[0] - 2.0).abs() < 1e-9, "{origin:?}");
+    // Turned 90° about z and still 3× long: +x lands at (2, 3, 0).
+    assert!(
+        (x[0] - 2.0).abs() < 1e-9 && (x[1] - 3.0).abs() < 1e-9,
+        "{x:?}"
+    );
+}

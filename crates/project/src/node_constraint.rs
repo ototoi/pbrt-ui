@@ -7,8 +7,9 @@
 //! - roll: only the part of that turn about the axis, in the node's frame;
 //! - aim: the rest rotation turned so the axis points at the source.
 //!
-//! A constraint is solved after any constraint on its source or on an
-//! ancestor of its node or source, and reads the pose those results give.
+//! A constraint is solved after any constraint on its source; an aim also
+//! after any on an ancestor of its node or source, and reads the pose those
+//! results give.
 use crate::animation::quaternion_multiply;
 use crate::animation_evaluation::{BaseTrs, slerp};
 use crate::math::{Mat4, inverse};
@@ -28,8 +29,8 @@ pub struct ConstraintSolver {
 
 struct Step {
     constraint: NodeConstraint,
-    /// The source and the ancestors of node and source: constraints on
-    /// these run first.
+    /// Nodes whose constraints run first: the source, and for aim (which
+    /// reads world positions) the ancestors of node and source.
     after: BTreeSet<NodeId>,
     node_rest: BaseTrs,
     node_parent: NodeId,
@@ -71,9 +72,12 @@ impl ConstraintSolver {
                 skipped.push((constraint.node, "its node or source has no rest pose"));
                 continue;
             };
-            let mut after = ancestors(constraint.node);
-            after.extend(ancestors(constraint.source));
-            after.insert(constraint.source);
+            // Rotation and roll read only the source's local rotation.
+            let mut after = BTreeSet::from([constraint.source]);
+            if matches!(constraint.kind, NodeConstraintKind::Aim { .. }) {
+                after.extend(ancestors(constraint.node));
+                after.extend(ancestors(constraint.source));
+            }
             pending.push(Step {
                 constraint: constraint.clone(),
                 after,
@@ -226,11 +230,23 @@ pub(crate) fn posed_world(
     let result = match anchor {
         None => raw(node),
         Some(anchor) => (|| {
-            let parent_world = posed_world(parent(anchor)?, raw, parent, solved, rest, cache)?;
-            let anchor_world = parent_world.compose(crate::spring_bone::local_matrix(
-                rest.get(&anchor)?,
-                solved[&anchor],
-            ));
+            let anchor_parent = parent(anchor)?;
+            let parent_world = posed_world(anchor_parent, raw, parent, solved, rest, cache)?;
+            // Keep the frame's local translation and scale; only the rotation
+            // is the solved one.
+            let mut local = rest.get(&anchor)?.clone();
+            if let (Some(up), Some(here)) = (raw(anchor_parent), raw(anchor))
+                && let Some(up) = inverse(up)
+            {
+                let frame = up.compose(here);
+                local.translation = frame.transform_point([0.0; 3]);
+                let m = frame.0;
+                local.scale = std::array::from_fn(|j| {
+                    (m[j] * m[j] + m[4 + j] * m[4 + j] + m[8 + j] * m[8 + j]).sqrt()
+                });
+            }
+            let anchor_world =
+                parent_world.compose(crate::spring_bone::local_matrix(&local, solved[&anchor]));
             if anchor == node {
                 return Some(anchor_world);
             }
