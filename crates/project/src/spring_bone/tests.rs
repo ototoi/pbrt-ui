@@ -269,3 +269,55 @@ fn a_chain_below_another_hangs_from_its_swung_pose() {
         );
     }
 }
+
+#[test]
+fn a_scaled_collider_node_grows_the_sphere() {
+    let rig = rig();
+    // In world space the same sphere as above: the node doubles it.
+    let collider = SpringCollider {
+        node: rig.collider,
+        shape: SpringShape::Sphere {
+            offset: [0.4, -0.4, 0.0],
+            radius: 0.25,
+        },
+    };
+    let mut settings = joint(rig.joint, 0.0, 1.0, 0.4);
+    settings.hit_radius = 0.05;
+    let mut simulation = simulation(&rig, &spring_bone(&rig, settings, vec![collider]));
+    let collider_node = rig.collider;
+    let world = move |node| {
+        Some(if node == collider_node {
+            Mat4::scale(2.0, 2.0, 2.0)
+        } else {
+            Mat4::identity()
+        })
+    };
+    let direction = tail_direction(run(&mut simulation, &world, 600));
+    let gap = distance(direction, [0.8, -0.8, 0.0]);
+    assert!(gap >= 0.55 - 1e-3, "{direction:?}, gap {gap}");
+}
+
+/// The tail's direction after the whole rig (parent and center) is carried
+/// along +y, 0.1 a step, for a few steps.
+fn carried(center: Option<NodeId>, rig: &Rig) -> [f64; 3] {
+    let mut bone = spring_bone(rig, joint(rig.joint, 0.0, 0.0, 0.4), Vec::new());
+    bone.springs[0].center = center;
+    let mut simulation = simulation(rig, &bone);
+    let mut last = [0.0, 0.0, 0.0, 1.0];
+    for step in 1..=5 {
+        let moved = Mat4::translation(0.0, 0.1 * step as f64, 0.0);
+        last = simulation.step(&|_| Some(moved), 1.0 / 30.0)[0].1;
+    }
+    tail_direction(last)
+}
+
+#[test]
+fn a_center_moving_with_the_rig_carries_no_inertia() {
+    let rig = rig();
+    // In world space the tail lags behind the move.
+    let lagging = carried(None, &rig);
+    assert!(lagging[1] < -0.1, "{lagging:?}");
+    // Kept in the parent's space, it rides along at rest.
+    let riding = carried(Some(rig.parent), &rig);
+    assert!(distance(riding, [1.0, 0.0, 0.0]) < 1e-9, "{riding:?}");
+}

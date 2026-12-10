@@ -939,13 +939,6 @@ fn read_spring_bone(
             None,
         ));
     }
-    if springs.iter().any(|spring| spring.center.is_some()) {
-        warn.push(project::ImportDiagnostic::warning(
-            "vrm_spring_center_ignored",
-            "Some VRM springs set a center node; spring bones are simulated in world space.",
-            None,
-        ));
-    }
     (!springs.is_empty()).then_some(project::VrmSpringBone {
         colliders,
         collider_groups,

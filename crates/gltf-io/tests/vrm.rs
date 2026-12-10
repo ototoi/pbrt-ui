@@ -210,7 +210,7 @@ fn imports_spring_bones_and_skips_springs_outside_the_scene() {
     assert!(((g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt() - 1.0).abs() < 1e-9);
     let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert!(codes.contains(&"vrm_springs_skipped"));
-    assert!(codes.contains(&"vrm_spring_center_ignored"));
+    assert!(!codes.contains(&"vrm_spring_center_ignored"));
 }
 
 #[test]
