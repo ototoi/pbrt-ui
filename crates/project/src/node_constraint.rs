@@ -7,23 +7,30 @@
 //! - roll: only the part of that turn about the axis, in the node's frame;
 //! - aim: the rest rotation turned so the axis points at the source.
 //!
-//! shortcut: aim reads its parent's frame pose, not a pose another
-//! constraint solved this frame; chain them through `source` only.
+//! A constraint is solved after any constraint on its source or on an
+//! ancestor of its node or source, and reads the pose those results give.
 use crate::animation::quaternion_multiply;
 use crate::animation_evaluation::{BaseTrs, slerp};
 use crate::math::{Mat4, inverse};
 use crate::spring_bone::{conjugate, from_to, normalize_quaternion, normalized, rotate};
 use crate::vrma::rotation_of;
 use crate::{NodeConstraint, NodeConstraintKind, NodeId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct ConstraintSolver {
-    /// Sources first, so a constraint on a constrained node reads its result.
+    /// In dependency order.
     steps: Vec<Step>,
+    /// Parents along every path from a constrained node or source upward.
+    parents: BTreeMap<NodeId, NodeId>,
+    /// Rest transforms of the constrained nodes.
+    rests: BTreeMap<NodeId, BaseTrs>,
 }
 
 struct Step {
     constraint: NodeConstraint,
+    /// The source and the ancestors of node and source: constraints on
+    /// these run first.
+    after: BTreeSet<NodeId>,
     node_rest: BaseTrs,
     node_parent: NodeId,
     source_rest: BaseTrs,
@@ -41,6 +48,19 @@ impl ConstraintSolver {
     ) -> (Self, Vec<(NodeId, &'static str)>) {
         let mut skipped = Vec::new();
         let mut pending: Vec<Step> = Vec::new();
+        let mut parents = BTreeMap::new();
+        let mut ancestors = |node: NodeId| {
+            let mut found = BTreeSet::new();
+            let mut current = node;
+            while let Some(up) = parent(current) {
+                parents.insert(current, up);
+                if !found.insert(up) {
+                    break;
+                }
+                current = up;
+            }
+            found
+        };
         for constraint in constraints {
             let (Some(node_rest), Some(node_parent), Some(source_rest), Some(source_parent)) = (
                 rest(constraint.node),
@@ -51,22 +71,26 @@ impl ConstraintSolver {
                 skipped.push((constraint.node, "its node or source has no rest pose"));
                 continue;
             };
+            let mut after = ancestors(constraint.node);
+            after.extend(ancestors(constraint.source));
+            after.insert(constraint.source);
             pending.push(Step {
                 constraint: constraint.clone(),
+                after,
                 node_rest,
                 node_parent,
                 source_rest,
                 source_parent,
             });
         }
-        // Order by source: a step runs once no pending step drives its source.
+        // A step runs once no pending step constrains a node it depends on.
         let mut steps = Vec::new();
         while !pending.is_empty() {
             let ready: Vec<usize> = (0..pending.len())
                 .filter(|&i| {
                     !pending
                         .iter()
-                        .any(|other| other.constraint.node == pending[i].constraint.source)
+                        .any(|other| pending[i].after.contains(&other.constraint.node))
                 })
                 .collect();
             if ready.is_empty() {
@@ -81,7 +105,18 @@ impl ConstraintSolver {
                 steps.push(pending.remove(i));
             }
         }
-        (Self { steps }, skipped)
+        let rests = steps
+            .iter()
+            .map(|step| (step.constraint.node, step.node_rest.clone()))
+            .collect();
+        (
+            Self {
+                steps,
+                parents,
+                rests,
+            },
+            skipped,
+        )
     }
 
     /// Each constrained node's local rotation (x, y, z, w) for the frame
@@ -89,8 +124,20 @@ impl ConstraintSolver {
     pub fn solve(&self, world: &dyn Fn(NodeId) -> Option<Mat4>) -> Vec<(NodeId, [f64; 4])> {
         let mut solved: BTreeMap<NodeId, [f64; 4]> = BTreeMap::new();
         let mut results = Vec::new();
+        let parent = |node: NodeId| self.parents.get(&node).copied();
         for step in &self.steps {
             let constraint = &step.constraint;
+            // The frame pose with the constraints solved so far applied.
+            let posed = |node: NodeId| {
+                posed_world(
+                    node,
+                    world,
+                    &parent,
+                    &solved,
+                    &self.rests,
+                    &mut BTreeMap::new(),
+                )
+            };
             let source_local = match solved.get(&constraint.source) {
                 Some(rotation) => *rotation,
                 None => {
@@ -122,13 +169,13 @@ impl ConstraintSolver {
                 }
                 NodeConstraintKind::Aim { axis } => {
                     let (Some(parent), Some(source)) =
-                        (world(step.node_parent), world(constraint.source))
+                        (posed(step.node_parent), posed(constraint.source))
                     else {
                         continue;
                     };
                     let parent_rotation = rotation_of(&parent);
                     // Where the node is this frame; its rest rotation stays the baseline.
-                    let position = world(constraint.node)
+                    let position = posed(constraint.node)
                         .map(|node| node.transform_point([0.0; 3]))
                         .unwrap_or_else(|| parent.transform_point(step.node_rest.translation));
                     let from = rotate(quaternion_multiply(parent_rotation, rest), axis);
@@ -153,6 +200,49 @@ impl ConstraintSolver {
         }
         results
     }
+}
+
+/// `node`'s world matrix with the `solved` local rotations applied: the
+/// nearest solved ancestor (or `node` itself) is re-posed under its own
+/// re-posed parent, and the rest of the path keeps its frame pose (`raw`).
+pub(crate) fn posed_world(
+    node: NodeId,
+    raw: &dyn Fn(NodeId) -> Option<Mat4>,
+    parent: &dyn Fn(NodeId) -> Option<NodeId>,
+    solved: &BTreeMap<NodeId, [f64; 4]>,
+    rest: &BTreeMap<NodeId, BaseTrs>,
+    cache: &mut BTreeMap<NodeId, Option<Mat4>>,
+) -> Option<Mat4> {
+    if let Some(known) = cache.get(&node) {
+        return *known;
+    }
+    let mut anchor = Some(node);
+    while let Some(current) = anchor {
+        if solved.contains_key(&current) {
+            break;
+        }
+        anchor = parent(current);
+    }
+    let result = match anchor {
+        None => raw(node),
+        Some(anchor) => (|| {
+            let parent_world = posed_world(parent(anchor)?, raw, parent, solved, rest, cache)?;
+            let anchor_world = parent_world.compose(crate::spring_bone::local_matrix(
+                rest.get(&anchor)?,
+                solved[&anchor],
+            ));
+            if anchor == node {
+                return Some(anchor_world);
+            }
+            Some(
+                anchor_world
+                    .compose(inverse(raw(anchor)?)?)
+                    .compose(raw(node)?),
+            )
+        })(),
+    };
+    cache.insert(node, result);
+    result
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

@@ -179,3 +179,64 @@ fn aim_starts_from_where_the_node_is_posed() {
         "{pointed:?}"
     );
 }
+
+#[test]
+fn aim_under_a_constrained_parent_reads_its_solved_pose() {
+    // `follower` copies `leader`'s 90° turn about z; `aimer`, one unit along
+    // follower's +x, aims its +x at `target` (1, 1, 0).
+    let [root, leader, follower, aimer, target] = [(); 5].map(|_| NodeId::new());
+    let parents = BTreeMap::from([
+        (leader, root),
+        (follower, root),
+        (aimer, follower),
+        (target, root),
+    ]);
+    let constraints = [
+        // Listed first: the solver must still solve follower before it.
+        NodeConstraint {
+            node: aimer,
+            source: target,
+            kind: NodeConstraintKind::Aim {
+                axis: [1.0, 0.0, 0.0],
+            },
+            weight: 1.0,
+        },
+        NodeConstraint {
+            node: follower,
+            source: leader,
+            kind: NodeConstraintKind::Rotation,
+            weight: 1.0,
+        },
+    ];
+    let (solver, skipped) = ConstraintSolver::new(
+        &constraints,
+        &|node| {
+            Some(rest_at(if node == aimer {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0; 3]
+            }))
+        },
+        &|node| parents.get(&node).copied(),
+    );
+    assert!(skipped.is_empty());
+    let turned = crate::animation_evaluation::quaternion_matrix(turn(90.0, [0.0, 0.0, 1.0]));
+    let results: BTreeMap<_, _> = solver
+        .solve(&|node| {
+            Some(if node == leader {
+                turned
+            } else if node == aimer {
+                Mat4::translation(1.0, 0.0, 0.0)
+            } else if node == target {
+                Mat4::translation(1.0, 1.0, 0.0)
+            } else {
+                Mat4::identity()
+            })
+        })
+        .into_iter()
+        .collect();
+    // Under the turned follower the aimer sits at (0, 1, 0), so +x must point
+    // along world +x: in follower's frame that is -y.
+    let pointed = rotate(results[&aimer], [1.0, 0.0, 0.0]);
+    assert!((pointed[1] + 1.0).abs() < 1e-9, "{pointed:?}");
+}

@@ -2230,7 +2230,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "const": "bake_spring_bones"
+                    "const": "bake_secondary_motion"
                   },
                   "timeline": {
                     "type": "string",

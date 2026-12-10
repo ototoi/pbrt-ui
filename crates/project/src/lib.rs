@@ -25,6 +25,7 @@ pub mod node_constraint;
 mod payload;
 pub mod presets;
 mod references;
+pub mod secondary_motion;
 mod session;
 pub mod skinning;
 mod spectrum_data;

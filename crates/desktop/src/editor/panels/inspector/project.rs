@@ -1409,11 +1409,17 @@ impl EditorPanel {
                     body.push(row(label, text).into_any_element());
                 }
                 let springs = component["spring_count"].as_u64().unwrap_or(0);
+                let constraints = component["node_constraint_count"].as_u64().unwrap_or(0);
                 if springs > 0 {
                     body.push(row("Spring Bones", springs.to_string()).into_any_element());
+                }
+                if constraints > 0 {
+                    body.push(row("Node Constraints", constraints.to_string()).into_any_element());
+                }
+                if springs > 0 || constraints > 0 {
                     let timeline = self.session.read(cx).animation_timeline_id.clone();
                     let no_timeline = timeline.is_none();
-                    let message = feedback.message("bake-spring-bones").map(str::to_owned);
+                    let message = feedback.message("bake-secondary-motion").map(str::to_owned);
                     let session = self.session.clone();
                     let group = node_id.clone();
                     body.push(
@@ -1421,16 +1427,16 @@ impl EditorPanel {
                             .flex()
                             .flex_col()
                             .child(
-                                Button::new("inspector-bake-spring-bones")
-                                    .label("Bake Spring Bones")
+                                Button::new("inspector-bake-secondary-motion")
+                                    .label("Bake Secondary Motion")
                                     .xsmall()
                                     .disabled(read_only || no_timeline)
                                     .on_click(move |_, _, cx| {
                                         if let Some(timeline) = &timeline {
                                             apply(
                                                 &session,
-                                                "bake-spring-bones",
-                                                serde_json::json!({"kind":"bake_spring_bones",
+                                                "bake-secondary-motion",
+                                                serde_json::json!({"kind":"bake_secondary_motion",
                                                     "timeline":timeline,"group":group}),
                                                 cx,
                                             );

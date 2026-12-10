@@ -214,10 +214,11 @@ pub enum Edit {
         binding: String,
         operation: CameraKeyOperation,
     },
-    /// Simulate the VRM group's spring bones over the timeline and put the
-    /// swing on its own track, `<group binding>.springs`, bound to an
-    /// Animator added on the armature root. Baking again replaces the clip.
-    BakeSpringBones {
+    /// Solve the VRM group's node constraints and simulate its spring bones
+    /// over the timeline, and put the result on its own track,
+    /// `<group binding>.secondary`, bound to an Animator added on the
+    /// armature root. Baking again replaces the clip.
+    BakeSecondaryMotion {
         timeline: AssetId,
         group: NodeId,
     },
@@ -1590,9 +1591,9 @@ impl ProjectSession {
         Ok((copy.id, clip, true))
     }
 
-    /// [`Edit::BakeSpringBones`]; returns the armature root it bound.
+    /// [`Edit::BakeSecondaryMotion`]; returns the armature root it bound.
     #[allow(clippy::too_many_arguments)]
-    fn apply_spring_bake(
+    fn apply_secondary_bake(
         &self,
         document: &mut ProjectDocument,
         timeline_id: AssetId,
@@ -1614,8 +1615,8 @@ impl ProjectSession {
         let group_binding = node(document, NodeLocation::Scene(scene_id), group)
             .and_then(|node| node.animator.as_ref())
             .map(|animator| animator.binding.clone())
-            .ok_or_else(|| invalid("spring bones need a VRM group with an Animator"))?;
-        let binding = format!("{group_binding}.springs");
+            .ok_or_else(|| invalid("secondary motion needs a VRM group with an Animator"))?;
+        let binding = format!("{group_binding}.secondary");
         // Simulate under every other track, so the old swing does not feed back.
         let mut others = timeline.clone();
         others.tracks.retain(|track| track.binding != binding);
@@ -1628,7 +1629,7 @@ impl ProjectSession {
         let clips = self.animation_clips_for_edit(document, ids, staged_payloads)?;
         let baked = {
             let view = document.scene_view(Some(scene_id))?;
-            crate::spring_bone::bake(&view, &others, &clips, group, &binding)?
+            crate::secondary_motion::bake(&view, &others, &clips, group, &binding)?
         };
         let (root, _) = node_mut(document, Some(scene_id), baked.root)?;
         match &root.animator {
@@ -2669,9 +2670,9 @@ impl ProjectSession {
                         &mut created_items,
                     )?;
                 }
-                Edit::BakeSpringBones { timeline, group } => {
+                Edit::BakeSecondaryMotion { timeline, group } => {
                     let scene = active.ok_or_else(|| invalid("no active scene"))?;
-                    let root = self.apply_spring_bake(
+                    let root = self.apply_secondary_bake(
                         &mut document,
                         *timeline,
                         *group,

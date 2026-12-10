@@ -794,11 +794,12 @@ pub enum ProjectEdit {
         binding: String,
         operation: CameraKeyOperation,
     },
-    /// Simulate the VRM group's spring bones over the timeline (at its fps,
-    /// under its other tracks) and put the swing on the track
-    /// `<group binding>.springs`, adding that Animator on the armature root.
-    /// Baking again replaces the clip.
-    BakeSpringBones {
+    /// Solve the VRM group's node constraints, then simulate its spring
+    /// bones on that pose, over the timeline (at its fps, under its other
+    /// tracks), and put the result on the track `<group binding>.secondary`,
+    /// adding that Animator on the armature root. Baking again replaces the
+    /// clip.
+    BakeSecondaryMotion {
         timeline: Uuid,
         group: Uuid,
     },
