@@ -107,6 +107,8 @@ pub(super) fn execute_lit(
             .output_dir
             .join(format!(".frame_{index:06}-{}.png", Uuid::new_v4()));
         temps.0.push(temp_png.clone());
+        // The adapter also writes a pick buffer beside the image; frames need none.
+        temps.0.push(temp_png.with_extension("pick"));
         capture::draw_lit_frame(
             work,
             lit,

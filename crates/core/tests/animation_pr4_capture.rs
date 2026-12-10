@@ -504,6 +504,8 @@ open(sys.argv[3], 'wb').write(b'\x89PNG\r\n\x1a\n'
     + chunk(b'tEXt', b'spec\0' + text)
     + chunk(b'IDAT', zlib.compress(b'\0\0\0\0'))
     + chunk(b'IEND', b''))
+# Like the real adapter, leave a pick buffer beside the image.
+open(sys.argv[3][:-4] + '.pick', 'wb').write(b'\0\0\0\0')
 "#,
     )
     .unwrap();
@@ -564,6 +566,14 @@ fn lit_sequence_draws_each_frame_from_its_posed_camera_without_r4() {
     for spec in &specs {
         assert_eq!(spec["mode"], "lit");
     }
+    let names: Vec<String> = std::fs::read_dir(&output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|name| name.ends_with(".pick")),
+        "pick buffers left in the output: {names:?}"
+    );
     // The clip widens the fov from 30° to 60° over the second, so each
     // frame's camera is the one posed at its own time.
     let fov = |spec: &Value| spec["camera"]["fov_y_degrees"].as_f64().unwrap();
