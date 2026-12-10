@@ -3741,18 +3741,7 @@ impl ProjectSession {
                     group.animator = replacement_animator;
                     // The group stands in for the definition root, so it keeps the VRM humanoid.
                     if let Some(vrm) = &mut vrm {
-                        for id in vrm.humanoid.values_mut() {
-                            *id = fresh[id];
-                        }
-                        for bind in vrm
-                            .expressions
-                            .values_mut()
-                            .flat_map(|expression| &mut expression.binds)
-                        {
-                            if let Some(mapped) = fresh.get(&bind.node) {
-                                bind.node = *mapped;
-                            }
-                        }
+                        vrm.remap_nodes(|id| fresh.get(id).copied());
                     }
                     group.vrm = vrm;
                     let mut updated = document.scene(active).unwrap().clone();
@@ -6128,20 +6117,7 @@ fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
         }
     }
     if let Some(vrm) = &mut node.vrm {
-        for id in vrm.humanoid.values_mut() {
-            if let Some(mapped) = ids.get(id) {
-                *id = *mapped;
-            }
-        }
-        for bind in vrm
-            .expressions
-            .values_mut()
-            .flat_map(|expression| &mut expression.binds)
-        {
-            if let Some(mapped) = ids.get(&bind.node) {
-                bind.node = *mapped;
-            }
-        }
+        vrm.remap_nodes(|id| ids.get(id).copied());
     }
 }
 

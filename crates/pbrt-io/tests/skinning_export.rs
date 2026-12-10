@@ -320,6 +320,7 @@ fn fixture_with_options(
                 },
             )]),
             expression_weights: BTreeMap::from([("happy".into(), weight)]),
+            spring_bone: None,
         });
     }
     let world = scene.world;
