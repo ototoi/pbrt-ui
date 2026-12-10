@@ -204,45 +204,16 @@ pub(super) fn execute(
                 .as_ref()
                 .map(PathBuf::from)
                 .unwrap_or_else(|| directory.join("geometry"));
-            let preview = scene_parse::PreviewGeometry {
-                manifest: resources.manifest.as_ref().clone(),
-                blobs: resources
-                    .blobs
-                    .iter()
-                    .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
-                    .collect(),
-                diagnostics: Vec::new(),
-            };
-            let blob_store = work.config.directory.path().join("capture-blobs");
-            scene_parse::export::write_preview_with_store(
-                &preview,
-                &package_root,
-                false,
-                Some(&blob_store),
-            )
-            .map_err(fail)?;
-            let animation_frame = animation
-                .as_ref()
-                .map(|(prepared, time_seconds)| prepared.sample(*time_seconds));
-            let mut object_bounds = resources.object_bounds.as_ref().clone();
-            let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+            let base = stage_base(work, capture, &package_root)?;
+            let preview = &base.preview;
+            let animated_geometry = pose(
+                &base,
+                capture,
                 scene.as_ref(),
-                &capture.skinning,
-                animation_frame.as_ref(),
-                &mut object_bounds,
-            );
-            let animated_geometry = if animation.is_some() || !deformed_meshes.is_empty() {
-                Some(stage_animated_preview(
-                    &preview,
-                    animation.as_ref().map(|(prepared, _)| prepared.as_ref()),
-                    animation_frame.as_ref(),
-                    &deformed_meshes,
-                    &object_bounds,
-                    &package_root,
-                )?)
-            } else {
-                None
-            };
+                animation
+                    .as_ref()
+                    .map(|(prepared, time)| (prepared.as_ref(), *time)),
+            )?;
             let manifest = animated_geometry
                 .as_ref()
                 .map(|geometry| &geometry.manifest)
@@ -332,6 +303,112 @@ pub(super) fn execute(
         }
         _ => unreachable!("capture dispatch"),
     }
+}
+
+/// The prepared preview package, written once; frames pose beside it.
+pub(super) struct StagedBase {
+    preview: scene_parse::PreviewGeometry,
+    root: PathBuf,
+}
+
+pub(super) fn stage_base(
+    work: &ServiceTask,
+    capture: &crate::preview_update::PreparedCapture,
+    root: &Path,
+) -> Result<StagedBase, ErrorPayload> {
+    let resources = &capture.resources;
+    let preview = scene_parse::PreviewGeometry {
+        manifest: resources.manifest.as_ref().clone(),
+        blobs: resources
+            .blobs
+            .iter()
+            .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+            .collect(),
+        diagnostics: Vec::new(),
+    };
+    let blob_store = work.config.directory.path().join("capture-blobs");
+    scene_parse::export::write_preview_with_store(&preview, root, false, Some(&blob_store))
+        .map_err(fail)?;
+    Ok(StagedBase {
+        preview,
+        root: root.to_owned(),
+    })
+}
+
+/// The base posed at one animation time (and skinned); `None` when nothing
+/// moves, so the base package draws as it is.
+fn pose(
+    base: &StagedBase,
+    capture: &crate::preview_update::PreparedCapture,
+    scene: Option<&project::SceneDocument>,
+    animation: Option<(&project::PreparedAnimation, f64)>,
+) -> Result<Option<StagedAnimationGeometry>, ErrorPayload> {
+    let frame = animation.map(|(prepared, time_seconds)| prepared.sample(time_seconds));
+    let mut object_bounds = capture.resources.object_bounds.as_ref().clone();
+    let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+        scene,
+        &capture.skinning,
+        frame.as_ref(),
+        &mut object_bounds,
+    );
+    if animation.is_none() && deformed_meshes.is_empty() {
+        return Ok(None);
+    }
+    stage_animated_preview(
+        &base.preview,
+        animation.map(|(prepared, _)| prepared),
+        frame.as_ref(),
+        &deformed_meshes,
+        &object_bounds,
+        &base.root,
+    )
+    .map(Some)
+}
+
+/// One Lit sequence frame: the base posed at `time_seconds`, drawn from the
+/// posed scene camera like a Lit Render Scene, written to `output`.
+pub(super) fn draw_lit_frame(
+    work: &ServiceTask,
+    lit: &super::LitSequence,
+    base: &StagedBase,
+    prepared: &project::PreparedAnimation,
+    time_seconds: f64,
+    directory: &Path,
+    output: &Path,
+) -> Result<(), ErrorPayload> {
+    let posed = pose(
+        base,
+        &lit.capture,
+        lit.scene.as_ref(),
+        Some((prepared, time_seconds)),
+    )?;
+    let manifest = posed
+        .as_ref()
+        .map(|geometry| &geometry.manifest)
+        .unwrap_or(&base.preview.manifest);
+    let view = lit_render_view(manifest);
+    let spec = CaptureSpec {
+        geometry_path: posed
+            .as_ref()
+            .map(|geometry| geometry.path.clone())
+            .unwrap_or_else(|| base.root.join("geometry.json"))
+            .to_str()
+            .ok_or_else(|| fail("non UTF-8 geometry path"))?
+            .into(),
+        camera: view.camera,
+        size: view.size,
+        mode: view.mode,
+        debug_albedo: false,
+        debug_ao: false,
+        time: 0.0,
+        frame_key: protocol::view::FrameKey {
+            scene_id: lit.project.project_id,
+            scene_revision: lit.project.revision.clone(),
+            view_revision: lit.view_revision.clone(),
+        },
+    };
+    run_capture(work, directory, &spec, output)?;
+    Ok(())
 }
 
 fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::ArrayRef {

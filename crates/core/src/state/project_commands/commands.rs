@@ -624,6 +624,7 @@ impl CoreState {
                         false,
                         Some(camera),
                         true,
+                        None,
                     );
                 }
                 let active = self.projects.active.as_mut().unwrap();
@@ -743,10 +744,22 @@ impl CoreState {
                             })),
                     );
                 }
-                if !self.capabilities.render || self.service_config.is_none() {
+                // The Lit renderer draws each frame through the capture adapter.
+                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
+                if lit && p.format == protocol::commands::SequenceFormat::Exr {
+                    return Err(invalid("Lit sequences are written as PNG")
+                        .with_details(json!({"reason":"lit_sequence_png_only"})));
+                }
+                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    ));
+                }
+                if self.service_config.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        "capture adapter unavailable",
                     ));
                 }
                 if self.jobs.iter().any(|record| {
@@ -763,12 +776,19 @@ impl CoreState {
                     .as_ref()
                     .unwrap()
                     .for_project(self.projects.project_folder())?;
-                let renderer_path = config.renderer.clone().ok_or_else(|| {
-                    ErrorPayload::new(
-                        ErrorCode::Unsupported,
-                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
-                    )
-                })?;
+                // A Lit sequence's manifest names the capture adapter it was drawn with.
+                let renderer_path = if lit {
+                    config.capture.clone().ok_or_else(|| {
+                        ErrorPayload::new(ErrorCode::Unsupported, "capture adapter unavailable")
+                    })?
+                } else {
+                    config.renderer.clone().ok_or_else(|| {
+                        ErrorPayload::new(
+                            ErrorCode::Unsupported,
+                            crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                        )
+                    })?
+                };
                 if p.format == protocol::commands::SequenceFormat::Png && config.capture.is_none() {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
@@ -778,11 +798,13 @@ impl CoreState {
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
                 let mut settings = self.settings.clone();
-                if let Some(samples) = p.samples_per_pixel {
+                // Lit takes no samples; the override is ignored there.
+                if let Some(samples) = p.samples_per_pixel.filter(|_| !lit) {
                     settings.samples_per_pixel = Some(samples);
                 }
-                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
-                let motion_blur = true;
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; Lit
+                // draws each frame at its start time.
+                let motion_blur = !lit;
                 let timeline_sha = snapshot
                     .document()
                     .assets
@@ -847,17 +869,30 @@ impl CoreState {
                 }
                 crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
                 self.ipr_preempt();
-                let work = Work::SequenceExport {
-                    store_id,
-                    snapshot,
-                    plan: plan.clone(),
+                let mut response = if lit {
+                    self.start_capture(
+                        p.project,
+                        None,
+                        None,
+                        Some(scene_id.0),
+                        false,
+                        false,
+                        Some(dto::RenderCamera::Scene),
+                        true,
+                        Some(plan.clone()),
+                    )?
+                } else {
+                    let work = Work::SequenceExport {
+                        store_id,
+                        snapshot,
+                        plan: plan.clone(),
+                    };
+                    let pending = Pending::SequenceRender {
+                        config: config.clone(),
+                        plan: plan.clone(),
+                    };
+                    self.project_job("render_sequence", job_path, Some(p.project), work, pending)
                 };
-                let pending = Pending::SequenceRender {
-                    config: config.clone(),
-                    plan: plan.clone(),
-                };
-                let mut response =
-                    self.project_job("render_sequence", job_path, Some(p.project), work, pending);
                 let job_id: Uuid = serde_json::from_value(response["job_id"].clone())
                     .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
                 if let Some(&index) = self.job_indices.get(&job_id) {
@@ -936,6 +971,7 @@ impl CoreState {
                     debug_ao,
                     camera,
                     false,
+                    None,
                 )
             }
             Method::AnimationState => {
@@ -1344,6 +1380,7 @@ impl CoreState {
                         false,
                         None,
                         false,
+                        None,
                     ) {
                         Ok(job) => result["capture_job_id"] = job["job_id"].clone(),
                         Err(error) => result["capture_error"] = json!(error),
@@ -1583,6 +1620,7 @@ impl CoreState {
         debug_ao: bool,
         camera: Option<dto::RenderCamera>,
         lit_render: bool,
+        sequence: Option<crate::sequence::SequencePlan>,
     ) -> Result<Value, ErrorPayload> {
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
@@ -1605,7 +1643,9 @@ impl CoreState {
         let animation_scene = scene
             .or_else(|| active.session.active_scene().map(|id| id.0))
             .unwrap();
-        if self.projects.animation.timeline.is_some()
+        // A sequence poses each frame from its own plan, not the selected timeline.
+        if sequence.is_none()
+            && self.projects.animation.timeline.is_some()
             && self
                 .projects
                 .animation
@@ -1617,7 +1657,11 @@ impl CoreState {
                     .with_details(json!({"reason":"animation_scene_mismatch"})),
             );
         }
-        let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
+        let animation = if sequence.is_some() {
+            None
+        } else {
+            self.prepared_animation_for_capture(animation_scene, &snapshot)?
+        };
         let resources = self.capture_preview_resources(&project, &snapshot);
         let active = self.projects.active.as_mut().unwrap();
         let work = Work::PreviewUpdate {
@@ -1631,6 +1675,7 @@ impl CoreState {
             .clone()
             .or_else(|| active.source_path.clone())
             .unwrap_or_default();
+        let is_sequence = sequence.is_some();
         let pending = Pending::Capture {
             config: config.clone(),
             reference: project.clone(),
@@ -1644,24 +1689,22 @@ impl CoreState {
             debug_ao,
             camera,
             lit_render,
+            sequence: sequence.map(Box::new),
             animation,
             destination,
             resources: resources.clone(),
             snapshot,
         };
-        let result = self.project_job(
-            if pick.is_some() {
-                "pick"
-            } else if lit_render {
-                "render"
-            } else {
-                "capture"
-            },
-            path,
-            Some(project.clone()),
-            work,
-            pending,
-        );
+        let kind = if is_sequence {
+            "render_sequence"
+        } else if pick.is_some() {
+            "pick"
+        } else if lit_render {
+            "render"
+        } else {
+            "capture"
+        };
+        let result = self.project_job(kind, path, Some(project.clone()), work, pending);
         if resources.is_some() {
             // A prepared snapshot goes directly to the capture adapter.
             let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();

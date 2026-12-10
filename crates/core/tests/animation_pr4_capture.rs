@@ -484,3 +484,111 @@ fn camera_follow_capture_matches_scene_capture_pixels() {
         "mean channel error exceeds 1: {total_error}"
     );
 }
+
+/// A capture adapter that writes a valid 1×1 PNG carrying the spec it was
+/// given in a `tEXt` chunk, so a sequence's published frames can be read back.
+#[cfg(unix)]
+fn png_recording_capture_adapter(directory: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let capture = directory.join("capture-png.py");
+    std::fs::write(
+        &capture,
+        r#"#!/usr/bin/python3
+import json, struct, sys, zlib
+spec = json.load(open(sys.argv[2]))
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+text = json.dumps({'camera': spec['camera'], 'size': spec['size'], 'mode': spec['mode']}).encode()
+open(sys.argv[3], 'wb').write(b'\x89PNG\r\n\x1a\n'
+    + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+    + chunk(b'tEXt', b'spec\0' + text)
+    + chunk(b'IDAT', zlib.compress(b'\0\0\0\0'))
+    + chunk(b'IEND', b''))
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&capture, std::fs::Permissions::from_mode(0o755)).unwrap();
+    capture
+}
+
+fn png_spec(path: &std::path::Path) -> Value {
+    let bytes = std::fs::read(path).unwrap();
+    let at = bytes
+        .windows(9)
+        .position(|w| w == b"tEXtspec\0")
+        .expect("the frame carries its spec");
+    let length = u32::from_be_bytes(bytes[at - 4..at].try_into().unwrap()) as usize;
+    serde_json::from_slice(&bytes[at + 9..at + 4 + length]).unwrap()
+}
+
+fn use_lit_renderer(core: &CoreHandle) -> Value {
+    let settings = call(core, Method::RenderGetSettings, json!({}));
+    call(
+        core,
+        Method::RenderSetSettings,
+        json!({"settings":{"samples_per_pixel":null,"threads":null,"renderer":"lit","max_depth":null},
+            "expected_settings_revision":settings["settings_revision"]}),
+    );
+    call(core, Method::RenderGetSettings, json!({}))
+}
+
+#[cfg(unix)]
+#[test]
+fn lit_sequence_draws_each_frame_from_its_posed_camera_without_r4() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture_with_capture(Some(png_recording_capture_adapter(temp.path())));
+    let settings = use_lit_renderer(&fixture.core);
+    let output = temp.path().join("frames");
+    let job = wait(
+        &fixture.core,
+        call(
+            &fixture.core,
+            Method::AnimationRenderSequence,
+            json!({
+                "project":current_project(&fixture.core),
+                "timeline":fixture.timeline,
+                "output_dir":output,
+                "format":"png",
+                "samples_per_pixel":64,
+                "start_frame":0,
+                "end_frame":3,
+                "expected_settings_revision":settings["settings_revision"],
+            }),
+        ),
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["kind"], "render_sequence");
+    let specs: Vec<Value> = (0..3)
+        .map(|index| png_spec(&output.join(format!("frame_{index:06}.png"))))
+        .collect();
+    for spec in &specs {
+        assert_eq!(spec["mode"], "lit");
+    }
+    // The clip widens the fov from 30° to 60° over the second, so each
+    // frame's camera is the one posed at its own time.
+    let fov = |spec: &Value| spec["camera"]["fov_y_degrees"].as_f64().unwrap();
+    assert!(
+        fov(&specs[0]) < fov(&specs[1]) && fov(&specs[1]) < fov(&specs[2]),
+        "{specs:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lit_sequence_refuses_exr() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture_with_capture(Some(png_recording_capture_adapter(temp.path())));
+    let settings = use_lit_renderer(&fixture.core);
+    let response = fixture.core.request(request(
+        Method::AnimationRenderSequence,
+        json!({
+            "project":current_project(&fixture.core),
+            "timeline":fixture.timeline,
+            "output_dir":temp.path().join("frames"),
+            "format":"exr",
+            "expected_settings_revision":settings["settings_revision"],
+        }),
+    ));
+    let error = response.error.expect("EXR is refused for Lit");
+    assert_eq!(error.details.unwrap()["reason"], "lit_sequence_png_only");
+}

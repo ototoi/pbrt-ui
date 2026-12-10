@@ -63,6 +63,7 @@ impl CoreState {
                 debug_ao,
                 camera,
                 lit_render,
+                sequence,
                 animation,
                 destination,
                 resources,
@@ -133,6 +134,24 @@ impl CoreState {
                     Err(error) => Err(error),
                 };
                 match prepared {
+                    Ok((capture, _)) if sequence.is_some() => {
+                        let record = &mut self.jobs[self.job_indices[&id]];
+                        record.job.phase = "rendering".into();
+                        self.service_tasks.push_back(crate::services::ServiceTask {
+                            task: record.task.clone(),
+                            work: crate::services::Work::ProjectLitSequence {
+                                plan: *sequence.unwrap(),
+                                lit: Box::new(crate::services::LitSequence {
+                                    capture,
+                                    scene,
+                                    project: reference,
+                                    view_revision,
+                                }),
+                            },
+                            config,
+                        });
+                        self.emit_job(id);
+                    }
                     Ok((capture, destination)) => {
                         let record = &mut self.jobs[self.job_indices[&id]];
                         record.job.phase = "capturing".into();
