@@ -77,6 +77,7 @@ fn rig_lasting(duration_seconds: f64) -> Rig {
                 center: None,
             }],
         }),
+        node_constraints: Vec::new(),
     });
     let (group_id, armature_id) = (group.id, armature.id);
     append_world(&mut document, group);

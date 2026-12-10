@@ -751,6 +751,29 @@ fn validate_vrm_expressions(vrm: &crate::Vrm, members: &BTreeSet<NodeId>) -> Res
     if let Some(spring_bone) = &vrm.spring_bone {
         validate_vrm_spring_bone(spring_bone, members)?;
     }
+    for constraint in &vrm.node_constraints {
+        if !members.contains(&constraint.node) || !members.contains(&constraint.source) {
+            return Err(invalid(
+                "VRM node constraint references a node outside its definition or scene",
+            ));
+        }
+        let axis_ok = |axis: &[f64; 3]| {
+            axis.iter().all(|v| v.is_finite())
+                && (axis.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-6
+        };
+        let kind_ok = match &constraint.kind {
+            crate::NodeConstraintKind::Rotation => true,
+            crate::NodeConstraintKind::Roll { axis } | crate::NodeConstraintKind::Aim { axis } => {
+                axis_ok(axis)
+            }
+        };
+        if constraint.node == constraint.source
+            || !kind_ok
+            || !(0.0..=1.0).contains(&constraint.weight)
+        {
+            return Err(invalid("VRM node constraint settings are invalid"));
+        }
+    }
     Ok(())
 }
 

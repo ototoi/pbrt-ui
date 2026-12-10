@@ -21,6 +21,7 @@ pub mod mesh_arrays;
 mod model;
 mod morph;
 pub mod mtoon_material;
+pub mod node_constraint;
 mod payload;
 pub mod presets;
 mod references;

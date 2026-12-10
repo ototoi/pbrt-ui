@@ -316,6 +316,8 @@ pub fn prepare(
             let mut vrm = read_vrm(&raw_json, &built.node_map, &built.shapes, &mut diagnostics)?;
             vrm.spring_bone =
                 read_spring_bone(&raw_json, &built.node_map, &basis, &mut diagnostics);
+            vrm.node_constraints =
+                read_node_constraints(&raw_json, &built.node_map, &basis, &mut diagnostics);
             root.vrm = Some(vrm);
         }
         root.animator = Some(project::Animator {
@@ -382,16 +384,6 @@ fn parse(
                 "unsupported VRM specVersion `{spec}`"
             )));
         }
-    }
-    if used
-        .iter()
-        .any(|value| value.as_str() == Some("VRMC_node_constraint"))
-    {
-        warn.push(project::ImportDiagnostic::warning(
-            "vrm_extension_skipped",
-            "VRMC_node_constraint is not supported and was skipped.",
-            None,
-        ));
     }
     if value.pointer("/extensions/VRMC_vrm/lookAt").is_some()
         || value.pointer("/extensions/VRMC_vrm/firstPerson").is_some()
@@ -719,7 +711,84 @@ fn read_vrm(
         expressions,
         expression_weights: std::collections::BTreeMap::new(),
         spring_bone: None,
+        node_constraints: Vec::new(),
     })
+}
+
+/// Every node's `VRMC_node_constraint` 1.0, with nodes resolved and axes in
+/// the import's basis. One naming a node outside the imported scene, or
+/// with an unknown kind or axis, is skipped with a warning.
+fn read_node_constraints(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+    basis: &axis::BasisChange,
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Vec<project::NodeConstraint> {
+    use serde_json::Value;
+    let nodes = value
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let axis = |name: &str| -> Option<[f64; 3]> {
+        Some(match name {
+            "X" | "PositiveX" => [1.0, 0.0, 0.0],
+            "Y" | "PositiveY" => [0.0, 1.0, 0.0],
+            "Z" | "PositiveZ" => [0.0, 0.0, 1.0],
+            "NegativeX" => [-1.0, 0.0, 0.0],
+            "NegativeY" => [0.0, -1.0, 0.0],
+            "NegativeZ" => [0.0, 0.0, -1.0],
+            _ => return None,
+        })
+    };
+    let mut constraints = Vec::new();
+    let mut skipped = 0usize;
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(constraint) = node.pointer("/extensions/VRMC_node_constraint/constraint") else {
+            continue;
+        };
+        let read = || -> Option<project::NodeConstraint> {
+            let (name, body) = constraint.as_object()?.iter().next()?;
+            let kind = match name.as_str() {
+                "rotation" => project::NodeConstraintKind::Rotation,
+                "roll" => project::NodeConstraintKind::Roll {
+                    axis: basis.vector(axis(body.get("rollAxis")?.as_str()?)?),
+                },
+                "aim" => project::NodeConstraintKind::Aim {
+                    axis: basis.vector(axis(body.get("aimAxis")?.as_str()?)?),
+                },
+                _ => return None,
+            };
+            let source = body.get("source")?.as_u64()? as usize;
+            Some(project::NodeConstraint {
+                node: *node_map.get(&index)?,
+                source: *node_map.get(&source)?,
+                kind,
+                weight: body
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0),
+            })
+        };
+        match read() {
+            Some(constraint) if constraint.node != constraint.source => {
+                constraints.push(constraint)
+            }
+            _ => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_node_constraints_skipped",
+            format!(
+                "{skipped} VRM node constraint(s) name a node outside the imported scene, or have an unknown kind or axis, and were skipped."
+            ),
+            None,
+        ));
+    }
+    constraints
 }
 
 /// `VRMC_springBone` 1.0 with its nodes resolved and its vectors in the

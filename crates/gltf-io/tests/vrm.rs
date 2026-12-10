@@ -96,7 +96,7 @@ fn rejects_vrm_zero_x() {
 #[test]
 fn warns_when_vrm_features_are_skipped() {
     let mut root = base();
-    root["extensionsUsed"] = json!(["VRMC_vrm", "VRMC_springBone", "VRMC_node_constraint"]);
+    root["extensionsUsed"] = json!(["VRMC_vrm", "VRMC_springBone"]);
     root["extensions"] = json!({"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}},"lookAt":{}},"expressions":{},"firstPerson":{},"meta":{"thumbnailImage":0}}});
     let result = import(root, "features.vrm").unwrap();
     let codes = result
@@ -104,7 +104,6 @@ fn warns_when_vrm_features_are_skipped() {
         .iter()
         .map(|d| d.code.as_str())
         .collect::<Vec<_>>();
-    assert!(codes.contains(&"vrm_extension_skipped"));
     assert!(codes.contains(&"vrm_features_skipped"));
     assert!(codes.contains(&"vrm_thumbnail_skipped"));
 }
@@ -211,6 +210,52 @@ fn imports_spring_bones_and_skips_springs_outside_the_scene() {
     assert!(((g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt() - 1.0).abs() < 1e-9);
     let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert!(codes.contains(&"vrm_springs_skipped"));
-    assert!(!codes.contains(&"vrm_extension_skipped"));
     assert!(codes.contains(&"vrm_spring_center_ignored"));
+}
+
+#[test]
+fn imports_node_constraints_and_skips_broken_ones() {
+    let mut root = json!({"asset":{"version":"2.0"},
+        "nodes":[
+            {"name":"Hips","children":[1,2,3,4]},
+            {"name":"UpperArm"},
+            {"name":"Twist","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":1,"rollAxis":"X","weight":0.5}}}}},
+            {"name":"Aim","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"aim":{"source":1,"aimAxis":"NegativeY"}}}}},
+            {"name":"Broken","extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":9,"rollAxis":"X"}}}}}
+        ],
+        "scenes":[{"nodes":[0]}],"scene":0});
+    root["extensionsUsed"] = json!(["VRMC_vrm", "VRMC_node_constraint"]);
+    root["extensions"] =
+        json!({"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}}}}});
+    let result = import(root, "constraints.vrm").unwrap();
+    let document = result.prepared.document();
+    let vrm = document
+        .definition_nodes
+        .values()
+        .find_map(|node| node.vrm.as_ref())
+        .unwrap();
+    let label = |id: &project::NodeId| document.definition_nodes[id].label.clone();
+    let constraints: Vec<_> = vrm
+        .node_constraints
+        .iter()
+        .map(|c| (label(&c.node), label(&c.source), c.kind, c.weight))
+        .collect();
+    assert_eq!(constraints.len(), 2, "{constraints:?}");
+    assert_eq!(constraints[0].0, "Twist");
+    assert_eq!(constraints[0].1, "UpperArm");
+    assert!(matches!(
+        constraints[0].2,
+        project::NodeConstraintKind::Roll { .. }
+    ));
+    assert_eq!(constraints[0].3, 0.5);
+    // The default weight is 1; axes keep unit length through the basis change.
+    let project::NodeConstraintKind::Aim { axis } = constraints[1].2 else {
+        panic!("{:?}", constraints[1])
+    };
+    assert_eq!(constraints[1].3, 1.0);
+    assert!(
+        ((axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt() - 1.0).abs() < 1e-9
+    );
+    let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"vrm_node_constraints_skipped"));
 }
