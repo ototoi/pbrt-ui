@@ -31,6 +31,8 @@ struct Scene {
     /// The source's local rotation this frame.
     source_rotation: [f64; 4],
     source_at: [f64; 3],
+    /// Where the constrained node is this frame.
+    node_at: [f64; 3],
 }
 
 impl Scene {
@@ -41,6 +43,7 @@ impl Scene {
             node: NodeId::new(),
             source_rotation,
             source_at: [0.0, 1.0, 0.0],
+            node_at: [0.0; 3],
         }
     }
 
@@ -62,10 +65,12 @@ impl Scene {
         );
         assert!(skipped.is_empty());
         let rotation = crate::animation_evaluation::quaternion_matrix(self.source_rotation);
-        let at = self.source_at;
+        let (at, node_at) = (self.source_at, self.node_at);
         let results = solver.solve(&|node| {
             if node == self.source {
                 Some(Mat4::translation(at[0], at[1], at[2]).compose(rotation))
+            } else if node == self.node {
+                Some(Mat4::translation(node_at[0], node_at[1], node_at[2]))
             } else {
                 Some(Mat4::identity())
             }
@@ -154,4 +159,23 @@ fn a_constraint_on_a_constrained_source_reads_its_result_and_loops_are_skipped()
     );
     assert_eq!(skipped.len(), 2);
     assert!(solver.solve(&|_| Some(Mat4::identity())).is_empty());
+}
+
+#[test]
+fn aim_starts_from_where_the_node_is_posed() {
+    let mut scene = Scene::new([0.0, 0.0, 0.0, 1.0]);
+    // Rests at the origin but is posed at +x; the source sits at +y.
+    scene.node_at = [1.0, 0.0, 0.0];
+    let aim = scene.solve(
+        NodeConstraintKind::Aim {
+            axis: [1.0, 0.0, 0.0],
+        },
+        1.0,
+    );
+    let pointed = rotate(aim, [1.0, 0.0, 0.0]);
+    let expected = [-(0.5f64.sqrt()), 0.5f64.sqrt(), 0.0];
+    assert!(
+        (0..3).all(|i| (pointed[i] - expected[i]).abs() < 1e-9),
+        "{pointed:?}"
+    );
 }

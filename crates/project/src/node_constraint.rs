@@ -127,7 +127,10 @@ impl ConstraintSolver {
                         continue;
                     };
                     let parent_rotation = rotation_of(&parent);
-                    let position = parent.transform_point(step.node_rest.translation);
+                    // Where the node is this frame; its rest rotation stays the baseline.
+                    let position = world(constraint.node)
+                        .map(|node| node.transform_point([0.0; 3]))
+                        .unwrap_or_else(|| parent.transform_point(step.node_rest.translation));
                     let from = rotate(quaternion_multiply(parent_rotation, rest), axis);
                     let Some(to) = normalized(sub(source.transform_point([0.0; 3]), position))
                     else {
