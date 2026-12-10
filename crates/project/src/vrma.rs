@@ -143,7 +143,7 @@ pub fn retarget_target(view: &SceneView<'_>, group: NodeId) -> Result<RetargetTa
 
 /// Node labels from `group` (exclusive) down to `node`, when each label is
 /// unique among its siblings, so the clip path resolves back to `node`.
-fn label_path(view: &SceneView<'_>, group: NodeId, node: NodeId) -> Option<Vec<String>> {
+pub(crate) fn label_path(view: &SceneView<'_>, group: NodeId, node: NodeId) -> Option<Vec<String>> {
     let scene = view.scene;
     let mut path = Vec::new();
     let mut current = node;

@@ -1111,6 +1111,7 @@ impl CoreState {
                             | dto::ProjectEdit::CreateAnimationTimeline { .. }
                             | dto::ProjectEdit::EditAnimationTimeline { .. }
                             | dto::ProjectEdit::EditCameraKeys { .. }
+                            | dto::ProjectEdit::BakeSpringBones { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {

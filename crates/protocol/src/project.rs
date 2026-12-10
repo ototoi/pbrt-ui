@@ -794,6 +794,14 @@ pub enum ProjectEdit {
         binding: String,
         operation: CameraKeyOperation,
     },
+    /// Simulate the VRM group's spring bones over the timeline (at its fps,
+    /// under its other tracks) and put the swing on the track
+    /// `<group binding>.springs`, adding that Animator on the armature root.
+    /// Baking again replaces the clip.
+    BakeSpringBones {
+        timeline: Uuid,
+        group: Uuid,
+    },
     MoveFolder {
         from: String,
         to: String,

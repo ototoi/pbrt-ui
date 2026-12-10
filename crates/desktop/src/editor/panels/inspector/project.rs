@@ -1408,6 +1408,46 @@ impl EditorPanel {
                     });
                     body.push(row(label, text).into_any_element());
                 }
+                let springs = component["spring_count"].as_u64().unwrap_or(0);
+                if springs > 0 {
+                    body.push(row("Spring Bones", springs.to_string()).into_any_element());
+                    let timeline = self.session.read(cx).animation_timeline_id.clone();
+                    let no_timeline = timeline.is_none();
+                    let message = feedback.message("bake-spring-bones").map(str::to_owned);
+                    let session = self.session.clone();
+                    let group = node_id.clone();
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Button::new("inspector-bake-spring-bones")
+                                    .label("Bake Spring Bones")
+                                    .xsmall()
+                                    .disabled(read_only || no_timeline)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(timeline) = &timeline {
+                                            apply(
+                                                &session,
+                                                "bake-spring-bones",
+                                                serde_json::json!({"kind":"bake_spring_bones",
+                                                    "timeline":timeline,"group":group}),
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                            .when(no_timeline, |this| {
+                                this.child(
+                                    div()
+                                        .text_color(muted())
+                                        .child("Select a Timeline to bake into."),
+                                )
+                            })
+                            .when_some(message, |this, message| this.child(feedback_line(message)))
+                            .into_any_element(),
+                    );
+                }
                 let mut expressions = component["expressions"]
                     .as_array()
                     .cloned()

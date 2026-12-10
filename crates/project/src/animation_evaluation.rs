@@ -1506,7 +1506,11 @@ pub(crate) fn matching_animators_from_scene(
         .collect()
 }
 
-fn resolve_target_path(scene: &SceneDocument, animator: NodeId, path: &[String]) -> Option<NodeId> {
+pub(crate) fn resolve_target_path(
+    scene: &SceneDocument,
+    animator: NodeId,
+    path: &[String],
+) -> Option<NodeId> {
     let mut current = animator;
     if !scene.nodes.contains_key(&current) {
         return None;
