@@ -157,6 +157,29 @@ fn a_sphere_collider_keeps_the_tail_outside() {
 }
 
 #[test]
+fn each_collider_tests_the_tail_back_at_the_bone_length() {
+    let rig = rig();
+    let sphere = |offset, radius| SpringCollider {
+        node: rig.collider,
+        shape: SpringShape::Sphere { offset, radius },
+    };
+    // The first sphere pushes the tail up to (1, 0.5); back at the bone's
+    // length it lands at about (0.894, 0.447), inside the second sphere,
+    // which (1, 0.5) itself misses.
+    let mut spring_bone = spring_bone(&rig, joint(rig.joint, 0.0, 0.0, 1.0), Vec::new());
+    spring_bone.colliders = vec![sphere([1.0, -0.5, 0.0], 1.0), sphere([0.8, 0.5, 0.0], 0.12)];
+    spring_bone.collider_groups = vec![vec![0, 1]];
+    spring_bone.springs[0].collider_groups = vec![0];
+    let mut simulation = simulation(&rig, &spring_bone);
+    let direction = tail_direction(simulation.step(&|_| Some(Mat4::identity()), 1.0 / 30.0)[0].1);
+    let gap = distance(direction, [0.8, 0.5, 0.0]);
+    assert!(
+        gap > 0.113,
+        "the second sphere missed: {direction:?}, gap {gap}"
+    );
+}
+
+#[test]
 fn a_spring_whose_joints_are_not_a_chain_is_skipped() {
     let rig = rig();
     let spring_bone = spring_bone(&rig, joint(rig.joint, 1.0, 0.0, 0.5), Vec::new());
