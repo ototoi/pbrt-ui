@@ -8,8 +8,9 @@
 //! spring's colliders. The joint's local rotation is the rest rotation
 //! turned from the rest direction to the new one.
 //!
-//! shortcut: `center` is ignored (the simulation runs in world space) and
-//! collider radii ignore their node's scale; honor both if a model needs it.
+//! A spring with a `center` keeps its tails in that node's space, so the
+//! center's own motion carries no inertia. Collider radii grow with their
+//! node's world scale (the largest axis).
 use crate::animation::quaternion_multiply;
 use crate::animation_evaluation::{BaseTrs, quaternion_matrix};
 use crate::math::Mat4;
@@ -29,6 +30,8 @@ struct Chain {
     /// itself), whose simulated swing this chain must follow.
     anchor: Option<NodeId>,
     depth: usize,
+    /// The node whose space the tails' inertia is kept in.
+    center: Option<NodeId>,
     joints: Vec<JointState>,
     /// Indices into the simulation's colliders.
     colliders: Vec<usize>,
@@ -41,6 +44,7 @@ struct JointState {
     /// The tail's rest position in the joint's local space.
     tail: [f64; 3],
     length: f64,
+    /// The tail's last two positions, in the center's space (world without one).
     previous_tail: [f64; 3],
     current_tail: [f64; 3],
 }
@@ -83,6 +87,16 @@ impl SpringSimulation {
                 skipped.push(skip("its parent has no pose"));
                 continue;
             };
+            let to_center = match spring.center {
+                None => Mat4::identity(),
+                Some(center) => match world(center).and_then(crate::math::inverse) {
+                    Some(inverse) => inverse,
+                    None => {
+                        skipped.push(skip("its center has no pose"));
+                        continue;
+                    }
+                },
+            };
             let mut joints = Vec::new();
             let mut valid = true;
             for pair in spring.joints.windows(2) {
@@ -106,8 +120,8 @@ impl SpringSimulation {
                     settings: pair[0].clone(),
                     tail: tail_rest.translation,
                     length,
-                    previous_tail: tail,
-                    current_tail: tail,
+                    previous_tail: to_center.transform_point(tail),
+                    current_tail: to_center.transform_point(tail),
                 });
                 parent_world = joint_world;
             }
@@ -127,6 +141,7 @@ impl SpringSimulation {
                 parent: chain_parent,
                 anchor: None,
                 depth,
+                center: spring.center,
                 joints,
                 colliders,
             });
@@ -169,6 +184,16 @@ impl SpringSimulation {
             let Some(mut parent_world) = world(chain.parent) else {
                 continue;
             };
+            let from_center = match chain.center {
+                None => Mat4::identity(),
+                Some(center) => match world(center) {
+                    Some(matrix) => matrix,
+                    None => continue,
+                },
+            };
+            let Some(to_center) = crate::math::inverse(from_center) else {
+                continue;
+            };
             // Carry the anchor's swing (its frame pose to its simulated one)
             // down to this chain's parent.
             if let Some(anchor) = chain.anchor
@@ -186,10 +211,11 @@ impl SpringSimulation {
                 let rest_direction = normalized(sub(rest_world.transform_point(joint.tail), head))
                     .unwrap_or([0.0, 1.0, 0.0]);
                 let settings = &joint.settings;
-                let mut next = joint.current_tail;
+                let current = from_center.transform_point(joint.current_tail);
+                let previous = from_center.transform_point(joint.previous_tail);
+                let mut next = current;
                 for axis in 0..3 {
-                    next[axis] += (joint.current_tail[axis] - joint.previous_tail[axis])
-                        * (1.0 - settings.drag_force)
+                    next[axis] += (current[axis] - previous[axis]) * (1.0 - settings.drag_force)
                         + rest_direction[axis] * settings.stiffness * dt
                         + settings.gravity_dir[axis] * settings.gravity_power * dt;
                 }
@@ -201,7 +227,7 @@ impl SpringSimulation {
                 }
                 next = at_length(head, next, joint.length, rest_direction);
                 joint.previous_tail = joint.current_tail;
-                joint.current_tail = next;
+                joint.current_tail = to_center.transform_point(next);
                 let direction = normalized(sub(next, head)).unwrap_or(rest_direction);
                 let world_rotation =
                     quaternion_multiply(from_to(rest_direction, direction), rest_world_rotation);
@@ -224,7 +250,7 @@ impl SpringSimulation {
         let mut nodes: Vec<NodeId> = self
             .chains
             .iter()
-            .flat_map(|chain| [Some(chain.parent), chain.anchor])
+            .flat_map(|chain| [Some(chain.parent), chain.anchor, chain.center])
             .flatten()
             .collect();
         nodes.extend(self.colliders.iter().map(|(node, _)| *node));
@@ -246,6 +272,10 @@ pub(crate) fn local_matrix(rest: &BaseTrs, rotation: [f64; 4]) -> Mat4 {
 
 /// `point` pushed out of the collider's shape grown by `hit_radius`.
 fn collide(matrix: Mat4, shape: &SpringShape, hit_radius: f64, point: [f64; 3]) -> [f64; 3] {
+    let m = matrix.0;
+    let scale = (0..3)
+        .map(|j| (m[j] * m[j] + m[4 + j] * m[4 + j] + m[8 + j] * m[8 + j]).sqrt())
+        .fold(0.0, f64::max);
     let (center, radius) = match shape {
         SpringShape::Sphere { offset, radius } => (matrix.transform_point(*offset), *radius),
         SpringShape::Capsule {
@@ -268,7 +298,7 @@ fn collide(matrix: Mat4, shape: &SpringShape, hit_radius: f64, point: [f64; 3]) 
             )
         }
     };
-    let reach = radius + hit_radius;
+    let reach = radius * scale + hit_radius;
     let offset = sub(point, center);
     let distance = dot(offset, offset).sqrt();
     if distance >= reach {
