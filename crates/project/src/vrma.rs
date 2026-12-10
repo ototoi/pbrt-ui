@@ -205,8 +205,10 @@ pub fn retarget(motion: &VrmaMotion, target: &RetargetTarget) -> (AnimationClip,
         };
         let height = |m: &Mat4| m.0[3] * up[0] + m.0[7] * up[1] + m.0[11] * up[2];
         let source_height = height(&source.world);
-        let ratio = if source_height > 1e-9 {
-            height(&target_hips.rest.world) / source_height
+        let target_height = height(&target_hips.rest.world);
+        // A hips at or below the origin (either side) gives no usable scale.
+        let ratio = if source_height > 1e-9 && target_height > 1e-9 {
+            target_height / source_height
         } else {
             1.0
         };

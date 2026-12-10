@@ -334,3 +334,6 @@ fn read_keys(
         keys,
     })
 }
+
+#[cfg(test)]
+mod tests;
