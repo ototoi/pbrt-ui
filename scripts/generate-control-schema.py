@@ -134,7 +134,7 @@ def generate():
         obj({'kind':{'const':'create_animation_timeline'},'id':identifier,'location':text},['kind','location']),
         obj({'kind':{'const':'edit_animation_timeline'},'timeline':identifier,'operation':timeline_operation},['kind','timeline','operation']),
         obj({'kind':{'const':'edit_camera_keys'},'timeline':identifier,'binding':text,'operation':camera_key_operation},['kind','timeline','binding','operation']),
-        obj({'kind':{'const':'bake_spring_bones'},'timeline':identifier,'group':identifier},['kind','timeline','group']),
+        obj({'kind':{'const':'bake_secondary_motion'},'timeline':identifier,'group':identifier},['kind','timeline','group']),
         obj({'kind':{'const':'move_folder'},'from':text,'to':text},['kind','from','to']),
         obj({'kind':{'const':'delete_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'rename_node'},'node_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','node_id','label']),

@@ -629,7 +629,7 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             binding,
             operation: key_operation(operation),
         },
-        dto::ProjectEdit::BakeSpringBones { timeline, group } => Edit::BakeSpringBones {
+        dto::ProjectEdit::BakeSecondaryMotion { timeline, group } => Edit::BakeSecondaryMotion {
             timeline: project::AssetId(timeline),
             group: project::NodeId(group),
         },
