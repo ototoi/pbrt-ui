@@ -14,6 +14,9 @@ use crate::{
     NodeId, ProjectError, Result, SceneView,
 };
 use std::collections::{BTreeMap, BTreeSet};
+// Re-exported: gltf-io builds VRMA rest poses with it.
+use crate::animation::quaternion_multiply;
+pub use crate::animation_evaluation::quaternion_matrix;
 
 /// One channel of a VRMA: key values in the VRMA's own node space.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +60,9 @@ pub struct RetargetTarget {
     /// The VRM group's Animator binding.
     pub binding: String,
     pub bones: BTreeMap<String, TargetBone>,
+    /// Humanoid bones the model has but a clip cannot address: a node on
+    /// the path from the group shares its name with a sibling.
+    pub unaddressable: BTreeSet<String>,
     pub expressions: BTreeSet<String>,
 }
 
@@ -64,6 +70,8 @@ pub struct RetargetTarget {
 pub struct RetargetReport {
     /// VRMA bones with keys the model does not have.
     pub missing_bones: Vec<String>,
+    /// VRMA bones with keys the model has but cannot be addressed.
+    pub unaddressable_bones: Vec<String>,
     /// VRMA expressions the model does not have.
     pub missing_expressions: Vec<String>,
 }
@@ -91,8 +99,10 @@ pub fn retarget_target(view: &SceneView<'_>, group: NodeId) -> Result<RetargetTa
         .ok_or_else(|| invalid("the VRM group has no transform"))?;
     let to_model = inverse(group_world).ok_or_else(|| invalid("the VRM group is singular"))?;
     let mut bones = BTreeMap::new();
+    let mut unaddressable = BTreeSet::new();
     for (name, &bone) in &vrm.humanoid {
         let Some(path) = label_path(view, group, bone) else {
+            unaddressable.insert(name.clone());
             continue;
         };
         let (Some(world), Ok(local)) = (
@@ -126,6 +136,7 @@ pub fn retarget_target(view: &SceneView<'_>, group: NodeId) -> Result<RetargetTa
     Ok(RetargetTarget {
         binding,
         bones,
+        unaddressable,
         expressions: vrm.expressions.keys().cloned().collect(),
     })
 }
@@ -165,21 +176,25 @@ pub fn retarget(motion: &VrmaMotion, target: &RetargetTarget) -> (AnimationClip,
     for (name, keys) in &motion.rotations {
         let (Some(source), Some(target_bone)) = (motion.bones.get(name), target.bones.get(name))
         else {
-            report.missing_bones.push(name.clone());
+            if target.unaddressable.contains(name) {
+                report.unaddressable_bones.push(name.clone());
+            } else {
+                report.missing_bones.push(name.clone());
+            }
             continue;
         };
         // r = Wp_tgt⁻¹ · Wp_src · q · Wb_src⁻¹ · Wb_tgt
-        let left = multiply(
+        let left = quaternion_multiply(
             conjugate(rotation_of(&target_bone.rest.parent_frame)),
             rotation_of(&source.parent_frame),
         );
-        let right = multiply(
+        let right = quaternion_multiply(
             conjugate(rotation_of(&source.world)),
             rotation_of(&target_bone.rest.world),
         );
         let map = |value: &[f64]| -> Vec<f64> {
-            multiply(
-                multiply(left, [value[0], value[1], value[2], value[3]]),
+            quaternion_multiply(
+                quaternion_multiply(left, [value[0], value[1], value[2], value[3]]),
                 right,
             )
             .to_vec()
@@ -288,18 +303,6 @@ fn channel(
     }
 }
 
-/// glTF order: x, y, z, w.
-pub(crate) fn multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    let [ax, ay, az, aw] = a;
-    let [bx, by, bz, bw] = b;
-    [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    ]
-}
-
 fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
@@ -355,33 +358,6 @@ pub fn rotation_of(m: &Mat4) -> [f64; 4] {
     };
     let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
     q.map(|v| v / norm)
-}
-
-pub fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
-    let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let [x, y, z, w] = if norm > 0.0 {
-        q.map(|v| v / norm)
-    } else {
-        [0., 0., 0., 1.]
-    };
-    Mat4([
-        1. - 2. * (y * y + z * z),
-        2. * (x * y - z * w),
-        2. * (x * z + y * w),
-        0.,
-        2. * (x * y + z * w),
-        1. - 2. * (x * x + z * z),
-        2. * (y * z - x * w),
-        0.,
-        2. * (x * z - y * w),
-        2. * (y * z + x * w),
-        1. - 2. * (x * x + y * y),
-        0.,
-        0.,
-        0.,
-        0.,
-        1.,
-    ])
 }
 
 #[cfg(test)]

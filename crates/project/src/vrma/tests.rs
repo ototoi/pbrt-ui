@@ -40,6 +40,7 @@ fn target(bones: Vec<(&str, RestBone)>) -> RetargetTarget {
                 )
             })
             .collect(),
+        unaddressable: BTreeSet::new(),
         expressions: BTreeSet::from(["happy".to_owned()]),
     }
 }
@@ -225,4 +226,20 @@ fn hips_height_ignores_a_sideways_offset() {
     let (clip, _) = retarget(&motion, &target);
     let value = &clip.channels[0].keys[0].value;
     assert!((value[1] - 1.0).abs() < 1e-9, "{value:?}");
+}
+
+#[test]
+fn bones_the_model_cannot_address_are_reported_apart_from_missing_ones() {
+    let motion = VrmaMotion {
+        rotations: BTreeMap::from([
+            ("leftToes".to_owned(), keys(&[vec![0., 0., 0., 1.]])),
+            ("spine".to_owned(), keys(&[vec![0., 0., 0., 1.]])),
+        ]),
+        ..Default::default()
+    };
+    let mut target = target(Vec::new());
+    target.unaddressable.insert("spine".to_owned());
+    let (_, report) = retarget(&motion, &target);
+    assert_eq!(report.missing_bones, ["leftToes"]);
+    assert_eq!(report.unaddressable_bones, ["spine"]);
 }

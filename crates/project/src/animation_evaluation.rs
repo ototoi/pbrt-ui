@@ -1928,7 +1928,9 @@ fn normalize_quaternion(q: [f64; 4]) -> Option<[f64; 4]> {
     q.iter().all(|v| v.is_finite()).then_some(q)
 }
 
-fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
+/// The rotation matrix of a quaternion (x, y, z, w); a zero or non-finite
+/// quaternion is the identity.
+pub fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
     let [x, y, z, w] = normalize_quaternion(q).unwrap_or([0., 0., 0., 1.]);
     Mat4([
         1. - 2. * (y * y + z * z),

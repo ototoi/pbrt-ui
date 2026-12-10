@@ -180,42 +180,20 @@ mod tests {
             + m[2] * (m[4] * m[9] - m[5] * m[8])
     }
 
-    fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
-        let [x, y, z, w] = q;
-        Mat4([
-            1. - 2. * (y * y + z * z),
-            2. * (x * y - z * w),
-            2. * (x * z + y * w),
-            0.,
-            2. * (x * y + z * w),
-            1. - 2. * (x * x + z * z),
-            2. * (y * z - x * w),
-            0.,
-            2. * (x * z - y * w),
-            2. * (y * z + x * w),
-            1. - 2. * (x * x + y * y),
-            0.,
-            0.,
-            0.,
-            0.,
-            1.,
-        ])
-    }
-
     #[test]
     fn trs_matches_the_conjugated_matrix_for_every_target() {
         let translation = [0.3, -1.2, 2.5];
         let rotation = [0.2, 0.5, -0.3, 0.8];
         let scale = [1.5, 0.75, 2.];
         let source = Mat4::translation(translation[0], translation[1], translation[2])
-            .compose(quaternion_matrix(rotation))
+            .compose(project::vrma::quaternion_matrix(rotation))
             .compose(Mat4::scale(scale[0], scale[1], scale[2]));
         for up in Axis::ALL {
             for handedness in [Handedness::Right, Handedness::Left] {
                 let basis = BasisChange::new(CoordinateSystem::new(up, handedness));
                 let (t, r, s) = basis.trs(translation, rotation, scale);
                 let actual = Mat4::translation(t[0], t[1], t[2])
-                    .compose(quaternion_matrix(r))
+                    .compose(project::vrma::quaternion_matrix(r))
                     .compose(Mat4::scale(s[0], s[1], s[2]))
                     .0;
                 let expected = basis.conjugate(source.0);

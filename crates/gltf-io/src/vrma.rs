@@ -5,7 +5,7 @@ use crate::axis::BasisChange;
 use crate::{GltfError, GltfImport, ImportOptions};
 use project::math::Mat4;
 use project::vrma::{RestBone, RetargetTarget, VrmaKeys, VrmaMotion};
-use project::{AnimationInterpolation, AnimationKey, ImportDiagnostic};
+use project::{AnimationProperty, ImportDiagnostic};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,6 +61,16 @@ pub fn prepare_vrma(
                 "The model has no {} bone(s) the motion keys: {}.",
                 report.missing_bones.len(),
                 report.missing_bones.join(", ")
+            ),
+            None,
+        ));
+    }
+    if !report.unaddressable_bones.is_empty() {
+        diagnostics.push(ImportDiagnostic::warning(
+            "vrma_bones_unaddressable",
+            format!(
+                "The model's bone(s) {} were skipped: a node on the path from the VRM group shares its name with a sibling. Rename one of them to key the bone.",
+                report.unaddressable_bones.join(", ")
             ),
             None,
         ));
@@ -272,63 +282,21 @@ fn read_keys(
     slot: &Slot,
     basis: &BasisChange,
 ) -> Option<VrmaKeys> {
-    let interpolation = match channel.sampler().interpolation() {
-        gltf::animation::Interpolation::Step => AnimationInterpolation::Step,
-        gltf::animation::Interpolation::Linear => AnimationInterpolation::Linear,
-        gltf::animation::Interpolation::CubicSpline => AnimationInterpolation::CubicSpline,
+    let property = match slot {
+        Slot::Rotation(_) => AnimationProperty::Rotation,
+        Slot::Hips | Slot::Expression(_) => AnimationProperty::Translation,
     };
-    let reader = channel.reader(|buffer| buffers.0.get(&buffer.index()).map(Vec::as_slice));
-    let times = reader.read_inputs()?.map(f64::from).collect::<Vec<_>>();
-    if times.is_empty()
-        || !times.iter().all(|t| t.is_finite() && *t >= 0.0)
-        || times.windows(2).any(|w| w[0] >= w[1])
-    {
-        return None;
-    }
-    let values: Vec<Vec<f64>> = match reader.read_outputs()? {
-        gltf::animation::util::ReadOutputs::Rotations(values) => values
-            .into_f32()
-            .map(|v| {
-                let (_, r, _) = basis.trs([0.; 3], v.map(f64::from), [1.; 3]);
-                r.to_vec()
-            })
-            .collect(),
-        gltf::animation::util::ReadOutputs::Translations(values) => values
-            .map(|v| match slot {
-                // An expression's weight is the x of its node's translation.
-                Slot::Expression(_) => vec![f64::from(v[0])],
-                _ => basis.point(v.map(f64::from)).to_vec(),
-            })
-            .collect(),
-        _ => return None,
+    let map = |v: &[f64]| match slot {
+        Slot::Rotation(_) => {
+            let (_, r, _) = basis.trs([0.; 3], [v[0], v[1], v[2], v[3]], [1.; 3]);
+            r.to_vec()
+        }
+        Slot::Hips => basis.point([v[0], v[1], v[2]]).to_vec(),
+        // An expression's weight is the x of its node's translation.
+        Slot::Expression(_) => vec![v[0]],
     };
-    let cubic = interpolation == AnimationInterpolation::CubicSpline;
-    if values.len() != times.len() * if cubic { 3 } else { 1 }
-        || values.iter().flatten().any(|v| !v.is_finite())
-    {
-        return None;
-    }
-    let keys = times
-        .iter()
-        .enumerate()
-        .map(|(i, &time)| {
-            if cubic {
-                AnimationKey {
-                    time_seconds: time,
-                    value: values[i * 3 + 1].clone(),
-                    in_tangent: Some(values[i * 3].clone()),
-                    out_tangent: Some(values[i * 3 + 2].clone()),
-                }
-            } else {
-                AnimationKey {
-                    time_seconds: time,
-                    value: values[i].clone(),
-                    in_tangent: None,
-                    out_tangent: None,
-                }
-            }
-        })
-        .collect();
+    let (interpolation, keys) =
+        crate::animations::read_channel_keys(channel, buffers, property, 1, map).ok()?;
     Some(VrmaKeys {
         interpolation,
         keys,
