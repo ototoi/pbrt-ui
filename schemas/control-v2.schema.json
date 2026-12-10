@@ -4834,6 +4834,32 @@
       ],
       "additionalProperties": false
     },
+    "params.project.get_morph_weights": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project_ref"
+        },
+        "node_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expressions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "required": [
+        "project",
+        "node_id"
+      ],
+      "additionalProperties": false
+    },
     "params.project.get_cache": {
       "type": "object",
       "properties": {
@@ -7069,6 +7095,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.project.get_asset"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "project.get_morph_weights"
+            },
+            "params": {
+              "$ref": "#/$defs/params.project.get_morph_weights"
             }
           },
           "required": [

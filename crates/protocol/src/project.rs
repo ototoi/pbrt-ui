@@ -352,6 +352,17 @@ pub struct ProjectAssetParams {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ProjectMorphWeightsParams {
+    pub project: ProjectRef,
+    /// A shape node with morph targets.
+    pub node_id: Uuid,
+    /// Expression values to use instead of the stored ones, per VRM group
+    /// node, for this read only. Names left out keep their stored value.
+    #[serde(default)]
+    pub expressions: std::collections::BTreeMap<Uuid, std::collections::BTreeMap<String, f32>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectCacheGetParams {
     pub project: ProjectRef,
     /// The item the cache is keyed on.

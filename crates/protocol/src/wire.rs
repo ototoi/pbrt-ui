@@ -88,6 +88,8 @@ pub enum Method {
     ProjectGetResource,
     #[serde(rename = "project.get_asset")]
     ProjectGetAsset,
+    #[serde(rename = "project.get_morph_weights")]
+    ProjectGetMorphWeights,
     #[serde(rename = "project.get_cache")]
     ProjectGetCache,
     #[serde(rename = "project.put_cache")]

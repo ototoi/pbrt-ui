@@ -208,6 +208,7 @@ def generate():
         'project.get_node':obj({**common_project,'node_id':identifier},['project','node_id']),
         'project.get_resource':obj({**common_project,'resource_id':identifier},['project','resource_id']),
         'project.get_asset':obj({**common_project,'asset_id':identifier},['project','asset_id']),
+        'project.get_morph_weights':obj({**common_project,'node_id':identifier,'expressions':{'type':'object','additionalProperties':{'type':'object','additionalProperties':{'type':'number'}}}},['project','node_id']),
         'project.get_cache':obj({**common_project,'item':identifier,'key':text},['project','item','key']),
         'project.put_cache':obj({**common_project,'item':identifier,'key':text,
             'kind':{'enum':['thumbnail','preview']},'media_type':text,
