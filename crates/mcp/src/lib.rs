@@ -37,6 +37,7 @@ const METHODS: &[&str] = &[
     "project.get_node",
     "project.get_resource",
     "project.get_asset",
+    "project.get_morph_weights",
     "project.get_cache",
     "project.put_cache",
     "project.get_parameters",
@@ -174,6 +175,9 @@ fn describe(method: &str) -> String {
         "project.get_resource" => "Returns a material/texture/etc. resource declaration.",
         "project.get_asset" => {
             "Returns a managed asset file: location, media type, size, SHA-256, import origin and how many objects use it. A PLY mesh also reports mesh {vertices, faces, normals, uvs, format} from its header (null for other assets). Read-only."
+        }
+        "project.get_morph_weights" => {
+            "Returns a shape's effective morph target weights (its own weights plus VRM expressions, after isBinary, overrides and the 0..1 clamp), as the preview and export use them. expressions {vrm_group_node_id: {name: value}} replaces stored expression values for this read only and changes nothing. weights ends at the last target a weight or bind reaches. Read-only."
         }
         "project.get_cache" => {
             "Reads one entry of the project's regenerable cache (Library/Cache/): {hit, path, media_type} or {hit: false}. Callers read the path directly; entries vanish and regenerate freely."

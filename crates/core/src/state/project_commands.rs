@@ -697,6 +697,8 @@ impl CoreState {
 #[cfg(test)]
 mod import_completion_tests;
 #[cfg(test)]
+mod morph_weights_tests;
+#[cfg(test)]
 mod preview_transforms_tests;
 #[cfg(test)]
 mod scene_graph_tests;

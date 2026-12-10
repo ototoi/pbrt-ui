@@ -283,6 +283,7 @@ impl CoreState {
             | Method::ProjectGetNode
             | Method::ProjectGetResource
             | Method::ProjectGetAsset
+            | Method::ProjectGetMorphWeights
             | Method::ProjectGetCache
             | Method::ProjectPutCache
             | Method::ProjectGetParameters
