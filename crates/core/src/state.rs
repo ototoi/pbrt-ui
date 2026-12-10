@@ -52,6 +52,7 @@ struct JobRecord {
 pub struct CoreState {
     pub(crate) projects: project_commands::Projects,
     layout_revision: u64,
+    layout_preset: protocol::commands::LayoutPreset,
     pub(crate) service_config: Option<ServiceConfig>,
     service_tasks: VecDeque<ServiceTask>,
     artifacts: HashMap<protocol::ArtifactId, Artifact>,
@@ -140,6 +141,7 @@ impl CoreState {
         Self {
             projects: project_commands::Projects::default(),
             layout_revision: 0,
+            layout_preset: Default::default(),
             service_config: None,
             service_tasks: VecDeque::new(),
             artifacts: HashMap::new(),
@@ -180,6 +182,7 @@ impl CoreState {
             settings_revision: Revision::from_u64(self.settings_revision),
             event_sequence: Revision::from_u64(self.sequence),
             layout_revision: Revision::from_u64(self.layout_revision),
+            layout_preset: self.layout_preset,
             ipr: self.ipr_status(),
             animation_pose_generation: self.projects.animation.pose_generation,
             animation_timeline_selected: self.projects.animation.timeline.is_some(),

@@ -31,7 +31,7 @@ impl Display {
             let render_request = matches!(&command, Command::Render(_));
             let result = match command {
                 Command::Settings(settings,expected)=>request(&self.core,Method::RenderSetSettings,json!({"settings":settings,"expected_settings_revision":expected})).map(|_|()),
-                Command::ResetLayout=>request(&self.core,Method::WorkspaceResetLayout,json!({})).map(|_|()),
+                Command::ResetLayout(preset)=>request(&self.core,Method::WorkspaceResetLayout,json!({"preset":preset})).map(|_|()),
                 Command::Render(view) => request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
                     let project = &state["project"]["context"]["project"];
                     if !project.is_object() {

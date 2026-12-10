@@ -1824,7 +1824,10 @@ impl Session {
                         while let Ok(update) = this.backend.updates.try_recv() {
                             changed = true;
                             match update {
-                                Update::LayoutReset => this.layout_revision += 1,
+                                Update::LayoutReset(preset) => {
+                                    this.layout_revision += 1;
+                                    this.layout_preset = preset;
+                                }
                                 Update::SelectionBounds(bounds) => this.selection_bounds_center = bounds,
                                 Update::Quit => cx.quit(),
                                 Update::Jobs(jobs) => {
@@ -3007,6 +3010,7 @@ impl Session {
         .detach();
         let mut this = Self {
             layout_revision: 0,
+            layout_preset: Default::default(),
             jobs: serde_json::json!({}),
             foreground_jobs: serde_json::json!({"jobs": []}),
             foreground_seen: std::collections::HashMap::new(),

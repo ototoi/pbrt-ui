@@ -34,6 +34,8 @@ actions!(
         ToggleGpu,
         CancelRender,
         ResetPanelLayout,
+        AnimationLayout,
+        RenderLayout,
         ShowAbout,
         ShowControlEndpoint,
         ShowShortcuts,
@@ -525,7 +527,13 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 })
                 .chain([
                     MenuItem::separator(),
-                    MenuItem::action("Reset Layout", ResetPanelLayout),
+                    // Default is the old Reset Layout; one action may appear
+                    // only once in a menu.
+                    MenuItem::submenu(Menu::new("Layout").items([
+                        MenuItem::action("Default", ResetPanelLayout),
+                        MenuItem::action("Animation", AnimationLayout),
+                        MenuItem::action("Render", RenderLayout),
+                    ])),
                 ]),
         ),
         Menu::new("Help").items([
@@ -972,11 +980,36 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                MenuItem::Action { name, .. } if name != "Reset Layout" => Some(name.as_str()),
+                MenuItem::Action { name, .. } => Some(name.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(labels, ["Scene", "Material Editor", "Array Editor: P"]);
+    }
+
+    #[test]
+    fn the_window_menu_offers_every_layout_preset() {
+        let window = build_menus(&state(&project_document(false)))
+            .into_iter()
+            .find(|menu| menu.name == "Window")
+            .unwrap();
+        let layout = window
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Layout" => Some(menu),
+                _ => None,
+            })
+            .unwrap();
+        let labels: Vec<_> = layout
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Default", "Animation", "Render"]);
     }
 
     #[test]
