@@ -49,119 +49,11 @@ pub fn prepare(
                     gltf::animation::Property::Scale => AnimationProperty::Scale,
                     gltf::animation::Property::MorphTargetWeights => AnimationProperty::MorphWeights,
                 };
-                let expected_dimensions = match property {
-                    AnimationProperty::Rotation => gltf::accessor::Dimensions::Vec4,
-                    AnimationProperty::MorphWeights => gltf::accessor::Dimensions::Scalar,
-                    _ => gltf::accessor::Dimensions::Vec3,
-                };
                 let per_key = if property == AnimationProperty::MorphWeights {
                     targets
                 } else {
                     1
                 };
-                let input_accessor = channel.sampler().input();
-                let output_accessor = channel.sampler().output();
-                let interpolation = match channel.sampler().interpolation() {
-                    gltf::animation::Interpolation::Step => AnimationInterpolation::Step,
-                    gltf::animation::Interpolation::Linear => AnimationInterpolation::Linear,
-                    gltf::animation::Interpolation::CubicSpline => {
-                        AnimationInterpolation::CubicSpline
-                    }
-                };
-                let input_type_valid = input_accessor.data_type() == gltf::accessor::DataType::F32;
-                let output_type = output_accessor.data_type();
-                let output_type_valid = output_type == gltf::accessor::DataType::F32
-                    || (matches!(
-                        property,
-                        AnimationProperty::Rotation | AnimationProperty::MorphWeights
-                    )
-                        && output_accessor.normalized()
-                        && matches!(
-                            output_type,
-                            gltf::accessor::DataType::I8
-                                | gltf::accessor::DataType::U8
-                                | gltf::accessor::DataType::I16
-                                | gltf::accessor::DataType::U16
-                        ));
-                let expected_output_count = input_accessor
-                    .count()
-                    .checked_mul(if interpolation == AnimationInterpolation::CubicSpline {
-                        3
-                    } else {
-                        1
-                    })
-                    .and_then(|count| count.checked_mul(per_key));
-                if !input_type_valid
-                    || input_accessor.dimensions() != gltf::accessor::Dimensions::Scalar
-                    || !output_type_valid
-                    || per_key == 0
-                    || output_accessor.dimensions() != expected_dimensions
-                    || !accessor_layout_valid(&input_accessor)
-                    || !accessor_layout_valid(&output_accessor)
-                    || expected_output_count != Some(output_accessor.count())
-                {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_accessor_invalid",
-                        "Animation accessors do not match the target property; the channel was skipped.",
-                    ));
-                    continue;
-                }
-                let reader =
-                    channel.reader(|buffer| buffers.0.get(&buffer.index()).map(Vec::as_slice));
-                let (Some(inputs), Some(outputs)) = (reader.read_inputs(), reader.read_outputs())
-                else {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_channel_skipped",
-                        "Animation sampler data could not be read.",
-                    ));
-                    continue;
-                };
-                let times = inputs.map(f64::from).collect::<Vec<_>>();
-                if times.is_empty()
-                    || !times.iter().all(|t| t.is_finite() && *t >= 0.0)
-                    || times.windows(2).any(|w| w[0] >= w[1])
-                {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_times_invalid",
-                        "Animation key times are invalid; the channel was skipped.",
-                    ));
-                    continue;
-                }
-                let samples = match outputs {
-                    gltf::animation::util::ReadOutputs::Translations(values) => values
-                        .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
-                        .collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::Scales(values) => values
-                        .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
-                        .collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::Rotations(values) => values
-                        .into_f32()
-                        .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
-                        .collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::MorphTargetWeights(values) => values
-                        .into_f32()
-                        .map(f64::from)
-                        .collect::<Vec<_>>()
-                        .chunks(per_key)
-                        .map(<[f64]>::to_vec)
-                        .collect::<Vec<_>>(),
-                };
-                let cubic = interpolation == AnimationInterpolation::CubicSpline;
-                if samples.len() != times.len() * if cubic { 3 } else { 1 } {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_output_count_invalid",
-                        "Animation sampler input and output counts do not match.",
-                    ));
-                    continue;
-                }
                 // The basis change is linear on each channel's values, so
                 // the same map applies to CUBICSPLINE tangents.
                 let bake = |values: &[f64]| -> Vec<f64> {
@@ -191,46 +83,19 @@ pub fn prepare(
                         AnimationProperty::MorphWeights | AnimationProperty::Expression => values.to_vec(),
                     }
                 };
-                let mut keys = Vec::with_capacity(times.len());
-                let mut valid = true;
-                for (index, time) in times.iter().copied().enumerate() {
-                    let (input, value, output) = if cubic {
-                        (
-                            Some(&samples[index * 3]),
-                            &samples[index * 3 + 1],
-                            Some(&samples[index * 3 + 2]),
-                        )
-                    } else {
-                        (None, &samples[index], None)
+                let (interpolation, keys) =
+                    match read_channel_keys(&channel, buffers, property, per_key, bake) {
+                        Ok(read) => read,
+                        Err(error) => {
+                            diagnostics.push(warning(
+                                &animation,
+                                channel.index(),
+                                error.code(),
+                                error.message(),
+                            ));
+                            continue;
+                        }
                     };
-                    if value.iter().any(|v| !v.is_finite())
-                        || (property == AnimationProperty::Rotation
-                            && value.iter().map(|v| v * v).sum::<f64>() == 0.0)
-                        || input
-                            .into_iter()
-                            .chain(output)
-                            .flatten()
-                            .any(|v| !v.is_finite())
-                    {
-                        valid = false;
-                        break;
-                    }
-                    keys.push(AnimationKey {
-                        time_seconds: time,
-                        value: bake(value),
-                        in_tangent: input.map(|values| bake(values)),
-                        out_tangent: output.map(|values| bake(values)),
-                    });
-                }
-                if !valid {
-                    diagnostics.push(warning(
-                        &animation,
-                        channel.index(),
-                        "gltf_animation_value_invalid",
-                        "Animation values must be finite and rotation quaternions nonzero.",
-                    ));
-                    continue;
-                }
                 let Some(target_path) = node_path(target, names, &parents) else {
                     diagnostics.push(warning(&animation, channel_index, "gltf_animation_target_cycle", "The target path crosses a cyclic node hierarchy and was skipped."));
                     continue;
@@ -248,7 +113,7 @@ pub fn prepare(
                     diagnostics.push(warning(&animation, channel_index, "gltf_animation_channel_duplicate", "A channel for this node property already exists; the duplicate was skipped."));
                     continue;
                 }
-                let channel_duration = *times.last().unwrap();
+                let channel_duration = channel.keys.last().map_or(0.0, |key| key.time_seconds);
                 if (AnimationClip { format: 1, duration_seconds: channel_duration, channels: vec![channel.clone()], default_binding: None }).validate().is_err() {
                     diagnostics.push(warning(&animation, channel_index, "gltf_animation_channel_invalid", "The channel does not match the animation format and was skipped."));
                     continue;
@@ -292,6 +157,158 @@ pub fn prepare(
             Some((asset, data))
         })
         .collect()
+}
+
+/// Why a channel's keys could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyError {
+    Accessor,
+    Unreadable,
+    Times,
+    Count,
+    Value,
+}
+
+impl KeyError {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            KeyError::Accessor => "gltf_animation_accessor_invalid",
+            KeyError::Unreadable => "gltf_animation_channel_skipped",
+            KeyError::Times => "gltf_animation_times_invalid",
+            KeyError::Count => "gltf_animation_output_count_invalid",
+            KeyError::Value => "gltf_animation_value_invalid",
+        }
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            KeyError::Accessor => {
+                "Animation accessors do not match the target property; the channel was skipped."
+            }
+            KeyError::Unreadable => "Animation sampler data could not be read.",
+            KeyError::Times => "Animation key times are invalid; the channel was skipped.",
+            KeyError::Count => "Animation sampler input and output counts do not match.",
+            KeyError::Value => "Animation values must be finite and rotation quaternions nonzero.",
+        }
+    }
+}
+
+/// Read one channel's sampler as keys: check the accessors against
+/// `property` (`per_key` values per key for morph weights, else 1), the key
+/// times (finite, non-negative, rising) and the values (finite; rotations
+/// nonzero), then pass every value and CUBICSPLINE tangent through `map`.
+pub(crate) fn read_channel_keys(
+    channel: &gltf::animation::Channel<'_>,
+    buffers: &Buffers,
+    property: AnimationProperty,
+    per_key: usize,
+    map: impl Fn(&[f64]) -> Vec<f64>,
+) -> Result<(AnimationInterpolation, Vec<AnimationKey>), KeyError> {
+    let input_accessor = channel.sampler().input();
+    let output_accessor = channel.sampler().output();
+    let interpolation = match channel.sampler().interpolation() {
+        gltf::animation::Interpolation::Step => AnimationInterpolation::Step,
+        gltf::animation::Interpolation::Linear => AnimationInterpolation::Linear,
+        gltf::animation::Interpolation::CubicSpline => AnimationInterpolation::CubicSpline,
+    };
+    let expected_dimensions = match property {
+        AnimationProperty::Rotation => gltf::accessor::Dimensions::Vec4,
+        AnimationProperty::MorphWeights => gltf::accessor::Dimensions::Scalar,
+        _ => gltf::accessor::Dimensions::Vec3,
+    };
+    let input_type_valid = input_accessor.data_type() == gltf::accessor::DataType::F32;
+    let output_type = output_accessor.data_type();
+    let output_type_valid = output_type == gltf::accessor::DataType::F32
+        || (matches!(
+            property,
+            AnimationProperty::Rotation | AnimationProperty::MorphWeights
+        ) && output_accessor.normalized()
+            && matches!(
+                output_type,
+                gltf::accessor::DataType::I8
+                    | gltf::accessor::DataType::U8
+                    | gltf::accessor::DataType::I16
+                    | gltf::accessor::DataType::U16
+            ));
+    let cubic = interpolation == AnimationInterpolation::CubicSpline;
+    let expected_output_count = input_accessor
+        .count()
+        .checked_mul(if cubic { 3 } else { 1 })
+        .and_then(|count| count.checked_mul(per_key));
+    if !input_type_valid
+        || input_accessor.dimensions() != gltf::accessor::Dimensions::Scalar
+        || !output_type_valid
+        || per_key == 0
+        || output_accessor.dimensions() != expected_dimensions
+        || !accessor_layout_valid(&input_accessor)
+        || !accessor_layout_valid(&output_accessor)
+        || expected_output_count != Some(output_accessor.count())
+    {
+        return Err(KeyError::Accessor);
+    }
+    let reader = channel.reader(|buffer| buffers.0.get(&buffer.index()).map(Vec::as_slice));
+    let (Some(inputs), Some(outputs)) = (reader.read_inputs(), reader.read_outputs()) else {
+        return Err(KeyError::Unreadable);
+    };
+    let times = inputs.map(f64::from).collect::<Vec<_>>();
+    if times.is_empty()
+        || !times.iter().all(|t| t.is_finite() && *t >= 0.0)
+        || times.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(KeyError::Times);
+    }
+    let samples = match outputs {
+        gltf::animation::util::ReadOutputs::Translations(values) => values
+            .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        gltf::animation::util::ReadOutputs::Scales(values) => values
+            .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        gltf::animation::util::ReadOutputs::Rotations(values) => values
+            .into_f32()
+            .map(|v| v.into_iter().map(f64::from).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        gltf::animation::util::ReadOutputs::MorphTargetWeights(values) => values
+            .into_f32()
+            .map(f64::from)
+            .collect::<Vec<_>>()
+            .chunks(per_key)
+            .map(<[f64]>::to_vec)
+            .collect::<Vec<_>>(),
+    };
+    if samples.len() != times.len() * if cubic { 3 } else { 1 } {
+        return Err(KeyError::Count);
+    }
+    let mut keys = Vec::with_capacity(times.len());
+    for (index, time) in times.iter().copied().enumerate() {
+        let (input, value, output) = if cubic {
+            (
+                Some(&samples[index * 3]),
+                &samples[index * 3 + 1],
+                Some(&samples[index * 3 + 2]),
+            )
+        } else {
+            (None, &samples[index], None)
+        };
+        if value.iter().any(|v| !v.is_finite())
+            || (property == AnimationProperty::Rotation
+                && value.iter().map(|v| v * v).sum::<f64>() == 0.0)
+            || input
+                .into_iter()
+                .chain(output)
+                .flatten()
+                .any(|v| !v.is_finite())
+        {
+            return Err(KeyError::Value);
+        }
+        keys.push(AnimationKey {
+            time_seconds: time,
+            value: map(value),
+            in_tangent: input.map(|values| map(values)),
+            out_tangent: output.map(|values| map(values)),
+        });
+    }
+    Ok((interpolation, keys))
 }
 
 fn encode_clip_payload(

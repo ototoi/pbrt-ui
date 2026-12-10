@@ -18,7 +18,8 @@ pub fn quaternion_from_euler_degrees(euler_degrees: [f64; 3]) -> [f64; 4] {
     quaternion_multiply(quaternion_multiply(qy, qx), qz)
 }
 
-fn quaternion_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+/// Hamilton product, glTF order (x, y, z, w).
+pub(crate) fn quaternion_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
         a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
