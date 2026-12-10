@@ -482,3 +482,33 @@ fn a_spring_below_a_constrained_node_hangs_in_its_turned_frame() {
         "hair in Follower's frame: {hair:?}"
     );
 }
+
+#[test]
+fn a_partly_baked_group_lists_what_it_left_out() {
+    // Another track rotates the spring's joint: the spring is left out, but
+    // the constraint is still baked, and the skip is reported.
+    let (document, group, timeline, mut clips, _, _) = constrained_rig(true, 45.0);
+    let clip = clips.values_mut().next().unwrap();
+    let mut hair = clip.channels[0].clone();
+    hair.target_path = vec!["Armature".into(), "Follower".into(), "Hair".into()];
+    clip.channels.push(hair);
+    let view = document.scene_view(document.default_scene).unwrap();
+    let baked = secondary_motion::bake(&view, &timeline, &clips, group, "Rig.secondary").unwrap();
+    assert!(
+        baked
+            .clip
+            .channels
+            .iter()
+            .any(|c| c.target_path.last().unwrap() == "Follower"),
+        "{:?}",
+        baked.clip.channels
+    );
+    assert!(
+        baked
+            .skipped
+            .iter()
+            .any(|skip| skip.contains("another track")),
+        "{:?}",
+        baked.skipped
+    );
+}

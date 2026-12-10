@@ -798,7 +798,8 @@ pub enum ProjectEdit {
     /// bones on that pose, over the timeline (at its fps, under its other
     /// tracks), and put the result on the track `<group binding>.secondary`,
     /// adding that Animator on the armature root. Baking again replaces the
-    /// clip.
+    /// clip. Constraints and springs it leaves out (another track already
+    /// rotates their nodes) are listed in the apply result's `warnings`.
     BakeSecondaryMotion {
         timeline: Uuid,
         group: Uuid,

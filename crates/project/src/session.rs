@@ -405,6 +405,8 @@ pub struct ChangeSet {
     pub resources: Vec<ResourceId>,
     pub created: Vec<NodeId>,
     pub created_items: Vec<ItemId>,
+    /// What an applied edit could not do in full (e.g. nodes a bake left out).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1602,6 +1604,7 @@ impl ProjectSession {
         staged_payloads: &mut Vec<Arc<PayloadLease>>,
         asset_records: &mut BTreeSet<AssetId>,
         created_items: &mut Vec<ItemId>,
+        warnings: &mut Vec<String>,
     ) -> Result<NodeId> {
         let current_timeline = document
             .assets
@@ -1631,6 +1634,12 @@ impl ProjectSession {
             let view = document.scene_view(Some(scene_id))?;
             crate::secondary_motion::bake(&view, &others, &clips, group, &binding)?
         };
+        warnings.extend(
+            baked
+                .skipped
+                .iter()
+                .map(|skip| format!("left out of the bake: {skip}")),
+        );
         let (root, _) = node_mut(document, Some(scene_id), baked.root)?;
         match &root.animator {
             Some(animator) if animator.binding != binding => {
@@ -2147,6 +2156,7 @@ impl ProjectSession {
         let mut created_nodes = Vec::<(NodeLocation, Node)>::new();
         let mut deleted_nodes = Vec::<(NodeLocation, Node)>::new();
         let mut created_items = Vec::<ItemId>::new();
+        let mut warnings = Vec::<String>::new();
         let mut scene_records = BTreeSet::<SceneId>::new();
         let mut asset_records = BTreeSet::<AssetId>::new();
         let mut import_records = BTreeSet::<ImportId>::new();
@@ -2680,6 +2690,7 @@ impl ProjectSession {
                         &mut staged_payloads,
                         &mut asset_records,
                         &mut created_items,
+                        &mut warnings,
                     )?;
                     node_ids.insert(root, NodeLocation::Scene(scene));
                 }
@@ -5545,6 +5556,7 @@ impl ProjectSession {
                 resources: Vec::new(),
                 created: Vec::new(),
                 created_items: Vec::new(),
+                warnings,
             });
         }
         let next = self
@@ -5660,6 +5672,7 @@ impl ProjectSession {
             resources: resource_ids.into_iter().collect(),
             created,
             created_items,
+            warnings,
         })
     }
 
@@ -7702,6 +7715,7 @@ fn changes(delta: &Delta, revision: u64, forward: bool) -> ChangeSet {
                 (source.is_none() && target.is_some()).then_some(ItemId::Asset(*id))
             }))
             .collect(),
+        warnings: Vec::new(),
     }
 }
 fn bump(revision: &Revision) -> Result<Revision> {

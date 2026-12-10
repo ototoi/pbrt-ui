@@ -1362,7 +1362,7 @@ impl CoreState {
                         project::ItemId::Asset(id) => json!({"kind":"asset","id":id}),
                     }))
                     .collect::<Vec<_>>();
-                let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown});
+                let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown,"warnings":change.warnings});
                 if changed {
                     self.project_changed();
                 }
