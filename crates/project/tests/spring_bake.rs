@@ -37,6 +37,10 @@ struct Rig {
 /// Rig > Armature > Hips > Hair > Tip, the hair bone pointing sideways
 /// along +x, so gravity swings it down.
 fn rig() -> Rig {
+    rig_lasting(1.0)
+}
+
+fn rig_lasting(duration_seconds: f64) -> Rig {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("Spring bake");
     let tip_offset = translate([0.2, 0.0, 0.0]);
@@ -84,7 +88,7 @@ fn rig() -> Rig {
     let bytes = serde_json::to_vec(&AnimationTimeline {
         format: 1,
         fps: 24,
-        duration_seconds: 1.0,
+        duration_seconds,
         tracks: Vec::new(),
     })
     .unwrap();
@@ -231,4 +235,66 @@ fn a_group_without_springs_is_refused() {
         )
         .unwrap_err();
     assert!(error.to_string().contains("Animator"), "{error}");
+}
+
+#[test]
+fn a_timeline_between_frames_is_baked_to_its_exact_end() {
+    let mut rig = rig_lasting(1.01);
+    bake(&mut rig);
+    let timeline: AnimationTimeline = payload(&mut rig.session, rig.timeline);
+    assert_eq!(timeline.duration_seconds, 1.01);
+    let placement = &timeline.tracks[0].placements[0];
+    assert_eq!(placement.duration_seconds, 1.01);
+    let clip: AnimationClip = payload(&mut rig.session, placement.clip);
+    assert_eq!(clip.duration_seconds, 1.01);
+    let keys = &clip.channels[0].keys;
+    // Frames 0..=24, then the end at 1.01.
+    assert_eq!(keys.len(), 26);
+    assert_eq!(keys.last().unwrap().time_seconds, 1.01);
+}
+
+#[test]
+fn a_spring_whose_joint_another_track_rotates_is_left_out() {
+    let rig = rig();
+    let document = rig.session.document();
+    let view = document.scene_view(document.default_scene).unwrap();
+    let clip = AssetId::new();
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            binding: "Rig".into(),
+            name: None,
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let clips = BTreeMap::from([(
+        clip,
+        AnimationClip {
+            format: 1,
+            duration_seconds: 1.0,
+            default_binding: None,
+            channels: vec![AnimationChannel {
+                target_path: vec!["Armature".into(), "Hips".into(), "Hair".into()],
+                property: AnimationProperty::Rotation,
+                expression: None,
+                interpolation: AnimationInterpolation::Linear,
+                keys: vec![AnimationKey {
+                    time_seconds: 0.0,
+                    value: vec![0.0, 0.0, 0.0, 1.0],
+                    in_tangent: None,
+                    out_tangent: None,
+                }],
+            }],
+        },
+    )]);
+    let error = spring_bone::bake(&view, &timeline, &clips, rig.group, "Rig.springs").unwrap_err();
+    assert!(error.to_string().contains("another track"), "{error}");
 }

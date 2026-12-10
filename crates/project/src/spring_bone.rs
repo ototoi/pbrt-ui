@@ -303,33 +303,96 @@ pub fn bake(
                 scale: trs.scale,
             })
     };
-    let prepared = crate::PreparedAnimation::prepare(view, timeline, clips);
-    let fps = timeline.fps.max(1);
-    let frames = (timeline.duration_seconds * fps as f64).round() as usize + 1;
-    let first = prepared.sample(0.0);
-    let (mut simulation, skipped) = SpringSimulation::new(spring_bone, &rest, &parent, &|node| {
-        first.world_from_node.get(&node).copied()
-    });
-    let mut skipped: Vec<String> = skipped
-        .into_iter()
-        .map(|skip| {
-            let name = spring_bone.springs[skip.index]
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("#{}", skip.index));
-            format!("spring {name}: {}", skip.reason)
+    let duration = timeline.duration_seconds;
+    if !(duration > 0.0 && duration.is_finite()) {
+        return Err(invalid("the timeline has no duration to bake".into()));
+    }
+    // A joint another track already rotates would conflict with the baked
+    // channel, and conflicting channels are both dropped: leave its spring out.
+    let animated: std::collections::BTreeSet<NodeId> = timeline
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            let animators = crate::animation_evaluation::matching_animators_from_scene(
+                scene,
+                view.document,
+                &track.binding,
+            );
+            track
+                .placements
+                .iter()
+                .filter_map(|placement| clips.get(&placement.clip))
+                .flat_map(|clip| &clip.channels)
+                .filter(|channel| channel.property == AnimationProperty::Rotation)
+                .flat_map(move |channel| {
+                    animators.clone().into_iter().filter_map(move |animator| {
+                        crate::animation_evaluation::resolve_target_path(
+                            scene,
+                            animator,
+                            &channel.target_path,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
+    let name = |spring: &crate::Spring, index: usize| {
+        spring.name.clone().unwrap_or_else(|| format!("#{index}"))
+    };
+    let mut skipped = Vec::new();
+    let mut free = spring_bone.clone();
+    free.springs.clear();
+    for (index, spring) in spring_bone.springs.iter().enumerate() {
+        if spring
+            .joints
+            .iter()
+            .any(|joint| animated.contains(&joint.node))
+        {
+            skipped.push(format!(
+                "spring {}: another track already rotates one of its joints",
+                name(spring, index)
+            ));
+        } else {
+            free.springs.push(spring.clone());
+        }
+    }
+    let spring_bone = &free;
+    let prepared = crate::PreparedAnimation::prepare(view, timeline, clips);
+    let fps = timeline.fps.max(1) as f64;
+    // Every frame, then the exact end when it falls between frames, so the
+    // clip covers the whole timeline.
+    let mut times: Vec<f64> = (0..)
+        .map(|frame| frame as f64 / fps)
+        .take_while(|time| *time < duration - 1e-9)
+        .collect();
+    times.push(duration);
+    let first = prepared.sample(0.0);
+    let (mut simulation, rejected) = SpringSimulation::new(spring_bone, &rest, &parent, &|node| {
+        first.world_from_node.get(&node).copied()
+    });
+    skipped.extend(rejected.into_iter().map(|skip| {
+        format!(
+            "spring {}: {}",
+            name(&spring_bone.springs[skip.index], skip.index),
+            skip.reason
+        )
+    }));
     let mut keys: std::collections::BTreeMap<NodeId, Vec<AnimationKey>> = Default::default();
-    for frame in 0..frames {
-        let time = frame as f64 / fps as f64;
+    let mut previous = 0.0;
+    for (frame, &time) in times.iter().enumerate() {
         let pose = if frame == 0 {
             first.clone()
         } else {
             prepared.sample(time)
         };
         let world = |node: NodeId| pose.world_from_node.get(&node).copied();
-        for (node, rotation) in simulation.step(&world, 1.0 / fps as f64) {
+        let dt = if frame == 0 {
+            1.0 / fps
+        } else {
+            time - previous
+        };
+        previous = time;
+        for (node, rotation) in simulation.step(&world, dt) {
             keys.entry(node).or_default().push(AnimationKey {
                 time_seconds: time,
                 value: rotation.to_vec(),
@@ -369,7 +432,7 @@ pub fn bake(
         root,
         clip: crate::AnimationClip {
             format: 1,
-            duration_seconds: (frames - 1) as f64 / fps as f64,
+            duration_seconds: duration,
             channels,
             default_binding: None,
         },
