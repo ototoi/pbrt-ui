@@ -166,3 +166,106 @@ fn a_spring_whose_joints_are_not_a_chain_is_skipped() {
     assert_eq!(skipped.len(), 1);
     assert!(simulation.inputs().is_empty());
 }
+
+fn rest_at(translation: [f64; 3], scale: [f64; 3]) -> BaseTrs {
+    BaseTrs {
+        translation,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale,
+    }
+}
+
+fn chain(joints: Vec<SpringJoint>) -> Spring {
+    Spring {
+        name: None,
+        joints,
+        collider_groups: Vec::new(),
+        center: None,
+    }
+}
+
+#[test]
+fn a_scaled_joint_with_no_forces_stays_at_rest() {
+    let rig = rig();
+    let rest = BTreeMap::from([
+        (rig.joint, rest_at([0.0; 3], [2.0, 1.0, 1.0])),
+        (rig.tail, rest_at([1.0, 1.0, 0.0], [1.0; 3])),
+    ]);
+    let parents = BTreeMap::from([(rig.joint, rig.parent), (rig.tail, rig.joint)]);
+    let spring_bone = VrmSpringBone {
+        colliders: Vec::new(),
+        collider_groups: Vec::new(),
+        springs: vec![chain(vec![
+            joint(rig.joint, 0.0, 0.0, 0.5),
+            joint(rig.tail, 0.0, 0.0, 0.0),
+        ])],
+    };
+    let (mut simulation, _) = SpringSimulation::new(
+        &spring_bone,
+        &|node| rest.get(&node).cloned(),
+        &|node| parents.get(&node).copied(),
+        &|_| Some(Mat4::identity()),
+    );
+    let rotation = simulation.step(&|_| Some(Mat4::identity()), 1.0 / 30.0)[0].1;
+    assert!(
+        rotation[3].abs() > 1.0 - 1e-9,
+        "moved at rest: {rotation:?}"
+    );
+}
+
+#[test]
+fn a_chain_below_another_hangs_from_its_swung_pose() {
+    // Chain A swings j1 (tail j2); chain B swings j3, a child of j2.
+    let [root, j1, j2, j3, j4] = [(); 5].map(|_| NodeId::new());
+    let rest = BTreeMap::from([
+        (j1, rest_at([0.0; 3], [1.0; 3])),
+        (j2, rest_at([1.0, 0.0, 0.0], [1.0; 3])),
+        (j3, rest_at([0.5, 0.0, 0.0], [1.0; 3])),
+        (j4, rest_at([1.0, 0.0, 0.0], [1.0; 3])),
+    ]);
+    let parents = BTreeMap::from([(j1, root), (j2, j1), (j3, j2), (j4, j3)]);
+    let input = BTreeMap::from([
+        (root, Mat4::identity()),
+        (j1, Mat4::identity()),
+        (j2, Mat4::translation(1.0, 0.0, 0.0)),
+        (j3, Mat4::translation(1.5, 0.0, 0.0)),
+    ]);
+    let spring_bone = VrmSpringBone {
+        colliders: Vec::new(),
+        collider_groups: Vec::new(),
+        // B first: the simulation must still step A before it.
+        springs: vec![
+            chain(vec![joint(j3, 1.0, 0.0, 0.5), joint(j4, 0.0, 0.0, 0.0)]),
+            chain(vec![joint(j1, 0.0, 1.0, 0.4), joint(j2, 0.0, 0.0, 0.0)]),
+        ],
+    };
+    let (mut simulation, skipped) = SpringSimulation::new(
+        &spring_bone,
+        &|node| rest.get(&node).cloned(),
+        &|node| parents.get(&node).copied(),
+        &|node| input.get(&node).copied(),
+    );
+    assert!(skipped.is_empty());
+    for _ in 0..30 {
+        let rotations: BTreeMap<NodeId, [f64; 4]> = simulation
+            .step(&|node| input.get(&node).copied(), 1.0 / 30.0)
+            .into_iter()
+            .collect();
+        // Pose j3 from the returned rotations: its head must sit where B's
+        // simulated tail is one bone length away.
+        let j1_world = local_matrix(&rest[&j1], rotations[&j1]);
+        let j3_head = j1_world
+            .compose(local_matrix(&rest[&j2], [0.0, 0.0, 0.0, 1.0]))
+            .transform_point(rest[&j3].translation);
+        let b = simulation
+            .chains
+            .iter()
+            .find(|chain| chain.joints[0].node == j3)
+            .unwrap();
+        let gap = distance(j3_head, b.joints[0].current_tail);
+        assert!(
+            (gap - 1.0).abs() < 1e-9,
+            "B simulated off its posed head: {gap}"
+        );
+    }
+}

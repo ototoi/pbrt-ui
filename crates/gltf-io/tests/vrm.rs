@@ -178,7 +178,7 @@ fn imports_spring_bones_and_skips_springs_outside_the_scene() {
             "colliders":[{"node":0,"shape":{"sphere":{"offset":[0,0.5,0],"radius":0.1}}},{"node":9,"shape":{"sphere":{"radius":1}}}],
             "colliderGroups":[{"colliders":[0,1]}],
             "springs":[
-                {"name":"hair","joints":[{"node":1,"stiffness":2.0,"dragForce":3.0},{"node":2}],"colliderGroups":[0]},
+                {"name":"hair","joints":[{"node":1,"stiffness":2.0,"dragForce":3.0},{"node":2}],"colliderGroups":[0],"center":0},
                 {"joints":[{"node":1},{"node":9}]}
             ]}
     });
@@ -197,6 +197,10 @@ fn imports_spring_bones_and_skips_springs_outside_the_scene() {
     let spring = &spring_bone.springs[0];
     assert_eq!(spring.name.as_deref(), Some("hair"));
     assert_eq!(spring.collider_groups, vec![0]);
+    assert_eq!(
+        document.definition_nodes[&spring.center.unwrap()].label,
+        "Hips"
+    );
     let hair = &document.definition_nodes[&spring.joints[0].node];
     assert_eq!(hair.label, "Hair");
     let joint = &spring.joints[0];
@@ -208,4 +212,5 @@ fn imports_spring_bones_and_skips_springs_outside_the_scene() {
     let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert!(codes.contains(&"vrm_springs_skipped"));
     assert!(!codes.contains(&"vrm_extension_skipped"));
+    assert!(codes.contains(&"vrm_spring_center_ignored"));
 }

@@ -836,7 +836,9 @@ fn read_spring_bone(
             skipped += 1;
             continue;
         };
-        let center = entry.get("center").map(|_| node(&entry));
+        let center = entry
+            .get("center")
+            .map(|index| node(&serde_json::json!({ "node": index })));
         if center == Some(None) {
             skipped += 1;
             continue;

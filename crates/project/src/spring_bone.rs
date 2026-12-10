@@ -25,6 +25,10 @@ pub struct SpringSimulation {
 struct Chain {
     /// Parent of the first joint: the animated pose it hangs from.
     parent: NodeId,
+    /// The nearest joint of another chain above `parent` (or `parent`
+    /// itself), whose simulated swing this chain must follow.
+    anchor: Option<NodeId>,
+    depth: usize,
     joints: Vec<JointState>,
     /// Indices into the simulation's colliders.
     colliders: Vec<usize>,
@@ -34,8 +38,8 @@ struct JointState {
     node: NodeId,
     rest: BaseTrs,
     settings: SpringJoint,
-    /// The rest direction to the tail, in the joint's local space.
-    axis: [f64; 3],
+    /// The tail's rest position in the joint's local space.
+    tail: [f64; 3],
     length: f64,
     previous_tail: [f64; 3],
     current_tail: [f64; 3],
@@ -92,15 +96,15 @@ impl SpringSimulation {
                 let head = joint_world.transform_point([0.0; 3]);
                 let tail = joint_world.transform_point(tail_rest.translation);
                 let length = distance(head, tail);
-                let Some(axis) = normalized(tail_rest.translation) else {
+                if length <= 1e-12 {
                     valid = false;
                     break;
-                };
+                }
                 joints.push(JointState {
                     node: pair[0].node,
                     rest: joint_rest,
                     settings: pair[0].clone(),
-                    axis,
+                    tail: tail_rest.translation,
                     length,
                     previous_tail: tail,
                     current_tail: tail,
@@ -118,11 +122,25 @@ impl SpringSimulation {
                 .flatten()
                 .copied()
                 .collect();
+            let depth = std::iter::successors(Some(nodes[0]), |node| parent(*node)).count();
             chains.push(Chain {
                 parent: chain_parent,
+                anchor: None,
+                depth,
                 joints,
                 colliders,
             });
+        }
+        // Chains higher in the hierarchy step first, so the ones below can
+        // follow their swing.
+        chains.sort_by_key(|chain| chain.depth);
+        let joints: std::collections::BTreeSet<NodeId> = chains
+            .iter()
+            .flat_map(|chain| chain.joints.iter().map(|joint| joint.node))
+            .collect();
+        for chain in &mut chains {
+            chain.anchor = std::iter::successors(Some(chain.parent), |node| parent(*node))
+                .find(|node| joints.contains(node));
         }
         let colliders = spring_bone
             .colliders
@@ -145,15 +163,28 @@ impl SpringSimulation {
             .map(|(node, shape)| world(*node).map(|matrix| (matrix, shape)))
             .collect();
         let mut rotations = Vec::new();
+        // Each simulated joint's world matrix after its swing.
+        let mut swung: std::collections::BTreeMap<NodeId, Mat4> = Default::default();
         for chain in &mut self.chains {
             let Some(mut parent_world) = world(chain.parent) else {
                 continue;
             };
+            // Carry the anchor's swing (its frame pose to its simulated one)
+            // down to this chain's parent.
+            if let Some(anchor) = chain.anchor
+                && let Some(after) = swung.get(&anchor)
+                && let Some(inverse) = world(anchor).and_then(crate::math::inverse)
+            {
+                parent_world = after.compose(inverse).compose(parent_world);
+            }
             for joint in &mut chain.joints {
                 let parent_rotation = rotation_of(&parent_world);
                 let rest_world_rotation = quaternion_multiply(parent_rotation, joint.rest.rotation);
                 let head = parent_world.transform_point(joint.rest.translation);
-                let rest_direction = rotate(rest_world_rotation, joint.axis);
+                let rest_world =
+                    parent_world.compose(local_matrix(&joint.rest, joint.rest.rotation));
+                let rest_direction = normalized(sub(rest_world.transform_point(joint.tail), head))
+                    .unwrap_or([0.0, 1.0, 0.0]);
                 let settings = &joint.settings;
                 let mut next = joint.current_tail;
                 for axis in 0..3 {
@@ -179,15 +210,23 @@ impl SpringSimulation {
                     world_rotation,
                 ));
                 rotations.push((joint.node, local));
-                parent_world = parent_world.compose(local_matrix(&joint.rest, local));
+                let after = parent_world.compose(local_matrix(&joint.rest, local));
+                swung.insert(joint.node, after);
+                parent_world = after;
             }
         }
         rotations
     }
 
-    /// The nodes whose world pose `step` reads: chain parents and colliders.
+    /// The nodes whose world pose `step` reads: chain parents, their
+    /// anchors and colliders.
     pub fn inputs(&self) -> Vec<NodeId> {
-        let mut nodes: Vec<NodeId> = self.chains.iter().map(|chain| chain.parent).collect();
+        let mut nodes: Vec<NodeId> = self
+            .chains
+            .iter()
+            .flat_map(|chain| [Some(chain.parent), chain.anchor])
+            .flatten()
+            .collect();
         nodes.extend(self.colliders.iter().map(|(node, _)| *node));
         nodes.sort();
         nodes.dedup();
@@ -270,6 +309,7 @@ fn from_to(a: [f64; 3], b: [f64; 3]) -> [f64; 4] {
     normalize_quaternion([c[0], c[1], c[2], 1.0 + d])
 }
 
+#[cfg(test)]
 fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     quaternion_matrix(q).transform_point(v)
 }
