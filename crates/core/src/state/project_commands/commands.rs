@@ -609,6 +609,7 @@ impl CoreState {
                             .with_details(json!({"reason":"no_shared_view"})),
                     );
                 }
+                self.ipr_preempt();
                 if lit {
                     let view = view.map(|view| ViewState {
                         mode: protocol::view::DisplayMode::Lit,
@@ -625,7 +626,6 @@ impl CoreState {
                         true,
                     );
                 }
-                self.ipr_preempt();
                 let active = self.projects.active.as_mut().unwrap();
                 let config = self.service_config.as_ref().unwrap().for_project(
                     (active.mode == dto::ProjectMode::Project)

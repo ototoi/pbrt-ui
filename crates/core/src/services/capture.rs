@@ -79,21 +79,34 @@ fn scene_capture_view(
     view
 }
 
+/// The capture renderer's pixel budget (`scene_view::preview::MAX_PREVIEW_PIXELS`;
+/// core does not link scene-view).
+const LIT_MAX_PIXELS: u64 = 12_000_000;
+
 /// The view a Lit Render Scene draws: the scene camera in Lit mode at the
-/// Film's own resolution, or the capture size where that is missing or
-/// past the render limits.
+/// Film's own resolution. The capture size (already at the camera's aspect)
+/// stands where the Film is missing, past the renderer's budget, or of
+/// another aspect than an explicit `frameaspectratio` (the preview's
+/// projection follows the output's aspect, so adopting it would crop).
 fn lit_render_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
     let mut view = scene_capture_view(manifest, None);
-    if let Some([width, height]) = manifest
-        .camera
-        .as_ref()
-        .and_then(|camera| camera.film_resolution)
-        .filter(|&[w, h]| fits_render_limits(w, h))
-    {
-        view.size = [width, height];
+    if let Some(size) = manifest.camera.as_ref().and_then(lit_film_size) {
+        view.size = size;
     }
     view.mode = protocol::view::DisplayMode::Lit;
     view
+}
+
+fn lit_film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
+    let [width, height] = camera.film_resolution?;
+    let film_aspect = width as f64 / height.max(1) as f64;
+    let same_aspect = camera
+        .frame_aspect_ratio
+        .is_none_or(|aspect| (aspect - film_aspect).abs() <= 1e-3 * aspect.abs());
+    (fits_render_limits(width, height)
+        && u64::from(width) * u64::from(height) <= LIT_MAX_PIXELS
+        && same_aspect)
+        .then_some([width, height])
 }
 
 /// The size limits a render view must meet (`project.render`'s own).
@@ -515,6 +528,23 @@ mod tests {
         assert_eq!(film_capture_size(Some(&record(None, None))), None);
         // A degenerate resolution contributes no ratio.
         assert_eq!(film_capture_size(Some(&record(None, Some([0, 800])))), None);
+    }
+
+    #[test]
+    fn lit_render_uses_the_film_size_only_within_budget_and_aspect() {
+        assert_eq!(
+            lit_film_size(&record(None, Some([1920, 1080]))),
+            Some([1920, 1080])
+        );
+        assert_eq!(
+            lit_film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
+            Some([1920, 1080])
+        );
+        // 4096² is within the render limits but past the capture budget.
+        assert_eq!(lit_film_size(&record(None, Some([4096, 4096]))), None);
+        // A square Film framed at 2:1 keeps the capture's 2:1 size.
+        assert_eq!(lit_film_size(&record(Some(2.0), Some([800, 800]))), None);
+        assert_eq!(lit_film_size(&record(None, None)), None);
     }
 
     #[test]
