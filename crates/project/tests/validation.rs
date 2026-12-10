@@ -641,6 +641,7 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         expressions: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
         spring_bone: None,
+        node_constraints: Vec::new(),
     });
     assert!(
         missing_hips
@@ -669,6 +670,7 @@ fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
         expressions: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
         spring_bone: None,
+        node_constraints: Vec::new(),
     });
     assert!(
         foreign
@@ -721,10 +723,40 @@ fn vrm_spring_joints_must_stay_inside_their_object_definition() {
                 center: None,
             }],
         }),
+        node_constraints: Vec::new(),
     };
     document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(own));
     document.validate().unwrap();
     document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(foreign));
     let error = document.validate().unwrap_err();
     assert!(error.to_string().contains("spring joint"), "{error}");
+}
+
+#[test]
+fn vrm_node_constraints_need_their_nodes_and_a_valid_weight() {
+    let mut document = ProjectDocument::new("VRM constraint");
+    let (_, root) = object_definition(&mut document);
+    let child = match &document.definition_nodes[&root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let vrm = |weight| Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), child)]),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: None,
+        node_constraints: vec![project::NodeConstraint {
+            node: child,
+            source: root,
+            kind: project::NodeConstraintKind::Rotation,
+            weight,
+        }],
+    };
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(0.5));
+    document.validate().unwrap();
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(1.5));
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("node constraint"), "{error}");
 }

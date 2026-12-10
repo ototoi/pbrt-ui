@@ -499,7 +499,7 @@ fn at_length(head: [f64; 3], point: [f64; 3], length: f64, fallback: [f64; 3]) -
 }
 
 /// The shortest rotation turning unit `a` onto unit `b`.
-fn from_to(a: [f64; 3], b: [f64; 3]) -> [f64; 4] {
+pub(crate) fn from_to(a: [f64; 3], b: [f64; 3]) -> [f64; 4] {
     let d = dot(a, b);
     if d < -1.0 + 1e-9 {
         // Opposite: half a turn about any axis perpendicular to `a`.
@@ -515,16 +515,15 @@ fn from_to(a: [f64; 3], b: [f64; 3]) -> [f64; 4] {
     normalize_quaternion([c[0], c[1], c[2], 1.0 + d])
 }
 
-#[cfg(test)]
-fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     quaternion_matrix(q).transform_point(v)
 }
 
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
-fn normalize_quaternion(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn normalize_quaternion(q: [f64; 4]) -> [f64; 4] {
     let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
     if norm > 0.0 && norm.is_finite() {
         q.map(|v| v / norm)
@@ -554,7 +553,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(d, d).sqrt()
 }
 
-fn normalized(v: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn normalized(v: [f64; 3]) -> Option<[f64; 3]> {
     let length = dot(v, v).sqrt();
     (length > 1e-12 && length.is_finite()).then(|| v.map(|x| x / length))
 }

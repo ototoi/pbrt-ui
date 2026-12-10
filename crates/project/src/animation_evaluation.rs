@@ -2039,7 +2039,7 @@ fn lerp_vec(a: &[f64], b: &[f64], u: f64) -> Vec<f64> {
     a.iter().zip(b).map(|(a, b)| a + (b - a) * u).collect()
 }
 
-fn slerp(a: &[f64; 4], b: &[f64; 4], u: f64) -> [f64; 4] {
+pub(crate) fn slerp(a: &[f64; 4], b: &[f64; 4], u: f64) -> [f64; 4] {
     let mut b = *b;
     let mut dot = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     if dot < 0. {

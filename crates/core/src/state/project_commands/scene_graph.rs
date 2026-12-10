@@ -449,7 +449,7 @@ impl<'a> Components<'a> {
             components.push(json!({"kind":"bone"}));
         }
         if let Some(vrm) = &node.vrm {
-            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"spring_count":vrm.spring_bone.as_ref().map_or(0, |spring_bone| spring_bone.springs.len()),"meta":vrm.meta,"expressions":vrm.expressions.keys().map(|name| json!({"name":name,"weight":vrm.expression_weights.get(name).copied().unwrap_or(0.0),"order":preset_expression_order(name)})).collect::<Vec<_>>() }));
+            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"spring_count":vrm.spring_bone.as_ref().map_or(0, |spring_bone| spring_bone.springs.len()),"node_constraint_count":vrm.node_constraints.len(),"meta":vrm.meta,"expressions":vrm.expressions.keys().map(|name| json!({"name":name,"weight":vrm.expression_weights.get(name).copied().unwrap_or(0.0),"order":preset_expression_order(name)})).collect::<Vec<_>>() }));
         }
         components
     }

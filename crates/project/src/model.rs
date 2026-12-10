@@ -453,6 +453,9 @@ pub struct Vrm {
     /// `VRMC_springBone`: swaying chains, baked into keys on request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spring_bone: Option<VrmSpringBone>,
+    /// `VRMC_node_constraint`: nodes whose rotation follows another node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_constraints: Vec<NodeConstraint>,
 }
 
 impl Vrm {
@@ -467,6 +470,10 @@ impl Vrm {
                 .flat_map(|expression| &mut expression.binds)
                 .map(|bind| &mut bind.node),
         );
+        for constraint in &mut self.node_constraints {
+            ids.push(&mut constraint.node);
+            ids.push(&mut constraint.source);
+        }
         if let Some(spring_bone) = &mut self.spring_bone {
             ids.extend(spring_bone.colliders.iter_mut().map(|c| &mut c.node));
             for spring in &mut spring_bone.springs {
@@ -480,6 +487,28 @@ impl Vrm {
             }
         }
     }
+}
+
+/// One `VRMC_node_constraint` 1.0 constraint: `node`'s rotation follows
+/// `source`, blended with its rest rotation by `weight`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeConstraint {
+    pub node: NodeId,
+    pub source: NodeId,
+    pub kind: NodeConstraintKind,
+    pub weight: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NodeConstraintKind {
+    /// Copy the source's rotation away from its rest.
+    Rotation,
+    /// Copy only the part of it about `axis` of the node's rest frame.
+    Roll { axis: [f64; 3] },
+    /// Turn `axis` of the node toward the source.
+    Aim { axis: [f64; 3] },
 }
 
 /// `VRMC_springBone` 1.0, with node indices resolved to project nodes and

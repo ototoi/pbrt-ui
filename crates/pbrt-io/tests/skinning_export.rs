@@ -321,6 +321,7 @@ fn fixture_with_options(
             )]),
             expression_weights: BTreeMap::from([("happy".into(), weight)]),
             spring_bone: None,
+            node_constraints: Vec::new(),
         });
     }
     let world = scene.world;
