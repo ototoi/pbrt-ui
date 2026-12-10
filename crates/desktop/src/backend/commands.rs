@@ -958,6 +958,9 @@ impl Display {
                     };
                     let result = match request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits})) {
                         Ok(result) => {
+                            for warning in result["warnings"].as_array().into_iter().flatten() {
+                                let _ = self.tx.send(Update::Log(format!("Warning: {}", warning.as_str().unwrap_or_default())));
+                            }
                             self.follow_apply(&result, follow);
                             if let Some(selected) = self.selected_project_node.clone() {
                                 match self.node_details(&result["project"], &selected) {
