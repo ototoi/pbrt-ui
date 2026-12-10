@@ -258,6 +258,14 @@
               "type": "boolean",
               "default": false
             },
+            "renderer": {
+              "enum": [
+                "pbrt",
+                "lit"
+              ],
+              "default": "pbrt",
+              "description": "Render Scene / Render View renderer: pbrt-r4, or the Lit preview at the Film resolution."
+            },
             "max_depth": {
               "type": "null",
               "description": "Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator."

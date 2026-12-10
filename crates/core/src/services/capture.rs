@@ -79,6 +79,32 @@ fn scene_capture_view(
     view
 }
 
+/// The view a Lit Render Scene draws: the scene camera in Lit mode at the
+/// Film's own resolution, or the capture size where that is missing or
+/// past the render limits.
+fn lit_render_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
+    let mut view = scene_capture_view(manifest, None);
+    if let Some([width, height]) = manifest
+        .camera
+        .as_ref()
+        .and_then(|camera| camera.film_resolution)
+        .filter(|&[w, h]| fits_render_limits(w, h))
+    {
+        view.size = [width, height];
+    }
+    view.mode = protocol::view::DisplayMode::Lit;
+    view
+}
+
+/// The size limits a render view must meet (`project.render`'s own).
+pub(crate) fn fits_render_limits(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= 8192
+        && height <= 8192
+        && u64::from(width) * u64::from(height) <= 16_777_216
+}
+
 /// Run one capture through the resident daemon when possible; spawn, break
 /// or timeout fall back to the historical one-shot `--spec` adapter run.
 pub(super) fn run_capture(
@@ -149,6 +175,7 @@ pub(super) fn execute(
             debug_albedo,
             debug_ao,
             camera,
+            lit_render,
             animation,
             capture,
             scene,
@@ -211,7 +238,9 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode where
             // one exists; a shared-view capture keeps it whole.
-            let view = if *camera == Some(protocol::project::RenderCamera::Scene) {
+            let view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene) {
+                lit_render_view(manifest)
+            } else if *camera == Some(protocol::project::RenderCamera::Scene) {
                 scene_capture_view(manifest, view.as_ref())
             } else {
                 view.clone()

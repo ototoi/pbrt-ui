@@ -113,6 +113,8 @@ pub enum Work {
         debug_ao: bool,
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
+        /// A Render Scene / Render View with the Lit renderer.
+        lit_render: bool,
         /// Prepared at job acceptance; later seeks cannot change this job.
         /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
@@ -217,6 +219,7 @@ mod directory_tests {
 
 mod artifact_io;
 mod capture;
+pub(crate) use capture::fits_render_limits;
 pub mod capture_daemon;
 mod child_group;
 mod process;

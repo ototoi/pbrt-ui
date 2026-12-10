@@ -8,7 +8,10 @@ use gpui_kit::{
     },
     *,
 };
-use protocol::{Revision, jobs::RenderSettings};
+use protocol::{
+    Revision,
+    jobs::{RenderSettings, Renderer},
+};
 use std::time::Duration;
 
 pub(super) fn flipped_gpu_settings(
@@ -20,13 +23,26 @@ pub(super) fn flipped_gpu_settings(
     Some((settings, revision))
 }
 
+pub(super) fn renderer_settings(
+    state: &serde_json::Value,
+    renderer: Renderer,
+) -> Option<(RenderSettings, Revision)> {
+    let mut settings = serde_json::from_value::<RenderSettings>(state["settings"].clone()).ok()?;
+    let revision = serde_json::from_value::<Revision>(state["settings_revision"].clone()).ok()?;
+    (settings.renderer != renderer).then(|| {
+        settings.renderer = renderer;
+        (settings, revision)
+    })
+}
+
 pub struct SettingsForm {
     session: Entity<Session>,
     inputs: [Entity<InputState>; 2],
     baseline: [String; 2],
     revision: Revision,
     pending: Option<[String; 2]>,
-    gpu: bool,
+    /// The settings this form does not edit (GPU, renderer), kept as they are.
+    kept: RenderSettings,
     message: String,
     step_generation: u64,
 }
@@ -42,7 +58,7 @@ fn fields(settings: &RenderSettings) -> [String; 2] {
     ]
 }
 const BLANK: [&str; 2] = ["auto", "scene"];
-fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
+fn parse(values: &[String; 2], kept: &RenderSettings) -> Result<RenderSettings, String> {
     let number = |i: usize, label: &str| {
         values[i]
             .trim()
@@ -64,8 +80,8 @@ fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
     Ok(RenderSettings {
         samples_per_pixel,
         threads,
-        gpu,
         max_depth: None,
+        ..kept.clone()
     })
 }
 
@@ -74,7 +90,7 @@ fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
 fn field_error(index: usize, text: &str) -> Option<String> {
     let mut values = [String::new(), String::new()];
     values[index] = text.to_owned();
-    parse(&values, false).err()
+    parse(&values, &RenderSettings::default()).err()
 }
 
 /// One spin box step. Blank (auto / scene) steps up to the step size; a
@@ -117,7 +133,7 @@ fn settings_commit(
     values: &[String; 2],
     baseline: &[String; 2],
     pending: Option<&[String; 2]>,
-    gpu: bool,
+    kept: &RenderSettings,
 ) -> SettingsCommit {
     let errors: [Option<String>; 2] = std::array::from_fn(|i| field_error(i, &values[i]));
     let error = errors.iter().flatten().next().cloned();
@@ -129,7 +145,7 @@ fn settings_commit(
         }
     });
     let settings = (merged != *baseline)
-        .then(|| parse(&merged, gpu).ok())
+        .then(|| parse(&merged, kept).ok())
         .flatten()
         .filter(|settings| pending != Some(&fields(settings)));
     match (settings, error) {
@@ -144,7 +160,7 @@ impl SettingsForm {
             serde_json::from_value::<RenderSettings>(session.read(cx).settings["settings"].clone())
                 .unwrap_or_default();
         let baseline = fields(&settings);
-        let gpu = settings.gpu;
+        let kept = settings.clone();
         let inputs = std::array::from_fn(|i| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -192,7 +208,7 @@ impl SettingsForm {
             baseline,
             revision: Revision::initial(),
             pending: None,
-            gpu,
+            kept,
             message: String::new(),
             step_generation: 0,
         }
@@ -211,7 +227,7 @@ impl SettingsForm {
             return;
         };
         let incoming = fields(&settings);
-        self.gpu = settings.gpu;
+        self.kept = settings.clone();
         // With no Reload control, a change from elsewhere (CLI, agent)
         // replaces what is typed here instead of blocking it.
         let own = self.pending.as_ref() == Some(&incoming);
@@ -239,7 +255,7 @@ impl SettingsForm {
     }
     fn commit(&mut self, cx: &mut Context<Self>) {
         let values = self.values(cx);
-        match settings_commit(&values, &self.baseline, self.pending.as_ref(), self.gpu) {
+        match settings_commit(&values, &self.baseline, self.pending.as_ref(), &self.kept) {
             SettingsCommit::Unchanged => {}
             SettingsCommit::Apply(settings, error) => {
                 self.message = error.unwrap_or_default();
@@ -358,8 +374,8 @@ impl Render for SettingsForm {
 #[cfg(test)]
 mod tests {
     use super::{
-        SettingsCommit, StepAction, flipped_gpu_settings, parse, settings_commit, stepped_setting,
-        without_invalid_drafts,
+        RenderSettings, Renderer, SettingsCommit, StepAction, flipped_gpu_settings, parse,
+        settings_commit, stepped_setting, without_invalid_drafts,
     };
     #[test]
     fn leaving_a_field_drops_only_invalid_drafts() {
@@ -389,7 +405,7 @@ mod tests {
             &["8".into(), ".".into()],
             &["".into(), "".into()],
             None,
-            false,
+            &RenderSettings::default(),
         ) else {
             panic!("the valid Threads saves while Samples reports its error");
         };
@@ -401,13 +417,13 @@ mod tests {
     }
     #[test]
     fn blank_fields_use_scene_and_renderer_defaults() {
-        let settings = parse(&[" ".into(), " ".into()], false).unwrap();
+        let settings = parse(&[" ".into(), " ".into()], &RenderSettings::default()).unwrap();
         assert_eq!((settings.samples_per_pixel, settings.threads), (None, None));
         assert_eq!(super::fields(&settings), ["", ""]);
     }
     #[test]
     fn fields_validate_and_parse_limits() {
-        let settings = parse(&["4".into(), "32".into()], false).unwrap();
+        let settings = parse(&["4".into(), "32".into()], &RenderSettings::default()).unwrap();
         assert_eq!(
             (settings.threads, settings.samples_per_pixel),
             (Some(4), Some(32))
@@ -419,9 +435,16 @@ mod tests {
             ["".into(), "0".into()],
             ["".into(), "1048577".into()],
         ] {
-            assert!(parse(&input, false).is_err());
+            assert!(parse(&input, &RenderSettings::default()).is_err());
         }
-        assert!(parse(&["4".into(), "".into()], true).unwrap().gpu);
+        let kept = RenderSettings {
+            gpu: true,
+            renderer: Renderer::Lit,
+            ..RenderSettings::default()
+        };
+        let parsed = parse(&["4".into(), "".into()], &kept).unwrap();
+        assert!(parsed.gpu);
+        assert_eq!(parsed.renderer, Renderer::Lit);
     }
     #[test]
     fn gpu_toggle_preserves_other_settings() {
@@ -444,7 +467,7 @@ mod tests {
                 &["4".into(), "32".into()],
                 &["".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Apply(_, None)
         ));
@@ -453,7 +476,7 @@ mod tests {
                 &[" ".into(), "".into()],
                 &["4".into(), "32".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Apply(_, None)
         ));
@@ -462,7 +485,7 @@ mod tests {
                 &["4".into(), "32".into()],
                 &["4".into(), "32".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Unchanged
         ));
@@ -471,7 +494,7 @@ mod tests {
                 &["1.5".into(), "".into()],
                 &["".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Invalid(_)
         ));
@@ -480,7 +503,7 @@ mod tests {
                 &["4".into(), "32".into()],
                 &["".into(), "".into()],
                 Some(&["4".into(), "32".into()]),
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Unchanged
         ));
