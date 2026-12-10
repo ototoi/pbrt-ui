@@ -510,7 +510,17 @@
     },
     "params.workspace.reset_layout": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "preset": {
+          "enum": [
+            "default",
+            "animation",
+            "render"
+          ],
+          "default": "default",
+          "description": "Dock arrangement: default, animation (tall Timeline) or render (wide Render panel)."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },

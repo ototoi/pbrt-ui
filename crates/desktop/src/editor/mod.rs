@@ -94,6 +94,8 @@ type EditorReady = (
 
 struct Session {
     layout_revision: u64,
+    /// The preset of the last layout reset, applied on the next revision.
+    layout_preset: layout::LayoutPreset,
     jobs: serde_json::Value,
     foreground_jobs: serde_json::Value,
     foreground_seen: std::collections::HashMap<String, std::time::Instant>,

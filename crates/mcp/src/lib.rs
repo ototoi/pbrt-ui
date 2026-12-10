@@ -237,7 +237,9 @@ fn describe(method: &str) -> String {
         "artifact.export" => {
             "Copies an artifact to absolute_path; set overwrite to replace an existing file."
         }
-        "workspace.reset_layout" => "Resets the desktop dock layout to default.",
+        "workspace.reset_layout" => {
+            "Resets the desktop dock layout. preset picks the arrangement: default, animation (a tall Timeline, about four track rows) or render (a wide Render panel). Every preset keeps the same panels in the same places."
+        }
         "animation.state" => {
             "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing and looping flags, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
         }

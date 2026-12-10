@@ -186,8 +186,10 @@ Right drag orbits about the object under the cursor.
 Choose View > Align View to Scene Camera to restore the camera from the scene. The `project view`
 command also moves the open desktop viewport when it sets a camera.
 
-Window lists every panel and brings back closed ones. Window > Reset Layout restores the default
-layout. The layout is saved in `layout.json` in the config folder:
+Window lists every panel and brings back closed ones. Window > Layout arranges the panels for a
+job: Default restores the default layout, Animation gives the Timeline room for about four tracks,
+and Render widens the Render panel. Every preset keeps the panels in the same places;
+`pbrt-ui-ctl reset-layout --preset animation` does the same from outside. The layout is saved in `layout.json` in the config folder:
 
 - `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux;
 - `~/Library/Application Support/pbrt-ui` on macOS.

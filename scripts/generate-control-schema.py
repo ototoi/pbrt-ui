@@ -67,7 +67,7 @@ def generate():
         'render.ipr_set':obj({'enabled':{'type':'boolean'},'settings':obj({'samples_per_pixel':{'type':'integer','minimum':1,'maximum':256},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'max_depth':nullable({'type':'integer','minimum':1,'maximum':1024}),'debounce_ms':{'type':'integer','minimum':10,'maximum':5000}},['samples_per_pixel','threads','max_depth','debounce_ms'])},['enabled','settings']),
         'artifact.get':obj({'artifact_id':identifier},['artifact_id']),
         'artifact.export':obj({'artifact_id':identifier,'absolute_path':{'type':'string','pattern':'^/'},'overwrite':{'type':'boolean','default':False}},['artifact_id','absolute_path']),
-        'workspace.reset_layout':obj({}),
+        'workspace.reset_layout':obj({'preset':{'enum':['default','animation','render'],'default':'default','description':'Dock arrangement: default, animation (tall Timeline) or render (wide Render panel).'}}),
     })
     project_ref = obj({'project_id': identifier, 'revision': ref('counter'), 'activation': ref('counter')}, ['project_id', 'revision', 'activation'])
     context = obj({'activation': ref('counter'), 'project': nullable(project_ref)}, ['activation', 'project'])

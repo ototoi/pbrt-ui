@@ -79,8 +79,43 @@ pub const DEFAULT_GROUPS: [&[PanelKind]; 6] = [
     &[PanelKind::Inspector],
 ];
 
+pub use protocol::commands::LayoutPreset;
+
 /// The Timeline's default height under Scene.
 pub const TIMELINE_HEIGHT: f32 = 200.;
+
+/// What a preset changes: only sizes, so every panel keeps its default place
+/// and a closed panel still comes back there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresetSizes {
+    pub timeline_height: f32,
+    pub bottom_dock: f32,
+    /// The Render panel's width; `None` splits the center evenly. Fixing
+    /// Render's side keeps it wide on any window, Scene takes the rest.
+    pub render_width: Option<f32>,
+}
+
+pub fn preset_sizes(preset: LayoutPreset) -> PresetSizes {
+    let bottom = dock_size(DockPlacement::Bottom).expect("the bottom dock has a size");
+    match preset {
+        LayoutPreset::Default => PresetSizes {
+            timeline_height: TIMELINE_HEIGHT,
+            bottom_dock: bottom,
+            render_width: None,
+        },
+        // About four track rows.
+        LayoutPreset::Animation => PresetSizes {
+            timeline_height: 340.,
+            bottom_dock: 200.,
+            render_width: None,
+        },
+        LayoutPreset::Render => PresetSizes {
+            timeline_height: 140.,
+            bottom_dock: bottom,
+            render_width: Some(600.),
+        },
+    }
+}
 
 /// Panels sharing `kind`'s default tab group, in group order.
 pub fn default_siblings(kind: PanelKind) -> Vec<PanelKind> {
@@ -159,6 +194,25 @@ pub fn reopen(kind: PanelKind, location: impl Fn(PanelKind) -> Option<DockPlacem
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_animation_preset_fits_at_least_three_track_rows() {
+        use crate::editor::timeline::{ROW_HEIGHT, RULER_HEIGHT};
+        let default = preset_sizes(LayoutPreset::Default).timeline_height;
+        let animation = preset_sizes(LayoutPreset::Animation).timeline_height;
+        // The Default height fits one row; the rest is the toolbar and ruler.
+        let chrome = default - ROW_HEIGHT;
+        assert!(chrome > RULER_HEIGHT);
+        assert!(animation - chrome >= 3. * ROW_HEIGHT, "{animation}");
+    }
+
+    #[test]
+    fn the_default_preset_is_the_default_arrangement() {
+        let sizes = preset_sizes(LayoutPreset::Default);
+        assert_eq!(sizes.timeline_height, TIMELINE_HEIGHT);
+        assert_eq!(Some(sizes.bottom_dock), dock_size(DockPlacement::Bottom));
+        assert_eq!(sizes.render_width, None);
+    }
+
     use super::*;
 
     #[test]

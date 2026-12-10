@@ -9,17 +9,17 @@ use super::document::{
 use super::gltf_import::{dropped_source, is_gltf_import_path};
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
-    CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
-    ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    AnimationLayout, CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode,
+    ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
+    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
     CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
     DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
     OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
     OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition,
-    RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint,
-    ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    RenderLayout, RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout,
+    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
+    ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
     UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
@@ -71,7 +71,7 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 (
-                    session.layout_revision,
+                    (session.layout_revision, session.layout_preset),
                     scope,
                     status::window_title(&document, scene.as_deref()),
                     session.save_settled.clone(),
@@ -79,9 +79,10 @@ impl Workspace {
                     recent_entry(&document),
                 )
             };
+            let (revision, preset) = revision;
             if this.layout_revision != revision {
                 this.layout_revision = revision;
-                Self::reset(&this.dock, &this.panels, window, cx);
+                Self::reset(&this.dock, &this.panels, preset, window, cx);
             }
             if this.scope != scope {
                 // The document switch succeeded; no request is pending replay.
@@ -155,7 +156,7 @@ impl Workspace {
                     .is_ok()
             });
         if !loaded {
-            Self::reset(&dock, &panels, window, cx);
+            Self::reset(&dock, &panels, layout::LayoutPreset::Default, window, cx);
         }
         // A saved dock may hold only editor tabs, which are never restored.
         Self::settle_docks(&dock, window, cx);
@@ -986,9 +987,11 @@ impl Workspace {
     fn reset(
         dock: &Entity<DockArea>,
         panels: &[Entity<EditorPanel>],
+        preset: layout::LayoutPreset,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let sizes = layout::preset_sizes(preset);
         let tabs = |kinds: &[PanelKind], cx: &mut App| {
             kinds.iter().fold(DockLayout::tabs(), |tabs, kind| {
                 let index = PanelKind::ALL
@@ -1001,10 +1004,10 @@ impl Workspace {
         let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
         let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
-            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+            .child(tabs(timeline, cx), Some(px(sizes.timeline_height)));
         let center = DockLayout::h_split()
             .child(left, None)
-            .child(tabs(render, cx), None);
+            .child(tabs(render, cx), sizes.render_width.map(px));
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
             (DockPlacement::Right, tabs(inspector, cx)),
@@ -1014,7 +1017,11 @@ impl Workspace {
             dock.set_center(center, window, cx);
             for (side, tabs) in sides {
                 dock.set_dock(side, tabs, window, cx);
-                if let Some(size) = layout::dock_size(side) {
+                let size = match side {
+                    DockPlacement::Bottom => Some(sizes.bottom_dock),
+                    _ => layout::dock_size(side),
+                };
+                if let Some(size) = size {
                     dock.set_dock_size(side, px(size), window, cx);
                 }
             }
@@ -2170,8 +2177,19 @@ impl Render for Workspace {
                     .update(cx, |s, cx| s.send(Command::CancelRender, cx));
             }))
             .on_action(cx.listener(|this, _: &ResetPanelLayout, _, cx| {
-                this.session
-                    .update(cx, |s, cx| s.send(Command::ResetLayout, cx));
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Default), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &AnimationLayout, _, cx| {
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Animation), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &RenderLayout, _, cx| {
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Render), cx)
+                });
             }))
             .on_action(cx.listener(|this, action: &TogglePanel, window, cx| {
                 this.toggle_window_item(&action.item, window, cx)
