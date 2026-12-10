@@ -537,9 +537,7 @@ impl CoreState {
                 if let Some(view) = &p.view {
                     crate::view::validate(&view.camera)?;
                     crate::view::validate_time(view.time)?;
-                    if view.size.iter().any(|n| *n == 0 || *n > 8192)
-                        || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                    {
+                    if !crate::services::fits_render_limits(view.size[0], view.size[1]) {
                         return Err(invalid("render view size exceeds limits"));
                     }
                 }
@@ -573,7 +571,9 @@ impl CoreState {
                             .with_details(json!({"reason":"no_render_camera","scene_id":scene.id,"action":"open_render_settings"})));
                     }
                 }
-                if !self.capabilities.render || self.service_config.is_none() {
+                // The Lit renderer draws through the capture adapter, without r4.
+                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
+                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -610,6 +610,22 @@ impl CoreState {
                     );
                 }
                 self.ipr_preempt();
+                if lit {
+                    let view = view.map(|view| ViewState {
+                        mode: protocol::view::DisplayMode::Lit,
+                        ..view
+                    });
+                    return self.start_capture(
+                        p.project,
+                        view,
+                        None,
+                        p.scene,
+                        false,
+                        false,
+                        Some(camera),
+                        true,
+                    );
+                }
                 let active = self.projects.active.as_mut().unwrap();
                 let config = self.service_config.as_ref().unwrap().for_project(
                     (active.mode == dto::ProjectMode::Project)
@@ -911,7 +927,16 @@ impl CoreState {
                         .then(|| self.stored_project_view().map(|(view, _)| view.clone()))
                         .flatten()
                 });
-                self.start_capture(project, view, pick, scene, debug_albedo, debug_ao, camera)
+                self.start_capture(
+                    project,
+                    view,
+                    pick,
+                    scene,
+                    debug_albedo,
+                    debug_ao,
+                    camera,
+                    false,
+                )
             }
             Method::AnimationState => {
                 let p: protocol::commands::AnimationStateParams = params(request)?;
@@ -1318,6 +1343,7 @@ impl CoreState {
                         false,
                         false,
                         None,
+                        false,
                     ) {
                         Ok(job) => result["capture_job_id"] = job["job_id"].clone(),
                         Err(error) => result["capture_error"] = json!(error),
@@ -1556,6 +1582,7 @@ impl CoreState {
         debug_albedo: bool,
         debug_ao: bool,
         camera: Option<dto::RenderCamera>,
+        lit_render: bool,
     ) -> Result<Value, ErrorPayload> {
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
@@ -1616,13 +1643,20 @@ impl CoreState {
             debug_albedo,
             debug_ao,
             camera,
+            lit_render,
             animation,
             destination,
             resources: resources.clone(),
             snapshot,
         };
         let result = self.project_job(
-            if pick.is_some() { "pick" } else { "capture" },
+            if pick.is_some() {
+                "pick"
+            } else if lit_render {
+                "render"
+            } else {
+                "capture"
+            },
             path,
             Some(project.clone()),
             work,

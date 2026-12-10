@@ -14,9 +14,25 @@ pub struct RenderSettings {
     /// Use the renderer's GPU backend for final renders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu: bool,
+    /// Which renderer Render Scene / Render View use: pbrt-r4, or Lit (the
+    /// GPU preview, at the Film resolution through the capture path).
+    #[serde(default, skip_serializing_if = "Renderer::is_pbrt")]
+    pub renderer: Renderer,
     /// Deprecated compatibility field; final renders require None because
     /// the scene's Integrator controls maximum depth.
     pub max_depth: Option<u32>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renderer {
+    #[default]
+    Pbrt,
+    Lit,
+}
+impl Renderer {
+    fn is_pbrt(&self) -> bool {
+        *self == Renderer::Pbrt
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +150,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(serde_json::to_value(enabled).unwrap()["gpu"], true);
+    }
+
+    #[test]
+    fn render_settings_renderer_defaults_to_pbrt_and_omits_it() {
+        let legacy: RenderSettings = serde_json::from_value(serde_json::json!({
+            "samples_per_pixel": null, "threads": null, "max_depth": null
+        }))
+        .unwrap();
+        assert_eq!(legacy.renderer, Renderer::Pbrt);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("renderer")
+                .is_none()
+        );
+        let lit: RenderSettings = serde_json::from_value(serde_json::json!({
+            "samples_per_pixel": null, "threads": null, "renderer": "lit", "max_depth": null
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(lit).unwrap()["renderer"], "lit");
     }
 
     #[test]
