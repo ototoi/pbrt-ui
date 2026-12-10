@@ -220,12 +220,18 @@ impl SpringSimulation {
                         + settings.gravity_dir[axis] * settings.gravity_power * dt;
                 }
                 next = at_length(head, next, joint.length, rest_direction);
+                // Back to the bone's length after each push, as the spec does,
+                // so the next collider tests where the tail can really be.
                 for index in &chain.colliders {
                     if let Some(Some((matrix, shape))) = colliders.get(*index) {
-                        next = collide(*matrix, shape, settings.hit_radius, next);
+                        next = at_length(
+                            head,
+                            collide(*matrix, shape, settings.hit_radius, next),
+                            joint.length,
+                            rest_direction,
+                        );
                     }
                 }
-                next = at_length(head, next, joint.length, rest_direction);
                 joint.previous_tail = joint.current_tail;
                 joint.current_tail = to_center.transform_point(next);
                 let direction = normalized(sub(next, head)).unwrap_or(rest_direction);
