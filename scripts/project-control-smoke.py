@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise native project operations through the real host, CLI and MCP bridge."""
 import json
+import uuid
 import os
 import base64
 import hashlib
@@ -534,6 +535,11 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert shared['view']['size'] == [976, 1280], shared
         kept = call('project', 'view', json.dumps(shared))
         assert kept['view']['camera'] == shared['view']['camera'], kept
+        # An edit keeps the shared view, so a capture after it still uses it.
+        call('project', 'apply', json.dumps([{'kind': 'create_animation_timeline',
+                                              'id': str(uuid.uuid4()), 'location': 'ViewKept.timeline'}]))
+        after_edit = call('project', 'view')
+        assert after_edit['view'] == kept['view'], after_edit
 
         # The project is scene-less and dirty here; imports must work in that
         # state, publish as dirty, and never auto-open the added scene.

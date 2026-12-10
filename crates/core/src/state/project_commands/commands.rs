@@ -1716,9 +1716,16 @@ impl CoreState {
     }
 
     /// The stored shared view when it belongs to the current activation.
+    /// Content edits keep it: it is only a camera, so a script can set the
+    /// view once and capture after each edit.
     pub(crate) fn stored_project_view(&self) -> Option<(&ViewState, &u64)> {
         let (context, view, revision) = self.project_view.as_ref()?;
-        (context == &self.projects.context()).then_some((view, revision))
+        let now = self.projects.context();
+        let id = |context: &protocol::project::ProjectContext| {
+            context.project.as_ref().map(|project| project.project_id)
+        };
+        (context.activation == now.activation && id(context) == id(&now))
+            .then_some((view, revision))
     }
 
     /// Store the shared native view for the current activation, advancing its
