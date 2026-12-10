@@ -102,6 +102,12 @@ pub enum Work {
         plan: crate::sequence::SequencePlan,
         sequence: Box<pbrt_io::SequenceExport<'static>>,
     },
+    /// A sequence with the Lit renderer: frames drawn through the capture
+    /// adapter instead of exported and rendered by r4.
+    ProjectLitSequence {
+        plan: crate::sequence::SequencePlan,
+        lit: Box<LitSequence>,
+    },
     ProjectCapture {
         destination: Option<String>,
         project: protocol::project::ProjectRef,
@@ -128,6 +134,15 @@ pub enum Work {
         path: String,
         overwrite: bool,
     },
+}
+/// What each frame of a Lit sequence is drawn from.
+#[derive(Clone)]
+pub struct LitSequence {
+    pub capture: crate::preview_update::PreparedCapture,
+    /// Active scene of the pinned snapshot, for definition/skin fallback.
+    pub scene: Option<project::SceneDocument>,
+    pub project: protocol::project::ProjectRef,
+    pub view_revision: protocol::Revision,
 }
 pub struct ServiceTask {
     pub task: LoadTask,
@@ -253,6 +268,9 @@ pub fn execute(
             Work::ProjectSequence { plan, sequence } => {
                 sequence::execute(&work, plan, sequence.as_ref(), &mut artifacts, status)
             }
+            Work::ProjectLitSequence { plan, lit } => {
+                sequence::execute_lit(&work, plan, lit, &mut artifacts, status)
+            }
             Work::Export { .. } => artifact_io::export(&work),
         }
     })();
@@ -264,7 +282,7 @@ pub fn execute(
             artifact.metadata["project"] = json!(project);
         }
     }
-    if let Work::ProjectSequence { plan, .. } = &work.work {
+    if let Work::ProjectSequence { plan, .. } | Work::ProjectLitSequence { plan, .. } = &work.work {
         for artifact in &mut artifacts {
             artifact.metadata["project"] = json!(plan.scene);
         }

@@ -251,6 +251,8 @@ pub struct MenuState {
     pub follow_camera: bool,
     /// A Timeline is selected for animation; sequence renders need it.
     pub animation_timeline_selected: bool,
+    /// Render with Lit: sequences are PNG only.
+    pub lit_renderer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +292,7 @@ impl MenuState {
             render_camera_available: false,
             follow_camera: false,
             animation_timeline_selected: false,
+            lit_renderer: false,
         }
     }
 
@@ -498,12 +501,12 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             )
             .disabled(!state.document_action() || state.render_starting),
             MenuItem::action("Render Sequence (EXR)…", RenderSequenceExr)
-                .disabled(!state.render_sequence()),
+                .disabled(!state.render_sequence() || state.lit_renderer),
             MenuItem::action("Render Sequence (PNG)…", RenderSequencePng)
                 .disabled(!state.render_sequence()),
             MenuItem::action("GPU", ToggleGpu)
                 .checked(state.gpu)
-                .disabled(!state.document_action()),
+                .disabled(!state.document_action() || state.lit_renderer),
             MenuItem::action("Cancel Render", CancelRender).disabled(!state.cancel_render()),
         ]),
         Menu::new("Create").items(create_items(state)),

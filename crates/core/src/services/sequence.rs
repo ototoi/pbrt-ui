@@ -10,6 +10,135 @@ pub(super) fn execute(
     artifacts: &mut Vec<Artifact>,
     status: std::sync::mpsc::Sender<StatusUpdate>,
 ) -> Result<Value, ErrorPayload> {
+    execute_frames(work, plan, artifacts, status, |index, temps, artifacts| {
+        let frame = plan.frame(index);
+        let scene = match sequence.write_frame(
+            index,
+            &pbrt_io::FramePoses {
+                start: frame.start,
+                end: frame.end,
+                world_from_node: frame.world_from_node,
+                morph_weights: frame.morph_weights,
+                expression_weights: frame.expression_weights,
+            },
+        ) {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(ErrorPayload::new(
+                    ErrorCode::IoError,
+                    format!("failed to write frame {index}: {error}"),
+                ));
+            }
+        };
+        let render_log = plan.job_dir.join(format!("frame_{index:06}.render.log"));
+        let temp_exr = plan
+            .output_dir
+            .join(format!(".frame_{index:06}-{}.exr", Uuid::new_v4()));
+        temps.0.push(temp_exr.clone());
+        let renderer = work
+            .config
+            .renderer
+            .as_ref()
+            .ok_or_else(|| ErrorPayload::new(ErrorCode::Unsupported, "renderer unavailable"))?;
+        let mut command = Command::new(renderer);
+        command.arg("--outfile").arg(&temp_exr);
+        for argument in render::render_arguments(&plan.settings, false) {
+            command.arg(argument);
+        }
+        command.arg(&scene);
+        if let Err(error) = run_process(command, &work.task, &render_log) {
+            push_log(artifacts, &render_log, index);
+            return Err(error);
+        }
+        if let Err(error) = verify_exr(&temp_exr) {
+            push_log(artifacts, &render_log, index);
+            return Err(error);
+        }
+        if let Err(error) = sync_file(&temp_exr) {
+            push_log(artifacts, &render_log, index);
+            return Err(error);
+        }
+        match plan.format {
+            protocol::commands::SequenceFormat::Exr => Ok((temp_exr, vec![render_log])),
+            protocol::commands::SequenceFormat::Png => {
+                let temp_png = plan
+                    .output_dir
+                    .join(format!(".frame_{index:06}-{}.png", Uuid::new_v4()));
+                temps.0.push(temp_png.clone());
+                let convert_log = plan.job_dir.join(format!("frame_{index:06}.convert.log"));
+                let converter = work.config.capture.as_ref().ok_or_else(|| {
+                    ErrorPayload::new(ErrorCode::Unsupported, "PNG converter unavailable")
+                        .with_details(json!({"reason":"png_unavailable"}))
+                })?;
+                let mut command = Command::new(converter);
+                command.arg("--convert").arg(&temp_exr).arg(&temp_png);
+                let checked = run_process(command, &work.task, &convert_log)
+                    .and_then(|_| verify_png(&temp_png))
+                    .and_then(|_| sync_file(&temp_png));
+                if let Err(error) = checked {
+                    push_log(artifacts, &convert_log, index);
+                    push_log(artifacts, &render_log, index);
+                    return Err(error);
+                }
+                Ok((temp_png, vec![render_log]))
+            }
+        }
+    })
+}
+
+/// A Lit sequence: each frame is the prepared preview posed at the frame's
+/// time and drawn through the capture adapter as a PNG.
+pub(super) fn execute_lit(
+    work: &ServiceTask,
+    plan: &SequencePlan,
+    lit: &LitSequence,
+    artifacts: &mut Vec<Artifact>,
+    status: std::sync::mpsc::Sender<StatusUpdate>,
+) -> Result<Value, ErrorPayload> {
+    if work.config.capture.is_none() {
+        return Err(ErrorPayload::new(
+            ErrorCode::Unsupported,
+            "capture adapter unavailable",
+        ));
+    }
+    let staged = capture::stage_base(work, &lit.capture, &plan.job_dir.join("geometry"))?;
+    execute_frames(work, plan, artifacts, status, |index, temps, _| {
+        let temp_png = plan
+            .output_dir
+            .join(format!(".frame_{index:06}-{}.png", Uuid::new_v4()));
+        temps.0.push(temp_png.clone());
+        // The adapter also writes a pick buffer beside the image; frames need none.
+        temps.0.push(temp_png.with_extension("pick"));
+        capture::draw_lit_frame(
+            work,
+            lit,
+            &staged,
+            &plan.prepared,
+            index as f64 / f64::from(plan.fps),
+            &plan.job_dir,
+            &temp_png,
+        )?;
+        verify_png(&temp_png)?;
+        sync_file(&temp_png)?;
+        Ok((temp_png, Vec::new()))
+    })
+}
+
+/// The frame loop both renderers share: resume from the manifest, then per
+/// missing frame make its verified file (`produce` returns it and the logs
+/// to attach if publishing fails), record it pending, publish it under its
+/// final name and record it complete, reporting progress.
+fn execute_frames(
+    work: &ServiceTask,
+    plan: &SequencePlan,
+    artifacts: &mut Vec<Artifact>,
+    status: std::sync::mpsc::Sender<StatusUpdate>,
+    mut produce: impl FnMut(
+        u64,
+        &mut TempFiles,
+        &mut Vec<Artifact>,
+    ) -> Result<(PathBuf, Vec<PathBuf>), ErrorPayload>,
+) -> Result<Value, ErrorPayload> {
     fs::create_dir_all(&plan.job_dir).map_err(fail)?;
     fs::create_dir_all(&plan.output_dir).map_err(fail)?;
     let mut manifest = match sequence::read_manifest(&plan.output_dir)? {
@@ -50,90 +179,18 @@ pub(super) fn execute(
                 "sequence render cancelled",
             ));
         }
-        let frame = plan.frame(index);
-        let scene = match sequence.write_frame(
-            index,
-            &pbrt_io::FramePoses {
-                start: frame.start,
-                end: frame.end,
-                world_from_node: frame.world_from_node,
-                morph_weights: frame.morph_weights,
-                expression_weights: frame.expression_weights,
-            },
-        ) {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(ErrorPayload::new(
-                    ErrorCode::IoError,
-                    format!("failed to write frame {index}: {error}"),
-                ));
+        let mut temps = TempFiles(Vec::new());
+        let (publish_source, logs) = produce(index, &mut temps, artifacts)?;
+        let push_logs = |artifacts: &mut Vec<Artifact>| {
+            for log in &logs {
+                push_log(artifacts, log, index);
             }
         };
-        let render_log = plan.job_dir.join(format!("frame_{index:06}.render.log"));
-        let temp_exr = plan
-            .output_dir
-            .join(format!(".frame_{index:06}-{}.exr", Uuid::new_v4()));
-        let mut temps = TempFiles(vec![temp_exr.clone()]);
-        let renderer = work
-            .config
-            .renderer
-            .as_ref()
-            .ok_or_else(|| ErrorPayload::new(ErrorCode::Unsupported, "renderer unavailable"))?;
-        let mut command = Command::new(renderer);
-        command.arg("--outfile").arg(&temp_exr);
-        for argument in render::render_arguments(&plan.settings, false) {
-            command.arg(argument);
-        }
-        command.arg(&scene);
-        if let Err(error) = run_process(command, &work.task, &render_log) {
-            push_log(artifacts, &render_log, index);
-            return Err(error);
-        }
-        if let Err(error) = verify_exr(&temp_exr) {
-            push_log(artifacts, &render_log, index);
-            return Err(error);
-        }
-        if let Err(error) = sync_file(&temp_exr) {
-            push_log(artifacts, &render_log, index);
-            return Err(error);
-        }
-
-        let (publish_source, final_name) = match plan.format {
-            protocol::commands::SequenceFormat::Exr => (temp_exr.clone(), plan.file_name(index)),
-            protocol::commands::SequenceFormat::Png => {
-                let temp_png = plan
-                    .output_dir
-                    .join(format!(".frame_{index:06}-{}.png", Uuid::new_v4()));
-                temps.0.push(temp_png.clone());
-                let convert_log = plan.job_dir.join(format!("frame_{index:06}.convert.log"));
-                let converter = work.config.capture.as_ref().ok_or_else(|| {
-                    ErrorPayload::new(ErrorCode::Unsupported, "PNG converter unavailable")
-                        .with_details(json!({"reason":"png_unavailable"}))
-                })?;
-                let mut command = Command::new(converter);
-                command.arg("--convert").arg(&temp_exr).arg(&temp_png);
-                if let Err(error) = run_process(command, &work.task, &convert_log) {
-                    push_log(artifacts, &convert_log, index);
-                    push_log(artifacts, &render_log, index);
-                    return Err(error);
-                }
-                if let Err(error) = verify_png(&temp_png) {
-                    push_log(artifacts, &convert_log, index);
-                    push_log(artifacts, &render_log, index);
-                    return Err(error);
-                }
-                if let Err(error) = sync_file(&temp_png) {
-                    push_log(artifacts, &convert_log, index);
-                    push_log(artifacts, &render_log, index);
-                    return Err(error);
-                }
-                (temp_png, plan.file_name(index))
-            }
-        };
+        let final_name = plan.file_name(index);
         let sha256 = match sha256_file(&publish_source) {
             Ok(sha256) => sha256,
             Err(error) => {
-                push_log(artifacts, &render_log, index);
+                push_logs(artifacts);
                 return Err(error);
             }
         };
@@ -176,7 +233,7 @@ pub(super) fn execute(
             },
         );
         if let Err(error) = sequence::write_manifest(&plan.output_dir, &manifest) {
-            push_log(artifacts, &render_log, index);
+            push_logs(artifacts);
             return Err(error);
         }
         completed.insert(index);

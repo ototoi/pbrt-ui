@@ -753,7 +753,7 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let (mut state, timeline_selected) = {
+        let (mut state, timeline_selected, lit_renderer) = {
             let session = self.session.read(cx);
             (
                 MenuState::from_parts(
@@ -766,9 +766,11 @@ impl Workspace {
                     session.preview_mode,
                 ),
                 session.animation_timeline_id.is_some(),
+                session.settings["settings"]["renderer"] == "lit",
             )
         };
         state.animation_timeline_selected = timeline_selected;
+        state.lit_renderer = lit_renderer;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
