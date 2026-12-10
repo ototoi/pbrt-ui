@@ -90,9 +90,23 @@ pub const TIMELINE_HEIGHT: f32 = 200.;
 pub struct PresetSizes {
     pub timeline_height: f32,
     pub bottom_dock: f32,
-    /// The Render panel's width; `None` splits the center evenly. Fixing
-    /// Render's side keeps it wide on any window, Scene takes the rest.
-    pub render_width: Option<f32>,
+    /// Render's share of the center's width; `None` splits it evenly.
+    pub render_share: Option<f32>,
+}
+
+/// The Scene column's and the Render panel's widths in a window
+/// `window_width` wide: Render's share of what the side docks leave to the
+/// center, Scene the rest. A share scales with the window, so Render is
+/// wider than in Default on any screen.
+pub fn center_widths(sizes: PresetSizes, window_width: f32) -> Option<(f32, f32)> {
+    let sides = [DockPlacement::Left, DockPlacement::Right]
+        .map(|side| dock_size(side).unwrap_or(0.))
+        .iter()
+        .sum::<f32>();
+    let center = (window_width - sides).max(0.);
+    sizes
+        .render_share
+        .map(|share| (center * (1. - share), center * share))
 }
 
 pub fn preset_sizes(preset: LayoutPreset) -> PresetSizes {
@@ -101,18 +115,18 @@ pub fn preset_sizes(preset: LayoutPreset) -> PresetSizes {
         LayoutPreset::Default => PresetSizes {
             timeline_height: TIMELINE_HEIGHT,
             bottom_dock: bottom,
-            render_width: None,
+            render_share: None,
         },
         // About four track rows.
         LayoutPreset::Animation => PresetSizes {
             timeline_height: 340.,
             bottom_dock: 200.,
-            render_width: None,
+            render_share: None,
         },
         LayoutPreset::Render => PresetSizes {
             timeline_height: 140.,
             bottom_dock: bottom,
-            render_width: Some(600.),
+            render_share: Some(0.65),
         },
     }
 }
@@ -206,11 +220,26 @@ mod tests {
     }
 
     #[test]
+    fn the_render_preset_widens_render_on_any_window() {
+        for window in [1440., 1920., 2560., 3840.] {
+            let center = window - 235. - 330.;
+            let (scene, render) =
+                center_widths(preset_sizes(LayoutPreset::Render), window).unwrap();
+            assert!(render > center / 2., "{window}: {render} of {center}");
+            assert!((scene + render - center).abs() < 1e-3);
+        }
+        assert_eq!(
+            center_widths(preset_sizes(LayoutPreset::Default), 1920.),
+            None
+        );
+    }
+
+    #[test]
     fn the_default_preset_is_the_default_arrangement() {
         let sizes = preset_sizes(LayoutPreset::Default);
         assert_eq!(sizes.timeline_height, TIMELINE_HEIGHT);
         assert_eq!(Some(sizes.bottom_dock), dock_size(DockPlacement::Bottom));
-        assert_eq!(sizes.render_width, None);
+        assert_eq!(sizes.render_share, None);
     }
 
     use super::*;

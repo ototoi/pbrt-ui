@@ -1005,9 +1005,12 @@ impl Workspace {
         let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
             .child(tabs(timeline, cx), Some(px(sizes.timeline_height)));
+        // Split sizes are flex bases that share any leftover space, so both
+        // sides get one that fills the center.
+        let widths = layout::center_widths(sizes, f32::from(window.viewport_size().width));
         let center = DockLayout::h_split()
-            .child(left, None)
-            .child(tabs(render, cx), sizes.render_width.map(px));
+            .child(left, widths.map(|(scene, _)| px(scene)))
+            .child(tabs(render, cx), widths.map(|(_, render)| px(render)));
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
             (DockPlacement::Right, tabs(inspector, cx)),
