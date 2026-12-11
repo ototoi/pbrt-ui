@@ -133,7 +133,7 @@ AttributeEnd
             'project': second['project'], 'expected_settings_revision': '1',
             'view': {'camera': {'eye': [0, 1, 5], 'target': [0, 0, 0], 'up': [0, 1, 0],
                                 'projection': 'perspective', 'fov_y_degrees': 45, 'near': 0.01, 'far': 100},
-                     'size': [40, 24], 'mode': 'solid', 'time': 0.5}}})
+                     'size': [40, 24], 'mode': 'solid'}}})
         assert not result['isError'], result
         view_job = wait(result['structuredContent'])
         png = next(a for a in artifacts(view_job) if a['mime'] == 'image/png' and not a['metadata'].get('partial'))
@@ -146,7 +146,7 @@ AttributeEnd
         arguments = {'project': second['project'], 'expected_settings_revision': '2',
                      'view': {'camera': {'eye': [0, 1, 5], 'target': [0, 0, 0], 'up': [0, 1, 0],
                                          'projection': 'perspective', 'fov_y_degrees': 45, 'near': 0.01, 'far': 100},
-                              'size': [192, 128], 'mode': 'solid', 'time': 0.5}}
+                              'size': [192, 128], 'mode': 'solid'}}
         progress_job = raw('project.render', arguments)
         try:
             deadline = time.monotonic() + 30
