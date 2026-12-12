@@ -416,39 +416,12 @@ fn texture_point(i: Out) -> TexturePoint {
         i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal) * i.mesh_side,
         i.world, dpdx(i.world), dpdy(i.world),
     );
-    if i.appearance < view.mode.z {
-        let lobe = appearances[i.appearance];
-        if (lobe.flags.x & LOBE_MTOON) != 0u && any(lobe.mtoon_uv.xyz != vec3<f32>(0.0)) {
-            point = mtoon_uv_animation(lobe, point);
-        }
-    }
+    // Derivatives of the moved UV itself, so a varying mask counts too.
+    let uv = mtoon_animated_uv(i.appearance, view.mode.z, view.ao.y, point);
+    point.uv = uv;
+    point.uv_dx = dpdx(uv);
+    point.uv_dy = dpdy(uv);
     return point;
-}
-
-// VRM MToon 1.0 UV animation, as three-vrm draws it: the mask's blue scales
-// both; rotate about the UV center, then scroll. Every map but the matcap
-// samples the moved UV.
-fn mtoon_uv_animation(lobe: Lobe, point: TexturePoint) -> TexturePoint {
-    var mask = 1.0;
-    if lobe.programs_d.y != 0u {
-        // Export reads the mask image's blue as a float texture.
-        mask = program_value(lobe.programs_d.y, point).x;
-    }
-    let t = view.ao.y * mask;
-    let phase = lobe.mtoon_uv.z * t;
-    let c = cos(phase);
-    let s = sin(phase);
-    // GLSL's mat2(c, -s, s, c) is column-major: this is the same matrix.
-    let rotate = mat2x2<f32>(c, -s, s, c);
-    // Import stores v as 1 - v; move in glTF's UV space and flip back.
-    let flip = vec2<f32>(1.0, -1.0);
-    let gltf_uv = vec2<f32>(point.uv.x, 1.0 - point.uv.y);
-    let moved = rotate * (gltf_uv - 0.5) + 0.5 + lobe.mtoon_uv.xy * t;
-    var out = point;
-    out.uv = vec2<f32>(moved.x, 1.0 - moved.y);
-    out.uv_dx = flip * (rotate * (flip * point.uv_dx));
-    out.uv_dy = flip * (rotate * (flip * point.uv_dy));
-    return out;
 }
 
 @fragment fn fs_lit(i: Out) -> Fragment {

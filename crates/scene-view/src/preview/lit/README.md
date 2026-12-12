@@ -57,8 +57,10 @@ view-space normal) and parametric rim. UV animation moves every map but the
 matcap, as three-vrm does: the mask's blue scales it, the UV turns about its
 center by rotation × time, then scrolls by scroll × time, in glTF's UV space
 (import stores v as 1 − v). The time is the manifest's or frame's
-`animation_seconds`, the timeline's position (0 without a timeline). The
-outline width map does not move. Render queue is not drawn.
+`animation_seconds`, the timeline's position (0 without a timeline). Texture
+lookups take their filter footprint from the moved UV, mask included. The
+alpha cutout moves too, in the shadow maps as well. The outline width map does
+not move, nor does a MToon leaf inside a mix. Render queue is not drawn.
 
 The vertex position is `@invariant`, so both passes produce the same depth.
 Solid, Normal and Wireframe skip PreZ. With PreZ, the reference scenes

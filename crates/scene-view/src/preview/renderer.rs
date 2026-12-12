@@ -872,12 +872,22 @@ impl PreviewRenderer {
         // The VM's buffers, for alpha cutouts in the shadow pass.
         let shadow_vm_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("preview-shadow-vm-layout"),
-            entries: &[storage_entry(7), storage_entry(8), storage_entry(9)],
+            entries: &[
+                storage_entry(1),
+                storage_entry(7),
+                storage_entry(8),
+                storage_entry(9),
+            ],
         });
         let shadow_vm_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("preview-shadow-vm-bindings"),
             layout: &shadow_vm_layout,
             entries: &[
+                // MToon UV animation moves the alpha cutout too.
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: appearance_buffer.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: texture_instruction_buffer.as_entire_binding(),
@@ -1616,8 +1626,13 @@ impl PreviewRenderer {
             self.validate_deformed_meshes(&frame.deformed_meshes)
                 .and_then(|()| self.update_placements(&frame.draws, Some(&frame.lights)))
                 .map(|()| {
-                    if let Some(scene) = self.scene.as_mut() {
+                    if let Some(scene) = self.scene.as_mut()
+                        && scene.animation_seconds != frame.animation_seconds
+                    {
                         scene.animation_seconds = frame.animation_seconds;
+                        // A moving MToon cutout changes the shadow maps.
+                        scene.shadow_dirty |=
+                            scene.lit.appearances.iter().any(|lobe| lobe.moves_uv());
                     }
                 })
         };
@@ -3454,12 +3469,18 @@ impl PreviewRenderer {
             && shadows.as_ref().is_some_and(|s| !s.passes.is_empty());
         if let (true, Some(setup)) = (render_shadows, &shadows) {
             let mut placed = Vec::with_capacity(scene.draws.len());
-            for (draw, alpha) in scene.draws.iter().zip(&scene.lit.alpha_of) {
+            for ((draw, appearance), alpha) in scene
+                .draws
+                .iter()
+                .zip(&scene.lit.appearance_of)
+                .zip(&scene.lit.alpha_of)
+            {
                 let matrix = draw
                     .matrix_at(time_index)
                     .ok_or("missing preview transform sample")?;
                 let mesh = &scene.meshes[&draw.mesh_id];
                 let mut placement = instance(matrix, setup.origin, draw, mesh.extent, &view)?;
+                placement.info[1] = *appearance;
                 placement.info[2] = *alpha;
                 placed.push(placement);
             }
@@ -3488,10 +3509,13 @@ impl PreviewRenderer {
                 );
             }
             for (index, pass) in setup.passes.iter().enumerate() {
+                let mut uniform = pass.uniform;
+                uniform.kind[1] = view.mode[2];
+                uniform.kind[2] = (scene.animation_seconds as f32).to_bits();
                 self.queue.write_buffer(
                     &self.shadow_pass_buffer,
                     index as u64 * SHADOW_PASS_STRIDE,
-                    bytemuck::bytes_of(&pass.uniform),
+                    bytemuck::bytes_of(&uniform),
                 );
             }
         }

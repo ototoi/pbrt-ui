@@ -10,6 +10,7 @@ pub(in crate::preview) const LIT_WGSL: &str = concat!(
 );
 pub(in crate::preview) const SHADOW_WGSL: &str = concat!(
     include_str!("shadow_pass.wgsl"),
+    include_str!("common.wgsl"),
     include_str!("texture_vm.wgsl"),
 );
 pub(in crate::preview) const OUTPUT_WGSL: &str = include_str!("output.wgsl");

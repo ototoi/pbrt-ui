@@ -42,6 +42,13 @@ pub(crate) struct GpuLobe {
     pub mtoon_uv: [f32; 4],
 }
 
+impl GpuLobe {
+    /// MToon with a UV animation speed: its maps move with the animation time.
+    pub(crate) fn moves_uv(&self) -> bool {
+        self.flags[0] & LOBE_MTOON != 0 && self.mtoon_uv[..3].iter().any(|v| *v != 0.)
+    }
+}
+
 /// The reflectance program gives a metal's F0 rather than the diffuse color.
 pub(crate) const LOBE_REFLECTANCE_IS_F0: u32 = 1;
 /// Roughness programs are remapped to alpha with `sqrt`.
