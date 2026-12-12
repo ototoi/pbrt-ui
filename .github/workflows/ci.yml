@@ -43,6 +43,14 @@ jobs:
       # GPU tests are #[ignore]d; hosted runners have no reliable adapter.
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+      # The smoke scripts drive the built host, CLI and MCP bridge end to end.
+      # Linux only: they select() on pipes, which Windows cannot.
+      - name: Smoke
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p core -p cli -p mcp --locked
+          python3 scripts/project-control-smoke.py
+          python3 scripts/mcp-smoke.py
       # The schema test is ignored on Windows; Linux and macOS cover it.
       - name: Control schema
         if: runner.os != 'Windows'
