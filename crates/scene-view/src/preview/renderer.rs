@@ -44,7 +44,8 @@ struct View {
     ray_forward: [f32; 4],
     ray_right: [f32; 4],
     ray_up: [f32; 4],
-    /// x: Lit AO radius in world units (0 = no AO).
+    /// x: Lit AO radius in world units (0 = no AO); y: animation seconds
+    /// (MToon UV animation).
     ao: [f32; 4],
 }
 
@@ -237,6 +238,7 @@ struct Scene {
     lit: lit::LitScene,
     light_records: Vec<protocol::geometry::LightRecord>,
     film_exposure: f32,
+    animation_seconds: f64,
     bounds: Option<protocol::geometry::Bounds>,
     shadow_dirty: bool,
     /// The shadow passes' uniforms when the maps were last rendered.
@@ -1613,6 +1615,11 @@ impl PreviewRenderer {
         } else {
             self.validate_deformed_meshes(&frame.deformed_meshes)
                 .and_then(|()| self.update_placements(&frame.draws, Some(&frame.lights)))
+                .map(|()| {
+                    if let Some(scene) = self.scene.as_mut() {
+                        scene.animation_seconds = frame.animation_seconds;
+                    }
+                })
         };
         match result {
             Ok(()) => {
@@ -1789,6 +1796,7 @@ impl PreviewRenderer {
                 .filter(|(name, _)| name.starts_with("light/"))
                 .map(|(name, bytes)| (name.clone(), bytes.clone()))
                 .collect(),
+            animation_seconds: manifest.animation_seconds,
             film_exposure: manifest
                 .camera
                 .as_ref()
@@ -3327,6 +3335,7 @@ impl PreviewRenderer {
                     .sqrt()
                     * 0.2
             }) as f32;
+            view.ao[1] = scene.animation_seconds as f32;
             let gpu_lights = scene
                 .lit
                 .lights

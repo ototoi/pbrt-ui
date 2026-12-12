@@ -427,6 +427,7 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
     let PreviewUpdate::InstallBase { frame: moved, .. } = resolve(2, 1.0) else {
         panic!("expected a fresh request to install the same base")
     };
+    assert_eq!(moved.animation_seconds, 1.0, "MToon UV animation reads it");
     let at_middle = moved.deformed_meshes[&skinned_mesh].positions.clone();
     let bind_positions = vec![[0., 0., 0.], [-1., 1., 0.], [0., 0., 0.]];
     assert_ne!(at_middle, bind_positions);
@@ -564,6 +565,10 @@ fn capture_uses_the_posed_skinned_geometry() {
     );
     assert_eq!(job["state"], "succeeded", "{job}");
     let captured: Value = serde_json::from_slice(&artifact_bytes(&fixture.core, &job)).unwrap();
+    assert_eq!(
+        captured["manifest"]["animation_seconds"], 1.0,
+        "posed at the seek time"
+    );
     let actual: Vec<[f32; 3]> = captured["arrays"][skinned_mesh.to_string()]["positions"]
         .as_array()
         .unwrap()

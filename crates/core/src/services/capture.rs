@@ -361,6 +361,7 @@ fn pose(
         &deformed_meshes,
         &object_bounds,
         &base.root,
+        animation.map_or(0.0, |(_, time_seconds)| time_seconds),
     )
     .map(Some)
 }
@@ -430,8 +431,10 @@ fn stage_animated_preview(
     deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
     object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
     root: &Path,
+    time_seconds: f64,
 ) -> Result<StagedAnimationGeometry, ErrorPayload> {
     let mut manifest = preview.manifest.clone();
+    manifest.animation_seconds = time_seconds;
     if let (Some(prepared), Some(frame)) = (prepared, frame) {
         project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
     } else if !deformed_meshes.is_empty() {
@@ -512,6 +515,7 @@ mod tests {
             materials: Vec::new(),
             lights: Vec::new(),
             textures: Vec::new(),
+            animation_seconds: 0.0,
         }
     }
 

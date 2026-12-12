@@ -146,6 +146,15 @@ pub(crate) fn preview_declarations(
                 Some("g"),
                 1.,
             ),
+            (
+                mt::UV_ANIMATION_MASK_MAP,
+                "uv_animation_mask",
+                "uv_animation_mask_map",
+                "float",
+                "linear",
+                Some("b"),
+                1.,
+            ),
         ]);
     }
     match mode.as_str() {
@@ -300,6 +309,9 @@ pub(crate) fn preview_declarations(
             (mt::RIM_LIGHTING_MIX, 1.),
             (mt::OUTLINE_WIDTH, 0.),
             (mt::OUTLINE_LIGHTING_MIX, 1.),
+            (mt::UV_ANIMATION_SCROLL_X, 0.),
+            (mt::UV_ANIMATION_SCROLL_Y, 0.),
+            (mt::UV_ANIMATION_ROTATION, 0.),
         ] {
             parameters.push(floats(key, [scalar(resource, key, default)]));
         }

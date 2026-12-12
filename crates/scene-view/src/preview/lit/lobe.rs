@@ -35,8 +35,11 @@ pub(crate) struct GpuLobe {
     pub mtoon_outline_width: [f32; 4],
     /// Shade multiply, shading shift, matcap and rim multiply maps.
     pub programs_c: [u32; 4],
-    /// x: outline width multiply map.
+    /// x: outline width multiply map; y: UV animation mask map.
     pub programs_d: [u32; 4],
+    /// UV animation speeds: scroll x, scroll y (UV per second), rotation
+    /// (radians per second).
+    pub mtoon_uv: [f32; 4],
 }
 
 /// The reflectance program gives a metal's F0 rather than the diffuse color.
@@ -619,6 +622,12 @@ fn mtoon_values(out: &mut GpuLobe, p: &[PreviewParameter]) {
     };
     let width = f("outline_width", 0.);
     out.mtoon_outline_width = [width, if width > 0. { mode } else { OUTLINE_NONE }, 0., 0.];
+    out.mtoon_uv = [
+        f("uv_animation_scroll_x", 0.),
+        f("uv_animation_scroll_y", 0.),
+        f("uv_animation_rotation", 0.),
+        0.,
+    ];
 }
 
 fn float(p: &[PreviewParameter], n: &str) -> Option<f64> {

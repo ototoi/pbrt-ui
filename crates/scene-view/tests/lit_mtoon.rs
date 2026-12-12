@@ -167,3 +167,107 @@ fn mtoon_matcap_top_shows_on_upward_normals() {
         "lower sphere shows its bottom: {bottom:?}"
     );
 }
+
+/// The quad with an eight-texel base color map, red then blue (left to right,
+/// or top to bottom when `tall`), drawn at `seconds` with MToon's UV animation.
+fn animated(tall: bool, uv: &str, mask: Option<u8>, seconds: f64) -> Vec<u8> {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (w, h) = if tall { (1, 8) } else { (8, 1) };
+    let image = image::RgbaImage::from_fn(w, h, |x, y| {
+        if x + y < 4 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 255, 255])
+        }
+    });
+    image.save(dir.path().join("base.png")).unwrap();
+    let mut textures = "Texture \"base\" \"spectrum\" \"imagemap\" \"string filename\" \"base.png\" \"string encoding\" \"linear\"\n".to_owned();
+    let mut extra = uv.to_owned();
+    if let Some(blue) = mask {
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([blue, blue, blue, 255]))
+            .save(dir.path().join("mask.png"))
+            .unwrap();
+        textures.push_str("Texture \"mask\" \"float\" \"imagemap\" \"string filename\" \"mask.png\" \"string encoding\" \"linear\"\n");
+        extra.push_str(" \"texture uv_animation_mask_map\" \"mask\"");
+    }
+    let source = format!(
+        "{HEADER}{}{textures}MakeNamedMaterial \"m\" \"string type\" \"mtoon\" \"rgb base_color\" [1 1 1] \"texture base_color_map\" \"base\" \"float metallic\" 0 \"rgb shade_color\" [0 0 0] \"rgb rim_color\" [0 0 0] {extra}\nAttributeBegin\nNamedMaterial \"m\"\n{QUAD}AttributeEnd\n",
+        distant("0 0 1")
+    );
+    let path = dir.path().join("scene.pbrt");
+    std::fs::write(&path, source).unwrap();
+    let mut scene = scene_parse::parse_scene(path, scene_parse::ParseOptions::default()).unwrap();
+    scene.manifest.animation_seconds = seconds;
+    let mut renderer = PreviewRenderer::new().unwrap();
+    renderer
+        .update_scene(&scene.manifest, &scene.blobs, &Default::default())
+        .unwrap();
+    renderer
+        .render_with_options(
+            ViewerCamera::from_manifest(&scene.manifest, 1.),
+            SIZE,
+            SIZE,
+            PreviewMode::Lit,
+            0.,
+            LitDebug::Off,
+        )
+        .unwrap()
+        .rgba
+}
+
+/// A quarter of the quad off center, mid height (the camera may mirror x).
+const SIDE: (usize, usize) = (22, 32);
+/// v ≈ 0.2 (pbrt's v, up the quad): glTF's v ≈ 0.8, the image's lower half.
+const LOW: (usize, usize) = (32, 47);
+
+// Mostly one texel color: filtering near a wrap blends in a little of the other.
+fn is_red(c: [u8; 3]) -> bool {
+    c[0] > 150 && u16::from(c[0]) > 2 * u16::from(c[2])
+}
+fn is_blue(c: [u8; 3]) -> bool {
+    c[2] > 150 && u16::from(c[2]) > 2 * u16::from(c[0])
+}
+/// One clear color, then the other.
+fn swapped(before: [u8; 3], after: [u8; 3]) -> bool {
+    is_red(before) && is_blue(after) || is_blue(before) && is_red(after)
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mtoon_uv_scroll_moves_the_maps_with_the_animation_time() {
+    let scroll = "\"float uv_animation_scroll_x\" 0.5";
+    let still = rgb(&animated(false, scroll, None, 0.), SIDE);
+    let moved = rgb(&animated(false, scroll, None, 1.), SIDE);
+    assert!(
+        swapped(still, moved),
+        "half a map's scroll: {still:?} -> {moved:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mtoon_uv_scroll_y_runs_down_the_image_like_gltf_v() {
+    // Top red, bottom blue. glTF's v grows down the image: a quarter's +y
+    // scroll takes v 0.8 past the bottom, around to the top's 0.05 (the
+    // other way would land on 0.55, still blue).
+    let scroll = "\"float uv_animation_scroll_y\" 0.25";
+    let still = rgb(&animated(true, scroll, None, 0.), LOW);
+    let moved = rgb(&animated(true, scroll, None, 1.), LOW);
+    assert!(is_blue(still), "t = 0 samples the bottom half: {still:?}");
+    assert!(is_red(moved), "t = 1 wrapped to the top: {moved:?}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mtoon_uv_rotation_turns_about_the_center_and_the_mask_blue_scales_it() {
+    let half_turn = "\"float uv_animation_rotation\" 3.14159265";
+    let still = rgb(&animated(false, half_turn, None, 0.), SIDE);
+    let turned = rgb(&animated(false, half_turn, None, 1.), SIDE);
+    assert!(
+        swapped(still, turned),
+        "half a turn swaps the sides: {still:?} -> {turned:?}"
+    );
+    let masked = rgb(&animated(false, half_turn, Some(0), 1.), SIDE);
+    assert_eq!(masked, still, "a mask with no blue holds the UV still");
+}

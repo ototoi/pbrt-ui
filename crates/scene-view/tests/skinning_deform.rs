@@ -120,6 +120,7 @@ fn frame(
         changed_lights: Vec::new(),
         deformed_meshes,
         bone_segments: Vec::new(),
+        animation_seconds: 0.0,
     }
 }
 

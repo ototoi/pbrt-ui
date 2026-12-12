@@ -346,6 +346,65 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
 }
 
 #[test]
+fn preview_mtoon_carries_the_uv_animation_speeds_and_the_mask_blue() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("MToon UV animation preview");
+    let mut value = material("Toon", 0.);
+    value.implementation = "mtoon".into();
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_scroll_x", [0.25]),
+    );
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_scroll_y", [-0.5]),
+    );
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_rotation", [0.75]),
+    );
+    let mask = image(&mut document, "Textures/mask.png");
+    set(&mut value, map("uv_animation_mask_map", mask));
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[(mask, PNG)]);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    let (_, tokens) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "Texture"
+                && tokens
+                    .first()
+                    .is_some_and(|t| t == "\"Toon:uv_animation_mask\"")
+        })
+        .unwrap_or_else(|| panic!("mask texture missing: {debug}"));
+    let text = tokens.join(" ");
+    assert_eq!(tokens[1], "\"float\"", "{text}");
+    assert!(
+        text.contains("linear") && text.contains("channel [Text(\"b\")]"),
+        "{text}"
+    );
+    let (_, material) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|t| t.contains("mtoon"))
+        })
+        .expect("mtoon material");
+    let text = material.join(" ");
+    for expected in [
+        "uv_animation_scroll_x",
+        "0.25",
+        "uv_animation_scroll_y",
+        "-0.5",
+        "uv_animation_rotation",
+        "0.75",
+        "uv_animation_mask_map",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
 fn preview_alpha_textures_share_the_base_color_encoding() {
     for mode in ["blend", "mask"] {
         let temp = tempfile::tempdir().unwrap();

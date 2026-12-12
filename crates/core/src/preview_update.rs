@@ -647,6 +647,7 @@ impl CoreState {
             changed_lights: Vec::new(),
             deformed_meshes,
             bone_segments: bone_segments(prepared, sampled.as_ref()),
+            animation_seconds: animation.map_or(0.0, |_| self.projects.animation.time_seconds),
         };
         if request.applied.base != ids.base {
             PreviewUpdate::InstallBase {

@@ -600,6 +600,7 @@ mod medium_hint_tests {
             materials: vec![],
             lights: vec![],
             textures: vec![],
+            animation_seconds: 0.0,
         };
         assert!(
             (camera_medium_optical_depth(&tree, &manifest).unwrap() - 2. * 3_f64.sqrt()).abs()

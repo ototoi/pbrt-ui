@@ -67,6 +67,8 @@ struct Lobe {
     mtoon_outline_width: vec4<f32>,
     programs_c: vec4<u32>,
     programs_d: vec4<u32>,
+    // LOBE_MTOON UV animation: scroll x, scroll y, rotation speed.
+    mtoon_uv: vec4<f32>,
 };
 
 // Mirrors `lit::shadow::ShadowGpu`; indexed like `lights`. Positions and
