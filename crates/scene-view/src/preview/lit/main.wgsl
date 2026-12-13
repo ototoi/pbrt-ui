@@ -411,11 +411,17 @@ fn shade_draw(i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
 }
 
 fn texture_point(i: Out) -> TexturePoint {
-    return TexturePoint(
+    var point = TexturePoint(
         // The mesh's own normal: a normal map's tangent frame sits on it.
         i.uv, dpdx(i.uv), dpdy(i.uv), normalize(i.normal) * i.mesh_side,
         i.world, dpdx(i.world), dpdy(i.world),
     );
+    // Derivatives of the moved UV itself, so a varying mask counts too.
+    let uv = mtoon_animated_uv(i.appearance, view.mode.z, view.ao.y, point);
+    point.uv = uv;
+    point.uv_dx = dpdx(uv);
+    point.uv_dy = dpdy(uv);
+    return point;
 }
 
 @fragment fn fs_lit(i: Out) -> Fragment {

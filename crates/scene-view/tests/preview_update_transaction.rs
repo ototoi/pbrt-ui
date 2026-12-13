@@ -59,6 +59,7 @@ fn rejected_appearance_update_leaves_the_committed_frame_and_can_be_retried() {
         changed_lights: Vec::new(),
         deformed_meshes: Default::default(),
         bone_segments: Vec::new(),
+        animation_seconds: 0.0,
     };
     let install = PreviewUpdate::InstallBase {
         ids: base,
@@ -150,6 +151,7 @@ fn test_frame(manifest: &protocol::geometry::GeometryManifest, ids: AppliedIds) 
         changed_lights: Vec::new(),
         deformed_meshes: Default::default(),
         bone_segments: Vec::new(),
+        animation_seconds: 0.0,
     }
 }
 

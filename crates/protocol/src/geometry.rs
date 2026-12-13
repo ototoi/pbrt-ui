@@ -408,6 +408,13 @@ pub struct GeometryManifest {
     /// along in `blobs` as `texture/{name}`. Absent in versions before this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub textures: Vec<TextureRecord>,
+    /// Animation time this manifest was posed at (MToon UV animation reads it).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub animation_seconds: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl GeometryManifest {
@@ -425,6 +432,7 @@ impl GeometryManifest {
             materials: Vec::new(),
             lights: Vec::new(),
             textures: Vec::new(),
+            animation_seconds: 0.0,
         }
     }
 

@@ -67,6 +67,8 @@ struct Lobe {
     mtoon_outline_width: vec4<f32>,
     programs_c: vec4<u32>,
     programs_d: vec4<u32>,
+    // LOBE_MTOON UV animation: scroll x, scroll y, rotation speed.
+    mtoon_uv: vec4<f32>,
 };
 
 // Mirrors `lit::shadow::ShadowGpu`; indexed like `lights`. Positions and
@@ -98,3 +100,34 @@ const ENVIRONMENT_LEVELS: u32 = 6u;
 // GGX LTC table (lit/ltc.rs): layer 0 inverse matrix, layer 1 magnitude,
 // Fresnel, 0, sphere clip. Across: sqrt(alpha); down: sqrt(1 - cos theta).
 @group(2) @binding(6) var ltc_table: texture_2d_array<f32>;
+
+// VRM MToon 1.0 UV animation, as three-vrm draws it, for the draw's
+// `appearance` (of `count`) at `seconds`: the mask's blue scales the time;
+// rotate about the UV center, then scroll. Every map but the matcap, and the
+// alpha cutout (shadows too), samples the moved UV. Other lobes keep the UV.
+// shortcut: a MToon leaf inside a mix does not move (the draw's lobe is the
+// mix); VRM import never builds one, revisit if mixes of MToon appear.
+fn mtoon_animated_uv(appearance: u32, count: u32, seconds: f32, point: TexturePoint) -> vec2<f32> {
+    if appearance >= count {
+        return point.uv;
+    }
+    let lobe = appearances[appearance];
+    if (lobe.flags.x & LOBE_MTOON) == 0u || all(lobe.mtoon_uv.xyz == vec3<f32>(0.0)) {
+        return point.uv;
+    }
+    var mask = 1.0;
+    if lobe.programs_d.y != 0u {
+        // Export reads the mask image's blue as a float texture.
+        mask = program_value(lobe.programs_d.y, point).x;
+    }
+    let t = seconds * mask;
+    let phase = lobe.mtoon_uv.z * t;
+    let c = cos(phase);
+    let s = sin(phase);
+    // GLSL's mat2(c, -s, s, c) is column-major: this is the same matrix.
+    let rotate = mat2x2<f32>(c, -s, s, c);
+    // Import stores v as 1 - v; move in glTF's UV space and flip back.
+    let gltf_uv = vec2<f32>(point.uv.x, 1.0 - point.uv.y);
+    let moved = rotate * (gltf_uv - 0.5) + 0.5 + lobe.mtoon_uv.xy * t;
+    return vec2<f32>(moved.x, 1.0 - moved.y);
+}

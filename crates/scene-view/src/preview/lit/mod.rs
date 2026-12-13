@@ -870,6 +870,7 @@ fn link_material_inputs(
             ("matcap_map", 2, Spectrum),
             ("rim_multiply_map", 3, Spectrum),
             ("outline_width_multiply_map", 4, Float),
+            ("uv_animation_mask_map", 5, Float),
         ] {
             let Some(program) = p
                 .iter()
