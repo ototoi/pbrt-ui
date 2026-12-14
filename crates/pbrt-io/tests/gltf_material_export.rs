@@ -1339,7 +1339,13 @@ fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
     let temp = tempfile::tempdir().unwrap();
     let document = glow_document();
     let (text, _) = output(document.clone(), &temp);
-    assert!(!text.contains("AreaLightSource"), "{text}");
+    // r4 lights a one-color emission in the world like pbrt-v4, so it is
+    // sampled as a light; the shape keeps the material's surface.
+    assert!(
+        text.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(text.contains("NamedMaterial \"Glow:surface\""), "{text}");
     assert!(text.contains("\"float alpha\" [ 0.4 ]"));
     let v4 = output_as(document, &tempfile::tempdir().unwrap(), Dialect::PbrtV4);
     assert!(
@@ -1367,6 +1373,8 @@ fn r4_emissive_map_scales_by_the_emissive_color() {
         "{text}"
     );
     assert!(text.contains("\"string encoding\" [ \"sRGB\" ]"), "{text}");
+    // A mapped emission stays in the material: only one color can be a light.
+    assert!(!text.contains("AreaLightSource"), "{text}");
     assert!(
         text.contains("\"texture tex\" [ \"Glow:emission_map\" ] \"rgb scale\" [ 2 1 0 ]"),
         "{text}"
@@ -1542,6 +1550,71 @@ fn glow_document() -> ProjectDocument {
     scene.nodes.insert(binding.id, binding);
     scene.nodes.insert(shape.id, shape);
     document
+}
+
+#[test]
+fn r4_one_color_emission_in_an_object_definition_stays_emissive() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    // Move the glowing shape into a definition placed by one instance.
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    let moved = std::mem::take(children);
+    let nodes: Vec<Node> = moved
+        .iter()
+        .map(|id| scene.nodes.remove(id).unwrap())
+        .collect();
+    let root = Node::new(
+        "Definition",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: moved,
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let definition = Resource {
+        id: ResourceId::new(),
+        label: "Object".into(),
+        location: "Objects/object.object".into(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    let instance = Node::new(
+        "Instance",
+        NodeKind::Instance {
+            definition: definition.id,
+        },
+    );
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.push(instance.id);
+    scene.nodes.insert(instance.id, instance);
+    document
+        .definition_nodes
+        .extend(nodes.into_iter().map(|node| (node.id, node)));
+    document.definition_nodes.insert(root.id, root);
+    document.resources.insert(definition.id, definition);
+    let (text, _) = output(document, &temp);
+    // An instanced shape cannot hold an area light, so the material emits.
+    assert!(!text.contains("AreaLightSource"), "{text}");
+    assert!(
+        text.contains("[\"emissive\"] \"rgb L\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(text.contains("ObjectInstance"), "{text}");
 }
 
 #[test]
