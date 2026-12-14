@@ -79,6 +79,8 @@ pub(crate) fn implementations(directive: &str) -> &'static [&'static str] {
             "coatedconductor",
             "hair",
             "mix",
+            "add",
+            "emissive",
             "subsurface",
             "measured",
         ],
@@ -290,7 +292,7 @@ pub(crate) fn option(name: &str, value: &OptionValue) -> crate::Result<()> {
 pub(crate) fn parameter(directive: &str, implementation: &str, p: &Parameter) -> crate::Result<()> {
     let file = input_file(directive, implementation, &p.name);
     let material_refs = matches!(directive, "Material" | "MakeNamedMaterial")
-        && implementation == "mix"
+        && matches!(implementation, "mix" | "add")
         && p.name == "materials";
     match &p.values {
         ParameterValues::Strings(_)

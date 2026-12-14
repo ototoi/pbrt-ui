@@ -131,6 +131,7 @@ impl<'a> SequenceExport<'a> {
         {
             let emitter = Emitter {
                 preview: false,
+                dialect: crate::Dialect::PbrtR4,
                 snapshot: Some(&self.snapshot),
                 view,
                 evaluated: &self.evaluated,
@@ -540,6 +541,25 @@ pub fn export_project(
     frame: Option<&FramePoses>,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf> {
+    export_project_as(
+        snapshot,
+        store,
+        destination,
+        frame,
+        crate::Dialect::PbrtR4,
+        cancelled,
+    )
+}
+
+/// `export_project` for a chosen renderer's dialect.
+pub fn export_project_as(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    destination: &Path,
+    frame: Option<&FramePoses>,
+    dialect: crate::Dialect,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
@@ -587,6 +607,7 @@ pub fn export_project(
         {
             let emitter = Emitter {
                 preview: false,
+                dialect,
                 snapshot: Some(snapshot),
                 view,
                 store: Some(store),
@@ -612,7 +633,7 @@ pub fn export_project(
     let manifest = serde_json::json!({
         "format": "pbrt-ui-render-input", "format_version": 1,
         "project_id": document.id, "project_revision": snapshot.revision(),
-        "exporter_version": env!("CARGO_PKG_VERSION"), "dialect": "pbrt_r4", "renderer_semantic_target": crate::R4_SEMANTIC_TARGET,
+        "exporter_version": env!("CARGO_PKG_VERSION"), "dialect": dialect.as_str(), "renderer_semantic_target": crate::R4_SEMANTIC_TARGET,
         "scene_sha256": format!("{:x}", hash.finalize()),
         // An unused asset whose file is gone was not staged.
         "assets": document.assets.iter().filter_map(|(id,a)| Some(serde_json::json!({"id":id,"path":assets.get(id)?,"object":a.object()}))).collect::<Vec<_>>(),
@@ -1341,6 +1362,7 @@ pub fn program_from_project(
     let mirrored_materials = BTreeSet::new();
     let emitter = Emitter {
         preview: true,
+        dialect: crate::Dialect::PbrtR4,
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
@@ -1398,11 +1420,12 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         resource.kind == ResourceKind::Material
             && project::gltf_material::is_gltf_like(&resource.implementation)
     }) {
-        let (_, lost, _) = crate::gltf_export::declarations(
+        let (_, lost, _, _) = crate::gltf_export::declarations(
             resource,
             &resource.label,
             &occupied,
             &BTreeMap::new(),
+            crate::Dialect::PbrtR4,
         );
         // The approximation itself is expected; only what it drops is news.
         if !lost.is_empty() {

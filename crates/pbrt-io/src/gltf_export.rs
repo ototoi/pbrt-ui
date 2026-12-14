@@ -465,8 +465,20 @@ pub(crate) fn declarations(
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> (Vec<Declaration>, Vec<String>, Option<Parameter>) {
+    dialect: crate::Dialect,
+) -> (
+    Vec<Declaration>,
+    Vec<String>,
+    Option<Parameter>,
+    Option<String>,
+) {
     let mut used = occupied.clone();
+    // r4 emits through the material: the scattering part is renamed and an
+    // `add` with an `emissive` takes the material's own name. pbrt-v4 wraps
+    // the shape in an AreaLightSource instead (emit.rs).
+    let emission = (dialect == crate::Dialect::PbrtR4)
+        .then(|| emissive(resource))
+        .flatten();
     let base_color = color(resource);
     let roughness = if resource.implementation == project::mtoon_material::IMPLEMENTATION {
         1.
@@ -492,7 +504,7 @@ pub(crate) fn declarations(
     let mut declarations = Vec::new();
     let mut lost = BTreeSet::new();
     for key in [gltf::OCCLUSION_MAP, gltf::EMISSIVE_MAP] {
-        if asset(resource, key).is_some() {
+        if asset(resource, key).is_some() && !(key == gltf::EMISSIVE_MAP && emission.is_some()) {
             lost.insert(key.to_owned());
         }
     }
@@ -798,11 +810,16 @@ pub(crate) fn declarations(
     }
     let clearcoat_enabled = clearcoat > 0.;
     let transmission_enabled = transmission > 0. && metallic < 1.;
-    let final_name = name.to_owned();
+    let surface_name = if emission.is_some() {
+        unique(format!("{name}:surface"), &mut used)
+    } else {
+        name.to_owned()
+    };
+    let final_name = surface_name.clone();
     let body_name = if clearcoat_enabled {
         unique(format!("{name}:base"), &mut used)
     } else {
-        name.to_owned()
+        surface_name.clone()
     };
     let opaque_name = if transmission_enabled {
         unique(format!("{name}:opaque"), &mut used)
@@ -1008,19 +1025,82 @@ pub(crate) fn declarations(
             ],
         });
     }
-    (declarations, lost.into_iter().collect(), shape_alpha)
+    let surface = if let Some(strength) = emission {
+        let light = match asset(resource, gltf::EMISSIVE_MAP) {
+            Some(image) => {
+                let map_name = unique(format!("{name}:emission_map"), &mut used);
+                let mut parameters = vec![
+                    param("filename", "string", ParameterValues::Assets(vec![image])),
+                    strings("encoding", ["sRGB".into()]),
+                ];
+                parameters.extend(map_placement(resource, gltf::EMISSIVE_MAP));
+                declarations.push(Declaration {
+                    name: map_name.clone(),
+                    kind: DeclarationKind::Texture,
+                    implementation: "imagemap".into(),
+                    parameters,
+                });
+                let scaled_name = unique(format!("{name}:emission_l"), &mut used);
+                declarations.push(Declaration {
+                    name: scaled_name.clone(),
+                    kind: DeclarationKind::Texture,
+                    implementation: "scale".into(),
+                    // r4's spectrum scale takes an rgb factor per channel.
+                    parameters: vec![
+                        texture("tex", &map_name),
+                        param(
+                            "scale",
+                            "rgb",
+                            ParameterValues::Floats(
+                                strength.map(project::FloatValue::Finite).to_vec(),
+                            ),
+                        ),
+                    ],
+                });
+                texture("L", &scaled_name)
+            }
+            None => param(
+                "L",
+                "rgb",
+                ParameterValues::Floats(strength.map(project::FloatValue::Finite).to_vec()),
+            ),
+        };
+        let emissive_name = unique(format!("{name}:emission"), &mut used);
+        declarations.push(Declaration {
+            name: emissive_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "emissive".into(),
+            parameters: vec![light],
+        });
+        declarations.push(Declaration {
+            name: name.to_owned(),
+            kind: DeclarationKind::Material,
+            implementation: "add".into(),
+            parameters: vec![strings("materials", [surface_name.clone(), emissive_name])],
+        });
+        Some(surface_name)
+    } else {
+        None
+    };
+    (
+        declarations,
+        lost.into_iter().collect(),
+        shape_alpha,
+        surface,
+    )
 }
 
 /// The material's declarations again with every normal map flipped in
 /// green, for shapes under a mirroring transform; names are allocated like
-/// any other declaration. Returns them with the variant material's name.
+/// any other declaration. Returns them with each original name's variant.
 pub(crate) fn mirrored_declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> (Vec<Declaration>, String) {
-    let mut declarations = declarations(resource, name, occupied, channels).0;
+    dialect: crate::Dialect,
+) -> (Vec<Declaration>, std::collections::BTreeMap<String, String>) {
+    let mut declarations = declarations(resource, name, occupied, channels, dialect).0;
     // The originals are declared too: their names are taken as well.
     let mut used = occupied.clone();
     used.extend(declarations.iter().map(|d| d.name.to_lowercase()));
@@ -1033,10 +1113,6 @@ pub(crate) fn mirrored_declarations(
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    let material = names
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| format!("{name}:mirrored"));
     for declaration in &mut declarations {
         declaration.name = names[&declaration.name].clone();
         for parameter in &mut declaration.parameters {
@@ -1060,7 +1136,7 @@ pub(crate) fn mirrored_declarations(
             }
         }
     }
-    (declarations, material)
+    (declarations, names)
 }
 
 /// How a glTF material covers its shape in render and Export.
