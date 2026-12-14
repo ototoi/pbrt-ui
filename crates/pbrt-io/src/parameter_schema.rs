@@ -1829,10 +1829,13 @@ impl ParameterSpec {
                     .find(|kind| self.value_types.contains(kind))
                     .copied()
                     .unwrap_or(
-                        if self
-                            .value_types
-                            .iter()
-                            .any(|kind| matches!(*kind, "spectrum" | "rgb" | "blackbody"))
+                        // A float-first row (the spectrum scale's factor,
+                        // which also takes rgb) defaults to a float.
+                        if self.value_types.first() != Some(&"float")
+                            && self
+                                .value_types
+                                .iter()
+                                .any(|kind| matches!(*kind, "spectrum" | "rgb" | "blackbody"))
                         {
                             "rgb"
                         } else {
