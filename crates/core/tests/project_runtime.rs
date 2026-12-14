@@ -4762,8 +4762,8 @@ fn create_resource_fills_the_table_defaults_and_reports_the_id() {
     );
     assert_eq!(wait(&core, export)["state"], "succeeded");
     // Unreferenced resources are still exported, in the bundle's
-    // scene: the material with the table's declared default, the texture,
-    // and the object definition scope.
+    // scene: the material with the table's declared default and the
+    // texture. An object definition no ObjectInstance uses is left out.
     let scene = std::fs::read_to_string(temp.path().join("bundle/scene.pbrt"))
         .expect("an exported scene file");
     assert!(
@@ -4773,8 +4773,7 @@ fn create_resource_fills_the_table_defaults_and_reports_the_id() {
         "{scene}"
     );
     assert!(scene.contains("[ 0.5 0.5 0.5 ]"), "{scene}");
-    assert!(scene.contains("ObjectBegin \"Bush\""), "{scene}");
-    assert!(scene.contains("ObjectEnd"), "{scene}");
+    assert!(!scene.contains("ObjectBegin"), "{scene}");
     drop(host);
 }
 

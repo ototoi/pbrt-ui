@@ -449,6 +449,48 @@ fn sanitize_name(label: &str) -> String {
         .to_owned()
 }
 
+/// The object definitions an ObjectInstance of this scene reaches, directly
+/// or through instances inside other reached definitions.
+fn used_definitions(view: &SceneView<'_>) -> std::collections::BTreeSet<project::ResourceId> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut pending: Vec<project::ResourceId> = view
+        .scene
+        .nodes
+        .values()
+        .filter_map(|node| match node.data {
+            NodeKind::Instance { definition } => Some(definition),
+            _ => None,
+        })
+        .collect();
+    while let Some(definition) = pending.pop() {
+        if !used.insert(definition) {
+            continue;
+        }
+        let Some(root) = view
+            .document
+            .resources
+            .get(&definition)
+            .and_then(|resource| resource.definition_scope)
+        else {
+            continue;
+        };
+        let mut nodes = vec![root];
+        while let Some(id) = nodes.pop() {
+            match view
+                .document
+                .definition_nodes
+                .get(&id)
+                .map(|node| &node.data)
+            {
+                Some(NodeKind::Scope { children, .. }) => nodes.extend(children),
+                Some(NodeKind::Instance { definition }) => pending.push(*definition),
+                _ => {}
+            }
+        }
+    }
+    used
+}
+
 /// The imagemaps without an image (New-menu ones before an image is chosen)
 /// that `view`'s export leaves out, so the scene still renders. Every
 /// resource is written, and every node of this scene and of the object
@@ -799,9 +841,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .iter()
             .map(|resource| resource.id)
             .collect::<std::collections::BTreeSet<_>>();
+        let used = used_definitions(&self.view);
         for resource in in_dependency_order(resources, self.view.document) {
             check(self.cancelled)?;
             if skipped.contains(&resource.id) {
+                continue;
+            }
+            // A definition no ObjectInstance reaches (one unpacked into the
+            // scene, say) adds nothing; r4 would still build it.
+            if resource.kind == ResourceKind::ObjectDefinition && !used.contains(&resource.id) {
                 continue;
             }
             self.resource(sink, resource)?;
