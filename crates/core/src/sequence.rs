@@ -183,8 +183,8 @@ pub(crate) fn input_sha256(plan: &SequencePlan, components: &SequenceInputCompon
         "format": plan.format,
         "policy": plan.policy(),
         // Bumped when frames render differently (4.6.0: GPU motion blur; 4.6.1: nested GPU motion;
-        // 4.6.3: glTF emission as emissive/add materials).
-        "export_version": 4,
+        // 4.6.3: glTF emission as emissive/add materials; then one-color emission as area lights).
+        "export_version": 5,
     });
     format!(
         "{:x}",

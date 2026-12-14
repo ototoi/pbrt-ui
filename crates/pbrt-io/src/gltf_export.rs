@@ -1196,6 +1196,15 @@ pub(crate) fn alpha(resource: &Resource) -> Option<f64> {
     }
 }
 
+/// The emission when it is one color with no emissive map: r4 writes such a
+/// world shape as an AreaLightSource so the integrator samples it as a light.
+pub(crate) fn constant_emissive(resource: &Resource) -> Option<[f64; 3]> {
+    asset(resource, gltf::EMISSIVE_MAP)
+        .is_none()
+        .then(|| emissive(resource))
+        .flatten()
+}
+
 pub(crate) fn emissive(resource: &Resource) -> Option<[f64; 3]> {
     let values = floats_for(resource, gltf::EMISSIVE).unwrap_or_else(|| vec![0.; 3]);
     let strength = scalar(resource, gltf::EMISSIVE_STRENGTH, 1.);

@@ -1411,13 +1411,19 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                 };
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
+                // pbrt-v4 has no emissive material, so every emission becomes
+                // a light; r4 lights only one-color emission, whose material
+                // then binds its surface. Instanced shapes cannot hold lights.
                 let area_light = gltf_material
-                    .filter(|_| !self.preview && self.dialect == crate::Dialect::PbrtV4)
+                    .filter(|_| !self.preview)
                     .filter(|_| {
                         self.evaluated.nodes[&id].area_light.is_none()
                             && !self.view.document.definition_nodes.contains_key(&id)
                     })
-                    .and_then(crate::gltf_export::emissive);
+                    .and_then(|material| match self.dialect {
+                        crate::Dialect::PbrtV4 => crate::gltf_export::emissive(material),
+                        crate::Dialect::PbrtR4 => crate::gltf_export::constant_emissive(material),
+                    });
                 let wrapped_emission = area_light.is_some();
                 if wrapped_emission {
                     sink.begin("AttributeBegin", false)?;
@@ -1500,10 +1506,11 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     // own AreaLightSource keeps only that light, as pbrt-v4 does.
                     let surface = !self.preview
                         && self.dialect == crate::Dialect::PbrtR4
-                        && self.evaluated.nodes[&id].area_light.is_some()
-                        && gltf_material
-                            .and_then(crate::gltf_export::emissive)
-                            .is_some();
+                        && (wrapped_emission
+                            || self.evaluated.nodes[&id].area_light.is_some()
+                                && gltf_material
+                                    .and_then(crate::gltf_export::emissive)
+                                    .is_some());
                     let bound = gltf_material.filter(|_| variant.is_some() || surface);
                     if let Some(material) = bound {
                         self.bind_material_variant(sink, material, variant.is_some(), surface)?;
