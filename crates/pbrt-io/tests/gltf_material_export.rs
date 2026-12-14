@@ -1386,6 +1386,85 @@ fn r4_emissive_map_scales_by_the_emissive_color() {
 }
 
 #[test]
+fn r4_emission_reimports_as_add_of_surface_and_emissive() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let asset = image(&mut document, "Textures/Glow.png");
+    let glow = document
+        .resources
+        .values_mut()
+        .find(|r| r.label == "Glow")
+        .unwrap();
+    set(glow, map("emissive_map", asset));
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], PNG, || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let scene = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap();
+    let (_, reopened) = pbrt_io::import_project(
+        &scene,
+        &temp.path().join("reproject"),
+        &Default::default(),
+        || false,
+    )
+    .unwrap();
+    let document = reopened.snapshot().document().clone();
+    let by_label = |label: &str| {
+        document
+            .resources
+            .values()
+            .find(|r| r.label == label)
+            .unwrap_or_else(|| panic!("{label} missing"))
+            .clone()
+    };
+    let add = by_label("Glow");
+    assert_eq!(add.implementation, "add");
+    let ParameterValues::Resources { ids, .. } = &add
+        .parameters
+        .iter()
+        .find(|p| p.name == "materials")
+        .unwrap()
+        .values
+    else {
+        panic!("materials are not resource references")
+    };
+    let children = ids
+        .iter()
+        .map(|id| document.resources[id].implementation.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(children, ["diffuse", "emissive"]);
+    let emission = by_label("Glow:emission");
+    let l = emission.parameters.iter().find(|p| p.name == "L").unwrap();
+    assert_eq!(l.value_type, "texture");
+    let scaled = by_label("Glow:emission_l");
+    let scale = scaled
+        .parameters
+        .iter()
+        .find(|p| p.name == "scale")
+        .unwrap();
+    assert_eq!(scale.value_type, "rgb");
+    // The shape keeps the add: the material binding resolved.
+    let scene = document.scenes.values().next().unwrap();
+    assert!(scene.nodes.values().any(|node| matches!(
+        &node.data,
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(id))
+        } if *id == add.id
+    )));
+}
+
+#[test]
 fn r4_node_area_light_replaces_the_material_emission() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = glow_document();

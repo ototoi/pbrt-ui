@@ -334,7 +334,7 @@ fn add_mix_children(
 ) {
     let mut index = 0;
     while index < materials.len() {
-        if materials[index].implementation == "mix" {
+        if matches!(materials[index].implementation.as_str(), "mix" | "add") {
             let children = materials[index]
                 .parameters
                 .iter()

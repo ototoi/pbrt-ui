@@ -642,6 +642,29 @@ const INFINITE_LIGHT: &[ParameterSpec] = &[
 ];
 
 // r4's area light has no power, and its twosided defaults to false.
+// pbrt-r4's emitting material: an AreaLightSource "diffuse" as a material.
+const EMISSIVE_MATERIAL: &[ParameterSpec] = &[
+    ParameterSpec {
+        name: "L",
+        value_types: &["spectrum", "rgb", "blackbody"],
+        default: Some(DefaultValue::Illuminant),
+        texture: Some(TextureInput::SpectrumIlluminant),
+        role: Role::TextureInput,
+        ..EMPTY
+    },
+    float_row("scale", &[1.]),
+    bool_row("twosided", &[false]),
+];
+
+// pbrt-r4's add: emitters summed with at most one scattering material.
+const ADD_MATERIAL: &[ParameterSpec] = &[ParameterSpec {
+    name: "materials",
+    value_types: &["string"],
+    role: Role::Resource,
+    required: true,
+    ..EMPTY
+}];
+
 const AREA_DIFFUSE: &[ParameterSpec] = &[
     illuminant("L"),
     float_row("scale", &[1.]),
@@ -735,7 +758,8 @@ const SCALE_S: &[ParameterSpec] = &[
     ParameterSpec {
         name: "scale",
         aliases: &["tex2"],
-        value_types: &["float"],
+        // r4 multiplies a spectrum texture by an rgb factor per channel.
+        value_types: &["float", "rgb"],
         default: Some(DefaultValue::Floats(&[1.])),
         texture: Some(TextureInput::Float),
         role: Role::TextureInput,
@@ -1414,6 +1438,8 @@ const MATERIALS: &[ImplementationSchema] = &[
     },
     fixed("diffusetransmission", &[], DIFFUSETRANSMISSION),
     fixed("mix", &[], MIX_MATERIAL),
+    fixed("emissive", &[], EMISSIVE_MATERIAL),
+    fixed("add", &[], ADD_MATERIAL),
 ];
 
 const GLTF_MATERIAL: &[ParameterSpec] = &[
