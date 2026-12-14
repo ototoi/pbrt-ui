@@ -1,4 +1,4 @@
-use pbrt_io::{export_project, export_warnings};
+use pbrt_io::{Dialect, export_project, export_project_as, export_warnings};
 use project::*;
 
 fn mr_png() -> Vec<u8> {
@@ -62,6 +62,30 @@ fn material(label: &str, metallic: f64) -> Resource {
 fn output(document: ProjectDocument, temp: &tempfile::TempDir) -> (String, ProjectSnapshot) {
     let (text, snapshot, _) = output_with(document, temp, &[]);
     (text, snapshot)
+}
+
+/// The scene.pbrt `export_project_as` writes for `dialect`.
+fn output_as(document: ProjectDocument, temp: &tempfile::TempDir, dialect: Dialect) -> String {
+    let store = ProjectStore::Folder(
+        FolderStore::create(
+            &temp.path().join("project"),
+            document.id,
+            &document.title,
+            Revision::initial(),
+        )
+        .unwrap(),
+    );
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let path = export_project_as(
+        &snapshot,
+        &store,
+        &temp.path().join("export"),
+        None,
+        dialect,
+        || false,
+    )
+    .unwrap();
+    std::fs::read_to_string(path).unwrap()
 }
 
 /// Export `document` with `files` (an asset's bytes) in its store; also
@@ -571,7 +595,7 @@ fn export_still_approximates_gltf_materials() {
         text.contains("\"conductor\"") || text.contains("\"mix\""),
         "{text}"
     );
-    assert!(text.contains("AreaLightSource"), "{text}");
+    assert!(text.contains("\"emissive\""), "{text}");
     assert!(text.contains("\"float alpha\" [ 0.4 ]"), "{text}");
 }
 
@@ -1313,6 +1337,87 @@ fn gltf_materials_report_approximation_warnings() {
 #[test]
 fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
     let temp = tempfile::tempdir().unwrap();
+    let document = glow_document();
+    let (text, _) = output(document.clone(), &temp);
+    assert!(!text.contains("AreaLightSource"), "{text}");
+    assert!(text.contains("\"float alpha\" [ 0.4 ]"));
+    let v4 = output_as(document, &tempfile::tempdir().unwrap(), Dialect::PbrtV4);
+    assert!(
+        v4.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"),
+        "{v4}"
+    );
+    assert!(!v4.contains("emissive\""), "{v4}");
+    assert!(v4.contains("\"float alpha\" [ 0.4 ]"));
+}
+
+#[test]
+fn r4_emissive_map_scales_by_the_emissive_color() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let asset = image(&mut document, "Textures/Glow.png");
+    let glow = document
+        .resources
+        .values_mut()
+        .find(|r| r.label == "Glow")
+        .unwrap();
+    set(glow, map("emissive_map", asset));
+    let (text, _, _) = output_with(document.clone(), &temp, &[(asset, PNG)]);
+    assert!(
+        text.contains("Texture \"Glow:emission_map\" \"spectrum\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(text.contains("\"string encoding\" [ \"sRGB\" ]"), "{text}");
+    assert!(
+        text.contains("\"texture tex\" [ \"Glow:emission_map\" ] \"rgb scale\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[\"emissive\"] \"texture L\" [ \"Glow:emission_l\" ]"),
+        "{text}"
+    );
+    // r4 carries the map, so it is no longer reported lost.
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    assert!(
+        export_warnings(&snapshot)
+            .unwrap()
+            .iter()
+            .all(|w| !w.message.contains("emissive_map")),
+    );
+}
+
+#[test]
+fn r4_node_area_light_replaces_the_material_emission() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let area = Node::new(
+        "Area",
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation: "diffuse".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.insert(1, area.id);
+    scene.nodes.insert(area.id, area);
+    let (text, _) = output(document, &temp);
+    let shape = text.find("Shape \"sphere\"").unwrap();
+    let before = &text[..shape];
+    assert!(
+        before.ends_with("NamedMaterial \"Glow:surface\"\n"),
+        "{text}"
+    );
+    assert!(text[shape..].contains("AttributeEnd"), "{text}");
+}
+
+/// A sphere under the emitting, half-transparent glTF material "Glow".
+fn glow_document() -> ProjectDocument {
     let mut document = ProjectDocument::new("glTF shape");
     let mut value = material("Glow", 0.);
     value.parameters.extend([
@@ -1357,9 +1462,7 @@ fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
     children.extend([binding.id, shape.id]);
     scene.nodes.insert(binding.id, binding);
     scene.nodes.insert(shape.id, shape);
-    let (text, _) = output(document, &temp);
-    assert!(text.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"));
-    assert!(text.contains("\"float alpha\" [ 0.4 ]"));
+    document
 }
 
 #[test]

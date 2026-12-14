@@ -326,6 +326,7 @@ pub(crate) struct SequenceOverrides {
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub preview: bool,
+    pub dialect: crate::Dialect,
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
     pub evaluated: &'a EvaluatedScene,
@@ -525,10 +526,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         Ok(Some(crate::mesh_uv::read_verified(record, &path)?))
     }
 
-    fn bind_normal_map_variant(
+    /// Binds, inside a new attribute block, the normal-map variant and/or
+    /// the material without its r4 emission (`surface`: the node's own
+    /// AreaLightSource replaces it).
+    fn bind_material_variant(
         &self,
         sink: &mut dyn Emission,
         material: &project::Resource,
+        mirrored: bool,
+        surface: bool,
     ) -> Result<(), Error> {
         sink.begin("AttributeBegin", false)?;
         sink.end_directive()?;
@@ -537,12 +543,30 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .values()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let (_, variant) = crate::gltf_export::mirrored_declarations(
-            material,
-            &self.resource_name(material.id),
-            &occupied,
-            self.channels,
-        );
+        let base = self.resource_name(material.id);
+        let mut variant = if surface {
+            crate::gltf_export::declarations(
+                material,
+                &base,
+                &occupied,
+                self.channels,
+                self.dialect,
+            )
+            .3
+            .unwrap_or_else(|| base.clone())
+        } else {
+            base.clone()
+        };
+        if mirrored {
+            let (_, names) = crate::gltf_export::mirrored_declarations(
+                material,
+                &base,
+                &occupied,
+                self.channels,
+                self.dialect,
+            );
+            variant = names[&variant].clone();
+        }
         sink.begin("NamedMaterial", false)?;
         sink.positional(&Token::Quoted(variant))?;
         sink.end_directive()
@@ -808,6 +832,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .0
                     };
@@ -846,6 +871,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .0
                         {
@@ -1386,7 +1412,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 };
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
                 let area_light = gltf_material
-                    .filter(|_| !self.preview)
+                    .filter(|_| !self.preview && self.dialect == crate::Dialect::PbrtV4)
                     .filter(|_| {
                         self.evaluated.nodes[&id].area_light.is_none()
                             && !self.view.document.definition_nodes.contains_key(&id)
@@ -1453,6 +1479,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .2
                     }
@@ -1469,8 +1496,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         (mirrored_transform ^ mirrored_uv)
                             && self.mirrored_materials.contains(&material.id)
                     });
-                    if let Some(material) = variant {
-                        self.bind_normal_map_variant(sink, material)?;
+                    // r4 carries glTF emission in the material; a node with its
+                    // own AreaLightSource keeps only that light, as pbrt-v4 does.
+                    let surface = !self.preview
+                        && self.dialect == crate::Dialect::PbrtR4
+                        && self.evaluated.nodes[&id].area_light.is_some()
+                        && gltf_material
+                            .and_then(crate::gltf_export::emissive)
+                            .is_some();
+                    let bound = gltf_material.filter(|_| variant.is_some() || surface);
+                    if let Some(material) = bound {
+                        self.bind_material_variant(sink, material, variant.is_some(), surface)?;
                     }
                     sink.begin(
                         match entity {
@@ -1540,7 +1576,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         )?;
                     }
                     sink.end_directive()?;
-                    if variant.is_some() {
+                    if bound.is_some() {
                         sink.begin("AttributeEnd", false)?;
                         sink.end_directive()?;
                     }
@@ -2004,6 +2040,7 @@ mod tests {
             );
             let emitter = Emitter {
                 preview: false,
+                dialect: crate::Dialect::PbrtR4,
                 snapshot: None,
                 view,
                 evaluated: &evaluated,
