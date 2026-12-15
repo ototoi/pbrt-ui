@@ -169,6 +169,15 @@ fn camera_record_fov_y(record: &CameraRecord) -> f64 {
 }
 /// Scene-camera candidate from a manifest's parsed `Camera "perspective"`:
 /// `None` when the manifest has no usable perspective LookAt.
+/// Whether a 4×4 camera matrix (either direction, either layout) mirrors
+/// the image: a negative 3×3 determinant, as from a right-handed scene's
+/// `Scale -1 1 1` or a glTF camera's Z flip.
+pub fn mirrors(m: &[f64; 16]) -> bool {
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    det < 0.
+}
+
 pub fn manifest_camera(manifest: &GeometryManifest) -> Option<Camera> {
     let radius = manifest
         .bounds
@@ -182,11 +191,6 @@ pub fn manifest_camera(manifest: &GeometryManifest) -> Option<Camera> {
         .filter(|c| c.kind == "perspective")?;
     let [eye, target, up] = record.look_at?;
     let distance = dot(sub(eye, target), sub(eye, target)).sqrt();
-    // A negative 3×3 determinant is the `Scale -1 1 1` of a right-handed
-    // scene's camera, so headless captures mirror like the render.
-    let m = &record.camera_from_world;
-    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
-        + m[2] * (m[4] * m[9] - m[5] * m[8]);
     let candidate = Camera {
         eye,
         target,
@@ -195,7 +199,8 @@ pub fn manifest_camera(manifest: &GeometryManifest) -> Option<Camera> {
         fov_y_degrees: camera_record_fov_y(record),
         near: (distance - radius * 2.).max(0.001),
         far: distance + radius * 2.,
-        mirror: det < 0.,
+        // Headless captures of a right-handed scene mirror like the render.
+        mirror: mirrors(&record.camera_from_world),
     };
     camera_is_valid(&candidate).then_some(candidate)
 }
@@ -246,6 +251,13 @@ mod tests {
                 "{up:?}"
             );
         }
+        let identity = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert!(!mirrors(&identity));
+        let mut z_flip = identity;
+        z_flip[10] = -1.;
+        assert!(mirrors(&z_flip));
         let mut mirrored = framing_camera(None, 1.);
         assert!(!serde_json::to_string(&mirrored).unwrap().contains("mirror"));
         mirrored.mirror = true;
