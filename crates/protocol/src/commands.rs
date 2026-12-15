@@ -280,6 +280,8 @@ pub struct AnimationCameraParams {
 pub struct AnimationCamera {
     pub camera_to_world: [f64; 16],
     pub fov_degrees: f64,
+    /// The image is mirrored (negative determinant); pass it on as the view's `mirror`.
+    pub mirror: bool,
     pub time_seconds: f64,
     pub pose_generation: u64,
 }

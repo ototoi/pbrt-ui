@@ -146,6 +146,7 @@ impl CoreState {
         Ok(protocol::commands::AnimationCamera {
             camera_to_world: camera_to_world.0,
             fov_degrees,
+            mirror: protocol::view::mirrors(&camera_to_world.0),
             time_seconds: session.time_seconds,
             pose_generation: session.pose_generation,
         })
