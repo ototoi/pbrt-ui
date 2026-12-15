@@ -27,7 +27,7 @@ pub use schema::check_exportable;
 pub use spectra::BUILTIN_SPECTRA;
 use std::path::{Path, PathBuf};
 /// Source revision used to check parser state and builtin spectrum behavior.
-pub const R4_SEMANTIC_TARGET: &str = "b23f06933a7e8606b1181769a2c0ca966026f198";
+pub const R4_SEMANTIC_TARGET: &str = "cc0b5c5ae45b55c11815a0dfa2348f872aa5fcb4";
 
 /// The renderer a scene.pbrt is written for. pbrt-r4 reads the `emissive`
 /// and `add` materials; pbrt-v4 gets glTF emission as an AreaLightSource.
