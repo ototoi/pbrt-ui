@@ -113,7 +113,19 @@ impl CoreHost {
         limits: Limits,
         services: Option<crate::services::ServiceConfig>,
     ) -> Self {
+        Self::start_with_settings_file(limits, services, None)
+    }
+    /// Like [`Self::start_with_services`], with render settings persisted in
+    /// `settings_file` across restarts.
+    pub fn start_with_settings_file(
+        limits: Limits,
+        services: Option<crate::services::ServiceConfig>,
+        settings_file: Option<std::path::PathBuf>,
+    ) -> Self {
         let mut state = CoreState::new(limits.clone());
+        if let Some(path) = settings_file {
+            state.use_settings_file(path);
+        }
         if let Some(config) = services {
             state.configure_services(config);
         }

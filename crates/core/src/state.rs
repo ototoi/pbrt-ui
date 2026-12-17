@@ -59,6 +59,8 @@ pub struct CoreState {
     quit_requested: bool,
     settings: RenderSettings,
     settings_revision: u64,
+    /// Where render settings persist across restarts; None keeps them in memory.
+    settings_file: Option<std::path::PathBuf>,
     /// Shared native view of the active project lifecycle: context pins it to
     /// one project activation, the counter is the projects' view revision.
     pub(crate) project_view: Option<(protocol::project::ProjectContext, ViewState, u64)>,
@@ -148,6 +150,7 @@ impl CoreState {
             quit_requested: false,
             settings: RenderSettings::default(),
             settings_revision: 0,
+            settings_file: None,
             project_view: None,
             limits,
             capabilities: Capabilities {

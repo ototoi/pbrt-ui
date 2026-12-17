@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='pui-mcp-') as tmp:
     directory=Path(tmp);directory.chmod(0o700);endpoint=directory/'control.sock'
-    host=subprocess.Popen([str(ROOT/'target/debug/pbrt-ui-host'),'--endpoint',str(endpoint)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    host=subprocess.Popen([str(ROOT/'target/debug/pbrt-ui-host'),'--endpoint',str(endpoint)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=dict(os.environ,XDG_CONFIG_HOME=str(directory/'config')))
     bridge=None
     try:
         assert select.select([host.stdout],[],[],5)[0];host.stdout.readline()

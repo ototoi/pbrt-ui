@@ -31,12 +31,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .get_matches();
     let endpoint = args.remove_one::<PathBuf>("endpoint");
     let renderer = args.remove_one::<PathBuf>("renderer-path");
-    let core = CoreHost::start_with_services(
+    let core = CoreHost::start_with_settings_file(
         Limits::default(),
         Some(
             core::services::ServiceConfig::discover(renderer)
                 .map_err(|e| std::io::Error::other(e.message))?,
         ),
+        core::config_directory(|name| std::env::var_os(name))
+            .map(|p| p.join("render-settings.json")),
     );
     let socket = SocketHost::bind(core.handle(), endpoint)?;
     #[cfg(unix)]

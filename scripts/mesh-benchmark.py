@@ -108,7 +108,7 @@ def run_benchmark(args):
                 endpoint = directory / 'control.sock'
                 project = directory / 'project'
                 export = directory / 'export'
-                host_env = dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'))
+                host_env = dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'), XDG_CONFIG_HOME=str(directory / 'config'))
                 host_cmd = [str(Path(args.host).resolve()), '--endpoint', str(endpoint)]
                 renderer = args.renderer
                 if renderer:
