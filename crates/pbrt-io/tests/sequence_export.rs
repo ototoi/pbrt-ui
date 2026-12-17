@@ -746,6 +746,7 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
         }],
         camera_to_world: Mat4::identity(),
         fov_degrees: 45.0,
+        active: BTreeMap::new(),
     };
     let end = ExportFrame {
         targets: vec![ExportTarget {

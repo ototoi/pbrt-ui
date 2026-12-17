@@ -65,6 +65,8 @@ pub struct FramePose {
     pub fov_degrees: BTreeMap<NodeId, f64>,
     pub morph_weights: BTreeMap<NodeId, Vec<f32>>,
     pub expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>>,
+    /// Keyed active flags; a node absent here keeps its own `active`.
+    pub active: BTreeMap<NodeId, bool>,
     pub diagnostics: Vec<AnimationDiagnostic>,
 }
 
@@ -93,6 +95,8 @@ pub struct ExportFrame {
     pub targets: Vec<ExportTarget>,
     pub camera_to_world: Mat4,
     pub fov_degrees: f64,
+    /// Keyed active flags; a node absent here keeps its own `active`.
+    pub active: BTreeMap<NodeId, bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -751,6 +755,7 @@ impl PreparedAnimation {
             fov_degrees: camera
                 .and_then(|id| frame.fov_degrees.get(&id).copied())
                 .unwrap_or(0.0),
+            active: frame.active.clone(),
         };
         (export, frame)
     }
@@ -760,6 +765,7 @@ impl PreparedAnimation {
         let mut replacements: BTreeMap<NodeId, Replacements> = BTreeMap::new();
         let mut morph_weights = BTreeMap::new();
         let mut expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>> = BTreeMap::new();
+        let mut active = BTreeMap::new();
         if !time_seconds.is_finite() || time_seconds < 0.0 {
             diagnostics.push(diag(
                 "animation_time_invalid",
@@ -844,6 +850,10 @@ impl PreparedAnimation {
                         }
                         continue;
                     }
+                    AnimationProperty::Active => {
+                        active.insert(target.node, component[0] >= 0.5);
+                        continue;
+                    }
                     AnimationProperty::Expression => {
                         if let Some(name) = channel.expression.as_ref() {
                             expression_weights
@@ -884,7 +894,9 @@ impl PreparedAnimation {
                         replacement.scale = Some([component[0], component[1], component[2]])
                     }
                     AnimationProperty::Fov => replacement.fov = Some(component[0]),
-                    AnimationProperty::MorphWeights | AnimationProperty::Expression => {}
+                    AnimationProperty::MorphWeights
+                    | AnimationProperty::Expression
+                    | AnimationProperty::Active => {}
                 }
             }
         }
@@ -920,6 +932,7 @@ impl PreparedAnimation {
         let mut frame = frame;
         frame.morph_weights = morph_weights;
         frame.expression_weights = expression_weights;
+        frame.active = active;
         (frame, replacements)
     }
 }
@@ -1393,6 +1406,7 @@ fn frame_from_pose(
         fov_degrees,
         morph_weights: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
+        active: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -2216,6 +2230,7 @@ fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> Fr
         fov_degrees,
         morph_weights: BTreeMap::new(),
         expression_weights: BTreeMap::new(),
+        active: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -2306,6 +2321,7 @@ fn property_name(property: AnimationProperty) -> &'static str {
         AnimationProperty::Fov => "fov",
         AnimationProperty::MorphWeights => "morph_weights",
         AnimationProperty::Expression => "expression",
+        AnimationProperty::Active => "active",
     }
 }
 

@@ -221,6 +221,8 @@ fn sequence_overrides(
                 .push(replacement);
         }
     }
+    // A motion-blurred frame shows what is active at its start.
+    overrides.active.clone_from(&poses.start.active);
     if let Some(node) = view.scene.render_camera {
         overrides.camera = Some(crate::emit::SequenceCamera {
             node,

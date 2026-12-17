@@ -37,6 +37,8 @@ pub enum AnimationProperty {
     Fov,
     MorphWeights,
     Expression,
+    /// Whether the target is active: one value, 1 or 0, step keys only.
+    Active,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +124,9 @@ pub enum CameraKeyOperation {
     RecordExpression {
         time_seconds: f64,
         expression: String,
+    },
+    RecordActive {
+        time_seconds: f64,
     },
     Delete {
         time_seconds: f64,
@@ -404,8 +409,13 @@ impl AnimationClip {
                 AnimationProperty::MorphWeights => {
                     channel.keys.first().map_or(0, |key| key.value.len())
                 }
-                AnimationProperty::Expression => 1,
+                AnimationProperty::Expression | AnimationProperty::Active => 1,
             };
+            if channel.property == AnimationProperty::Active
+                && channel.interpolation != AnimationInterpolation::Step
+            {
+                return Err(invalid("active channels must use step interpolation"));
+            }
             let mut previous = None;
             for key in &channel.keys {
                 finite_nonnegative(key.time_seconds, "animation key time")?;

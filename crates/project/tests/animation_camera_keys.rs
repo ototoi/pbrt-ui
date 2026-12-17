@@ -1260,7 +1260,9 @@ fn camera_keys_interpolate_translation_rotation_and_fov() {
                 channel.keys[1].value = vec![60.0];
             }
             AnimationProperty::Scale => {}
-            AnimationProperty::MorphWeights | AnimationProperty::Expression => {}
+            AnimationProperty::MorphWeights
+            | AnimationProperty::Expression
+            | AnimationProperty::Active => {}
         }
     }
     let timeline_value = timeline_payload(&mut session, timeline);

@@ -1753,7 +1753,18 @@ impl ProjectSession {
         let fps = timeline.fps.max(1);
         match operation {
             CameraKeyOperation::Record { time_seconds }
-            | CameraKeyOperation::RecordExpression { time_seconds, .. } => {
+            | CameraKeyOperation::RecordExpression { time_seconds, .. }
+            | CameraKeyOperation::RecordActive { time_seconds } => {
+                // The active flag is keyed as is; it needs no TRS, so a
+                // node whose transform cannot be decomposed still takes it.
+                let active_value = match operation {
+                    CameraKeyOperation::RecordActive { .. } => Some(
+                        node(document, NodeLocation::Scene(scene_id), keyed_node)
+                            .ok_or_else(|| invalid("keyed node is missing"))?
+                            .active,
+                    ),
+                    _ => None,
+                };
                 let expression = match operation {
                     CameraKeyOperation::RecordExpression { expression, .. } => Some(expression),
                     _ => None,
@@ -1804,55 +1815,58 @@ impl ProjectSession {
                 let original_placement = placement_index
                     .map(|index| timeline.tracks[track_index].placements[index].clone());
                 let original_duration = timeline.duration_seconds;
-                let (clip_time, mut clip, clip_id, is_new, duplicated) =
-                    if let Some(index) = placement_index {
-                        let placement = &timeline.tracks[track_index].placements[index];
-                        let clip_time = key_clip_time(placement, time);
-                        if clip_time < 0.0 {
-                            return Err(invalid("key time is before the clip"));
-                        }
-                        let (clip_id, mut clip, duplicated) = self.clip_for_edit(
-                            document,
-                            timeline_id,
-                            &mut timeline,
-                            track_index,
-                            index,
-                            staged_payloads,
-                            asset_records,
-                            created_items,
-                        )?;
+                let (clip_time, mut clip, clip_id, is_new, duplicated) = if let Some(index) =
+                    placement_index
+                {
+                    let placement = &timeline.tracks[track_index].placements[index];
+                    let clip_time = key_clip_time(placement, time);
+                    if clip_time < 0.0 {
+                        return Err(invalid("key time is before the clip"));
+                    }
+                    let (clip_id, mut clip, duplicated) = self.clip_for_edit(
+                        document,
+                        timeline_id,
+                        &mut timeline,
+                        track_index,
+                        index,
+                        staged_payloads,
+                        asset_records,
+                        created_items,
+                    )?;
+                    if let Some(active) = active_value {
+                        set_active_key(&mut clip, clip_time, active);
+                    } else if let (Some(name), Some(value)) = (expression, expression_value) {
+                        set_expression_key(&mut clip, name, clip_time, value);
+                    } else {
                         let values = node_key_values(document, scene_id, keyed_node, binding)?;
-                        if expression.is_none()
-                            && clip.channels.iter().any(|channel| {
-                                channel.target_path.is_empty()
-                                    && values.properties().contains(&channel.property)
-                                    && channel.interpolation != AnimationInterpolation::Linear
-                            })
-                        {
+                        if clip.channels.iter().any(|channel| {
+                            channel.target_path.is_empty()
+                                && values.properties().contains(&channel.property)
+                                && channel.interpolation != AnimationInterpolation::Linear
+                        }) {
                             return Err(invalid("keys can only be recorded into linear channels"));
                         }
-                        if let (Some(name), Some(value)) = (expression, expression_value) {
-                            set_expression_key(&mut clip, name, clip_time, value);
-                        } else {
-                            set_node_keys(&mut clip, clip_time, values);
-                        }
-                        (clip_time, clip, Some(clip_id), false, duplicated)
-                    } else {
-                        let clip_time = time;
-                        let mut clip = AnimationClip {
-                            default_binding: Some(binding.to_owned()),
-                            format: 1,
-                            duration_seconds: 0.0,
-                            channels: Vec::new(),
-                        };
-                        if let (Some(name), Some(value)) = (expression, expression_value) {
-                            set_expression_key(&mut clip, name, clip_time, value);
-                        } else {
-                            let values = node_key_values(document, scene_id, keyed_node, binding)?;
-                            set_node_keys(&mut clip, clip_time, values);
-                        }
-                        (clip_time, clip, None, true, false)
+                        set_node_keys(&mut clip, clip_time, values);
+                    }
+                    (clip_time, clip, Some(clip_id), false, duplicated)
+                } else {
+                    let clip_time = time;
+                    let mut clip = AnimationClip {
+                        default_binding: Some(binding.to_owned()),
+                        format: 1,
+                        duration_seconds: 0.0,
+                        channels: Vec::new(),
                     };
+                    if let Some(active) = active_value {
+                        set_active_key(&mut clip, clip_time, active);
+                    } else if let (Some(name), Some(value)) = (expression, expression_value) {
+                        set_expression_key(&mut clip, name, clip_time, value);
+                    } else {
+                        let values = node_key_values(document, scene_id, keyed_node, binding)?;
+                        set_node_keys(&mut clip, clip_time, values);
+                    }
+                    (clip_time, clip, None, true, false)
+                };
                 let mut placement = match original_placement.clone() {
                     Some(placement) => placement,
                     None => AnimationPlacement {
@@ -7482,6 +7496,7 @@ fn is_key_property(property: AnimationProperty) -> bool {
             | AnimationProperty::Scale
             | AnimationProperty::Fov
             | AnimationProperty::Expression
+            | AnimationProperty::Active
     )
 }
 
@@ -7541,6 +7556,44 @@ fn set_node_keys(clip: &mut AnimationClip, time: f64, values: NodeKeyValues) {
     upsert_key(clip, AnimationProperty::Scale, time, values.scale.to_vec());
     if let Some(fov) = values.fov {
         upsert_key(clip, AnimationProperty::Fov, time, vec![fov]);
+    }
+}
+
+fn set_active_key(clip: &mut AnimationClip, time: f64, active: bool) {
+    let value = vec![if active { 1.0 } else { 0.0 }];
+    let channel = match clip.channels.iter_mut().find(|channel| {
+        channel.target_path.is_empty() && channel.property == AnimationProperty::Active
+    }) {
+        Some(channel) => channel,
+        None => {
+            clip.channels.push(AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Active,
+                expression: None,
+                interpolation: AnimationInterpolation::Step,
+                keys: Vec::new(),
+            });
+            clip.channels.last_mut().expect("just pushed")
+        }
+    };
+    match channel
+        .keys
+        .iter_mut()
+        .find(|key| (key.time_seconds - time).abs() < 1e-9)
+    {
+        Some(key) => key.value = value,
+        None => {
+            let index = channel.keys.partition_point(|key| key.time_seconds < time);
+            channel.keys.insert(
+                index,
+                AnimationKey {
+                    time_seconds: time,
+                    value,
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+            );
+        }
     }
 }
 
