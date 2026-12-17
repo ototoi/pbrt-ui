@@ -241,6 +241,8 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     assert_eq!(placement.start_seconds, 0.0);
     assert_eq!(placement.source_start_seconds, 0.0);
     assert_eq!(placement.duration_seconds, clip.duration_seconds);
+    // A key clip holds its last key to the timeline's end.
+    assert!(placement.hold);
 
     let edited_timeline_sha = session.document().assets[&timeline].sha256.clone();
     let edited_clip_sha = session.document().assets[&clip_id].sha256.clone();

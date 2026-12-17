@@ -358,6 +358,42 @@ fn remove_placement_leaves_duration_and_undo_restores_it() {
 }
 
 #[test]
+fn set_placement_hold_turns_hold_on_and_refuses_an_unknown_placement() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        clip,
+    } = fixture();
+    apply(&mut session, timeline, add_track("Actor")).unwrap();
+    apply(&mut session, timeline, place(clip, "Actor", 0.0)).unwrap();
+    let placed = payload(&mut session, timeline).tracks[0].placements[0].clone();
+    // A placed clip returns to the node's own value past its end.
+    assert!(!placed.hold);
+    apply(
+        &mut session,
+        timeline,
+        AnimationTimelineOperation::SetPlacementHold {
+            placement: placed.id,
+            hold: true,
+        },
+    )
+    .unwrap();
+    assert!(payload(&mut session, timeline).tracks[0].placements[0].hold);
+    assert!(
+        apply(
+            &mut session,
+            timeline,
+            AnimationTimelineOperation::SetPlacementHold {
+                placement: uuid::Uuid::new_v4(),
+                hold: true,
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn set_timing_updates_fps_and_duration() {
     let Fixture {
         _temp,

@@ -273,6 +273,7 @@ fn a_spring_whose_joint_another_track_rotates_is_left_out() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -426,6 +427,7 @@ fn constrained_rig(
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 2.0,
+                hold: false,
             }],
         }],
     };

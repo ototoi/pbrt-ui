@@ -107,6 +107,7 @@ fn target_diagnostics_name_the_track_and_clip() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -221,6 +222,7 @@ fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -324,6 +326,7 @@ fn signed_scale_ambiguity_disables_rotation_scale_but_not_translation() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -425,6 +428,7 @@ fn two_expressions_in_one_clip_both_animate() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -550,6 +554,7 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             })
             .to_vec(),
@@ -618,4 +623,95 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
     let mut still = base.clone();
     hide_inactive_in_preview(document.scene(Some(scene_id)).unwrap(), &mut still);
     assert_eq!(placed(&still), [false, true, false]);
+}
+
+#[test]
+fn a_held_placement_keeps_its_last_value_until_the_next_placement() {
+    let (mut document, scene_id, shape_id) = one_shape_document();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    scene.nodes.get_mut(&shape_id).unwrap().animator = Some(Animator {
+        binding: "S".into(),
+    });
+    let world = scene.world;
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data {
+        children.push(shape_id);
+    }
+    let active_clip = |value: f64| AnimationClip {
+        default_binding: None,
+        format: 1,
+        duration_seconds: 1.0,
+        channels: vec![AnimationChannel {
+            target_path: Vec::new(),
+            property: AnimationProperty::Active,
+            expression: None,
+            interpolation: AnimationInterpolation::Step,
+            keys: vec![AnimationKey {
+                time_seconds: 0.0,
+                value: vec![value],
+                in_tangent: None,
+                out_tangent: None,
+            }],
+        }],
+    };
+    let (off, on) = (AssetId::new(), AssetId::new());
+    document.folders.insert("Animations".into());
+    for (id, name) in [(off, "Off"), (on, "On")] {
+        document.assets.insert(
+            id,
+            Asset {
+                id,
+                location: format!("Animations/{name}.animclip"),
+                media_type: CLIP_MEDIA_TYPE.into(),
+                sha256: "0".repeat(64),
+                size: 0,
+                origin: None,
+                references: Vec::new(),
+            },
+        );
+    }
+    let place = |clip, start_seconds, hold| AnimationPlacement {
+        id: uuid::Uuid::new_v4(),
+        clip,
+        start_seconds,
+        source_start_seconds: 0.0,
+        duration_seconds: 1.0,
+        hold,
+    };
+    let track = |placements| AnimationTrack {
+        name: None,
+        binding: "S".into(),
+        placements,
+    };
+    let sample = |hold: bool| {
+        // Off at 0 (held or not), on at 1.5 for 0.5 s, on at 3; none of the on ones hold.
+        let timeline = AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 5.0,
+            tracks: vec![track(vec![
+                place(off, 0.0, hold),
+                AnimationPlacement {
+                    duration_seconds: 0.5,
+                    ..place(on, 1.5, false)
+                },
+                place(on, 3.0, false),
+            ])],
+        };
+        let view = document.scene_view(Some(scene_id)).unwrap();
+        let prepared = PreparedAnimation::prepare(
+            &view,
+            &timeline,
+            &BTreeMap::from([(off, active_clip(0.0)), (on, active_clip(1.0))]),
+        );
+        assert!(
+            prepared.diagnostics().is_empty(),
+            "{:?}",
+            prepared.diagnostics()
+        );
+        [0.5, 1.2, 1.7, 2.5, 3.5, 4.5].map(|t| prepared.sample(t).active.get(&shape_id).copied())
+    };
+    let (f, t) = (Some(false), Some(true));
+    // Held until the next placement starts; that one does not hold.
+    assert_eq!(sample(true), [f, f, t, None, t, None]);
+    assert_eq!(sample(false), [f, None, t, None, t, None]);
 }

@@ -151,3 +151,56 @@ fn definition_cameras_are_omitted_but_world_lights_are_unchanged() {
         .unwrap();
     assert!(warning.message.contains("camera"));
 }
+
+/// The preview keeps an inactive node with an Animator, since an active key
+/// may turn it on; keys never reach definition nodes, so an inactive shape
+/// inside an object definition stays out of the preview.
+#[test]
+fn the_preview_keeps_inactive_animated_scene_nodes_but_not_definition_nodes() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = format!(
+        "{CAMERA}WorldBegin\nObjectBegin \"Thing\"\nShape \"sphere\" \"float radius\" [1]\nShape \"cylinder\"\nObjectEnd\nObjectInstance \"Thing\"\nShape \"disk\"\nWorldEnd\n"
+    );
+    let (session, store) = imported(&temp, &source);
+    let mut document = session.document().clone();
+    let animated = |node: &mut Node| {
+        node.active = false;
+        node.animator = Some(project::Animator {
+            binding: node.label.clone(),
+        });
+    };
+    let implementation = |node: &Node, name: &str| matches!(&node.data, NodeKind::Entity { entity: EntityKind::Shape, implementation, .. } if implementation == name);
+    for node in document.definition_nodes.values_mut() {
+        if implementation(node, "sphere") {
+            animated(node);
+        }
+    }
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    for node in scene.nodes.values_mut() {
+        if implementation(node, "disk") {
+            animated(node);
+        }
+    }
+    let session = ProjectSession::new(document).unwrap();
+    let program =
+        program_from_project(&session.snapshot(), &store, &Default::default(), || false).unwrap();
+    let shapes = program
+        .directives
+        .iter()
+        .filter(|directive| directive.name == "Shape")
+        .flat_map(|directive| directive.positional_tokens.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        shapes.iter().any(|shape| shape.contains("disk")),
+        "{shapes:?}"
+    );
+    assert!(
+        shapes.iter().any(|shape| shape.contains("cylinder")),
+        "{shapes:?}"
+    );
+    assert!(
+        !shapes.iter().any(|shape| shape.contains("sphere")),
+        "{shapes:?}"
+    );
+}

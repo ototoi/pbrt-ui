@@ -2459,6 +2459,7 @@ mod tests {
             start_seconds: 0.5,
             source_start_seconds: 0.25,
             duration_seconds: 1.0,
+            hold: false,
         };
         let x = key_marker_x(&placement, 1.0, 2.0, 200.0, 1.0);
         assert_eq!(key_timeline_time(&placement, 1.0), 1.25);

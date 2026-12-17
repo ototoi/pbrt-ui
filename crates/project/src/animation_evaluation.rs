@@ -140,6 +140,7 @@ struct PreparedPlacement {
     start_seconds: f64,
     source_start_seconds: f64,
     duration_seconds: f64,
+    hold: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -314,6 +315,7 @@ impl PreparedAnimation {
                     start_seconds: placement.start_seconds,
                     source_start_seconds: placement.source_start_seconds,
                     duration_seconds: placement.duration_seconds,
+                    hold: placement.hold,
                 });
             }
             tracks.push(PreparedTrack {
@@ -796,101 +798,123 @@ impl PreparedAnimation {
         }
 
         // Targets, channels and animator paths were resolved in `prepare`.
-        // Sampling only reads prepared source rows and changes pose.
-        for target in &self.targets {
-            for source in &target.sources {
-                let track = &self.tracks[source.track_index];
-                let placement = &track.placements[source.placement_index];
-                let context = |diagnostic: AnimationDiagnostic| {
-                    diagnostic
-                        .with_track(track.name.clone())
-                        .with_clip(placement.clip_name.clone())
-                };
-                let end = placement.start_seconds + placement.duration_seconds;
-                if time_seconds < placement.start_seconds || time_seconds >= end {
-                    continue;
-                }
-                let local_time =
-                    placement.source_start_seconds + (time_seconds - placement.start_seconds);
-                let channel = &source.channel;
-                let property = channel.property;
-                let key = ConflictKey {
-                    node: target.node,
-                    property,
-                    expression: channel.expression.clone(),
-                };
-                let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|(start, end)| time_seconds >= *start && time_seconds < *end)
-                });
-                if conflicted {
-                    continue;
-                }
-                if target.invalid_rotation_scale
-                    && matches!(
+        // Sampling only reads prepared source rows and changes pose. Playing
+        // placements go first; then a held placement (past its end, before
+        // the next on its track) keeps its last value where nothing played.
+        let mut sampled = std::collections::BTreeSet::new();
+        for held in [false, true] {
+            for target in &self.targets {
+                for source in &target.sources {
+                    let track = &self.tracks[source.track_index];
+                    let placement = &track.placements[source.placement_index];
+                    let context = |diagnostic: AnimationDiagnostic| {
+                        diagnostic
+                            .with_track(track.name.clone())
+                            .with_clip(placement.clip_name.clone())
+                    };
+                    let end = placement.start_seconds + placement.duration_seconds;
+                    let local_time = if !held {
+                        if time_seconds < placement.start_seconds || time_seconds >= end {
+                            continue;
+                        }
+                        placement.source_start_seconds + (time_seconds - placement.start_seconds)
+                    } else {
+                        let taken_over = track.placements.iter().any(|other| {
+                            other.start_seconds > placement.start_seconds
+                                && other.start_seconds <= time_seconds
+                        });
+                        if !placement.hold || time_seconds < end || taken_over {
+                            continue;
+                        }
+                        placement.source_start_seconds + placement.duration_seconds
+                    };
+                    let channel = &source.channel;
+                    let property = channel.property;
+                    let key = ConflictKey {
+                        node: target.node,
                         property,
-                        AnimationProperty::Rotation | AnimationProperty::Scale
-                    )
-                {
-                    continue;
-                }
-                let component = match sample_channel(channel, local_time) {
-                    Some(v) if v.iter().all(|x| x.is_finite()) => v,
-                    _ => {
-                        diagnostics.push(context(diag(
-                            "animation_sample_invalid",
-                            format!(
-                                "the sampled {} value cannot be normalized",
-                                property_name(property)
-                            ),
-                            Some(target.node),
-                            Some(target.binding.clone()),
-                            channel.target_path.clone(),
-                            Some(property),
-                        )));
-                        continue;
-                    }
-                };
-                // Weights and expressions move vertices, not the target's transform.
-                match property {
-                    AnimationProperty::MorphWeights => {
-                        let weights = component.iter().map(|v| *v as f32).collect::<Vec<_>>();
-                        for shape in &source.morph_shapes {
-                            morph_weights.insert(*shape, weights.clone());
+                        expression: channel.expression.clone(),
+                    };
+                    if held {
+                        if sampled.contains(&key) {
+                            continue;
                         }
-                        continue;
-                    }
-                    AnimationProperty::Active => {
-                        active.insert(target.node, component[0] >= 0.5);
-                        continue;
-                    }
-                    AnimationProperty::Expression => {
-                        if let Some(name) = channel.expression.as_ref() {
-                            expression_weights
-                                .entry(target.node)
-                                .or_default()
-                                .insert(name.clone(), component[0] as f32);
+                    } else {
+                        let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
+                            ranges
+                                .iter()
+                                .any(|(start, end)| time_seconds >= *start && time_seconds < *end)
+                        });
+                        if conflicted {
+                            continue;
                         }
+                    }
+                    if target.invalid_rotation_scale
+                        && matches!(
+                            property,
+                            AnimationProperty::Rotation | AnimationProperty::Scale
+                        )
+                    {
                         continue;
                     }
-                    _ => {}
-                }
-                let replacement = replacements.entry(target.node).or_default();
-                match property {
-                    AnimationProperty::Translation => {
-                        replacement.translation = Some([component[0], component[1], component[2]])
-                    }
-                    AnimationProperty::Rotation => {
-                        if let Some(q) = normalize_quaternion([
-                            component[0],
-                            component[1],
-                            component[2],
-                            component[3],
-                        ]) {
-                            replacement.rotation = Some(q);
-                        } else {
+                    let component = match sample_channel(channel, local_time) {
+                        Some(v) if v.iter().all(|x| x.is_finite()) => v,
+                        _ => {
                             diagnostics.push(context(diag(
+                                "animation_sample_invalid",
+                                format!(
+                                    "the sampled {} value cannot be normalized",
+                                    property_name(property)
+                                ),
+                                Some(target.node),
+                                Some(target.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(property),
+                            )));
+                            continue;
+                        }
+                    };
+                    sampled.insert(key);
+                    // Weights and expressions move vertices, not the target's transform.
+                    match property {
+                        AnimationProperty::MorphWeights => {
+                            let weights = component.iter().map(|v| *v as f32).collect::<Vec<_>>();
+                            for shape in &source.morph_shapes {
+                                morph_weights.insert(*shape, weights.clone());
+                            }
+                            continue;
+                        }
+                        AnimationProperty::Active => {
+                            active.insert(target.node, component[0] >= 0.5);
+                            continue;
+                        }
+                        AnimationProperty::Expression => {
+                            if let Some(name) = channel.expression.as_ref() {
+                                expression_weights
+                                    .entry(target.node)
+                                    .or_default()
+                                    .insert(name.clone(), component[0] as f32);
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let replacement = replacements.entry(target.node).or_default();
+                    match property {
+                        AnimationProperty::Translation => {
+                            replacement.translation =
+                                Some([component[0], component[1], component[2]])
+                        }
+                        AnimationProperty::Rotation => {
+                            if let Some(q) = normalize_quaternion([
+                                component[0],
+                                component[1],
+                                component[2],
+                                component[3],
+                            ]) {
+                                replacement.rotation = Some(q);
+                            } else {
+                                diagnostics.push(context(diag(
                                 "animation_quaternion_invalid",
                                 "the sampled rotation cannot be normalized; the base rotation is used"
                                     .into(),
@@ -899,15 +923,16 @@ impl PreparedAnimation {
                                 channel.target_path.clone(),
                                 Some(property),
                             )));
+                            }
                         }
+                        AnimationProperty::Scale => {
+                            replacement.scale = Some([component[0], component[1], component[2]])
+                        }
+                        AnimationProperty::Fov => replacement.fov = Some(component[0]),
+                        AnimationProperty::MorphWeights
+                        | AnimationProperty::Expression
+                        | AnimationProperty::Active => {}
                     }
-                    AnimationProperty::Scale => {
-                        replacement.scale = Some([component[0], component[1], component[2]])
-                    }
-                    AnimationProperty::Fov => replacement.fov = Some(component[0]),
-                    AnimationProperty::MorphWeights
-                    | AnimationProperty::Expression
-                    | AnimationProperty::Active => {}
                 }
             }
         }

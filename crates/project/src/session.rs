@@ -1714,6 +1714,7 @@ impl ProjectSession {
             start_seconds: 0.0,
             source_start_seconds: 0.0,
             duration_seconds: clip.duration_seconds,
+            hold: false,
         }];
         timeline.duration_seconds = timeline.duration_seconds.max(clip.duration_seconds);
         let updated =
@@ -1879,12 +1880,14 @@ impl ProjectSession {
                 };
                 let mut placement = match original_placement.clone() {
                     Some(placement) => placement,
+                    // A key clip keeps its last key's value to the timeline's end.
                     None => AnimationPlacement {
                         id: uuid::Uuid::new_v4(),
                         clip: AssetId::new(),
                         start_seconds: 0.0,
                         source_start_seconds: 0.0,
                         duration_seconds: 0.0,
+                        hold: true,
                     },
                 };
                 extend_key_clip(

@@ -527,6 +527,7 @@ mod evaluation_tests {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             }],
         };
@@ -619,6 +620,7 @@ mod evaluation_tests {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             }],
         };

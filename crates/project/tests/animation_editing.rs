@@ -84,6 +84,7 @@ fn timeline(clip: AssetId, start: f64) -> AnimationTimeline {
                 start_seconds: start,
                 source_start_seconds: 0.0,
                 duration_seconds: 0.5,
+                hold: false,
             }],
         }],
     }

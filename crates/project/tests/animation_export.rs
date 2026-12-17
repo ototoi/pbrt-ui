@@ -132,6 +132,7 @@ fn sample_export_locals_and_camera_match_sample() {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             },
             AnimationTrack {
@@ -143,6 +144,7 @@ fn sample_export_locals_and_camera_match_sample() {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             },
         ],
@@ -256,6 +258,7 @@ fn a_transform_run_shared_by_inactive_targets_is_exported_once() {
             start_seconds: 0.5,
             source_start_seconds: 0.0,
             duration_seconds: 0.5,
+            hold: false,
         }],
     };
     let timeline = AnimationTimeline {

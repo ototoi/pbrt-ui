@@ -709,6 +709,11 @@ pub enum AnimationTimelineOperation {
     RemovePlacement {
         placement: Uuid,
     },
+    /// Whether the placement keeps its last value past its end.
+    SetPlacementHold {
+        placement: Uuid,
+        hold: bool,
+    },
     SetTiming {
         #[serde(default)]
         fps: Option<u32>,

@@ -115,6 +115,7 @@ fn timeline_rejects_overlapping_placements() {
                     start_seconds,
                     source_start_seconds: 0.0,
                     duration_seconds: 0.5,
+                    hold: false,
                 })
                 .collect(),
         }],

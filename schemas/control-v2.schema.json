@@ -2132,6 +2132,27 @@
                         "type": "object",
                         "properties": {
                           "kind": {
+                            "const": "set_placement_hold"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "hold": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement",
+                          "hold"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
                             "const": "set_timing"
                           },
                           "fps": {
