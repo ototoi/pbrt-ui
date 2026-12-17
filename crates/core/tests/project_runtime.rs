@@ -1613,6 +1613,15 @@ fn material_resource_edits_export_and_long_text_previews_cannot_be_mistaken_for_
         Method::ProjectApply,
         json!({"project":reference,"edits":[{"kind":"set_parameter","target":target,"name":"reflectance","value_type":"rgb","value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[0.1,0.2,0.3]}}}]}),
     );
+    let empty = core.request(request(
+        Method::ProjectApply,
+        json!({"project":state(&core)["context"]["project"],"edits":[{"kind":"set_parameter","target":target,"name":"reflectance","value_type":"rgb","value":{"name":"reflectance","value_type":"rgb","values":{"kind":"floats","value":[]}}}]}),
+    ));
+    assert!(
+        format!("{:?}", empty.error).contains("parameter values must not be empty"),
+        "{:?}",
+        empty.error
+    );
     let current = state(&core)["context"]["project"].clone();
     let export = call(
         &core,

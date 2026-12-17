@@ -398,19 +398,22 @@ fn own_children(
         }
     }
     if let Some(light) = source.light() {
+        // glTF gives candela (point, spot) or lux (directional); pbrt's
+        // scale is radiometric, 683 lm/W apart.
+        let photometric_scale = |intensity: f32| intensity as f64 / 683.;
         let (implementation, mut params) = match light.kind() {
             gltf::khr_lights_punctual::Kind::Point => (
                 "point",
                 vec![
                     rgb("I", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                 ],
             ),
             gltf::khr_lights_punctual::Kind::Directional => (
                 "distant",
                 vec![
                     rgb("L", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                 ],
             ),
             gltf::khr_lights_punctual::Kind::Spot {
@@ -420,7 +423,7 @@ fn own_children(
                 "spot",
                 vec![
                     rgb("I", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                     Parameter::floats("coneangle", [outer_cone_angle.to_degrees() as f64]),
                     Parameter::floats(
                         "conedelta",

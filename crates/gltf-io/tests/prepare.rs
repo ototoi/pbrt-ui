@@ -493,7 +493,7 @@ fn scenes_become_numbered_objects() {
 fn lights_stay_and_cameras_are_kept_in_the_definition() {
     let dir = std::env::temp_dir().join(format!("gltf-lights-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let root = json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"},{"type":"spot","spot":{"innerConeAngle":0.2,"outerConeAngle":0.6}},{"type":"directional"}]}},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],"nodes":[{"extensions":{"KHR_lights_punctual":{"light":0}}},{"extensions":{"KHR_lights_punctual":{"light":1}}},{"extensions":{"KHR_lights_punctual":{"light":2}}},{"camera":0}],"scenes":[{"nodes":[0,1,2,3]}]});
+    let root = json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":"point","intensity":683},{"type":"spot","spot":{"innerConeAngle":0.2,"outerConeAngle":0.6}},{"type":"directional"}]}},"cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1}}],"nodes":[{"extensions":{"KHR_lights_punctual":{"light":0}}},{"extensions":{"KHR_lights_punctual":{"light":1}}},{"extensions":{"KHR_lights_punctual":{"light":2}}},{"camera":0}],"scenes":[{"nodes":[0,1,2,3]}]});
     let path = write_gltf(&dir, "L.gltf", root, None);
     let result = prepare_doc(&path, &dir, ImportOptions::default());
     let doc = result.prepared.document();
@@ -513,6 +513,20 @@ fn lights_stay_and_cameras_are_kept_in_the_definition() {
             .collect::<std::collections::BTreeSet<_>>(),
         ["point", "spot", "distant"].into_iter().collect()
     );
+    let point_scale = lights
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeKind::Entity {
+                implementation,
+                parameters,
+                ..
+            } if implementation == "point" => {
+                parameters.iter().find(|p| p.name == "scale").map(floats_of)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(point_scale, vec![1.]);
     assert!(
         !result
             .diagnostics

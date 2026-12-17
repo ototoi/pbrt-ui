@@ -5408,6 +5408,9 @@ impl ProjectSession {
                     {
                         return Err(invalid("parameter key does not match replacement"));
                     }
+                    if value.as_ref().is_some_and(|value| value.values.is_empty()) {
+                        return Err(invalid("parameter values must not be empty"));
+                    }
                     let parameters = match target {
                         ParameterTarget::Node(id) => {
                             let (node, location) = node_mut(&mut document, active, *id)?;
