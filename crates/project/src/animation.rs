@@ -92,6 +92,10 @@ pub struct AnimationPlacement {
     pub start_seconds: f64,
     pub source_start_seconds: f64,
     pub duration_seconds: f64,
+    /// Past its end, the clip keeps its last value until the next placement
+    /// on the track (or the timeline's end). Keys recorded with ◆ hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +180,11 @@ pub enum AnimationTimelineOperation {
     RemovePlacement {
         placement: uuid::Uuid,
     },
+    /// Whether the placement keeps its last value past its end.
+    SetPlacementHold {
+        placement: uuid::Uuid,
+        hold: bool,
+    },
     SetTiming {
         #[serde(default)]
         fps: Option<u32>,
@@ -236,6 +245,7 @@ impl AnimationTimelineOperation {
                     start_seconds: *start_seconds,
                     source_start_seconds: 0.0,
                     duration_seconds: duration,
+                    hold: false,
                 });
                 extend_duration(timeline, *start_seconds, duration)?;
             }
@@ -290,6 +300,15 @@ impl AnimationTimelineOperation {
                     })
                     .ok_or_else(|| invalid("animation placement not found"))?;
                 timeline.tracks[track].placements.remove(index);
+            }
+            Self::SetPlacementHold { placement, hold } => {
+                timeline
+                    .tracks
+                    .iter_mut()
+                    .flat_map(|track| track.placements.iter_mut())
+                    .find(|candidate| candidate.id == *placement)
+                    .ok_or_else(|| invalid("animation placement not found"))?
+                    .hold = *hold;
             }
             Self::SetTiming {
                 fps,

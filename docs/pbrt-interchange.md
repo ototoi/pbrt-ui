@@ -95,6 +95,11 @@ exported/
   `active` flag per frame: a sequence frame, a timeline export or a render at the playhead
   leaves out what is off at the frame start, and writes a node that is off at rest but keyed
   on. `edit_camera_keys` records it with `record_active`.
+- **Held placements.** A placement with `hold` keeps its clip's last value past its end,
+  until the next placement on its track starts or the timeline ends; a placement playing on
+  another track wins. Keys recorded with `edit_camera_keys` go into a held placement, so the
+  last key's value lasts to the end. `set_placement_hold` turns it on or off; other
+  placements (imported clips, baked motion) return to the node's own value past their end.
 - **Render at the playhead.** `project.render` with pbrt-r4 writes the same frame for the
   playhead when a timeline of the rendered scene is selected, so Render Scene and Render
   View match the preview. It writes only the start sample, so a still has no motion blur

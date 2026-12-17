@@ -249,6 +249,7 @@ fn fixture_full_ext(
             start_seconds: 0.0,
             source_start_seconds: 0.0,
             duration_seconds: 1.0,
+            hold: false,
         }],
     }];
     if shape_animation {
@@ -278,6 +279,7 @@ fn fixture_full_ext(
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         });
     }
@@ -315,6 +317,7 @@ fn fixture_full_ext(
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         });
     }
@@ -346,6 +349,7 @@ fn fixture_full_ext(
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         });
     }
@@ -646,6 +650,7 @@ fn area_light_inside_a_referenced_definition_uses_only_the_start_pose() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };

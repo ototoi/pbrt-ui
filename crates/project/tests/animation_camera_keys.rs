@@ -241,6 +241,8 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     assert_eq!(placement.start_seconds, 0.0);
     assert_eq!(placement.source_start_seconds, 0.0);
     assert_eq!(placement.duration_seconds, clip.duration_seconds);
+    // A key clip holds its last key to the timeline's end.
+    assert!(placement.hold);
 
     let edited_timeline_sha = session.document().assets[&timeline].sha256.clone();
     let edited_clip_sha = session.document().assets[&clip_id].sha256.clone();
@@ -266,6 +268,56 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     );
     assert_eq!(session.document().assets[&clip_id].sha256, edited_clip_sha);
     assert_eq!(clip_payload(&mut session, clip_id), clip);
+}
+
+#[test]
+fn recording_in_a_held_gap_extends_the_held_placement() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    // A second placement later on the same track leaves a held gap before it.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::PlaceClip {
+                    binding: Some("Camera".into()),
+                    clip: clip_id,
+                    start_seconds: 3.0,
+                },
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.5 },
+    )
+    .unwrap();
+    let placements = timeline_payload(&mut session, timeline).tracks[0]
+        .placements
+        .clone();
+    assert_eq!(placements.len(), 2);
+    let first = placements
+        .iter()
+        .find(|placement| placement.start_seconds == 0.0)
+        .unwrap();
+    assert!(first.hold);
+    assert_eq!(first.duration_seconds, 1.5 + 1.0 / f64::from(FPS));
 }
 
 #[test]

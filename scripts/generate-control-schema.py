@@ -98,6 +98,7 @@ def generate():
         obj({'kind': {'const': 'place_clip'}, 'binding': text, 'clip': identifier, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'clip', 'start_seconds']),
         obj({'kind': {'const': 'move_placement'}, 'placement': identifier, 'binding': text, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'placement', 'binding', 'start_seconds']),
         obj({'kind': {'const': 'remove_placement'}, 'placement': identifier}, ['kind', 'placement']),
+        obj({'kind': {'const': 'set_placement_hold'}, 'placement': identifier, 'hold': {'type': 'boolean'}}, ['kind', 'placement', 'hold']),
         obj({'kind': {'const': 'set_timing'}, 'fps': {'type': 'integer', 'minimum': 1}, 'duration_seconds': {'type': 'number', 'minimum': 0}}, ['kind']),
     ]}
     camera_key_operation = {'oneOf': [

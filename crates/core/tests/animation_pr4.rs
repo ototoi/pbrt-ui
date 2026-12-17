@@ -157,6 +157,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };

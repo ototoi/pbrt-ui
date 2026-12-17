@@ -4689,6 +4689,7 @@ fn animation_ready_display_with_timing(
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds,
+                hold: false,
             }],
         }],
     };

@@ -284,6 +284,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 3.0,
+                hold: false,
             }],
         }],
     };

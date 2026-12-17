@@ -510,6 +510,9 @@ fn animation_timeline_operation(
         dto::AnimationTimelineOperation::RemovePlacement { placement } => {
             To::RemovePlacement { placement }
         }
+        dto::AnimationTimelineOperation::SetPlacementHold { placement, hold } => {
+            To::SetPlacementHold { placement, hold }
+        }
         dto::AnimationTimelineOperation::SetTiming {
             fps,
             duration_seconds,

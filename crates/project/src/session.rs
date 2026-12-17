@@ -1714,6 +1714,7 @@ impl ProjectSession {
             start_seconds: 0.0,
             source_start_seconds: 0.0,
             duration_seconds: clip.duration_seconds,
+            hold: false,
         }];
         timeline.duration_seconds = timeline.duration_seconds.max(clip.duration_seconds);
         let updated =
@@ -1816,6 +1817,9 @@ impl ProjectSession {
                                         && time
                                             < placement.start_seconds + placement.duration_seconds
                                 })
+                                // A held placement shows its last value up to the next
+                                // placement, so a key there extends it.
+                                .or_else(|| held_placement_at(&track.placements, time))
                                 .ok_or_else(|| {
                                     invalid("no clip placement contains the key time")
                                 })?,
@@ -1879,12 +1883,14 @@ impl ProjectSession {
                 };
                 let mut placement = match original_placement.clone() {
                     Some(placement) => placement,
+                    // A key clip keeps its last key's value to the timeline's end.
                     None => AnimationPlacement {
                         id: uuid::Uuid::new_v4(),
                         clip: AssetId::new(),
                         start_seconds: 0.0,
                         source_start_seconds: 0.0,
                         duration_seconds: 0.0,
+                        hold: true,
                     },
                 };
                 extend_key_clip(
@@ -7705,6 +7711,17 @@ fn move_keys(clip: &mut AnimationClip, from: f64, to: f64) {
             .partition_point(|candidate| candidate.time_seconds < to);
         channel.keys.insert(at, key);
     }
+}
+
+/// The held placement showing its last value at `time`: the latest one
+/// started before it, past its end, with no other placement started since.
+fn held_placement_at(placements: &[AnimationPlacement], time: f64) -> Option<usize> {
+    let (index, latest) = placements
+        .iter()
+        .enumerate()
+        .filter(|(_, placement)| placement.start_seconds <= time)
+        .max_by(|a, b| a.1.start_seconds.total_cmp(&b.1.start_seconds))?;
+    latest.hold.then_some(index)
 }
 
 fn extend_key_clip(
