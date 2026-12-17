@@ -41,7 +41,7 @@ AttributeEnd
     host = subprocess.Popen([str(ROOT / 'target/debug/pbrt-ui-host'), '--endpoint', str(endpoint),
                              '--renderer-path', str(RENDERER)], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache')))
+                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'), XDG_CONFIG_HOME=str(directory / 'config')))
     bridge = None
 
     def call(*args):

@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
     bundle = directory / 'bundle'
     host = subprocess.Popen([str(ROOT / 'target/debug/pbrt-ui-host'), '--endpoint', str(endpoint)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache')))
+                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'), XDG_CONFIG_HOME=str(directory / 'config')))
     bridge = None
     try:
         assert select.select([host.stdout], [], [], 10)[0]
