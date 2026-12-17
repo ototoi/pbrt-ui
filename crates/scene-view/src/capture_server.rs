@@ -93,6 +93,12 @@ fn handle_line(session: &mut Session, line: &str, render: &mut Render) -> Value 
     let Ok(parsed) = parse_request(&request) else {
         return json!({"ok": false, "error": "invalid capture request"});
     };
+    // Checked before the session changes, so a refused request keeps the
+    // loaded geometry and its key in step.
+    let factor = parsed.spec.supersample;
+    if factor == 0 || factor > protocol::jobs::MAX_SUPERSAMPLE {
+        return json!({"ok": false, "error": "supersample must be 1 to 4"});
+    }
     // Reload the geometry package only when its content hash changed.
     let mut reloaded = None;
     if !session.loaded || session.key != parsed.geometry_key {
@@ -103,12 +109,6 @@ fn handle_line(session: &mut Session, line: &str, render: &mut Render) -> Value 
             }
             Err(error) => return json!({"ok": false, "error": error}),
         }
-    }
-    // Supersampling draws a larger frame from the same camera and averages
-    // it down; the GPU texture limit refuses one too large.
-    let factor = parsed.spec.supersample;
-    if factor == 0 || factor > protocol::jobs::MAX_SUPERSAMPLE {
-        return json!({"ok": false, "error": "supersample must be 1 to 4"});
     }
     let mut large = parsed.clone();
     large.spec.size = parsed.spec.size.map(|n| n * factor);
@@ -190,7 +190,10 @@ pub fn load_geometry(request: &CaptureRequest) -> Result<Geometry, String> {
 
 /// Average each `factor`×`factor` block in linear light; the pick id is
 /// the block's top-left sample.
-fn downsample(frame: crate::preview::PreviewFrame, factor: u32) -> crate::preview::PreviewFrame {
+pub fn downsample(
+    frame: crate::preview::PreviewFrame,
+    factor: u32,
+) -> crate::preview::PreviewFrame {
     if factor == 1 {
         return frame;
     }
@@ -516,5 +519,34 @@ mod tests {
             &mut render,
         );
         assert_eq!(reply["lit_notes"][0]["draws"], 3, "{reply}");
+    }
+
+    #[test]
+    fn a_refused_supersample_keeps_the_loaded_geometry_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let geometry_path = temp.path().join("geometry.json");
+        std::fs::write(
+            &geometry_path,
+            serde_json::to_vec(&GeometryManifest::default()).unwrap(),
+        )
+        .unwrap();
+        let mut request = spec_json(geometry_path.to_str().unwrap());
+        request["output"] = json!(temp.path().join("frame.png").display().to_string());
+        request["spec"]["supersample"] = json!(0);
+        let mut render: Render = Box::new(|_, geometry| {
+            assert!(geometry.is_some(), "the retry must reload the geometry");
+            Ok((frame(), Vec::new()))
+        });
+        let mut session = Session {
+            key: "scene-a".into(),
+            loaded: true,
+        };
+        let line = |request: &Value| serde_json::to_string(request).unwrap();
+        let reply = handle_line(&mut session, &line(&request), &mut render);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(session.key, "scene-a");
+        request["spec"]["supersample"] = json!(1);
+        let reply = handle_line(&mut session, &line(&request), &mut render);
+        assert_eq!(reply["ok"], true, "{reply}");
     }
 }

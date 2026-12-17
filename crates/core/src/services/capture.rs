@@ -129,6 +129,21 @@ pub(super) fn run_capture(
     if work.task.is_cancelled() {
         return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
     }
+    // The renderer draws size × supersample; refuse past its budget rather
+    // than let the adapter fail and the fallback draw it differently.
+    let factor = spec.supersample as u64;
+    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > LIT_MAX_PIXELS {
+        let most = ((LIT_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
+            as u64)
+            .max(1);
+        return Err(ErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "supersample {factor} at {}x{} exceeds the capture budget; use at most {most}",
+                spec.size[0], spec.size[1]
+            ),
+        ));
+    }
     let geometry_key = fs::read(&spec.geometry_path)
         .map(|bytes| format!("{:x}", sha2::Sha256::digest(&bytes)))
         .map_err(fail)?;
