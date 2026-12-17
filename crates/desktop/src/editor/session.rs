@@ -1669,6 +1669,22 @@ impl Session {
         );
     }
 
+    /// Key the node's active flag at the playhead.
+    pub(super) fn record_active_key(&mut self, binding: String, cx: &mut Context<Self>) {
+        let Some(time_seconds) = self
+            .animation_state
+            .as_ref()
+            .map(|state| state.time_seconds)
+        else {
+            return;
+        };
+        self.key_operation(
+            binding,
+            json!({"kind":"record_active","time_seconds":time_seconds}),
+            cx,
+        );
+    }
+
     /// Key one VRM expression's current value at the playhead.
     pub(super) fn record_expression_key(
         &mut self,

@@ -49,6 +49,9 @@ struct HeaderDetails {
     read_only: bool,
     in_definition: bool,
     active_toggle: Option<(String, bool)>,
+    /// The node's own Animator binding, when a timeline is selected: ◆ keys
+    /// the active flag at the playhead.
+    active_key: Option<String>,
     node_kind: Option<String>,
 }
 
@@ -1646,6 +1649,20 @@ impl EditorPanel {
                                 );
                             })
                     }))
+                    .children(details.active_key.map(|binding| {
+                        let session = self.session.clone();
+                        Button::new("active-key")
+                            .label("◆")
+                            .xsmall()
+                            .tooltip("Key the active flag at the playhead")
+                            .accessibility_label("Key active")
+                            .on_click(move |_, _, cx| {
+                                let binding = binding.clone();
+                                session.update(cx, |session, cx| {
+                                    session.record_active_key(binding, cx)
+                                });
+                            })
+                    }))
                     .child(div().flex_1().min_w_0().child(title))
                     .child(div().text_color(muted()).child(kind))
                     .child(
@@ -1778,6 +1795,18 @@ impl EditorPanel {
                                 node["active"] != false,
                             )
                         }),
+                        active_key: node["components"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|component| component["kind"] == "animator")
+                            .and_then(|component| component["binding"].as_str())
+                            .filter(|_| {
+                                !read_only
+                                    && matches!(kind, "shape" | "light" | "instance" | "group")
+                                    && self.session.read(cx).animation_timeline_id.is_some()
+                            })
+                            .map(str::to_owned),
                         node_kind: Some(kind.to_owned()),
                     },
                 ),
@@ -1973,6 +2002,7 @@ impl EditorPanel {
                     read_only: read_only || details["resource"].is_null(),
                     in_definition: false,
                     active_toggle: None,
+                    active_key: None,
                     node_kind: None,
                 },
             ),

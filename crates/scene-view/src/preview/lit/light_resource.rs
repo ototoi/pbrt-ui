@@ -63,6 +63,10 @@ impl LightResource {
         world_from_light: [f64; 16],
         notes: &mut Vec<LitNote>,
     ) -> Option<LightFrameOut> {
+        // A light keyed off is collapsed to a point and not drawn.
+        if world_from_light[..12].iter().all(|v| *v == 0.) {
+            return None;
+        }
         match self {
             LightResource::Simple(simple) => {
                 let light = lights::evaluate_simple(simple, world_from_light);

@@ -152,6 +152,10 @@ pub(crate) fn frame_emitters(
         ) else {
             continue;
         };
+        // A draw keyed off is collapsed to a point and emits nothing.
+        if matrix[..12].iter().all(|v| *v == 0.) {
+            continue;
+        }
         let world = world_emitter(geometry, matrix, draw.reverse_orientation);
         let twosided = bool_param(&area.parameters, "twosided");
         let (area_world, center) = world_area_center(&world);

@@ -11,6 +11,7 @@ mod animation_preview;
 
 pub use animation_preview::{
     animation_delta, apply_bounds_to_preview, apply_frame_to_preview, apply_pose_to_preview,
+    hide_inactive_in_preview,
 };
 
 const EPSILON: f64 = 1e-9;
@@ -671,6 +672,16 @@ impl PreparedAnimation {
 
     pub fn fps(&self) -> u32 {
         self.fps
+    }
+
+    /// Whether any track keys a node's active flag.
+    pub fn has_active_keys(&self) -> bool {
+        self.targets.iter().any(|target| {
+            target
+                .sources
+                .iter()
+                .any(|source| source.channel.property == AnimationProperty::Active)
+        })
     }
 
     pub fn sample(&self, time_seconds: f64) -> FramePose {
