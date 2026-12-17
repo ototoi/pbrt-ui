@@ -80,7 +80,9 @@ pub fn prepare(
                         // glTF import never authors FOV channels; they are
                         // not spatial and need no basis change.
                         AnimationProperty::Fov => values.to_vec(),
-                        AnimationProperty::MorphWeights | AnimationProperty::Expression => values.to_vec(),
+                        AnimationProperty::MorphWeights
+                        | AnimationProperty::Expression
+                        | AnimationProperty::Active => values.to_vec(),
                     }
                 };
                 let (interpolation, keys) =

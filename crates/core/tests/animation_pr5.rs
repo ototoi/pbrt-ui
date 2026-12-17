@@ -184,6 +184,7 @@ struct Fixture {
     core: CoreHandle,
     project: Value,
     timeline: AssetId,
+    shape: Value,
     renderer: PathBuf,
     capture: Option<PathBuf>,
 }
@@ -348,6 +349,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
         core,
         project,
         timeline: timeline_id,
+        shape: serde_json::to_value(shape_id).unwrap(),
         renderer,
         capture,
     }
@@ -1014,4 +1016,50 @@ fn project_render_writes_the_selected_timeline_at_the_playhead() {
     let translations = concat_translations(posed);
     assert_eq!(translations.len(), 1, "{posed}");
     assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
+}
+
+#[test]
+fn active_keys_drop_a_node_from_the_frames_where_it_is_off() {
+    let mut fixture = fixture(false);
+    let apply = |fixture: &mut Fixture, edit: Value| {
+        call(
+            &fixture.core,
+            Method::ProjectApply,
+            json!({"project":fixture.project,"edits":[edit]}),
+        );
+        fixture.project =
+            call(&fixture.core, Method::ProjectGetState, json!({}))["context"]["project"].clone();
+    };
+    // On at 0 s, off at 1 s, on at 2 s; then the node itself is left off,
+    // so the keys also turn on a node that is inactive at rest.
+    for (time, active) in [(0.0, true), (1.0, false), (2.0, true)] {
+        let shape = fixture.shape.clone();
+        apply(
+            &mut fixture,
+            json!({"kind":"set_node_active","node_id":shape,"active":active}),
+        );
+        let timeline = fixture.timeline;
+        apply(
+            &mut fixture,
+            json!({"kind":"edit_camera_keys","timeline":timeline,"binding":"Actor",
+                   "operation":{"kind":"record_active","time_seconds":time}}),
+        );
+    }
+    let shape = fixture.shape.clone();
+    apply(
+        &mut fixture,
+        json!({"kind":"set_node_active","node_id":shape,"active":false}),
+    );
+    let output = fixture._temp.path().join("frames");
+    let job = start_sequence(&fixture, &output, "exr", Some((0, 3)));
+    assert_eq!(wait(&fixture.core, &job)["state"], "succeeded");
+    let written = (0..3)
+        .map(|frame| {
+            let path = find_named(fixture._temp.path(), &format!("frame_{frame:06}.pbrt")).unwrap();
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Shape \"sphere\"")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(written, [true, false, true]);
 }

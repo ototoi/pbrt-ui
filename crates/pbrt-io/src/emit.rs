@@ -320,6 +320,8 @@ pub(crate) struct SequenceOverrides {
     pub scoped_injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
     pub skip_transforms: BTreeSet<NodeId>,
     pub camera: Option<SequenceCamera>,
+    /// Keyed active flags at the frame start; others keep the node's own.
+    pub active: BTreeMap<NodeId, bool>,
 }
 
 /// The node traversal. `document`, `evaluated`, `store` and `assets` are the
@@ -1183,6 +1185,13 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         Ok(())
     }
 
+    /// Whether the node is written: its keyed flag for this frame, else its own.
+    fn is_active(&self, id: NodeId) -> bool {
+        self.sequence
+            .and_then(|sequence| sequence.active.get(&id).copied())
+            .unwrap_or_else(|| self.view.node(id).is_some_and(|node| node.active))
+    }
+
     pub fn node(&self, sink: &mut dyn Emission, id: NodeId) -> Result<(), Error> {
         check(self.cancelled)?;
         sink.checkpoint(id)?;
@@ -1198,7 +1207,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 return Ok(());
             }
         }
-        if !source.active {
+        if !self.is_active(id) {
             return Ok(());
         }
         if self.view.document.definition_nodes.contains_key(&id)
@@ -1216,7 +1225,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             owned_object: Some(owner),
             ..
         } = &source.data
-            && self.view.node(*owner).is_some_and(|node| !node.active)
+            && !self.is_active(*owner)
         {
             return Ok(());
         }

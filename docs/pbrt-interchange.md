@@ -91,6 +91,10 @@ exported/
   area-light rule as a sequence export; supplying only one, an unknown timeline, or a time
   outside the timeline is refused with `invalid_request`. Omitting both writes the static
   base pose.
+- **Active keys.** An `active` animation channel (step keys, 1 or 0) overrides a node's
+  `active` flag per frame: a sequence frame, a timeline export or a render at the playhead
+  leaves out what is off at the frame start, and writes a node that is off at rest but keyed
+  on. `edit_camera_keys` records it with `record_active`.
 - **Render at the playhead.** `project.render` with pbrt-r4 writes the same frame for the
   playhead when a timeline of the rendered scene is selected, so Render Scene and Render
   View match the preview. It writes only the start sample, so a still has no motion blur

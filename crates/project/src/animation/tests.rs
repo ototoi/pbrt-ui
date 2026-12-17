@@ -62,6 +62,19 @@ fn fov_channels_have_one_component() {
 }
 
 #[test]
+fn active_channels_take_one_value_with_step_interpolation() {
+    let mut value = clip();
+    value.channels[0].property = AnimationProperty::Active;
+    value.channels[0].keys[0].value = vec![1.0];
+    value.channels[0].interpolation = AnimationInterpolation::Linear;
+    assert!(value.validate().is_err());
+    value.channels[0].interpolation = AnimationInterpolation::Step;
+    assert!(value.validate().is_ok());
+    value.channels[0].keys[0].value = vec![1.0, 0.0];
+    assert!(value.validate().is_err());
+}
+
+#[test]
 fn expression_channels_require_a_name_and_morph_keys_keep_one_width() {
     let mut value = clip();
     let channel = &mut value.channels[0];

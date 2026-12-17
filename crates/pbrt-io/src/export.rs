@@ -110,6 +110,7 @@ impl<'a> SequenceExport<'a> {
                 mesh_uv: &self.mesh_uv,
                 directory: &self.job_dir,
                 prefix: &prefix,
+                active: Some(&poses.start.active),
             },
             Some(&poses.world_from_node),
             Some(&poses.morph_weights),
@@ -221,6 +222,8 @@ fn sequence_overrides(
                 .push(replacement);
         }
     }
+    // A motion-blurred frame shows what is active at its start.
+    overrides.active.clone_from(&poses.start.active);
     if let Some(node) = view.scene.render_camera {
         overrides.camera = Some(crate::emit::SequenceCamera {
             node,
@@ -238,6 +241,8 @@ struct DeformOutput<'a, 'b> {
     mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
     directory: &'a Path,
     prefix: &'a str,
+    /// Keyed active flags of the frame start, as the emitter reads them.
+    active: Option<&'a BTreeMap<NodeId, bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -307,7 +312,8 @@ fn write_deformed_meshes(
     let frame_world = frame_world.filter(|world| !world.is_empty());
     let mut deformed = BTreeMap::new();
     for (id, node) in &output.view.scene.nodes {
-        if !node.active {
+        let keyed = output.active.and_then(|active| active.get(id).copied());
+        if !keyed.unwrap_or(node.active) {
             continue;
         }
         let Some((shape_world, joint_world)) = frame_world
@@ -487,12 +493,11 @@ fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope:
         if !seen.insert(id) {
             continue;
         }
+        // Inactive nodes count too: a keyed-on emitter must not move
+        // within the shutter, and an off one is not written anyway.
         let Some(node) = view.node(id) else {
             continue;
         };
-        if !node.active {
-            continue;
-        }
         match &node.data {
             NodeKind::Entity {
                 entity: EntityKind::AreaLight,
@@ -583,6 +588,7 @@ pub fn export_project_as(
             mesh_uv: &normal_maps.meshes,
             directory: &staged,
             prefix: "",
+            active: frame.map(|poses| &poses.start.active),
         },
         frame.map(|poses| &poses.world_from_node),
         frame.map(|poses| &poses.morph_weights),
