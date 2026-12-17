@@ -953,3 +953,65 @@ fn project_export_uses_the_next_boundary_for_times_just_below_it() {
     );
     assert!((translations[1] - 1.0).abs() < 1e-6, "{translations:?}");
 }
+
+fn render_input_scenes(root: &Path, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            render_input_scenes(&path, found);
+        } else if path.extension().is_some_and(|e| e == "pbrt")
+            && path.ancestors().any(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("project-input-"))
+            })
+        {
+            found.push(std::fs::read_to_string(path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn project_render_writes_the_selected_timeline_at_the_playhead() {
+    let fixture = fixture(false);
+    let render = |fixture: &Fixture| {
+        let settings = call(&fixture.core, Method::RenderGetSettings, json!({}));
+        let job = call(
+            &fixture.core,
+            Method::ProjectRender,
+            json!({"project":fixture.project,"expected_settings_revision":settings["settings_revision"]}),
+        );
+        assert_eq!(wait(&fixture.core, &job)["state"], "succeeded");
+        let mut scenes = Vec::new();
+        render_input_scenes(fixture._temp.path(), &mut scenes);
+        scenes
+    };
+    // No timeline selected: the base pose, without motion samples.
+    let base = render(&fixture);
+    assert_eq!(base.len(), 1);
+    assert!(
+        !base[0].contains("ActiveTransform StartTime"),
+        "{}",
+        base[0]
+    );
+
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":fixture.project,"timeline":fixture.timeline}),
+    );
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":fixture.project,"time_seconds":0.5}),
+    );
+    let scenes = render(&fixture);
+    let posed = scenes
+        .iter()
+        .find(|scene| *scene != &base[0])
+        .expect("a render at the playhead");
+    // One sample: the still has no motion blur.
+    assert!(!posed.contains("ActiveTransform EndTime"), "{posed}");
+    let translations = concat_translations(posed);
+    assert_eq!(translations.len(), 1, "{posed}");
+    assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
+}

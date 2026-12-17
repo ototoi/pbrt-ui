@@ -422,35 +422,12 @@ impl CoreState {
                     )
                 };
                 let frame = match (p.timeline, p.time_seconds) {
-                    (Some(timeline), Some(time_seconds)) => {
-                        let timeline_id = project::AssetId(timeline);
-                        if !snapshot.document().assets.contains_key(&timeline_id) {
-                            return Err(invalid("animation timeline not found")
-                                .with_details(json!({"reason":"timeline_not_found"})));
-                        }
-                        let (timeline, clips) = super::animation::load_timeline_and_clips(
-                            &snapshot,
-                            asset_root.as_deref(),
-                            timeline_id,
-                        )?;
-                        let view = snapshot
-                            .scene_view()
-                            .map_err(crate::project_io::project_error)?;
-                        let prepared =
-                            project::PreparedAnimation::prepare(&view, &timeline, &clips);
-                        let duration = prepared.timeline_duration();
-                        Self::validate_animation_time(time_seconds, duration)?;
-                        let end_sample =
-                            Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
-                        let (start, start_pose) = prepared.sample_export_with_pose(time_seconds);
-                        Some(pbrt_io::FramePoses {
-                            start,
-                            end: Some(prepared.sample_export(end_sample)),
-                            world_from_node: start_pose.world_from_node,
-                            morph_weights: start_pose.morph_weights,
-                            expression_weights: start_pose.expression_weights,
-                        })
-                    }
+                    (Some(timeline), Some(time_seconds)) => Some(Self::frame_poses(
+                        &snapshot,
+                        asset_root.as_deref(),
+                        project::AssetId(timeline),
+                        time_seconds,
+                    )?),
                     (None, None) => None,
                     _ => {
                         return Err(
@@ -643,11 +620,35 @@ impl CoreState {
                     .ok_or_else(|| invalid("non UTF-8 render path"))?
                     .to_owned();
                 let snapshot = snapshot_for_scene(active, p.scene)?;
+                // A selected timeline of this scene renders at the playhead,
+                // one sample only: a still matches the preview and Render View,
+                // without the sequence's motion blur.
+                let frame = match (
+                    &self.projects.animation.timeline,
+                    self.projects.animation.scene,
+                ) {
+                    (Some(timeline), Some(scene))
+                        if snapshot
+                            .scene_view()
+                            .is_ok_and(|view| view.scene.id == scene) =>
+                    {
+                        Some(
+                            Self::frame_poses(
+                                &snapshot,
+                                active.asset_root.as_deref(),
+                                *timeline,
+                                self.projects.animation.time_seconds,
+                            )
+                            .map(|poses| pbrt_io::FramePoses { end: None, ..poses })?,
+                        )
+                    }
+                    _ => None,
+                };
                 let work = Work::Export {
                     store_id: active.store_id,
                     snapshot,
                     destination,
-                    frame: None,
+                    frame,
                 };
                 let job_path = active
                     .path
