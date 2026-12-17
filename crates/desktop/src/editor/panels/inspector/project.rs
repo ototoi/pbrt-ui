@@ -1787,13 +1787,19 @@ impl EditorPanel {
                         in_definition:
                             crate::editor::project_actions::definition_instances_for_node(details)
                                 .is_some(),
+                        // With the Animator on the object's own group, the
+                        // checkbox and ◆ both act on that group.
                         active_toggle: (!read_only
                             && matches!(kind, "shape" | "light" | "instance" | "group"))
-                        .then(|| {
-                            (
+                        .then(|| match owned_animator(node) {
+                            Some(owner) => (
+                                owner["node_id"].as_str().unwrap_or_default().to_owned(),
+                                owner["active"] != false,
+                            ),
+                            None => (
                                 node["node_id"].as_str().unwrap_or_default().to_owned(),
                                 node["active"] != false,
-                            )
+                            ),
                         }),
                         active_key: node["components"]
                             .as_array()
@@ -2568,4 +2574,12 @@ mod transform_header_tests {
             crate::editor::hierarchy::NodeMenuAction::Duplicate
         ));
     }
+}
+
+/// The Animator component carried by an object's own group, if any.
+fn owned_animator(node: &serde_json::Value) -> Option<&serde_json::Value> {
+    node["components"]
+        .as_array()?
+        .iter()
+        .find(|component| component["kind"] == "animator" && component["node_id"].is_string())
 }

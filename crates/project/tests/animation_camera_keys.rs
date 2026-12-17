@@ -321,6 +321,55 @@ fn recording_in_a_held_gap_extends_the_held_placement() {
 }
 
 #[test]
+fn recording_a_key_adds_a_missing_track_in_the_same_edit() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    // Leave the timeline without the Camera track.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::RemoveTrack {
+                    binding: "Camera".into(),
+                },
+            }],
+        )
+        .unwrap();
+    let before = timeline_payload(&mut session, timeline);
+    assert!(before.tracks.is_empty());
+    // Moving a key still needs the track.
+    assert!(
+        apply_camera(
+            &mut session,
+            timeline,
+            "Camera",
+            CameraKeyOperation::Delete { time_seconds: 0.0 },
+        )
+        .is_err()
+    );
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.5 },
+    )
+    .unwrap();
+    let after = timeline_payload(&mut session, timeline);
+    assert_eq!(after.tracks.len(), 1);
+    assert_eq!(after.tracks[0].binding, "Camera");
+    assert_eq!(after.tracks[0].placements.len(), 1);
+    // One undo takes back the track and the key.
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(timeline_payload(&mut session, timeline), before);
+}
+
+#[test]
 fn recording_twice_uses_the_same_clip_and_extends_the_durations() {
     let Fixture {
         _temp,

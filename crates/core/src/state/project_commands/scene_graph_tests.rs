@@ -744,6 +744,27 @@ fn node_active_is_returned_on_scene_graph_rows_and_get_node() {
 }
 
 #[test]
+fn an_objects_own_group_animator_shows_on_the_object_with_its_node() {
+    let shape = entity("Beam", EntityKind::Shape, "cylinder");
+    let mut wrapper = owned_group("Beam", &[&shape], &shape);
+    wrapper.animator = Some(project::Animator {
+        binding: "Beam".into(),
+    });
+    wrapper.active = false;
+    let document = document(&[], &[&wrapper], vec![shape.clone(), wrapper.clone()]);
+    let mut core = loaded(document);
+    let node = ok(
+        &mut core,
+        Method::ProjectGetNode,
+        json!({"node_id":shape.id}),
+    );
+    let animator = component(&node, "animator");
+    assert_eq!(animator["binding"], "Beam");
+    assert_eq!(animator["node_id"], id(&wrapper));
+    assert_eq!(animator["active"], false);
+}
+
+#[test]
 fn cameras_are_independently_editable_and_scene_owns_render_film() {
     let first = posed_camera("First Camera", "perspective");
     let second = posed_camera("Second Camera", "orthographic");

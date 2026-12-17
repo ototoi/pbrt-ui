@@ -495,13 +495,19 @@ impl EditorPanel {
         self.weight_sliders = sliders;
 
         // Animator binding: Enter or blur rebinds; tracks keep their names.
+        // An object's Animator may sit on its own group (`node_id`).
         let animator = details["node"]["components"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|component| component["kind"] == "animator")
-            .and_then(|component| component["binding"].as_str())
-            .zip(details["node"]["node_id"].as_str())
+            .and_then(|component| {
+                component["binding"].as_str().zip(
+                    component["node_id"]
+                        .as_str()
+                        .or(details["node"]["node_id"].as_str()),
+                )
+            })
             .map(|(binding, node)| (binding.to_owned(), node.to_owned()));
         self.animator_input = match animator {
             Some((binding, node)) => {

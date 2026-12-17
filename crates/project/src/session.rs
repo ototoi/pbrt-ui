@@ -1746,11 +1746,32 @@ impl ProjectSession {
         }
         let keyed_node = node_key_target(document, scene_id, binding)?;
         let mut timeline = self.timeline_for_edit(&current_timeline, staged_payloads)?;
-        let track_index = timeline
+        // Recording a key for a binding with no track yet adds one, in the
+        // same edit; moving or deleting keys still needs the track.
+        let track_index = match timeline
             .tracks
             .iter()
             .position(|track| track.binding == binding)
-            .ok_or_else(|| invalid("timeline track not found"))?;
+        {
+            Some(index) => index,
+            None if !matches!(
+                operation,
+                CameraKeyOperation::Record { .. }
+                    | CameraKeyOperation::RecordExpression { .. }
+                    | CameraKeyOperation::RecordActive { .. }
+            ) =>
+            {
+                return Err(invalid("timeline track not found"));
+            }
+            None => {
+                timeline.tracks.push(AnimationTrack {
+                    binding: binding.to_owned(),
+                    name: None,
+                    placements: Vec::new(),
+                });
+                timeline.tracks.len() - 1
+            }
+        };
         let fps = timeline.fps.max(1);
         match operation {
             CameraKeyOperation::Record { time_seconds }
