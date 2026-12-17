@@ -41,7 +41,11 @@ pub fn apply_frame_to_preview(
     object_bounds: &BTreeMap<u64, protocol::Bounds>,
 ) -> Vec<AnimationDiagnostic> {
     let mut diagnostics = frame.diagnostics.clone();
-    let keyed_off = keyed_off(prepared, frame);
+    let off = prepared
+        .document
+        .scene(Some(prepared.scene_id))
+        .map(|scene| preview_off(scene, &frame.active));
+    let keyed_off = |node| off.as_ref().is_some_and(|off| off(node));
     for draw in &mut manifest.draws {
         let Some(node) = draw_node(draw) else {
             continue;
@@ -49,9 +53,7 @@ pub fn apply_frame_to_preview(
         // A draw keyed off collapses to a point (still affine): the
         // renderers keep one instance per draw, and it covers no pixel.
         if keyed_off(node) {
-            let mut point = [0.; 16];
-            point[15] = 1.;
-            draw.world_from_object = vec![point];
+            draw.world_from_object = vec![collapsed()];
             draw.bounds = None;
             continue;
         }
@@ -84,6 +86,11 @@ pub fn apply_frame_to_preview(
         else {
             continue;
         };
+        // A light keyed off collapses too; Lit skips a collapsed light.
+        if keyed_off(id) {
+            light.world_from_light = collapsed();
+            continue;
+        }
         let Some(w) = frame.world_from_light.get(&id).copied() else {
             continue;
         };
@@ -120,33 +127,71 @@ pub fn apply_frame_to_preview(
     diagnostics
 }
 
-/// Whether a node is off at this frame: the nearest keyed node on its
-/// parent chain decides; with no key on the chain it stays as built.
-fn keyed_off<'a>(
-    prepared: &'a PreparedAnimation,
-    frame: &'a FramePose,
+/// The matrix of a draw or light that is off: every point to the origin,
+/// still affine.
+fn collapsed() -> [f64; 16] {
+    let mut point = [0.; 16];
+    point[15] = 1.;
+    point
+}
+
+/// Whether a node is off in the preview: the nearest keyed node on its
+/// parent chain decides, else any inactive node on the chain hides it.
+/// The preview program keeps inactive nodes with an Animator, since a key
+/// may turn them on.
+fn preview_off<'a>(
+    scene: &'a SceneDocument,
+    active: &'a BTreeMap<NodeId, bool>,
 ) -> impl Fn(NodeId) -> bool + 'a {
     let mut parent = BTreeMap::new();
-    if !frame.active.is_empty()
-        && let Some(scene) = prepared.document.scene(Some(prepared.scene_id))
-    {
-        for (id, node) in &scene.nodes {
-            if let NodeKind::Scope { children, .. } = &node.data {
-                for child in children {
-                    parent.insert(*child, *id);
-                }
+    for (id, node) in &scene.nodes {
+        if let NodeKind::Scope { children, .. } = &node.data {
+            for child in children {
+                parent.insert(*child, *id);
             }
         }
     }
     move |mut node| loop {
-        if let Some(active) = frame.active.get(&node) {
+        if let Some(active) = active.get(&node) {
             return !active;
+        }
+        if scene.nodes.get(&node).is_some_and(|n| !n.active) {
+            return true;
         }
         match parent.get(&node) {
             Some(up) => node = *up,
             None => return false,
         }
     }
+}
+
+/// Hide what is off in a preview with no animation frame: inactive nodes
+/// the preview program kept because they have an Animator.
+pub fn hide_inactive_in_preview(
+    scene: &SceneDocument,
+    manifest: &mut protocol::geometry::GeometryManifest,
+) {
+    let active = BTreeMap::new();
+    let off = preview_off(scene, &active);
+    for draw in &mut manifest.draws {
+        if draw_node(draw).is_some_and(&off) {
+            draw.world_from_object = vec![collapsed()];
+            draw.bounds = None;
+        }
+    }
+    for light in &mut manifest.lights {
+        if light_node(light).is_some_and(&off) {
+            light.world_from_light = collapsed();
+        }
+    }
+}
+
+fn light_node(light: &protocol::geometry::LightRecord) -> Option<NodeId> {
+    light
+        .entity_id
+        .as_ref()
+        .and_then(|id| uuid::Uuid::parse_str(id.as_str()).ok())
+        .map(NodeId)
 }
 
 fn draw_node(draw: &protocol::geometry::DrawRecord) -> Option<NodeId> {

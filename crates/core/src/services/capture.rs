@@ -351,11 +351,20 @@ fn pose(
         frame.as_ref(),
         &mut object_bounds,
     );
-    if animation.is_none() && deformed_meshes.is_empty() {
+    // The base package also holds inactive nodes with an Animator (a key
+    // may turn them on); without a frame they still have to be hidden.
+    let kept_inactive = scene.is_some_and(|scene| {
+        scene
+            .nodes
+            .values()
+            .any(|node| !node.active && node.animator.is_some())
+    });
+    if animation.is_none() && deformed_meshes.is_empty() && !kept_inactive {
         return Ok(None);
     }
     stage_animated_preview(
         &base.preview,
+        scene,
         animation.map(|(prepared, _)| prepared),
         frame.as_ref(),
         &deformed_meshes,
@@ -426,6 +435,7 @@ fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::
 
 fn stage_animated_preview(
     preview: &scene_parse::PreviewGeometry,
+    scene: Option<&project::SceneDocument>,
     prepared: Option<&project::PreparedAnimation>,
     frame: Option<&project::FramePose>,
     deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
@@ -437,8 +447,13 @@ fn stage_animated_preview(
     manifest.animation_seconds = time_seconds;
     if let (Some(prepared), Some(frame)) = (prepared, frame) {
         project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
-    } else if !deformed_meshes.is_empty() {
-        project::apply_bounds_to_preview(&mut manifest, object_bounds);
+    } else {
+        if !deformed_meshes.is_empty() {
+            project::apply_bounds_to_preview(&mut manifest, object_bounds);
+        }
+        if let Some(scene) = scene {
+            project::hide_inactive_in_preview(scene, &mut manifest);
+        }
     }
     let mut blobs = Vec::new();
     for (mesh_id, deformed) in deformed_meshes {

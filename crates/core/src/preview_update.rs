@@ -625,8 +625,13 @@ impl CoreState {
         );
         if let (Some(animation), Some(frame)) = (animation, &sampled) {
             project::apply_frame_to_preview(animation, frame, &mut manifest, &object_bounds);
-        } else if !deformed_meshes.is_empty() {
-            project::apply_bounds_to_preview(&mut manifest, &object_bounds);
+        } else {
+            if !deformed_meshes.is_empty() {
+                project::apply_bounds_to_preview(&mut manifest, &object_bounds);
+            }
+            if let Some(scene) = scene {
+                project::hide_inactive_in_preview(scene, &mut manifest);
+            }
         }
         let ids = AppliedIds {
             base: resources.base,

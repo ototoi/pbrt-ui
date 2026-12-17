@@ -443,7 +443,7 @@ fn two_expressions_in_one_clip_both_animate() {
 }
 
 #[test]
-fn a_group_keyed_off_hides_its_shapes_in_the_preview() {
+fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
     let mut document = ProjectDocument::new("animation");
     let scene_id = document.default_scene.unwrap();
     let mut scene = document.scenes[&scene_id].as_ref().clone();
@@ -465,19 +465,31 @@ fn a_group_keyed_off_hides_its_shapes_in_the_preview() {
             pose: None,
         },
     );
+    let light = Node::new(
+        "Light",
+        NodeKind::Entity {
+            entity: EntityKind::Light,
+            implementation: "point".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    // Off at rest: only the key turns it on.
     let mut group = Node::new(
         "Beam",
         NodeKind::Scope {
             scope: ScopeKind::Attribute,
-            children: vec![shape.id],
+            children: vec![shape.id, light.id],
             owned_object: None,
             parent_camera: None,
         },
     );
+    group.active = false;
     group.animator = Some(Animator {
         binding: "Beam".into(),
     });
-    let (group_id, shape_id, other_id) = (group.id, shape.id, other.id);
+    let (group_id, shape_id, other_id, light_id) = (group.id, shape.id, other.id, light.id);
+    scene.nodes.insert(light_id, light);
     scene.nodes.insert(shape_id, shape);
     scene.nodes.insert(other_id, other);
     scene.nodes.insert(group_id, group);
@@ -547,7 +559,23 @@ fn a_group_keyed_off_hides_its_shapes_in_the_preview() {
     };
     let base = protocol::geometry::GeometryManifest {
         draws: vec![draw(0, shape_id), draw(1, other_id)],
+        lights: vec![
+            serde_json::from_value(serde_json::json!({
+                "implementation": "point", "entity_id": light_id.0.to_string(),
+                "world_from_light": math::Mat4::identity().0, "parameters": [],
+            }))
+            .unwrap(),
+        ],
         ..Default::default()
+    };
+    let placed = |manifest: &protocol::geometry::GeometryManifest| {
+        manifest
+            .draws
+            .iter()
+            .map(|draw| draw.world_from_object[0])
+            .chain(manifest.lights.iter().map(|light| light.world_from_light))
+            .map(|m| m[..12].iter().any(|v| *v != 0.))
+            .collect::<Vec<_>>()
     };
     let shown = |time: f64| {
         let mut manifest = base.clone();
@@ -557,17 +585,18 @@ fn a_group_keyed_off_hides_its_shapes_in_the_preview() {
             &mut manifest,
             &BTreeMap::new(),
         );
-        manifest
-            .draws
-            .iter()
-            .map(|draw| draw.world_from_object[0][..12].iter().any(|v| *v != 0.))
-            .collect::<Vec<_>>()
+        placed(&manifest)
     };
     assert!(
         prepared.diagnostics().is_empty(),
         "{:?}",
         prepared.diagnostics()
     );
-    assert_eq!(shown(0.25), [true, true]);
-    assert_eq!(shown(0.75), [false, true]);
+    // Shape, other shape, light: the key turns the inactive group on, then off.
+    assert_eq!(shown(0.25), [true, true, true]);
+    assert_eq!(shown(0.75), [false, true, false]);
+    // With no frame the group is off at rest.
+    let mut still = base.clone();
+    hide_inactive_in_preview(document.scene(Some(scene_id)).unwrap(), &mut still);
+    assert_eq!(placed(&still), [false, true, false]);
 }

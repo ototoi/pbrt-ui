@@ -1185,11 +1185,17 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         Ok(())
     }
 
-    /// Whether the node is written: its keyed flag for this frame, else its own.
+    /// Whether the node is written: its keyed flag for this frame, else its
+    /// own. The preview also keeps an inactive node with an Animator, since
+    /// an active key may turn it on; the preview hides it while it is off.
     fn is_active(&self, id: NodeId) -> bool {
         self.sequence
             .and_then(|sequence| sequence.active.get(&id).copied())
-            .unwrap_or_else(|| self.view.node(id).is_some_and(|node| node.active))
+            .unwrap_or_else(|| {
+                self.view
+                    .node(id)
+                    .is_some_and(|node| node.active || (self.preview && node.animator.is_some()))
+            })
     }
 
     pub fn node(&self, sink: &mut dyn Emission, id: NodeId) -> Result<(), Error> {
