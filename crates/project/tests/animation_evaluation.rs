@@ -441,3 +441,133 @@ fn two_expressions_in_one_clip_both_animate() {
         BTreeMap::from([("blink".to_owned(), 1.0), ("happy".to_owned(), 0.5)])
     );
 }
+
+#[test]
+fn a_group_keyed_off_hides_its_shapes_in_the_preview() {
+    let mut document = ProjectDocument::new("animation");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let other = Node::new(
+        "Other",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let mut group = Node::new(
+        "Beam",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    group.animator = Some(Animator {
+        binding: "Beam".into(),
+    });
+    let (group_id, shape_id, other_id) = (group.id, shape.id, other.id);
+    scene.nodes.insert(shape_id, shape);
+    scene.nodes.insert(other_id, other);
+    scene.nodes.insert(group_id, group);
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data {
+        children.extend([group_id, other_id]);
+    }
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    let clip_id = AssetId::new();
+    document.folders.insert("Animations".into());
+    document.assets.insert(
+        clip_id,
+        Asset {
+            id: clip_id,
+            location: "Animations/Beam.animclip".into(),
+            media_type: CLIP_MEDIA_TYPE.into(),
+            sha256: "0".repeat(64),
+            size: 0,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let clip = AnimationClip {
+        format: 1,
+        duration_seconds: 1.0,
+        default_binding: None,
+        channels: vec![AnimationChannel {
+            target_path: Vec::new(),
+            property: AnimationProperty::Active,
+            expression: None,
+            interpolation: AnimationInterpolation::Step,
+            keys: [(0.0, 1.0), (0.5, 0.0)]
+                .map(|(time_seconds, on)| AnimationKey {
+                    time_seconds,
+                    value: vec![on],
+                    in_tangent: None,
+                    out_tangent: None,
+                })
+                .to_vec(),
+        }],
+    };
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: None,
+            binding: "Beam".into(),
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+            }],
+        }],
+    };
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    let draw = |mesh_id: u64, node: NodeId| -> protocol::geometry::DrawRecord {
+        serde_json::from_value(serde_json::json!({
+            "mesh_id": mesh_id, "shape_index": mesh_id, "source": null, "shape_type": "sphere",
+            "pick_id": mesh_id, "entity_id": node.0.to_string(), "instance_use_id": null,
+            "world_from_object": [math::Mat4::identity().0], "reverse_orientation": false,
+            "material_id": null,
+        }))
+        .unwrap()
+    };
+    let base = protocol::geometry::GeometryManifest {
+        draws: vec![draw(0, shape_id), draw(1, other_id)],
+        ..Default::default()
+    };
+    let shown = |time: f64| {
+        let mut manifest = base.clone();
+        project::apply_frame_to_preview(
+            &prepared,
+            &prepared.sample(time),
+            &mut manifest,
+            &BTreeMap::new(),
+        );
+        manifest
+            .draws
+            .iter()
+            .map(|draw| draw.world_from_object[0][..12].iter().any(|v| *v != 0.))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        prepared.diagnostics().is_empty(),
+        "{:?}",
+        prepared.diagnostics()
+    );
+    assert_eq!(shown(0.25), [true, true]);
+    assert_eq!(shown(0.75), [false, true]);
+}

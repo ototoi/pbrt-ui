@@ -41,10 +41,20 @@ pub fn apply_frame_to_preview(
     object_bounds: &BTreeMap<u64, protocol::Bounds>,
 ) -> Vec<AnimationDiagnostic> {
     let mut diagnostics = frame.diagnostics.clone();
+    let keyed_off = keyed_off(prepared, frame);
     for draw in &mut manifest.draws {
         let Some(node) = draw_node(draw) else {
             continue;
         };
+        // A draw keyed off collapses to a point (still affine): the
+        // renderers keep one instance per draw, and it covers no pixel.
+        if keyed_off(node) {
+            let mut point = [0.; 16];
+            point[15] = 1.;
+            draw.world_from_object = vec![point];
+            draw.bounds = None;
+            continue;
+        }
         let Some(w) = frame.world_from_node.get(&node).copied() else {
             continue;
         };
@@ -108,6 +118,35 @@ pub fn apply_frame_to_preview(
     }
     manifest.bounds = draws_world_bounds(&manifest.draws);
     diagnostics
+}
+
+/// Whether a node is off at this frame: the nearest keyed node on its
+/// parent chain decides; with no key on the chain it stays as built.
+fn keyed_off<'a>(
+    prepared: &'a PreparedAnimation,
+    frame: &'a FramePose,
+) -> impl Fn(NodeId) -> bool + 'a {
+    let mut parent = BTreeMap::new();
+    if !frame.active.is_empty()
+        && let Some(scene) = prepared.document.scene(Some(prepared.scene_id))
+    {
+        for (id, node) in &scene.nodes {
+            if let NodeKind::Scope { children, .. } = &node.data {
+                for child in children {
+                    parent.insert(*child, *id);
+                }
+            }
+        }
+    }
+    move |mut node| loop {
+        if let Some(active) = frame.active.get(&node) {
+            return !active;
+        }
+        match parent.get(&node) {
+            Some(up) => node = *up,
+            None => return false,
+        }
+    }
 }
 
 fn draw_node(draw: &protocol::geometry::DrawRecord) -> Option<NodeId> {
