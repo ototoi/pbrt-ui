@@ -674,6 +674,16 @@ impl PreparedAnimation {
         self.fps
     }
 
+    /// Whether any track keys a node's active flag.
+    pub fn has_active_keys(&self) -> bool {
+        self.targets.iter().any(|target| {
+            target
+                .sources
+                .iter()
+                .any(|source| source.channel.property == AnimationProperty::Active)
+        })
+    }
+
     pub fn sample(&self, time_seconds: f64) -> FramePose {
         self.evaluate_sample(time_seconds).0
     }

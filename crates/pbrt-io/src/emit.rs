@@ -1192,9 +1192,12 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         self.sequence
             .and_then(|sequence| sequence.active.get(&id).copied())
             .unwrap_or_else(|| {
-                self.view
-                    .node(id)
-                    .is_some_and(|node| node.active || (self.preview && node.animator.is_some()))
+                self.view.node(id).is_some_and(|node| {
+                    node.active
+                        || (self.preview
+                            && node.animator.is_some()
+                            && self.view.scene.nodes.contains_key(&id))
+                })
             })
     }
 

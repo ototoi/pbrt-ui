@@ -447,7 +447,7 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
     let mut document = ProjectDocument::new("animation");
     let scene_id = document.default_scene.unwrap();
     let mut scene = document.scenes[&scene_id].as_ref().clone();
-    let shape = Node::new(
+    let mut shape = Node::new(
         "Shape",
         NodeKind::Entity {
             entity: EntityKind::Shape,
@@ -456,6 +456,10 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
             pose: None,
         },
     );
+    // Keyed on throughout: an off group still hides it, as in export.
+    shape.animator = Some(Animator {
+        binding: "Child".into(),
+    });
     let other = Node::new(
         "Other",
         NodeKind::Entity {
@@ -497,20 +501,22 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
         children.extend([group_id, other_id]);
     }
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
-    let clip_id = AssetId::new();
+    let (clip_id, child_id) = (AssetId::new(), AssetId::new());
     document.folders.insert("Animations".into());
-    document.assets.insert(
-        clip_id,
-        Asset {
-            id: clip_id,
-            location: "Animations/Beam.animclip".into(),
-            media_type: CLIP_MEDIA_TYPE.into(),
-            sha256: "0".repeat(64),
-            size: 0,
-            origin: None,
-            references: Vec::new(),
-        },
-    );
+    for (id, name) in [(clip_id, "Beam"), (child_id, "Child")] {
+        document.assets.insert(
+            id,
+            Asset {
+                id,
+                location: format!("Animations/{name}.animclip"),
+                media_type: CLIP_MEDIA_TYPE.into(),
+                sha256: "0".repeat(64),
+                size: 0,
+                origin: None,
+                references: Vec::new(),
+            },
+        );
+    }
     let clip = AnimationClip {
         format: 1,
         duration_seconds: 1.0,
@@ -534,20 +540,33 @@ fn active_keys_show_and_hide_draws_and_lights_in_the_preview() {
         format: 1,
         fps: 24,
         duration_seconds: 1.0,
-        tracks: vec![AnimationTrack {
-            name: None,
-            binding: "Beam".into(),
-            placements: vec![AnimationPlacement {
-                id: uuid::Uuid::new_v4(),
-                clip: clip_id,
-                start_seconds: 0.0,
-                source_start_seconds: 0.0,
-                duration_seconds: 1.0,
-            }],
-        }],
+        tracks: ["Beam", "Child"]
+            .map(|binding| AnimationTrack {
+                name: None,
+                binding: binding.into(),
+                placements: vec![AnimationPlacement {
+                    id: uuid::Uuid::new_v4(),
+                    clip: if binding == "Beam" { clip_id } else { child_id },
+                    start_seconds: 0.0,
+                    source_start_seconds: 0.0,
+                    duration_seconds: 1.0,
+                }],
+            })
+            .to_vec(),
     };
+    let mut child = clip.clone();
+    child.channels[0].keys = vec![AnimationKey {
+        time_seconds: 0.0,
+        value: vec![1.0],
+        in_tangent: None,
+        out_tangent: None,
+    }];
     let view = document.scene_view(Some(scene_id)).unwrap();
-    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    let prepared = PreparedAnimation::prepare(
+        &view,
+        &timeline,
+        &BTreeMap::from([(clip_id, clip), (child_id, child)]),
+    );
     let draw = |mesh_id: u64, node: NodeId| -> protocol::geometry::DrawRecord {
         serde_json::from_value(serde_json::json!({
             "mesh_id": mesh_id, "shape_index": mesh_id, "source": null, "shape_type": "sphere",

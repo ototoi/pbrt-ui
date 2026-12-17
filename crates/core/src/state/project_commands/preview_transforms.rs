@@ -207,6 +207,10 @@ fn animation_transform_deltas(
     let Some(prepared) = animation.prepared.as_ref() else {
         return fallback("no_animation");
     };
+    // Transform deltas cannot show or hide a draw; the frame path does.
+    if prepared.has_active_keys() {
+        return fallback("active_keys");
+    }
     // The displayed package is still `base.snapshot`, even when the project
     // has since changed only by transforms. Evaluate its matrices separately
     // so every animation delta is relative to the matrices the GPU installed.

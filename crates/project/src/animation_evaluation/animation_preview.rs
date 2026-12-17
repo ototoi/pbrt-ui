@@ -135,10 +135,10 @@ fn collapsed() -> [f64; 16] {
     point
 }
 
-/// Whether a node is off in the preview: the nearest keyed node on its
-/// parent chain decides, else any inactive node on the chain hides it.
-/// The preview program keeps inactive nodes with an Animator, since a key
-/// may turn them on.
+/// Whether a node is off in the preview: any node on its parent chain that
+/// is off, by its key at this frame or else by its own flag, hides it, as
+/// the exporter stops at an inactive scope. The preview program keeps
+/// inactive scene nodes with an Animator, since a key may turn them on.
 fn preview_off<'a>(
     scene: &'a SceneDocument,
     active: &'a BTreeMap<NodeId, bool>,
@@ -152,10 +152,11 @@ fn preview_off<'a>(
         }
     }
     move |mut node| loop {
-        if let Some(active) = active.get(&node) {
-            return !active;
-        }
-        if scene.nodes.get(&node).is_some_and(|n| !n.active) {
+        let on = active
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| scene.nodes.get(&node).is_none_or(|n| n.active));
+        if !on {
             return true;
         }
         match parent.get(&node) {
