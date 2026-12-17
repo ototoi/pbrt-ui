@@ -620,7 +620,9 @@ impl CoreState {
                     .ok_or_else(|| invalid("non UTF-8 render path"))?
                     .to_owned();
                 let snapshot = snapshot_for_scene(active, p.scene)?;
-                // A selected timeline of this scene renders at the playhead.
+                // A selected timeline of this scene renders at the playhead,
+                // one sample only: a still matches the preview and Render View,
+                // without the sequence's motion blur.
                 let frame = match (
                     &self.projects.animation.timeline,
                     self.projects.animation.scene,
@@ -630,12 +632,15 @@ impl CoreState {
                             .scene_view()
                             .is_ok_and(|view| view.scene.id == scene) =>
                     {
-                        Some(Self::frame_poses(
-                            &snapshot,
-                            active.asset_root.as_deref(),
-                            *timeline,
-                            self.projects.animation.time_seconds,
-                        )?)
+                        Some(
+                            Self::frame_poses(
+                                &snapshot,
+                                active.asset_root.as_deref(),
+                                *timeline,
+                                self.projects.animation.time_seconds,
+                            )
+                            .map(|poses| pbrt_io::FramePoses { end: None, ..poses })?,
+                        )
                     }
                     _ => None,
                 };

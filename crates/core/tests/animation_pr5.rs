@@ -1007,9 +1007,11 @@ fn project_render_writes_the_selected_timeline_at_the_playhead() {
     let scenes = render(&fixture);
     let posed = scenes
         .iter()
-        .find(|scene| scene.contains("ActiveTransform StartTime"))
+        .find(|scene| *scene != &base[0])
         .expect("a render at the playhead");
+    // One sample: the still has no motion blur.
+    assert!(!posed.contains("ActiveTransform EndTime"), "{posed}");
     let translations = concat_translations(posed);
-    assert_eq!(translations.len(), 2, "{posed}");
+    assert_eq!(translations.len(), 1, "{posed}");
     assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
 }
