@@ -365,8 +365,7 @@ fn pose(
     stage_animated_preview(
         &base.preview,
         scene,
-        animation.map(|(prepared, _)| prepared),
-        frame.as_ref(),
+        animation.map(|(prepared, _)| prepared).zip(frame.as_ref()),
         &deformed_meshes,
         &object_bounds,
         &base.root,
@@ -436,8 +435,7 @@ fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::
 fn stage_animated_preview(
     preview: &scene_parse::PreviewGeometry,
     scene: Option<&project::SceneDocument>,
-    prepared: Option<&project::PreparedAnimation>,
-    frame: Option<&project::FramePose>,
+    animation: Option<(&project::PreparedAnimation, &project::FramePose)>,
     deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
     object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
     root: &Path,
@@ -445,7 +443,7 @@ fn stage_animated_preview(
 ) -> Result<StagedAnimationGeometry, ErrorPayload> {
     let mut manifest = preview.manifest.clone();
     manifest.animation_seconds = time_seconds;
-    if let (Some(prepared), Some(frame)) = (prepared, frame) {
+    if let Some((prepared, frame)) = animation {
         project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
     } else {
         if !deformed_meshes.is_empty() {
