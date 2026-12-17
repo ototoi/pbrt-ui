@@ -271,6 +271,56 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
 }
 
 #[test]
+fn recording_in_a_held_gap_extends_the_held_placement() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    // A second placement later on the same track leaves a held gap before it.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::PlaceClip {
+                    binding: Some("Camera".into()),
+                    clip: clip_id,
+                    start_seconds: 3.0,
+                },
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.5 },
+    )
+    .unwrap();
+    let placements = timeline_payload(&mut session, timeline).tracks[0]
+        .placements
+        .clone();
+    assert_eq!(placements.len(), 2);
+    let first = placements
+        .iter()
+        .find(|placement| placement.start_seconds == 0.0)
+        .unwrap();
+    assert!(first.hold);
+    assert_eq!(first.duration_seconds, 1.5 + 1.0 / f64::from(FPS));
+}
+
+#[test]
 fn recording_twice_uses_the_same_clip_and_extends_the_durations() {
     let Fixture {
         _temp,
