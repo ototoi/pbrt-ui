@@ -59,6 +59,9 @@ fn check_settings(settings: &RenderSettings) -> Result<(), ErrorPayload> {
         .samples_per_pixel
         .is_some_and(|n| n == 0 || n > 1_048_576)
         || settings.threads.is_some_and(|n| n == 0 || n > 1024)
+        || settings
+            .lit_supersample
+            .is_some_and(|n| n == 0 || n > protocol::jobs::MAX_SUPERSAMPLE)
     {
         return Err(invalid("render settings exceed limits"));
     }
@@ -116,6 +119,20 @@ mod tests {
             let mut fresh = CoreState::new(Limits::default());
             fresh.use_settings_file(path.clone());
             assert!(!fresh.settings.gpu);
+        }
+    }
+
+    #[test]
+    fn lit_supersample_accepts_one_to_four() {
+        let mut core = CoreState::new(Limits::default());
+        for (factor, ok) in [(0, false), (1, true), (4, true), (5, false)] {
+            let response = core.handle(request(
+                Method::RenderSetSettings,
+                json!({"expected_settings_revision":core.settings_revision.to_string(),"settings":{
+                    "samples_per_pixel":null,"threads":null,"max_depth":null,"lit_supersample":factor
+                }}),
+            ));
+            assert_eq!(response.result.is_some(), ok, "{factor}");
         }
     }
 

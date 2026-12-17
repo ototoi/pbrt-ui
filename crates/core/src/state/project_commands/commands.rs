@@ -602,6 +602,7 @@ impl CoreState {
                         Some(camera),
                         true,
                         None,
+                        self.settings.lit_supersample.unwrap_or(1),
                     );
                 }
                 let active = self.projects.active.as_mut().unwrap();
@@ -881,6 +882,7 @@ impl CoreState {
                         Some(dto::RenderCamera::Scene),
                         true,
                         Some(plan.clone()),
+                        self.settings.lit_supersample.unwrap_or(1),
                     )?
                 } else {
                     let work = Work::SequenceExport {
@@ -905,7 +907,7 @@ impl CoreState {
                 Ok(response)
             }
             Method::ProjectCapture | Method::ProjectPick => {
-                let (project, view, pick, scene, debug_albedo, debug_ao, camera) =
+                let (project, view, pick, scene, debug_albedo, debug_ao, camera, supersample) =
                     if request.method == Method::ProjectPick {
                         let p: dto::PickProjectParams = params(request)?;
                         if p.normalized_xy
@@ -922,9 +924,15 @@ impl CoreState {
                             false,
                             false,
                             None,
+                            1,
                         )
                     } else {
                         let p: dto::CaptureProjectParams = params(request)?;
+                        if p.supersample
+                            .is_some_and(|n| n == 0 || n > protocol::jobs::MAX_SUPERSAMPLE)
+                        {
+                            return Err(invalid("supersample must be 1 to 4"));
+                        }
                         if p.debug_albedo && p.debug_ao {
                             return Err(invalid("debug_albedo and debug_ao are exclusive"));
                         }
@@ -948,6 +956,7 @@ impl CoreState {
                             p.debug_albedo,
                             p.debug_ao,
                             p.camera,
+                            p.supersample.unwrap_or(1),
                         )
                     };
                 // Without an explicit view, captures reuse the stored shared
@@ -973,6 +982,7 @@ impl CoreState {
                     camera,
                     false,
                     None,
+                    supersample,
                 )
             }
             Method::AnimationState => {
@@ -1383,6 +1393,7 @@ impl CoreState {
                         None,
                         false,
                         None,
+                        1,
                     ) {
                         Ok(job) => result["capture_job_id"] = job["job_id"].clone(),
                         Err(error) => result["capture_error"] = json!(error),
@@ -1623,6 +1634,7 @@ impl CoreState {
         camera: Option<dto::RenderCamera>,
         lit_render: bool,
         sequence: Option<crate::sequence::SequencePlan>,
+        supersample: u32,
     ) -> Result<Value, ErrorPayload> {
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
@@ -1691,6 +1703,7 @@ impl CoreState {
             debug_ao,
             camera,
             lit_render,
+            supersample,
             sequence: sequence.map(Box::new),
             animation,
             destination,

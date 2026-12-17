@@ -18,6 +18,10 @@ pub struct RenderSettings {
     /// GPU preview, at the Film resolution through the capture path).
     #[serde(default, skip_serializing_if = "Renderer::is_pbrt")]
     pub renderer: Renderer,
+    /// Lit renders and sequences draw at this many times the Film size per
+    /// axis and average down to it (anti-aliasing); None draws once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit_supersample: Option<u32>,
     /// Deprecated compatibility field; final renders require None because
     /// the scene's Integrator controls maximum depth.
     pub max_depth: Option<u32>,
@@ -131,7 +135,18 @@ pub struct CaptureSpec {
     #[serde(default)]
     pub time: f64,
     pub frame_key: FrameKey,
+    /// Draw at this many times `size` per axis and average down to `size`.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub supersample: u32,
 }
+fn one() -> u32 {
+    1
+}
+fn is_one(value: &u32) -> bool {
+    *value == 1
+}
+/// Largest supersampling factor a capture accepts.
+pub const MAX_SUPERSAMPLE: u32 = 4;
 
 #[cfg(test)]
 mod tests {

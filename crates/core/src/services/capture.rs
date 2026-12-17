@@ -189,6 +189,7 @@ pub(super) fn execute(
             debug_ao,
             camera,
             lit_render,
+            supersample,
             animation,
             capture,
             scene,
@@ -243,6 +244,7 @@ pub(super) fn execute(
                 mode: view.mode,
                 debug_albedo: *debug_albedo,
                 debug_ao: *debug_ao,
+                supersample: *supersample,
                 time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
@@ -409,6 +411,7 @@ pub(super) fn draw_lit_frame(
         mode: view.mode,
         debug_albedo: false,
         debug_ao: false,
+        supersample: lit.supersample,
         time: 0.0,
         frame_key: protocol::view::FrameKey {
             scene_id: lit.project.project_id,

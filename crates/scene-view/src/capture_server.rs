@@ -29,6 +29,7 @@ pub struct Geometry {
 }
 
 /// One request from the host.
+#[derive(Clone)]
 pub struct CaptureRequest {
     /// Content hash of the geometry manifest; equal keys skip re-upload.
     pub geometry_key: String,
@@ -103,7 +104,16 @@ fn handle_line(session: &mut Session, line: &str, render: &mut Render) -> Value 
             Err(error) => return json!({"ok": false, "error": error}),
         }
     }
-    let frame = render(&parsed, reloaded.as_ref());
+    // Supersampling draws a larger frame from the same camera and averages
+    // it down; the GPU texture limit refuses one too large.
+    let factor = parsed.spec.supersample;
+    if factor == 0 || factor > protocol::jobs::MAX_SUPERSAMPLE {
+        return json!({"ok": false, "error": "supersample must be 1 to 4"});
+    }
+    let mut large = parsed.clone();
+    large.spec.size = parsed.spec.size.map(|n| n * factor);
+    let frame =
+        render(&large, reloaded.as_ref()).map(|(frame, notes)| (downsample(frame, factor), notes));
     session.loaded = true;
     match frame.and_then(|(frame, notes)| write_frame(&parsed.output, &frame).map(|_| notes)) {
         Ok(notes) => {
@@ -178,6 +188,68 @@ pub fn load_geometry(request: &CaptureRequest) -> Result<Geometry, String> {
     Ok(Geometry { manifest, blobs })
 }
 
+/// Average each `factor`×`factor` block in linear light; the pick id is
+/// the block's top-left sample.
+fn downsample(frame: crate::preview::PreviewFrame, factor: u32) -> crate::preview::PreviewFrame {
+    if factor == 1 {
+        return frame;
+    }
+    let (width, height) = (frame.width / factor, frame.height / factor);
+    let to_linear = |v: u8| {
+        let c = v as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let to_srgb = |c: f32| {
+        let c = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        };
+        (c.clamp(0., 1.) * 255.).round() as u8
+    };
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let mut pick_ids = Vec::with_capacity((width * height) as usize);
+    let samples = (factor * factor) as f32;
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0f32; 4];
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let at = (((y * factor + dy) * frame.width + x * factor + dx) * 4) as usize;
+                    for (c, total) in sum.iter_mut().enumerate() {
+                        let v = frame.rgba[at + c];
+                        *total += if c == 3 {
+                            v as f32 / 255.
+                        } else {
+                            to_linear(v)
+                        };
+                    }
+                }
+            }
+            for (c, total) in sum.iter().enumerate() {
+                let mean = total / samples;
+                rgba.push(if c == 3 {
+                    (mean * 255.).round() as u8
+                } else {
+                    to_srgb(mean)
+                });
+            }
+            pick_ids.push(frame.pick_ids[((y * factor) * frame.width + x * factor) as usize]);
+        }
+    }
+    crate::preview::PreviewFrame {
+        width,
+        height,
+        rgba,
+        pick_ids,
+        backend: frame.backend,
+    }
+}
+
 fn write_frame(output: &Path, frame: &crate::preview::PreviewFrame) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
         .ok_or("invalid RGBA frame size")?;
@@ -237,6 +309,28 @@ pub fn mesh_editions(
 mod tests {
     use super::*;
     use crate::preview::PreviewFrame;
+
+    #[test]
+    fn supersampled_frames_average_in_linear_light_and_keep_the_top_left_pick() {
+        // 2x2 of black and white averages to linear 0.5, sRGB 188.
+        let large = PreviewFrame {
+            width: 2,
+            height: 2,
+            rgba: [
+                [0, 0, 0, 255],
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+                [0, 0, 0, 255],
+            ]
+            .concat(),
+            pick_ids: vec![3, 4, 5, 6],
+            backend: "test".into(),
+        };
+        let small = downsample(large, 2);
+        assert_eq!((small.width, small.height), (1, 1));
+        assert_eq!(small.rgba, [188, 188, 188, 255]);
+        assert_eq!(small.pick_ids, [3]);
+    }
 
     fn frame() -> PreviewFrame {
         PreviewFrame {

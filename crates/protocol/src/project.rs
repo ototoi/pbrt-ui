@@ -245,6 +245,10 @@ pub struct CaptureProjectParams {
     pub debug_ao: bool,
     #[serde(default)]
     pub scene: Option<SceneId>,
+    /// Draw at this many times the size per axis and average down
+    /// (anti-aliasing), 1 to `MAX_SUPERSAMPLE`; None draws once.
+    #[serde(default)]
+    pub supersample: Option<u32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

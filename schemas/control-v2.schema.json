@@ -266,6 +266,19 @@
               "default": "pbrt",
               "description": "Render Scene / Render View renderer: pbrt-r4, or the Lit preview at the Film resolution."
             },
+            "lit_supersample": {
+              "description": "Lit renders and sequences draw this many times larger per axis and average down; null draws once.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "max_depth": {
               "type": "null",
               "description": "Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator."
@@ -1448,6 +1461,19 @@
         "debug_ao": {
           "type": "boolean",
           "default": false
+        },
+        "supersample": {
+          "description": "Draw this many times larger per axis and average down; null draws once.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
