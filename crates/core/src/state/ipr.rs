@@ -289,6 +289,7 @@ impl CoreState {
             threads: self.ipr.settings.threads,
             gpu: false,
             renderer: Default::default(),
+            lit_supersample: None,
             max_depth: self.ipr.settings.max_depth,
         }
     }

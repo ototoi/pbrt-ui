@@ -121,6 +121,8 @@ pub enum Work {
         camera: Option<protocol::project::RenderCamera>,
         /// A Render Scene / Render View with the Lit renderer.
         lit_render: bool,
+        /// Draw at this many times the size per axis and average down.
+        supersample: u32,
         /// Prepared at job acceptance; later seeks cannot change this job.
         /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
@@ -143,6 +145,8 @@ pub struct LitSequence {
     pub scene: Option<project::SceneDocument>,
     pub project: protocol::project::ProjectRef,
     pub view_revision: protocol::Revision,
+    /// Draw at this many times the size per axis and average down.
+    pub supersample: u32,
 }
 pub struct ServiceTask {
     pub task: LoadTask,

@@ -260,6 +260,8 @@ pub(crate) enum Pending {
         /// A Render Scene / Render View with the Lit renderer: Lit mode,
         /// and the scene camera at the full Film resolution.
         lit_render: bool,
+        /// Draw at this many times the size per axis and average down.
+        supersample: u32,
         /// A Lit sequence: once the preview is prepared, draw these frames.
         sequence: Option<Box<crate::sequence::SequencePlan>>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
