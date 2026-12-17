@@ -91,6 +91,9 @@ exported/
   area-light rule as a sequence export; supplying only one, an unknown timeline, or a time
   outside the timeline is refused with `invalid_request`. Omitting both writes the static
   base pose.
+- **Render at the playhead.** `project.render` with pbrt-r4 writes the same frame for the
+  playhead when a timeline of the rendered scene is selected, so Render Scene and Render
+  View match the preview. With no timeline selected it renders the static base pose.
 - **Missing files.** An export that would need a file the project does not have is refused
   with the name of the item, instead of writing a scene that cannot render.
 
