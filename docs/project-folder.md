@@ -153,6 +153,8 @@ The desktop's own settings are in the config folder:
 - `layout.json`, the dock layout;
 - `recent.json`, the recent projects;
 - `inspector.json`, which components are collapsed.
+- `render-settings.json`, the render settings (samples, threads, GPU), kept by the desktop and
+  by `pbrt-ui-host`.
  That folder is `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux, and
 `~/Library/Application Support/pbrt-ui` on macOS.
 
