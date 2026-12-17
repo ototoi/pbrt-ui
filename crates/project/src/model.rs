@@ -239,6 +239,20 @@ pub enum ParameterValues {
     },
 }
 
+impl ParameterValues {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Floats(v) => v.is_empty(),
+            Self::Integers(v) => v.is_empty(),
+            Self::Booleans(v) => v.is_empty(),
+            Self::Strings(v) | Self::BuiltinSpectra(v) => v.is_empty(),
+            Self::Assets(v) => v.is_empty(),
+            Self::Resources { ids, .. } => ids.is_empty(),
+            Self::Array { count, .. } => *count == 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",

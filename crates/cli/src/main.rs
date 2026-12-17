@@ -246,11 +246,11 @@ fn run() -> Result<Value, ClientError> {
         ));
     }
     if discard_unsaved
-        && !(command == "project" && ["import", "open", "close"].contains(&argument(1)?))
+        && !(command == "project" && ["import", "open", "new", "close"].contains(&argument(1)?))
         && command != "quit"
     {
         return Err(invalid(
-            "--discard-unsaved applies to project import/open/close and quit",
+            "--discard-unsaved applies to project import/open/new/close and quit",
         ));
     }
     if debug_albedo && !(command == "project" && argument(1)? == "capture") {
