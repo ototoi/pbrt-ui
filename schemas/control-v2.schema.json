@@ -2190,6 +2190,23 @@
                         "type": "object",
                         "properties": {
                           "kind": {
+                            "const": "record_active"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
                             "const": "delete"
                           },
                           "time_seconds": {

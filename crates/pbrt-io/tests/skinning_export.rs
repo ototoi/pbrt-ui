@@ -731,3 +731,33 @@ fn standard_uv_skinned_mesh_still_exports_one_deformed_ply() {
     assert_position(positions[1], [-1., 0., 0.]);
     assert_position(positions[2], [0., 0., 0.]);
 }
+
+#[test]
+fn a_shape_off_at_rest_but_keyed_on_is_written_deformed() {
+    let fixture = fixture(true, 0.);
+    let mut document = fixture.snapshot.document().clone();
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    scene.nodes.get_mut(&fixture.shape).unwrap().active = false;
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    let snapshot = project::ProjectSession::new(document).unwrap().snapshot();
+    let mut poses = frame_poses(fixture.prepared.as_ref().unwrap(), 0.5, None);
+    poses.start.active.insert(fixture.shape, true);
+    let destination = fixture._temp.path().join("keyed-on");
+    let scene = export_project(
+        &snapshot,
+        &fixture.store,
+        &destination,
+        Some(&poses),
+        || false,
+    )
+    .unwrap();
+    let name = deformed_name(fixture.shape);
+    let text = std::fs::read_to_string(scene).unwrap();
+    assert!(text.contains(&format!("\"{name}\"")), "{text}");
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    assert_position(
+        positions(&read_ply(&destination.join(&name)))[0],
+        [half, half, 0.],
+    );
+}

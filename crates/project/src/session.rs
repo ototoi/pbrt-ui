@@ -1758,11 +1758,21 @@ impl ProjectSession {
                 // The active flag is keyed as is; it needs no TRS, so a
                 // node whose transform cannot be decomposed still takes it.
                 let active_value = match operation {
-                    CameraKeyOperation::RecordActive { .. } => Some(
-                        node(document, NodeLocation::Scene(scene_id), keyed_node)
-                            .ok_or_else(|| invalid("keyed node is missing"))?
-                            .active,
-                    ),
+                    CameraKeyOperation::RecordActive { .. } => {
+                        let keyed = node(document, NodeLocation::Scene(scene_id), keyed_node)
+                            .ok_or_else(|| invalid("keyed node is missing"))?;
+                        // The render camera is written whatever its flag.
+                        if matches!(
+                            keyed.data,
+                            NodeKind::Entity {
+                                entity: EntityKind::Camera,
+                                ..
+                            }
+                        ) {
+                            return Err(invalid("a camera cannot take active keys"));
+                        }
+                        Some(keyed.active)
+                    }
                     _ => None,
                 };
                 let expression = match operation {

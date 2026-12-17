@@ -1779,3 +1779,21 @@ fn recording_after_a_save_updates_the_saved_clip() {
     let clip = clip_payload(&mut session, id);
     assert_eq!(clip.channels[0].keys.len(), 2, "{clip:?}");
 }
+
+#[test]
+fn a_camera_refuses_active_keys() {
+    let mut fixture = fixture_with_camera(camera_node("Camera", 45.0, Mat4::identity()));
+    let error = apply_camera(
+        &mut fixture.session,
+        fixture.timeline,
+        "Camera",
+        CameraKeyOperation::RecordActive { time_seconds: 0.0 },
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a camera cannot take active keys"),
+        "{error}"
+    );
+}
