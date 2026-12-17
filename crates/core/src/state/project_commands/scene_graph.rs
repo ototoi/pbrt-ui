@@ -444,6 +444,22 @@ impl<'a> Components<'a> {
         }
         if let Some(animator) = &node.animator {
             components.push(json!({"kind":"animator","binding":animator.binding}));
+        } else if let Some((owner, animator)) = self
+            .parents
+            .get(&id)
+            .filter(|parent| owned_object(&self.view, **parent) == Some(id))
+            .and_then(|parent| {
+                self.view
+                    .node(*parent)
+                    .and_then(|scope| scope.animator.as_ref().map(|a| (*parent, a)))
+            })
+        {
+            // The object's own group carries the Animator: shown on the object
+            // row, with the node it keys (its active flag included).
+            components.push(json!({
+                "kind":"animator","binding":animator.binding,"node_id":owner,
+                "active":self.view.node(owner).is_none_or(|scope| scope.active),
+            }));
         }
         if node.bone.is_some() {
             components.push(json!({"kind":"bone"}));

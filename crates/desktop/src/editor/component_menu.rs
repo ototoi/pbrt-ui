@@ -34,8 +34,11 @@ pub fn remove_edit(component: &Value, node_id: &str) -> Option<Value> {
         "reverse_orientation" if component["enabled"] == true => Some(json!({
             "kind": "set_reverse_orientation", "node_id": node_id, "enabled": false,
         })),
+        // An object's Animator may sit on its own group (`node_id`).
         "animator" => Some(json!({
-            "kind": "set_animator", "node_id": node_id, "binding": null,
+            "kind": "set_animator",
+            "node_id": component["node_id"].as_str().unwrap_or(&node_id),
+            "binding": null,
         })),
         "film" | "sampler" | "integrator" | "pixel_filter" | "accelerator" => {
             Some(json!({"kind": "delete_node", "node_id": component["node_id"]}))
@@ -394,6 +397,15 @@ mod tests {
         assert_eq!(
             remove_edit(&json!({"kind":"animator","binding":"Cam"}), "n").unwrap(),
             json!({"kind":"set_animator","node_id":"n","binding":null})
+        );
+        // An Animator on the object's own group is removed there.
+        assert_eq!(
+            remove_edit(
+                &json!({"kind":"animator","binding":"Beam","node_id":"g"}),
+                "n"
+            )
+            .unwrap(),
+            json!({"kind":"set_animator","node_id":"g","binding":null})
         );
     }
 
