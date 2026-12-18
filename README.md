@@ -272,7 +272,6 @@ the control socket works.
   Very large scenes may preview only in part or not at all.
 - **VRM.** Only VRM 1.0 is supported, not VRM 0.x. Spring bones and constraints move only after
   they are baked; bake again after changing the motion.
-- **Timelines.** Reopening a project does not reopen the timeline that was open.
 - **Parameters.** The Inspector shows the parameters a scene declares. It does not fill in every
   renderer default.
 - **Platforms.** Linux and macOS are tested in daily use. On Windows the build and the test

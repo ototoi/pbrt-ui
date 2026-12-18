@@ -161,7 +161,8 @@ The desktop's own settings are in the config folder:
 
 - `layout.json`, the dock layout;
 - `recent.json`, the recent projects;
-- `inspector.json`, which components are collapsed.
+- `inspector.json`, which components are collapsed;
+- `timelines.json`, the timeline each project scene had open, selected again when it reopens;
 - `render-settings.json`, the render settings (samples, threads, GPU, renderer, Lit
   supersample), kept by the desktop and by `pbrt-ui-host`.
 

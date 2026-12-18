@@ -51,6 +51,7 @@ mod spectrum_editor;
 mod start_screen;
 mod status;
 mod timeline;
+mod timeline_memory;
 #[cfg(test)]
 mod timeline_tests;
 mod toolbar;
@@ -433,6 +434,7 @@ struct Workspace {
     recent: Vec<recent::RecentEntry>,
     /// Mode and path last added to `recent`, so each document is added once.
     recent_key: Option<(recent::RecentKind, PathBuf)>,
+    timeline_memory: timeline_memory::TimelineMemory,
     /// Open resource editor tabs.
     editors: Vec<Entity<resource_editor::ResourceEditor>>,
     /// The project revision the editor tabs were last checked against.
