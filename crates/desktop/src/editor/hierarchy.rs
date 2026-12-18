@@ -1254,6 +1254,7 @@ impl Render for Hierarchy {
             .child({
                 let icons = self.icons.clone();
                 let menu_icons = self.icons.clone();
+                let menu_tree = self.tree.clone();
                 let session = self.session.clone();
                 let menu_session = self.session.clone();
                 let row_press = self.row_press.clone();
@@ -1537,7 +1538,7 @@ impl Render for Hierarchy {
                                 return menu;
                             }
                             let item_id = item.id.to_string();
-                            let state = cx.entity();
+                            let state = menu_tree.clone();
                             let selected_item = item.clone();
                             cx.defer(move |cx| {
                                 state.update(cx, |state, cx| {

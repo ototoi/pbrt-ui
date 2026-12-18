@@ -1324,7 +1324,7 @@ impl EditorPanel {
             .flex_col()
             .bg(rgb(0x202228))
             .text_color(rgb(0xd4d7dd))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if event.modifiers.control {
                     let delta = match event.delta {
                         ScrollDelta::Pixels(p) => f32::from(p.y) * 0.005,

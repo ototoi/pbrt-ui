@@ -483,13 +483,17 @@ pub(crate) fn run(
                 ..Default::default()
             };
             let menu_bar = AppMenuBar::new(cx);
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 let menu_bar = menu_bar.clone();
                 let endpoint = endpoint.clone();
                 cx.new(|cx| Workspace::new(backend, config, endpoint, menu_bar, window, cx))
+            });
+            // Activate once the window exists, as before open_window became async.
+            cx.spawn(async move |cx| {
+                opened.await.expect("failed to open editor window");
+                cx.update(|cx| cx.activate(true));
             })
-            .expect("failed to open editor window");
-            cx.activate(true);
+            .detach();
         });
 }
 
