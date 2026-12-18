@@ -277,6 +277,11 @@ pub(super) fn duplicate_placement_operation(
     })
 }
 
+/// The edit that flips whether a placement holds its last value past its end.
+pub(super) fn toggle_hold_operation(placement: uuid::Uuid, hold: bool) -> Value {
+    json!({"kind": "set_placement_hold", "placement": placement, "hold": !hold})
+}
+
 /// Whether retargeting the track at `row` to `binding` would collide with a
 /// different track that already uses it. The row's own track is excluded:
 /// retargeting an unresolved track onto its own binding is the repair path
@@ -1558,6 +1563,7 @@ impl EditorPanel {
             let menu_binding = track.binding.clone();
             let menu_clip = placement.clip;
             let menu_duration = placement.duration_seconds;
+            let menu_hold = placement.hold;
             let band = div()
                 .id(SharedString::from(format!(
                     "timeline-placement-{placement_id}"
@@ -1582,7 +1588,11 @@ impl EditorPanel {
                 .overflow_hidden()
                 .px_1()
                 .text_xs()
-                .child(clip_name.clone())
+                .child(if placement.hold {
+                    format!("{clip_name} ⇥")
+                } else {
+                    clip_name.clone()
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1612,6 +1622,7 @@ impl EditorPanel {
                         let this_delete = this.clone();
                         let this_move = this.clone();
                         let this_duplicate = this.clone();
+                        let this_hold = this.clone();
                         let move_binding = menu_binding.clone();
                         let duplicate_binding = menu_binding.clone();
                         menu.item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
@@ -1645,6 +1656,23 @@ impl EditorPanel {
                                 });
                             });
                         }))
+                        .item(
+                            PopupMenuItem::new("Hold Last Value")
+                                .checked(menu_hold)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this_hold.update(cx, |this, cx| {
+                                        if this.session.read(cx).document().is_read_only() {
+                                            return;
+                                        }
+                                        this.session.update(cx, |session, cx| {
+                                            session.timeline_operation(
+                                                toggle_hold_operation(placement_id, menu_hold),
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                }),
+                        )
                     }
                 });
             row = row.child(band);
