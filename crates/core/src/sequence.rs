@@ -21,6 +21,8 @@ pub struct SequenceFrameRequest {
     pub end: Option<project::ExportFrame>,
     /// World matrix of every scene node at the frame's start sample.
     pub world_from_node: BTreeMap<project::NodeId, project::math::Mat4>,
+    pub morph_weights: BTreeMap<project::NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<project::NodeId, BTreeMap<String, f32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +80,8 @@ impl SequencePlan {
             start,
             end,
             world_from_node: start_pose.world_from_node,
+            morph_weights: start_pose.morph_weights,
+            expression_weights: start_pose.expression_weights,
         }
     }
 
@@ -178,8 +182,10 @@ pub(crate) fn input_sha256(plan: &SequencePlan, components: &SequenceInputCompon
         "end_frame": plan.end_frame,
         "format": plan.format,
         "policy": plan.policy(),
-        // Bumped when frames render differently (4.6.0: GPU motion blur; 4.6.1: nested GPU motion).
-        "export_version": 3,
+        // Bumped when frames render differently (4.6.0: GPU motion blur; 4.6.1: nested GPU motion;
+        // 4.6.3: glTF emission as emissive/add materials; then one-color emission as area lights;
+        // 4.6.4: mirrored motion, a right-handed scene's moving camera).
+        "export_version": 6,
     });
     format!(
         "{:x}",

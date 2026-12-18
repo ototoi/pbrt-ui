@@ -245,6 +245,10 @@ pub struct CaptureProjectParams {
     pub debug_ao: bool,
     #[serde(default)]
     pub scene: Option<SceneId>,
+    /// Draw at this many times the size per axis and average down
+    /// (anti-aliasing), 1 to `MAX_SUPERSAMPLE`; None draws once.
+    #[serde(default)]
+    pub supersample: Option<u32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -349,6 +353,17 @@ pub struct ProjectResourceParams {
 pub struct ProjectAssetParams {
     pub project: ProjectRef,
     pub asset_id: Uuid,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectMorphWeightsParams {
+    pub project: ProjectRef,
+    /// A shape node with morph targets.
+    pub node_id: Uuid,
+    /// Expression values to use instead of the stored ones, per VRM group
+    /// node, for this read only. Names left out keep their stored value.
+    #[serde(default)]
+    pub expressions: std::collections::BTreeMap<Uuid, std::collections::BTreeMap<String, f32>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -694,6 +709,11 @@ pub enum AnimationTimelineOperation {
     RemovePlacement {
         placement: Uuid,
     },
+    /// Whether the placement keeps its last value past its end.
+    SetPlacementHold {
+        placement: Uuid,
+        hold: bool,
+    },
     SetTiming {
         #[serde(default)]
         fps: Option<u32>,
@@ -703,14 +723,30 @@ pub enum AnimationTimelineOperation {
 }
 
 /// One operation of `edit_camera_keys` (the historical wire name): record
-/// the node's base TRS and, for a camera, its fov; delete the keys at a time;
+/// the node's base TRS and, for a camera, its fov, one VRM expression or the
+/// node's active flag; delete the keys at a time;
 /// or move them to another time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {
-    Record { time_seconds: f64 },
-    Delete { time_seconds: f64 },
-    Move { from_seconds: f64, to_seconds: f64 },
+    Record {
+        time_seconds: f64,
+    },
+    RecordExpression {
+        time_seconds: f64,
+        expression: String,
+    },
+    /// Record whether the node is active (exported and shown) as a step key.
+    RecordActive {
+        time_seconds: f64,
+    },
+    Delete {
+        time_seconds: f64,
+    },
+    Move {
+        from_seconds: f64,
+        to_seconds: f64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -783,6 +819,16 @@ pub enum ProjectEdit {
         binding: String,
         operation: CameraKeyOperation,
     },
+    /// Solve the VRM group's node constraints, then simulate its spring
+    /// bones on that pose, over the timeline (at its fps, under its other
+    /// tracks), and put the result on the track `<group binding>.secondary`,
+    /// adding that Animator on the armature root. Baking again replaces the
+    /// clip. Constraints and springs it leaves out (another track already
+    /// rotates their nodes) are listed in the apply result's `warnings`.
+    BakeSecondaryMotion {
+        timeline: Uuid,
+        group: Uuid,
+    },
     MoveFolder {
         from: String,
         to: String,
@@ -797,6 +843,16 @@ pub enum ProjectEdit {
     SetNodeActive {
         node_id: Uuid,
         active: bool,
+    },
+    SetVrmExpressionWeight {
+        node_id: Uuid,
+        expression: String,
+        weight: f32,
+    },
+    SetMorphWeight {
+        node_id: Uuid,
+        index: usize,
+        weight: f32,
     },
     /// Attach (or with `null`, remove) the node's Animator binding.
     SetAnimator {
@@ -1108,6 +1164,10 @@ pub struct GltfImportParams {
     pub folder: String,
     #[serde(default = "default_true")]
     pub match_axes: bool,
+    /// A `.vrma`'s target: the VRM group node in the active scene its motion
+    /// is retargeted onto. Required for a `.vrma`, refused otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_target: Option<Uuid>,
 }
 
 fn default_true() -> bool {

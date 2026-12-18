@@ -159,7 +159,7 @@ fn minimal_required(
             "string",
             ParameterValues::Assets(assets.to_vec()),
         )],
-        ("Material", "mix") | ("MakeNamedMaterial", "mix") => vec![parameter(
+        ("Material" | "MakeNamedMaterial", "mix" | "add") => vec![parameter(
             "materials",
             "string",
             ParameterValues::Resources {

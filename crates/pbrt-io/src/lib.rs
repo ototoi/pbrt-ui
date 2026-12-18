@@ -15,8 +15,8 @@ pub use texture_types::texture_type_mismatches;
 pub use emit::spectrum_samples;
 pub use export::{
     ExportWarning, FramePoses, SequenceExport, asset_store_channel_paths, asset_store_paths,
-    export_project, export_warnings, program_asset_sha256, program_from_project, stage_assets,
-    stage_snapshot_assets, stage_snapshot_channels,
+    export_project, export_project_as, export_warnings, program_asset_sha256, program_from_project,
+    stage_assets, stage_snapshot_assets, stage_snapshot_channels,
 };
 pub use import::{
     ImportOptions, ImportReport, import_into, import_project, import_project_with_report,
@@ -27,7 +27,25 @@ pub use schema::check_exportable;
 pub use spectra::BUILTIN_SPECTRA;
 use std::path::{Path, PathBuf};
 /// Source revision used to check parser state and builtin spectrum behavior.
-pub const R4_SEMANTIC_TARGET: &str = "16b0aab6b518e541082423c03d63174436cd01de";
+pub const R4_SEMANTIC_TARGET: &str = "cc0b5c5ae45b55c11815a0dfa2348f872aa5fcb4";
+
+/// The renderer a scene.pbrt is written for. pbrt-r4 reads the `emissive`
+/// and `add` materials; pbrt-v4 gets glTF emission as an AreaLightSource.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    #[default]
+    PbrtR4,
+    PbrtV4,
+}
+
+impl Dialect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PbrtR4 => "pbrt_r4",
+            Self::PbrtV4 => "pbrt_v4",
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

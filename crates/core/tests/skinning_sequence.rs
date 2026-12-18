@@ -227,6 +227,7 @@ fn fixture() -> Fixture {
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Rotation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![
                 key(0.0, vec![0., 0., 0., 1.]),
@@ -266,6 +267,7 @@ fn fixture() -> Fixture {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 2.0,
+                hold: false,
             }],
         }],
     };

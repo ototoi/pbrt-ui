@@ -258,6 +258,27 @@
               "type": "boolean",
               "default": false
             },
+            "renderer": {
+              "enum": [
+                "pbrt",
+                "lit"
+              ],
+              "default": "pbrt",
+              "description": "Render Scene / Render View renderer: pbrt-r4, or the Lit preview at the Film resolution."
+            },
+            "lit_supersample": {
+              "description": "Lit renders and sequences draw this many times larger per axis and average down; null draws once.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "max_depth": {
               "type": "null",
               "description": "Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator."
@@ -502,7 +523,17 @@
     },
     "params.workspace.reset_layout": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "preset": {
+          "enum": [
+            "default",
+            "animation",
+            "render"
+          ],
+          "default": "default",
+          "description": "Dock arrangement: default, animation (tall Timeline) or render (wide Render panel)."
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -935,6 +966,10 @@
         "match_axes": {
           "type": "boolean",
           "default": true
+        },
+        "vrm_target": {
+          "type": "string",
+          "format": "uuid"
         }
       },
       "required": [
@@ -1426,6 +1461,19 @@
         "debug_ao": {
           "type": "boolean",
           "default": false
+        },
+        "supersample": {
+          "description": "Draw this many times larger per axis and average down; null draws once.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -2084,6 +2132,27 @@
                         "type": "object",
                         "properties": {
                           "kind": {
+                            "const": "set_placement_hold"
+                          },
+                          "placement": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "hold": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "placement",
+                          "hold"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
                             "const": "set_timing"
                           },
                           "fps": {
@@ -2146,6 +2215,45 @@
                         "type": "object",
                         "properties": {
                           "kind": {
+                            "const": "record_expression"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "expression": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds",
+                          "expression"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "const": "record_active"
+                          },
+                          "time_seconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "time_seconds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
                             "const": "delete"
                           },
                           "time_seconds": {
@@ -2189,6 +2297,28 @@
                   "timeline",
                   "binding",
                   "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "bake_secondary_motion"
+                  },
+                  "timeline": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "group": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "timeline",
+                  "group"
                 ],
                 "additionalProperties": false
               },
@@ -2268,6 +2398,61 @@
                   "kind",
                   "node_id",
                   "active"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "set_vrm_expression_weight"
+                  },
+                  "node_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expression": {
+                    "type": "string"
+                  },
+                  "weight": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "node_id",
+                  "expression",
+                  "weight"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "set_morph_weight"
+                  },
+                  "node_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "weight": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "node_id",
+                  "index",
+                  "weight"
                 ],
                 "additionalProperties": false
               },
@@ -4713,6 +4898,32 @@
       ],
       "additionalProperties": false
     },
+    "params.project.get_morph_weights": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project_ref"
+        },
+        "node_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expressions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "required": [
+        "project",
+        "node_id"
+      ],
+      "additionalProperties": false
+    },
     "params.project.get_cache": {
       "type": "object",
       "properties": {
@@ -6948,6 +7159,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.project.get_asset"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "project.get_morph_weights"
+            },
+            "params": {
+              "$ref": "#/$defs/params.project.get_morph_weights"
             }
           },
           "required": [

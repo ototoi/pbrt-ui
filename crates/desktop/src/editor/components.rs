@@ -37,6 +37,7 @@ pub fn title(kind: &str) -> (&'static str, IconName) {
         "object_definition" => ("Object Definition", IconName::Boxes),
         "animator" => ("Animator", IconName::Clapperboard),
         "skin" => ("Skin", IconName::Scan),
+        "vrm" => ("VRM", IconName::Scan),
         "bone" => ("Bone", IconName::Bone),
         _ => ("Component", IconName::Box),
     }

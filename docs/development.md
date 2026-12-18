@@ -73,7 +73,7 @@ The smoke tests drive the built binaries. Run `cargo build -p core -p cli -p mcp
 ```sh
 python3 scripts/project-control-smoke.py
 python3 scripts/mcp-smoke.py
-python3 scripts/project-render-control-smoke.py
+python3 scripts/project-render-control-smoke.py /absolute/path/to/pbrt-r4
 python3 scripts/project-render-smoke.py /absolute/path/to/pbrt-r4
 python3 scripts/distribution-smoke.py target/dist
 ```

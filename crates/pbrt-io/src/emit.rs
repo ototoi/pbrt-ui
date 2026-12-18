@@ -320,12 +320,15 @@ pub(crate) struct SequenceOverrides {
     pub scoped_injections: BTreeMap<NodeId, Vec<SequenceTransform>>,
     pub skip_transforms: BTreeSet<NodeId>,
     pub camera: Option<SequenceCamera>,
+    /// Keyed active flags at the frame start; others keep the node's own.
+    pub active: BTreeMap<NodeId, bool>,
 }
 
 /// The node traversal. `document`, `evaluated`, `store` and `assets` are the
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub preview: bool,
+    pub dialect: crate::Dialect,
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
     pub evaluated: &'a EvaluatedScene,
@@ -448,6 +451,48 @@ fn sanitize_name(label: &str) -> String {
         .to_owned()
 }
 
+/// The object definitions an ObjectInstance of this scene reaches, directly
+/// or through instances inside other reached definitions.
+fn used_definitions(view: &SceneView<'_>) -> std::collections::BTreeSet<project::ResourceId> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut pending: Vec<project::ResourceId> = view
+        .scene
+        .nodes
+        .values()
+        .filter_map(|node| match node.data {
+            NodeKind::Instance { definition } => Some(definition),
+            _ => None,
+        })
+        .collect();
+    while let Some(definition) = pending.pop() {
+        if !used.insert(definition) {
+            continue;
+        }
+        let Some(root) = view
+            .document
+            .resources
+            .get(&definition)
+            .and_then(|resource| resource.definition_scope)
+        else {
+            continue;
+        };
+        let mut nodes = vec![root];
+        while let Some(id) = nodes.pop() {
+            match view
+                .document
+                .definition_nodes
+                .get(&id)
+                .map(|node| &node.data)
+            {
+                Some(NodeKind::Scope { children, .. }) => nodes.extend(children),
+                Some(NodeKind::Instance { definition }) => pending.push(*definition),
+                _ => {}
+            }
+        }
+    }
+    used
+}
+
 /// The imagemaps without an image (New-menu ones before an image is chosen)
 /// that `view`'s export leaves out, so the scene still renders. Every
 /// resource is written, and every node of this scene and of the object
@@ -525,10 +570,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         Ok(Some(crate::mesh_uv::read_verified(record, &path)?))
     }
 
-    fn bind_normal_map_variant(
+    /// Binds, inside a new attribute block, the normal-map variant and/or
+    /// the material without its r4 emission (`surface`: the node's own
+    /// AreaLightSource replaces it).
+    fn bind_material_variant(
         &self,
         sink: &mut dyn Emission,
         material: &project::Resource,
+        mirrored: bool,
+        surface: bool,
     ) -> Result<(), Error> {
         sink.begin("AttributeBegin", false)?;
         sink.end_directive()?;
@@ -537,12 +587,30 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .values()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let (_, variant) = crate::gltf_export::mirrored_declarations(
-            material,
-            &self.resource_name(material.id),
-            &occupied,
-            self.channels,
-        );
+        let base = self.resource_name(material.id);
+        let mut variant = if surface {
+            crate::gltf_export::declarations(
+                material,
+                &base,
+                &occupied,
+                self.channels,
+                self.dialect,
+            )
+            .3
+            .unwrap_or_else(|| base.clone())
+        } else {
+            base.clone()
+        };
+        if mirrored {
+            let (_, names) = crate::gltf_export::mirrored_declarations(
+                material,
+                &base,
+                &occupied,
+                self.channels,
+                self.dialect,
+            );
+            variant = names[&variant].clone();
+        }
         sink.begin("NamedMaterial", false)?;
         sink.positional(&Token::Quoted(variant))?;
         sink.end_directive()
@@ -775,9 +843,15 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             .iter()
             .map(|resource| resource.id)
             .collect::<std::collections::BTreeSet<_>>();
+        let used = used_definitions(&self.view);
         for resource in in_dependency_order(resources, self.view.document) {
             check(self.cancelled)?;
             if skipped.contains(&resource.id) {
+                continue;
+            }
+            // A definition no ObjectInstance reaches (one unpacked into the
+            // scene, say) adds nothing; r4 would still build it.
+            if resource.kind == ResourceKind::ObjectDefinition && !used.contains(&resource.id) {
                 continue;
             }
             self.resource(sink, resource)?;
@@ -789,7 +863,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         match r.kind {
             ResourceKind::ObjectDefinition => self.object_definition(sink, r),
             ResourceKind::Material => {
-                if r.implementation == project::gltf_material::IMPLEMENTATION {
+                if project::gltf_material::is_gltf_like(&r.implementation) {
                     let occupied = self
                         .names
                         .values()
@@ -808,6 +882,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .0
                     };
@@ -846,6 +921,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .0
                         {
@@ -1109,6 +1185,22 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         Ok(())
     }
 
+    /// Whether the node is written: its keyed flag for this frame, else its
+    /// own. The preview also keeps an inactive node with an Animator, since
+    /// an active key may turn it on; the preview hides it while it is off.
+    fn is_active(&self, id: NodeId) -> bool {
+        self.sequence
+            .and_then(|sequence| sequence.active.get(&id).copied())
+            .unwrap_or_else(|| {
+                self.view.node(id).is_some_and(|node| {
+                    node.active
+                        || (self.preview
+                            && node.animator.is_some()
+                            && self.view.scene.nodes.contains_key(&id))
+                })
+            })
+    }
+
     pub fn node(&self, sink: &mut dyn Emission, id: NodeId) -> Result<(), Error> {
         check(self.cancelled)?;
         sink.checkpoint(id)?;
@@ -1124,7 +1216,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 return Ok(());
             }
         }
-        if !source.active {
+        if !self.is_active(id) {
             return Ok(());
         }
         if self.view.document.definition_nodes.contains_key(&id)
@@ -1142,7 +1234,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             owned_object: Some(owner),
             ..
         } = &source.data
-            && self.view.node(*owner).is_some_and(|node| !node.active)
+            && !self.is_active(*owner)
         {
             return Ok(());
         }
@@ -1350,7 +1442,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         MaterialBinding::Resource(resource) => {
                             self.view.resource(*resource).filter(|r| {
                                 r.kind == ResourceKind::Material
-                                    && r.implementation == project::gltf_material::IMPLEMENTATION
+                                    && project::gltf_material::is_gltf_like(&r.implementation)
                             })
                         }
                         _ => None,
@@ -1385,13 +1477,19 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                     }
                 };
                 let mirrored_transform = determinant(&self.evaluated.nodes[&id].transform) < 0.;
+                // pbrt-v4 has no emissive material, so every emission becomes
+                // a light; r4 lights only one-color emission, whose material
+                // then binds its surface. Instanced shapes cannot hold lights.
                 let area_light = gltf_material
                     .filter(|_| !self.preview)
                     .filter(|_| {
                         self.evaluated.nodes[&id].area_light.is_none()
                             && !self.view.document.definition_nodes.contains_key(&id)
                     })
-                    .and_then(crate::gltf_export::emissive);
+                    .and_then(|material| match self.dialect {
+                        crate::Dialect::PbrtV4 => crate::gltf_export::emissive(material),
+                        crate::Dialect::PbrtR4 => crate::gltf_export::constant_emissive(material),
+                    });
                 let wrapped_emission = area_light.is_some();
                 if wrapped_emission {
                     sink.begin("AttributeBegin", false)?;
@@ -1453,6 +1551,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             &self.resource_name(r.id),
                             &occupied,
                             self.channels,
+                            self.dialect,
                         )
                         .2
                     }
@@ -1469,8 +1568,18 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         (mirrored_transform ^ mirrored_uv)
                             && self.mirrored_materials.contains(&material.id)
                     });
-                    if let Some(material) = variant {
-                        self.bind_normal_map_variant(sink, material)?;
+                    // r4 carries glTF emission in the material; a node with its
+                    // own AreaLightSource keeps only that light, as pbrt-v4 does.
+                    let surface = !self.preview
+                        && self.dialect == crate::Dialect::PbrtR4
+                        && (wrapped_emission
+                            || self.evaluated.nodes[&id].area_light.is_some()
+                                && gltf_material
+                                    .and_then(crate::gltf_export::emissive)
+                                    .is_some());
+                    let bound = gltf_material.filter(|_| variant.is_some() || surface);
+                    if let Some(material) = bound {
+                        self.bind_material_variant(sink, material, variant.is_some(), surface)?;
                     }
                     sink.begin(
                         match entity {
@@ -1540,7 +1649,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         )?;
                     }
                     sink.end_directive()?;
-                    if variant.is_some() {
+                    if bound.is_some() {
                         sink.begin("AttributeEnd", false)?;
                         sink.end_directive()?;
                     }
@@ -2004,6 +2113,7 @@ mod tests {
             );
             let emitter = Emitter {
                 preview: false,
+                dialect: crate::Dialect::PbrtR4,
                 snapshot: None,
                 view,
                 evaluated: &evaluated,

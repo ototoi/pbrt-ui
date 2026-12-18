@@ -184,6 +184,7 @@ struct Fixture {
     core: CoreHandle,
     project: Value,
     timeline: AssetId,
+    shape: Value,
     renderer: PathBuf,
     capture: Option<PathBuf>,
 }
@@ -255,6 +256,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![key(0.0, vec![0.0, 0.0, 0.0]), key(3.0, vec![3.0, 0.0, 0.0])],
         }],
@@ -282,6 +284,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 3.0,
+                hold: false,
             }],
         }],
     };
@@ -347,6 +350,7 @@ fn fixture_with_renderer(with_capture: bool, renderer: Option<PathBuf>) -> Fixtu
         core,
         project,
         timeline: timeline_id,
+        shape: serde_json::to_value(shape_id).unwrap(),
         renderer,
         capture,
     }
@@ -951,4 +955,112 @@ fn project_export_uses_the_next_boundary_for_times_just_below_it() {
         "{translations:?}"
     );
     assert!((translations[1] - 1.0).abs() < 1e-6, "{translations:?}");
+}
+
+fn render_input_scenes(root: &Path, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            render_input_scenes(&path, found);
+        } else if path.extension().is_some_and(|e| e == "pbrt")
+            && path.ancestors().any(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("project-input-"))
+            })
+        {
+            found.push(std::fs::read_to_string(path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn project_render_writes_the_selected_timeline_at_the_playhead() {
+    let fixture = fixture(false);
+    let render = |fixture: &Fixture| {
+        let settings = call(&fixture.core, Method::RenderGetSettings, json!({}));
+        let job = call(
+            &fixture.core,
+            Method::ProjectRender,
+            json!({"project":fixture.project,"expected_settings_revision":settings["settings_revision"]}),
+        );
+        assert_eq!(wait(&fixture.core, &job)["state"], "succeeded");
+        let mut scenes = Vec::new();
+        render_input_scenes(fixture._temp.path(), &mut scenes);
+        scenes
+    };
+    // No timeline selected: the base pose, without motion samples.
+    let base = render(&fixture);
+    assert_eq!(base.len(), 1);
+    assert!(
+        !base[0].contains("ActiveTransform StartTime"),
+        "{}",
+        base[0]
+    );
+
+    call(
+        &fixture.core,
+        Method::AnimationSelectTimeline,
+        json!({"project":fixture.project,"timeline":fixture.timeline}),
+    );
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":fixture.project,"time_seconds":0.5}),
+    );
+    let scenes = render(&fixture);
+    let posed = scenes
+        .iter()
+        .find(|scene| *scene != &base[0])
+        .expect("a render at the playhead");
+    // One sample: the still has no motion blur.
+    assert!(!posed.contains("ActiveTransform EndTime"), "{posed}");
+    let translations = concat_translations(posed);
+    assert_eq!(translations.len(), 1, "{posed}");
+    assert!((translations[0] - 0.5).abs() < 1e-9, "{translations:?}");
+}
+
+#[test]
+fn active_keys_drop_a_node_from_the_frames_where_it_is_off() {
+    let mut fixture = fixture(false);
+    let apply = |fixture: &mut Fixture, edit: Value| {
+        call(
+            &fixture.core,
+            Method::ProjectApply,
+            json!({"project":fixture.project,"edits":[edit]}),
+        );
+        fixture.project =
+            call(&fixture.core, Method::ProjectGetState, json!({}))["context"]["project"].clone();
+    };
+    // On at 0 s, off at 1 s, on at 2 s; then the node itself is left off,
+    // so the keys also turn on a node that is inactive at rest.
+    for (time, active) in [(0.0, true), (1.0, false), (2.0, true)] {
+        let shape = fixture.shape.clone();
+        apply(
+            &mut fixture,
+            json!({"kind":"set_node_active","node_id":shape,"active":active}),
+        );
+        let timeline = fixture.timeline;
+        apply(
+            &mut fixture,
+            json!({"kind":"edit_camera_keys","timeline":timeline,"binding":"Actor",
+                   "operation":{"kind":"record_active","time_seconds":time}}),
+        );
+    }
+    let shape = fixture.shape.clone();
+    apply(
+        &mut fixture,
+        json!({"kind":"set_node_active","node_id":shape,"active":false}),
+    );
+    let output = fixture._temp.path().join("frames");
+    let job = start_sequence(&fixture, &output, "exr", Some((0, 3)));
+    assert_eq!(wait(&fixture.core, &job)["state"], "succeeded");
+    let written = (0..3)
+        .map(|frame| {
+            let path = find_named(fixture._temp.path(), &format!("frame_{frame:06}.pbrt")).unwrap();
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Shape \"sphere\"")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(written, [true, false, true]);
 }

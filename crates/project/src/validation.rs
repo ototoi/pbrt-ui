@@ -308,6 +308,39 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
 
 fn validate_node(doc: &ProjectDocument, node: &Node) -> Result<()> {
     revision(&node.edition)?;
+    // Definition nodes are checked in validate_definitions; an unpacked
+    // group carries the humanoid into its scene.
+    if let Some(vrm) = &node.vrm
+        && !doc.definition_nodes.contains_key(&node.id)
+    {
+        if !vrm.humanoid.contains_key("hips") {
+            return Err(invalid("VRM humanoid is missing required hips bone"));
+        }
+        let scene = doc
+            .scenes
+            .values()
+            .find(|scene| scene.nodes.contains_key(&node.id));
+        if let Some((bone, id)) = vrm
+            .humanoid
+            .iter()
+            .find(|(_, id)| !scene.is_some_and(|scene| scene.nodes.contains_key(id)))
+        {
+            return Err(invalid(format!(
+                "VRM humanoid bone `{bone}` references node {id} outside its scene"
+            )));
+        }
+        if let Some(scene) = scene {
+            let members = node_subtree(node.id, &scene.nodes);
+            validate_vrm_expressions(vrm, &members)?;
+        }
+    }
+    if node
+        .morph_weights
+        .as_ref()
+        .is_some_and(|weights| weights.iter().any(|weight| !weight.is_finite()))
+    {
+        return Err(invalid("morph weights must be finite"));
+    }
     if let Some(origin) = &node.origin {
         validate_origin(doc, origin)?;
     }
@@ -607,6 +640,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
             ));
         }
         let mut stack = vec![(root, 0usize)];
+        let mut definition_nodes = BTreeSet::new();
         while let Some((id, depth)) = stack.pop() {
             if depth > MAX_DEPTH {
                 return Err(ProjectError::ResourceLimit("project scope depth".into()));
@@ -616,6 +650,7 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                     "definition node has multiple owners or forms a cycle",
                 ));
             }
+            definition_nodes.insert(id);
             let node = doc
                 .definition_nodes
                 .get(&id)
@@ -663,11 +698,177 @@ fn validate_definitions(doc: &ProjectDocument) -> Result<()> {
                 _ => {}
             }
         }
+        // Any node of the definition may carry the VRM humanoid (a copied
+        // unpacked group sits below the new root); its bones stay inside.
+        for id in &definition_nodes {
+            let owner = &doc.definition_nodes[id];
+            let Some(vrm) = owner.vrm.as_ref() else {
+                continue;
+            };
+            if !vrm.humanoid.contains_key("hips") {
+                return Err(invalid("VRM humanoid is missing required hips bone"));
+            }
+            if let Some((bone, id)) = vrm
+                .humanoid
+                .iter()
+                .find(|(_, id)| !definition_nodes.contains(id))
+            {
+                return Err(invalid(format!(
+                    "VRM humanoid bone `{bone}` references node {id} outside its Object Definition"
+                )));
+            }
+            let members = node_subtree(*id, &doc.definition_nodes);
+            validate_vrm_expressions(vrm, &members)?;
+        }
     }
     if seen.len() != doc.definition_nodes.len() {
         return Err(invalid("unreachable definition nodes"));
     }
     Ok(())
+}
+
+fn validate_vrm_expressions(vrm: &crate::Vrm, members: &BTreeSet<NodeId>) -> Result<()> {
+    for (name, weight) in &vrm.expression_weights {
+        if !vrm.expressions.contains_key(name)
+            || !weight.is_finite()
+            || !(0.0..=1.0).contains(weight)
+        {
+            return Err(invalid("VRM expression weight is invalid"));
+        }
+    }
+    for expression in vrm.expressions.values() {
+        for bind in &expression.binds {
+            if !members.contains(&bind.node) {
+                return Err(invalid(
+                    "VRM expression bind references a node outside its definition or scene",
+                ));
+            }
+            if !bind.weight.is_finite() {
+                return Err(invalid("VRM morph bind weight must be finite"));
+            }
+        }
+    }
+    if let Some(spring_bone) = &vrm.spring_bone {
+        validate_vrm_spring_bone(spring_bone, members)?;
+    }
+    for constraint in &vrm.node_constraints {
+        if !members.contains(&constraint.node) || !members.contains(&constraint.source) {
+            return Err(invalid(
+                "VRM node constraint references a node outside its definition or scene",
+            ));
+        }
+        let axis_ok = |axis: &[f64; 3]| {
+            axis.iter().all(|v| v.is_finite())
+                && (axis.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-6
+        };
+        let kind_ok = match &constraint.kind {
+            crate::NodeConstraintKind::Rotation => true,
+            crate::NodeConstraintKind::Roll { axis } | crate::NodeConstraintKind::Aim { axis } => {
+                axis_ok(axis)
+            }
+        };
+        if constraint.node == constraint.source
+            || !kind_ok
+            || !(0.0..=1.0).contains(&constraint.weight)
+        {
+            return Err(invalid("VRM node constraint settings are invalid"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_vrm_spring_bone(
+    spring_bone: &crate::VrmSpringBone,
+    members: &BTreeSet<NodeId>,
+) -> Result<()> {
+    let finite = |values: &[f64]| values.iter().all(|v| v.is_finite());
+    for collider in &spring_bone.colliders {
+        if !members.contains(&collider.node) {
+            return Err(invalid(
+                "VRM spring collider references a node outside its definition or scene",
+            ));
+        }
+        let valid = match &collider.shape {
+            crate::SpringShape::Sphere { offset, radius } => {
+                finite(offset) && radius.is_finite() && *radius >= 0.0
+            }
+            crate::SpringShape::Capsule {
+                offset,
+                radius,
+                tail,
+            } => finite(offset) && finite(tail) && radius.is_finite() && *radius >= 0.0,
+        };
+        if !valid {
+            return Err(invalid("VRM spring collider shape is invalid"));
+        }
+    }
+    if spring_bone
+        .collider_groups
+        .iter()
+        .flatten()
+        .any(|index| *index >= spring_bone.colliders.len())
+    {
+        return Err(invalid("VRM spring collider group index is out of range"));
+    }
+    for spring in &spring_bone.springs {
+        if spring.joints.len() < 2 {
+            return Err(invalid("a VRM spring needs at least two joints"));
+        }
+        if spring
+            .collider_groups
+            .iter()
+            .any(|index| *index >= spring_bone.collider_groups.len())
+        {
+            return Err(invalid("VRM spring collider group is out of range"));
+        }
+        if spring
+            .center
+            .is_some_and(|center| !members.contains(&center))
+        {
+            return Err(invalid(
+                "VRM spring center references a node outside its definition or scene",
+            ));
+        }
+        for joint in &spring.joints {
+            if !members.contains(&joint.node) {
+                return Err(invalid(
+                    "VRM spring joint references a node outside its definition or scene",
+                ));
+            }
+            if !finite(&[
+                joint.hit_radius,
+                joint.stiffness,
+                joint.gravity_power,
+                joint.drag_force,
+            ]) || !finite(&joint.gravity_dir)
+                || joint.hit_radius < 0.0
+                || joint.stiffness < 0.0
+                || joint.gravity_power < 0.0
+                || !(0.0..=1.0).contains(&joint.drag_force)
+            {
+                return Err(invalid("VRM spring joint settings are invalid"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn node_subtree(root: NodeId, nodes: &BTreeMap<NodeId, Node>) -> BTreeSet<NodeId> {
+    let mut result = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !result.insert(id) {
+            continue;
+        }
+        if let Some(Node {
+            data: NodeKind::Scope { children, .. },
+            ..
+        }) = nodes.get(&id)
+        {
+            stack.extend(children.iter().copied());
+        }
+    }
+    result
 }
 
 fn validate_owned_object(

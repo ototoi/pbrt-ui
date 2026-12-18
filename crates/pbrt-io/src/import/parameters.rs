@@ -120,7 +120,7 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 }
                 "string"
                     if p.name == "materials"
-                        && implementation == "mix"
+                        && matches!(implementation, "mix" | "add")
                         && matches!(d.name.as_str(), "Material" | "MakeNamedMaterial") =>
                 {
                     ParameterValues::Resources {

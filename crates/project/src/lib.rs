@@ -19,12 +19,17 @@ pub mod light_from_transforms;
 pub mod math;
 pub mod mesh_arrays;
 mod model;
+mod morph;
+pub mod mtoon_material;
+pub mod node_constraint;
 mod payload;
 pub mod presets;
 mod references;
+pub mod secondary_motion;
 mod session;
 pub mod skinning;
 mod spectrum_data;
+pub mod spring_bone;
 mod store;
 mod temp_stage;
 pub use temp_stage::{Stage, jobs_tempdir_in, viewer_tempdir_in};
@@ -32,6 +37,7 @@ pub mod transform_parents;
 pub mod transform_trs;
 pub use store::meta_v2;
 mod validation;
+pub mod vrma;
 
 /// Flush `path` to disk: a file's data, or a directory's entries after a
 /// create or rename. Windows cannot open a directory as a `File` (and NTFS
@@ -54,6 +60,7 @@ pub use evaluator::{
 pub use history::{History, HistoryEntry, OperationLabel};
 pub use light_from_transforms::fold_light_from_transforms;
 pub use model::*;
+pub use morph::{apply_morph, effective_morph_weights};
 pub use payload::PayloadLease;
 pub use protocol::Revision;
 pub use references::{ReferenceIndex, ReferenceLocation, ReferenceVia};

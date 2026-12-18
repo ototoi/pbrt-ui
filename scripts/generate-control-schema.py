@@ -58,7 +58,7 @@ def generate():
     vec3={'type':'array','items':{'type':'number'},'minItems':3,'maxItems':3}
     size={'type':'array','items':{'type':'integer','minimum':1,'maximum':8192},'minItems':2,'maxItems':2}
     camera=obj({'eye':vec3,'target':vec3,'up':vec3,'projection':{'const':'perspective'},'fov_y_degrees':{'type':'number','exclusiveMinimum':0.1,'exclusiveMaximum':179},'near':{'type':'number','exclusiveMinimum':0},'far':{'type':'number','exclusiveMinimum':0},'mirror':{'type':'boolean'}},['eye','target','up','projection','fov_y_degrees','near','far'])
-    settings=obj({'samples_per_pixel':{'description':'Optional final-render sample count; null uses the scene Sampler.','anyOf':[{'type':'integer','minimum':1,'maximum':1048576},{'type':'null'}]},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'gpu':{'type':'boolean','default':False},'max_depth':{'type':'null','description':'Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator.'}},['samples_per_pixel','threads','max_depth'])
+    settings=obj({'samples_per_pixel':{'description':'Optional final-render sample count; null uses the scene Sampler.','anyOf':[{'type':'integer','minimum':1,'maximum':1048576},{'type':'null'}]},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'gpu':{'type':'boolean','default':False},'renderer':{'enum':['pbrt','lit'],'default':'pbrt','description':'Render Scene / Render View renderer: pbrt-r4, or the Lit preview at the Film resolution.'},'lit_supersample':{'description':'Lit renders and sequences draw this many times larger per axis and average down; null draws once.','anyOf':[{'type':'integer','minimum':1,'maximum':4},{'type':'null'}]},'max_depth':{'type':'null','description':'Deprecated compatibility field; must be null. Final render depth comes from the scene Integrator.'}},['samples_per_pixel','threads','max_depth'])
     display_mode={'enum':['solid','normal','wireframe','lit']}
     view_state=obj({'camera':camera,'size':size,'mode':display_mode,'time':{'const':0,'default':0}},['camera','size','mode'])
     parameter_schemas.update({
@@ -67,7 +67,7 @@ def generate():
         'render.ipr_set':obj({'enabled':{'type':'boolean'},'settings':obj({'samples_per_pixel':{'type':'integer','minimum':1,'maximum':256},'threads':nullable({'type':'integer','minimum':1,'maximum':1024}),'max_depth':nullable({'type':'integer','minimum':1,'maximum':1024}),'debounce_ms':{'type':'integer','minimum':10,'maximum':5000}},['samples_per_pixel','threads','max_depth','debounce_ms'])},['enabled','settings']),
         'artifact.get':obj({'artifact_id':identifier},['artifact_id']),
         'artifact.export':obj({'artifact_id':identifier,'absolute_path':{'type':'string','pattern':'^/'},'overwrite':{'type':'boolean','default':False}},['artifact_id','absolute_path']),
-        'workspace.reset_layout':obj({}),
+        'workspace.reset_layout':obj({'preset':{'enum':['default','animation','render'],'default':'default','description':'Dock arrangement: default, animation (tall Timeline) or render (wide Render panel).'}}),
     })
     project_ref = obj({'project_id': identifier, 'revision': ref('counter'), 'activation': ref('counter')}, ['project_id', 'revision', 'activation'])
     context = obj({'activation': ref('counter'), 'project': nullable(project_ref)}, ['activation', 'project'])
@@ -98,10 +98,13 @@ def generate():
         obj({'kind': {'const': 'place_clip'}, 'binding': text, 'clip': identifier, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'clip', 'start_seconds']),
         obj({'kind': {'const': 'move_placement'}, 'placement': identifier, 'binding': text, 'start_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'placement', 'binding', 'start_seconds']),
         obj({'kind': {'const': 'remove_placement'}, 'placement': identifier}, ['kind', 'placement']),
+        obj({'kind': {'const': 'set_placement_hold'}, 'placement': identifier, 'hold': {'type': 'boolean'}}, ['kind', 'placement', 'hold']),
         obj({'kind': {'const': 'set_timing'}, 'fps': {'type': 'integer', 'minimum': 1}, 'duration_seconds': {'type': 'number', 'minimum': 0}}, ['kind']),
     ]}
     camera_key_operation = {'oneOf': [
         obj({'kind': {'const': 'record'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
+        obj({'kind': {'const': 'record_expression'}, 'time_seconds': {'type': 'number', 'minimum': 0}, 'expression': {'type': 'string', 'minLength': 1}}, ['kind', 'time_seconds', 'expression']),
+        obj({'kind': {'const': 'record_active'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
         obj({'kind': {'const': 'delete'}, 'time_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'time_seconds']),
         obj({'kind': {'const': 'move'}, 'from_seconds': {'type': 'number', 'minimum': 0}, 'to_seconds': {'type': 'number', 'minimum': 0}}, ['kind', 'from_seconds', 'to_seconds']),
     ]}
@@ -133,10 +136,13 @@ def generate():
         obj({'kind':{'const':'create_animation_timeline'},'id':identifier,'location':text},['kind','location']),
         obj({'kind':{'const':'edit_animation_timeline'},'timeline':identifier,'operation':timeline_operation},['kind','timeline','operation']),
         obj({'kind':{'const':'edit_camera_keys'},'timeline':identifier,'binding':text,'operation':camera_key_operation},['kind','timeline','binding','operation']),
+        obj({'kind':{'const':'bake_secondary_motion'},'timeline':identifier,'group':identifier},['kind','timeline','group']),
         obj({'kind':{'const':'move_folder'},'from':text,'to':text},['kind','from','to']),
         obj({'kind':{'const':'delete_folder'},'path':text},['kind','path']),
         obj({'kind':{'const':'rename_node'},'node_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','node_id','label']),
         obj({'kind':{'const':'set_node_active'},'node_id':identifier,'active':{'type':'boolean'}},['kind','node_id','active']),
+        obj({'kind':{'const':'set_vrm_expression_weight'},'node_id':identifier,'expression':text,'weight':{'type':'number','minimum':0,'maximum':1}},['kind','node_id','expression','weight']),
+        obj({'kind':{'const':'set_morph_weight'},'node_id':identifier,'index':{'type':'integer','minimum':0},'weight':{'type':'number','minimum':0,'maximum':1}},['kind','node_id','index','weight']),
         obj({'kind':{'const':'rename_resource'},'resource_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','resource_id','label']),
         obj({'kind':{'const':'set_texture_value_type'},'resource_id':identifier,'value':{'enum':['float','spectrum']}},['kind','resource_id','value']),
         obj({'kind':{'const':'set_transform'},'node_id':identifier,'value':transform},['kind','node_id','value']),
@@ -178,7 +184,7 @@ def generate():
         'project.import':obj({**switch,'source_path':text,'destination':nullable(text)},['expected_current','source_path']),
         'project.import_scene':obj({**common_project,'source_path':text,'folder':nullable(text)},['project','source_path']),
         'project.import_resource':obj({**common_project,'source_path':text,'folder':text},['project','source_path','folder']),
-        'project.import_gltf':obj({**common_project,'source_path':text,'folder':text,'match_axes':{'type':'boolean','default':True}},['project','source_path']),
+        'project.import_gltf':obj({**common_project,'source_path':text,'folder':text,'match_axes':{'type':'boolean','default':True},'vrm_target':identifier},['project','source_path']),
         'project.open':obj({**switch,'path':text},['expected_current','path']),
         'project.create':obj({**switch,'path':text,'title':text,
                                'coordinate_system':nullable(obj({'up':{'enum':['+X','-X','+Y','-Y','+Z','-Z']},'handedness':{'enum':['left','right']}},[]))},
@@ -189,7 +195,7 @@ def generate():
         'project.preview':obj({**common_project,'destination':text,'store':nullable(text),'stage_assets':{'type':'boolean','default':True}},['project','destination']),
         'project.preview_transforms':obj({**common_project,'base_revision':ref('counter'),'pose_generation':{'type':'integer','minimum':0}},['project','base_revision']),
         'project.render':obj({**common_project,'expected_settings_revision':ref('counter'),'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']})},['project','expected_settings_revision']),
-        'project.capture':obj({**common_project,'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']}),'debug_albedo':{'type':'boolean','default':False},'debug_ao':{'type':'boolean','default':False}},['project']),
+        'project.capture':obj({**common_project,'view':nullable(view_state),'scene':nullable(identifier),'camera':nullable({'enum':['scene','view']}),'debug_albedo':{'type':'boolean','default':False},'debug_ao':{'type':'boolean','default':False},'supersample':{'description':'Draw this many times larger per axis and average down; null draws once.','anyOf':[{'type':'integer','minimum':1,'maximum':4},{'type':'null'}]}},['project']),
         'project.pick':obj({**common_project,'view':nullable(view_state),'scene':nullable(identifier),'normalized_xy':{'type':'array','items':{'type':'number','minimum':0,'maximum':1},'minItems':2,'maxItems':2}},['project','normalized_xy']),
         'project.apply':obj({**common_project,'edits':{'type':'array','items':edit,'minItems':1,'maxItems':64},'capture':nullable(obj({'view':nullable(view_state)}))},['project','edits']),
         'project.undo':obj(common_project,['project']),
@@ -204,6 +210,7 @@ def generate():
         'project.get_node':obj({**common_project,'node_id':identifier},['project','node_id']),
         'project.get_resource':obj({**common_project,'resource_id':identifier},['project','resource_id']),
         'project.get_asset':obj({**common_project,'asset_id':identifier},['project','asset_id']),
+        'project.get_morph_weights':obj({**common_project,'node_id':identifier,'expressions':{'type':'object','additionalProperties':{'type':'object','additionalProperties':{'type':'number'}}}},['project','node_id']),
         'project.get_cache':obj({**common_project,'item':identifier,'key':text},['project','item','key']),
         'project.put_cache':obj({**common_project,'item':identifier,'key':text,
             'kind':{'enum':['thumbnail','preview']},'media_type':text,

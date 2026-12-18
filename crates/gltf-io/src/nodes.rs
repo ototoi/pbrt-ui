@@ -282,7 +282,7 @@ fn own_children(
     document: &gltf::Document,
     meshes: &BTreeMap<(usize, usize), AssetId>,
     materials: &BTreeMap<usize, ResourceId>,
-    _warn: &mut Vec<ImportDiagnostic>,
+    warn: &mut Vec<ImportDiagnostic>,
     nodes: &mut BTreeMap<NodeId, Node>,
     basis: &BasisChange,
 ) -> (Vec<Node>, Vec<NodeId>) {
@@ -398,19 +398,22 @@ fn own_children(
         }
     }
     if let Some(light) = source.light() {
+        // glTF gives candela (point, spot) or lux (directional); pbrt's
+        // scale is radiometric, 683 lm/W apart.
+        let photometric_scale = |intensity: f32| intensity as f64 / 683.;
         let (implementation, mut params) = match light.kind() {
             gltf::khr_lights_punctual::Kind::Point => (
                 "point",
                 vec![
                     rgb("I", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                 ],
             ),
             gltf::khr_lights_punctual::Kind::Directional => (
                 "distant",
                 vec![
                     rgb("L", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                 ],
             ),
             gltf::khr_lights_punctual::Kind::Spot {
@@ -420,7 +423,7 @@ fn own_children(
                 "spot",
                 vec![
                     rgb("I", light.color()),
-                    Parameter::floats("scale", [light.intensity() as f64]),
+                    Parameter::floats("scale", [photometric_scale(light.intensity())]),
                     Parameter::floats("coneangle", [outer_cone_angle.to_degrees() as f64]),
                     Parameter::floats(
                         "conedelta",
@@ -485,6 +488,26 @@ fn own_children(
                     pose: None,
                 },
             );
+            let mut shape = shape;
+            let source_weights = document.as_json().nodes[source.index()].weights.clone();
+            let mesh_weights = document.as_json().meshes[gltf_mesh.index()].weights.clone();
+            let defaults = source_weights.or(mesh_weights);
+            if let Some(weights) = defaults {
+                let target_count = primitive.morph_targets().len();
+                if weights.len() == target_count && weights.iter().all(|value| value.is_finite()) {
+                    shape.morph_weights = Some(weights);
+                } else {
+                    warn.push(warning(
+                        "gltf_morph_weights_invalid",
+                        "Morph weight count or value is invalid; default weights were skipped.",
+                    ));
+                    if target_count > 0 {
+                        shape.morph_weights = Some(vec![0.0; target_count]);
+                    }
+                }
+            } else if primitive.morph_targets().len() > 0 {
+                shape.morph_weights = Some(vec![0.0; primitive.morph_targets().len()]);
+            }
             shape_ids.push(shape.id);
             primitive_children.push(shape);
             children.push(Node::new(

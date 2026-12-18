@@ -5,6 +5,9 @@ mod meshes;
 mod nodes;
 mod skins;
 mod source;
+mod vrma;
+
+pub use vrma::prepare_vrma;
 
 use std::path::Path;
 
@@ -34,6 +37,10 @@ pub enum GltfError {
     Io(#[from] std::io::Error),
     #[error("glTF import cancelled")]
     Cancelled,
+    #[error("VRM 0.x is not supported; use a VRM 1.0 file")]
+    VrmZeroUnsupported,
+    #[error("VRMA import: {0}")]
+    Vrma(String),
 }
 
 pub fn axis_conversion(target: project::CoordinateSystem) -> [f64; 16] {
@@ -56,12 +63,33 @@ pub fn prepare(
     }
     let bytes = std::fs::read(source)?;
     let mut diagnostics = Vec::new();
-    let gltf = parse(&bytes, &mut diagnostics)?;
+    let (gltf, raw_json) = parse(&bytes, &mut diagnostics)?;
+    if vrma::is_vrma(&raw_json) {
+        return Err(GltfError::Vrma(
+            "a .vrma is a motion; import it onto a VRM model (vrm_target)".into(),
+        ));
+    }
+    if source
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("vrm"))
+        && raw_json.pointer("/extensions/VRMC_vrm").is_none()
+    {
+        diagnostics.push(project::ImportDiagnostic::warning(
+            "vrm_extension_missing",
+            ".vrm file does not contain VRMC_vrm; imported as ordinary glTF.",
+            None,
+        ));
+    }
     let supported = [
         "KHR_lights_punctual",
         "KHR_texture_transform",
         "KHR_materials_emissive_strength",
         "KHR_mesh_quantization",
+        "VRMC_vrm",
+        "VRMC_materials_mtoon",
+        "VRMC_springBone",
+        "VRMC_node_constraint",
     ];
     let required = gltf
         .document
@@ -131,9 +159,28 @@ pub fn prepare(
             "Default"
         });
         let location = namer.take(&format!("{title}/Materials"), label, "material");
-        let parameters =
+        let raw_material = raw_json.pointer(&format!(
+            "/materials/{}",
+            material.index().unwrap_or(usize::MAX)
+        ));
+        let mtoon =
+            raw_material.and_then(|value| value.pointer("/extensions/VRMC_materials_mtoon"));
+        let mut parameters =
             materials::material_parameters(&material, &image_assets, &mut diagnostics)?;
-        project::gltf_material::validate(&parameters)?;
+        if let Some(mtoon) = mtoon {
+            parameters.retain(|parameter| {
+                !matches!(
+                    parameter.name.as_str(),
+                    project::gltf_material::METALLIC
+                        | project::gltf_material::ROUGHNESS
+                        | project::gltf_material::METALLIC_ROUGHNESS_MAP
+                )
+            });
+            materials::append_mtoon_parameters(mtoon, &raw_json, &image_assets, &mut parameters);
+            project::mtoon_material::validate(&parameters)?;
+        } else {
+            project::gltf_material::validate(&parameters)?;
+        }
         document.resources.insert(
             id,
             project::Resource {
@@ -143,7 +190,12 @@ pub fn prepare(
                 edition: project::Revision::initial(),
                 kind: project::ResourceKind::Material,
                 texture_value_type: None,
-                implementation: project::gltf_material::IMPLEMENTATION.into(),
+                implementation: if mtoon.is_some() {
+                    project::mtoon_material::IMPLEMENTATION
+                } else {
+                    project::gltf_material::IMPLEMENTATION
+                }
+                .into(),
                 parameters,
                 definition_scope: None,
                 declared_in: None,
@@ -158,10 +210,24 @@ pub fn prepare(
         .unwrap_or_else(axis::BasisChange::identity);
     let mut mesh_assets = std::collections::BTreeMap::new();
     for gltf_mesh in gltf.document.meshes() {
+        let target_names = raw_json
+            .pointer(&format!("/meshes/{}/extras/targetNames", gltf_mesh.index()))
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         for primitive in gltf_mesh.primitives() {
-            if let Some(value) =
-                meshes::primitive_mesh_with_basis(&primitive, &buffers, &mut diagnostics, &basis)
-            {
+            if let Some(value) = meshes::primitive_mesh_with_basis_and_names(
+                &primitive,
+                &buffers,
+                &mut diagnostics,
+                &basis,
+                &target_names,
+            ) {
                 let mut data = Vec::new();
                 mesh::encode(&value, &mut data)?;
                 let id = project::AssetId::new();
@@ -246,6 +312,14 @@ pub fn prepare(
         };
         let (mut resource, mut root) =
             nodes::object_definition(label.clone(), built.roots, &mut built.nodes);
+        if scene_index == 0 && raw_json.pointer("/extensions/VRMC_vrm").is_some() {
+            let mut vrm = read_vrm(&raw_json, &built.node_map, &built.shapes, &mut diagnostics)?;
+            vrm.spring_bone =
+                read_spring_bone(&raw_json, &built.node_map, &basis, &mut diagnostics);
+            vrm.node_constraints =
+                read_node_constraints(&raw_json, &built.node_map, &basis, &mut diagnostics);
+            root.vrm = Some(vrm);
+        }
         root.animator = Some(project::Animator {
             binding: title.clone(),
         });
@@ -279,7 +353,10 @@ pub fn prepare(
 }
 
 /// Pointer channels are filtered because this import stage only supports node TRS.
-fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf::Gltf, GltfError> {
+fn parse(
+    bytes: &[u8],
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Result<(gltf::Gltf, serde_json::Value), GltfError> {
     let parse_error = |e: &dyn std::fmt::Display| GltfError::Parse(e.to_string());
     let (json, blob) = if bytes.starts_with(b"glTF") {
         let glb = gltf::Glb::from_slice(bytes).map_err(|e| parse_error(&e))?;
@@ -289,6 +366,63 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
     };
     let mut value: serde_json::Value =
         serde_json::from_slice(&json).map_err(|e| parse_error(&e))?;
+    let used = value
+        .pointer("/extensionsUsed")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if used.iter().any(|name| name.as_str() == Some("VRM")) {
+        return Err(GltfError::VrmZeroUnsupported);
+    }
+    if value.pointer("/extensions/VRMC_vrm").is_some() {
+        let spec = value
+            .pointer("/extensions/VRMC_vrm/specVersion")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !spec.starts_with("1.") {
+            return Err(GltfError::Parse(format!(
+                "unsupported VRM specVersion `{spec}`"
+            )));
+        }
+    }
+    if value.pointer("/extensions/VRMC_vrm/lookAt").is_some()
+        || value.pointer("/extensions/VRMC_vrm/firstPerson").is_some()
+    {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_features_skipped",
+            "VRM lookAt and firstPerson settings are not supported and were skipped.",
+            None,
+        ));
+    }
+    if value
+        .pointer("/extensions/VRMC_vrm/meta/thumbnailImage")
+        .is_some()
+    {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_thumbnail_skipped",
+            "VRM meta thumbnailImage was skipped.",
+            None,
+        ));
+    }
+    if let Some(meta) = value.pointer("/extensions/VRMC_vrm/meta") {
+        let concern = meta
+            .get("creditNotation")
+            .and_then(serde_json::Value::as_str)
+            == Some("required")
+            || meta.get("modification").and_then(serde_json::Value::as_str) == Some("prohibited")
+            || meta
+                .get("allowRedistribution")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            || meta
+                .get("commercialUsage")
+                .and_then(serde_json::Value::as_str)
+                == Some("personalNonProfit");
+        if concern {
+            warn.push(project::ImportDiagnostic::warning("vrm_license_restrictions", "VRM license metadata requires credit or restricts modification, redistribution, or commercial use; review the model's license.", None));
+        }
+    }
+    let original = value.clone();
     let accessor_count = value
         .get("accessors")
         .and_then(serde_json::Value::as_array)
@@ -406,9 +540,409 @@ fn parse(bytes: &[u8], warn: &mut Vec<project::ImportDiagnostic>) -> Result<gltf
         }
     }
     let root: gltf::json::Root = serde_json::from_value(value).map_err(|e| parse_error(&e))?;
-    Ok(gltf::Gltf {
-        document: gltf::Document::from_json_without_validation(root),
-        blob,
+    Ok((
+        gltf::Gltf {
+            document: gltf::Document::from_json_without_validation(root),
+            blob,
+        },
+        original,
+    ))
+}
+
+fn read_vrm(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+    shapes: &std::collections::BTreeMap<usize, Vec<project::NodeId>>,
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Result<project::Vrm, GltfError> {
+    let extension = value
+        .pointer("/extensions/VRMC_vrm")
+        .ok_or_else(|| GltfError::Parse("VRMC_vrm extension is missing".into()))?;
+    let spec_version = extension
+        .get("specVersion")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut humanoid = std::collections::BTreeMap::new();
+    if let Some(bones) = extension
+        .pointer("/humanoid/humanBones")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (name, entry) in bones {
+            let index = entry
+                .get("node")
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v as usize)
+                .ok_or_else(|| {
+                    GltfError::Parse(format!("VRM humanoid bone `{name}` has no valid node"))
+                })?;
+            let id = node_map.get(&index).copied().ok_or_else(|| {
+                GltfError::Parse(format!(
+                    "VRM humanoid bone `{name}` references a node outside the imported scene"
+                ))
+            })?;
+            humanoid.insert(name.clone(), id);
+        }
+    }
+    let meta = extension.get("meta").cloned().unwrap_or_default();
+    let strings = |key: &str| {
+        meta.get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let optional_string = |key: &str| {
+        meta.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let optional_bool = |key: &str| meta.get(key).and_then(serde_json::Value::as_bool);
+    let metadata = project::VrmMeta {
+        name: optional_string("name"),
+        version: optional_string("version"),
+        authors: strings("authors"),
+        copyright_information: optional_string("copyrightInformation"),
+        contact_information: optional_string("contactInformation"),
+        references: strings("references"),
+        third_party_licenses: optional_string("thirdPartyLicenses"),
+        license_url: optional_string("licenseUrl"),
+        other_license_url: optional_string("otherLicenseUrl"),
+        avatar_permission: optional_string("avatarPermission"),
+        allow_excessively_violent_usage: optional_bool("allowExcessivelyViolentUsage"),
+        allow_excessively_sexual_usage: optional_bool("allowExcessivelySexualUsage"),
+        commercial_usage: optional_string("commercialUsage"),
+        allow_political_or_religious_usage: optional_bool("allowPoliticalOrReligiousUsage"),
+        allow_antisocial_or_hate_usage: optional_bool("allowAntisocialOrHateUsage"),
+        credit_notation: optional_string("creditNotation"),
+        allow_redistribution: optional_bool("allowRedistribution"),
+        modification: optional_string("modification"),
+    };
+    let mut expressions = std::collections::BTreeMap::new();
+    let expression_root = extension.get("expressions").cloned().unwrap_or_default();
+    for category in ["preset", "custom"] {
+        let Some(entries) = expression_root
+            .get(category)
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in entries {
+            let mut binds = Vec::new();
+            if let Some(source_binds) = entry
+                .get("morphTargetBinds")
+                .and_then(serde_json::Value::as_array)
+            {
+                for bind in source_binds {
+                    let Some(source_node) = bind
+                        .get("node")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize)
+                    else {
+                        continue;
+                    };
+                    let Some(index) = bind
+                        .get("index")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize)
+                    else {
+                        continue;
+                    };
+                    let weight = bind
+                        .get("weight")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(1.0) as f32;
+                    let Some(ids) = shapes.get(&source_node) else {
+                        continue;
+                    };
+                    for id in ids {
+                        binds.push(project::MorphBind {
+                            node: *id,
+                            index,
+                            weight,
+                        });
+                    }
+                }
+            }
+            if entry
+                .get("materialColorBinds")
+                .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+                || entry
+                    .get("textureTransformBinds")
+                    .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+            {
+                warn.push(project::ImportDiagnostic::warning("vrm_expression_binds_skipped", format!("VRM expression `{name}` material color and texture transform binds are not supported and were skipped."), None));
+            }
+            expressions.insert(
+                name.clone(),
+                project::VrmExpression {
+                    binds,
+                    is_binary: entry
+                        .get("isBinary")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    override_blink: entry
+                        .get("overrideBlink")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("none")
+                        .to_owned(),
+                    override_look_at: entry
+                        .get("overrideLookAt")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("none")
+                        .to_owned(),
+                    override_mouth: entry
+                        .get("overrideMouth")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("none")
+                        .to_owned(),
+                },
+            );
+        }
+    }
+    Ok(project::Vrm {
+        spec_version,
+        humanoid,
+        meta: metadata,
+        expressions,
+        expression_weights: std::collections::BTreeMap::new(),
+        spring_bone: None,
+        node_constraints: Vec::new(),
+    })
+}
+
+/// Every node's `VRMC_node_constraint` 1.0, with nodes resolved and axes in
+/// the import's basis. One naming a node outside the imported scene, or
+/// with an unknown kind or axis, is skipped with a warning.
+fn read_node_constraints(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+    basis: &axis::BasisChange,
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Vec<project::NodeConstraint> {
+    use serde_json::Value;
+    let nodes = value
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let axis = |name: &str| -> Option<[f64; 3]> {
+        Some(match name {
+            "X" | "PositiveX" => [1.0, 0.0, 0.0],
+            "Y" | "PositiveY" => [0.0, 1.0, 0.0],
+            "Z" | "PositiveZ" => [0.0, 0.0, 1.0],
+            "NegativeX" => [-1.0, 0.0, 0.0],
+            "NegativeY" => [0.0, -1.0, 0.0],
+            "NegativeZ" => [0.0, 0.0, -1.0],
+            _ => return None,
+        })
+    };
+    let mut constraints = Vec::new();
+    let mut skipped = 0usize;
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(constraint) = node.pointer("/extensions/VRMC_node_constraint/constraint") else {
+            continue;
+        };
+        let read = || -> Option<project::NodeConstraint> {
+            let (name, body) = constraint.as_object()?.iter().next()?;
+            let kind = match name.as_str() {
+                "rotation" => project::NodeConstraintKind::Rotation,
+                "roll" => project::NodeConstraintKind::Roll {
+                    axis: basis.vector(axis(body.get("rollAxis")?.as_str()?)?),
+                },
+                "aim" => project::NodeConstraintKind::Aim {
+                    axis: basis.vector(axis(body.get("aimAxis")?.as_str()?)?),
+                },
+                _ => return None,
+            };
+            let source = body.get("source")?.as_u64()? as usize;
+            Some(project::NodeConstraint {
+                node: *node_map.get(&index)?,
+                source: *node_map.get(&source)?,
+                kind,
+                weight: body
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0),
+            })
+        };
+        match read() {
+            Some(constraint) if constraint.node != constraint.source => {
+                constraints.push(constraint)
+            }
+            _ => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_node_constraints_skipped",
+            format!(
+                "{skipped} VRM node constraint(s) name a node outside the imported scene, or have an unknown kind or axis, and were skipped."
+            ),
+            None,
+        ));
+    }
+    constraints
+}
+
+/// `VRMC_springBone` 1.0 with its nodes resolved and its vectors in the
+/// import's basis. A spring or collider naming a node outside the imported
+/// scene is skipped with a warning; values out of range are clamped as the
+/// spec's defaults and limits say.
+fn read_spring_bone(
+    value: &serde_json::Value,
+    node_map: &std::collections::BTreeMap<usize, project::NodeId>,
+    basis: &axis::BasisChange,
+    warn: &mut Vec<project::ImportDiagnostic>,
+) -> Option<project::VrmSpringBone> {
+    use serde_json::Value;
+    let extension = value.pointer("/extensions/VRMC_springBone")?;
+    let node = |entry: &Value| {
+        entry
+            .get("node")
+            .and_then(Value::as_u64)
+            .and_then(|index| node_map.get(&(index as usize)).copied())
+    };
+    let number = |entry: &Value, key: &str, default: f64| {
+        entry
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
+    };
+    let vector = |entry: &Value, key: &str, default: [f64; 3]| {
+        entry
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|items| items.len() == 3)
+            .and_then(|items| {
+                let v: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
+                (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
+            })
+            .unwrap_or(default)
+    };
+    let array = |key: &str| {
+        extension
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut skipped = 0usize;
+    // Old collider index -> kept index, so groups follow skipped colliders.
+    let mut collider_index = std::collections::BTreeMap::new();
+    let mut colliders = Vec::new();
+    for (index, entry) in array("colliders").iter().enumerate() {
+        let Some(node) = node(entry) else {
+            skipped += 1;
+            continue;
+        };
+        let shape = if let Some(sphere) = entry.pointer("/shape/sphere") {
+            project::SpringShape::Sphere {
+                offset: basis.vector(vector(sphere, "offset", [0.0; 3])),
+                radius: number(sphere, "radius", 0.0).max(0.0),
+            }
+        } else if let Some(capsule) = entry.pointer("/shape/capsule") {
+            project::SpringShape::Capsule {
+                offset: basis.vector(vector(capsule, "offset", [0.0; 3])),
+                radius: number(capsule, "radius", 0.0).max(0.0),
+                tail: basis.vector(vector(capsule, "tail", [0.0; 3])),
+            }
+        } else {
+            skipped += 1;
+            continue;
+        };
+        collider_index.insert(index, colliders.len());
+        colliders.push(project::SpringCollider { node, shape });
+    }
+    let collider_groups: Vec<Vec<usize>> = array("colliderGroups")
+        .iter()
+        .map(|group| {
+            group
+                .get("colliders")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|index| collider_index.get(&(index as usize)).copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut springs = Vec::new();
+    for entry in array("springs") {
+        let joints: Option<Vec<project::SpringJoint>> = entry
+            .get("joints")
+            .and_then(Value::as_array)
+            .and_then(|joints| {
+                joints
+                    .iter()
+                    .map(|joint| {
+                        Some(project::SpringJoint {
+                            node: node(joint)?,
+                            hit_radius: number(joint, "hitRadius", 0.0).max(0.0),
+                            stiffness: number(joint, "stiffness", 1.0).max(0.0),
+                            gravity_power: number(joint, "gravityPower", 0.0).max(0.0),
+                            gravity_dir: basis.vector(vector(
+                                joint,
+                                "gravityDir",
+                                [0.0, -1.0, 0.0],
+                            )),
+                            drag_force: number(joint, "dragForce", 0.5).clamp(0.0, 1.0),
+                        })
+                    })
+                    .collect()
+            });
+        let Some(joints) = joints.filter(|joints| joints.len() >= 2) else {
+            skipped += 1;
+            continue;
+        };
+        let center = entry
+            .get("center")
+            .map(|index| node(&serde_json::json!({ "node": index })));
+        if center == Some(None) {
+            skipped += 1;
+            continue;
+        }
+        springs.push(project::Spring {
+            name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
+            joints,
+            collider_groups: entry
+                .get("colliderGroups")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .map(|index| index as usize)
+                        .filter(|index| *index < collider_groups.len())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            center: center.flatten(),
+        });
+    }
+    if skipped > 0 {
+        warn.push(project::ImportDiagnostic::warning(
+            "vrm_springs_skipped",
+            format!(
+                "{skipped} VRM spring(s) or collider(s) name a node outside the imported scene or have no shape, and were skipped."
+            ),
+            None,
+        ));
+    }
+    (!springs.is_empty()).then_some(project::VrmSpringBone {
+        colliders,
+        collider_groups,
+        springs,
     })
 }
 
@@ -421,16 +955,6 @@ fn skipped_features(
 ) {
     let warning =
         |code: &str, message: String| project::ImportDiagnostic::warning(code, message, None);
-    if document
-        .meshes()
-        .flat_map(|mesh| mesh.primitives())
-        .any(|primitive| primitive.morph_targets().len() > 0)
-    {
-        warn.push(warning(
-            "gltf_morph_skipped",
-            "Morph targets were skipped.".into(),
-        ));
-    }
     // Extensions whose skipped content already has its own warning.
     let covered = [
         "KHR_animation_pointer",

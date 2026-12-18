@@ -241,6 +241,8 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     assert_eq!(placement.start_seconds, 0.0);
     assert_eq!(placement.source_start_seconds, 0.0);
     assert_eq!(placement.duration_seconds, clip.duration_seconds);
+    // A key clip holds its last key to the timeline's end.
+    assert!(placement.hold);
 
     let edited_timeline_sha = session.document().assets[&timeline].sha256.clone();
     let edited_clip_sha = session.document().assets[&clip_id].sha256.clone();
@@ -266,6 +268,105 @@ fn first_record_creates_a_clip_and_keys_the_base_pose_and_fov() {
     );
     assert_eq!(session.document().assets[&clip_id].sha256, edited_clip_sha);
     assert_eq!(clip_payload(&mut session, clip_id), clip);
+}
+
+#[test]
+fn recording_in_a_held_gap_extends_the_held_placement() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let clip_id = only_clip(&session);
+    // A second placement later on the same track leaves a held gap before it.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::PlaceClip {
+                    binding: Some("Camera".into()),
+                    clip: clip_id,
+                    start_seconds: 3.0,
+                },
+            }],
+        )
+        .unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.5 },
+    )
+    .unwrap();
+    let placements = timeline_payload(&mut session, timeline).tracks[0]
+        .placements
+        .clone();
+    assert_eq!(placements.len(), 2);
+    let first = placements
+        .iter()
+        .find(|placement| placement.start_seconds == 0.0)
+        .unwrap();
+    assert!(first.hold);
+    assert_eq!(first.duration_seconds, 1.5 + 1.0 / f64::from(FPS));
+}
+
+#[test]
+fn recording_a_key_adds_a_missing_track_in_the_same_edit() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    // Leave the timeline without the Camera track.
+    let revision = session.revision();
+    session
+        .apply(
+            &revision,
+            &[Edit::EditAnimationTimeline {
+                timeline,
+                operation: AnimationTimelineOperation::RemoveTrack {
+                    binding: "Camera".into(),
+                },
+            }],
+        )
+        .unwrap();
+    let before = timeline_payload(&mut session, timeline);
+    assert!(before.tracks.is_empty());
+    // Moving a key still needs the track.
+    assert!(
+        apply_camera(
+            &mut session,
+            timeline,
+            "Camera",
+            CameraKeyOperation::Delete { time_seconds: 0.0 },
+        )
+        .is_err()
+    );
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.5 },
+    )
+    .unwrap();
+    let after = timeline_payload(&mut session, timeline);
+    assert_eq!(after.tracks.len(), 1);
+    assert_eq!(after.tracks[0].binding, "Camera");
+    assert_eq!(after.tracks[0].placements.len(), 1);
+    // One undo takes back the track and the key.
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(timeline_payload(&mut session, timeline), before);
 }
 
 #[test]
@@ -1260,6 +1361,9 @@ fn camera_keys_interpolate_translation_rotation_and_fov() {
                 channel.keys[1].value = vec![60.0];
             }
             AnimationProperty::Scale => {}
+            AnimationProperty::MorphWeights
+            | AnimationProperty::Expression
+            | AnimationProperty::Active => {}
         }
     }
     let timeline_value = timeline_payload(&mut session, timeline);
@@ -1745,4 +1849,52 @@ fn a_posed_camera_under_an_option_transform_keeps_its_world_pose() {
         &prepared.base_frame().camera_to_world[&camera_id],
         &pose
     ));
+}
+
+#[test]
+fn recording_after_a_save_updates_the_saved_clip() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        ..
+    } = fixture();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 0.0 },
+    )
+    .unwrap();
+    let mut store = FolderStore::open(&_temp.path().join("project")).unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    apply_camera(
+        &mut session,
+        timeline,
+        "Camera",
+        CameraKeyOperation::Record { time_seconds: 1.0 },
+    )
+    .unwrap();
+    let id = only_clip(&session);
+    let clip = clip_payload(&mut session, id);
+    assert_eq!(clip.channels[0].keys.len(), 2, "{clip:?}");
+}
+
+#[test]
+fn a_camera_refuses_active_keys() {
+    let mut fixture = fixture_with_camera(camera_node("Camera", 45.0, Mat4::identity()));
+    let error = apply_camera(
+        &mut fixture.session,
+        fixture.timeline,
+        "Camera",
+        CameraKeyOperation::RecordActive { time_seconds: 0.0 },
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a camera cannot take active keys"),
+        "{error}"
+    );
 }

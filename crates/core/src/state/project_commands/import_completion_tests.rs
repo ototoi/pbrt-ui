@@ -150,9 +150,8 @@ fn import_publishes_one_undoable_batch_without_touching_selection_or_view() {
         .document()
         .default_scene;
     // The stored shared-view slot must survive publication (project switches
-    // reset it; an addition does not), while the shared view itself expires
-    // on any content revision exactly like a normal project.apply - see the
-    // assertions after the publish below.
+    // reset it; an addition does not), and the shared view survives the
+    // content revision, as it does a normal project.apply.
     let context = core.projects.context();
     let view = protocol::view::ViewState {
         camera: crate::view::frame(None, [32, 24]),
@@ -188,17 +187,11 @@ fn import_publishes_one_undoable_batch_without_touching_selection_or_view() {
     assert_eq!(after.session.active_scene(), active_before);
     assert_eq!(after.session.document().default_scene, default_before);
     assert_eq!(after.session.document().scenes.len(), 2);
-    // The pinned desktop camera never clears on an addition, but the SHARED
-    // view is revision-checked by (content edits make it expire the
-    // same way project.apply does, so external captures re-establish it):
-    // the publication bumps the revision and leaves the stored slot alone.
+    // Neither the pinned desktop camera nor the shared view clears on an
+    // addition: the publication bumps the revision, and the view is kept.
     assert!(
-        core.project_view.is_some(),
-        "adding a scene reset the stored project view"
-    );
-    assert!(
-        core.stored_project_view().is_none(),
-        "the shared view must expire on a content revision, as any edit does"
+        core.stored_project_view().is_some(),
+        "adding a scene dropped the shared project view"
     );
 
     // Undo returns to the pre-import document, redo works without the input.

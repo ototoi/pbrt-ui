@@ -146,6 +146,7 @@ impl CoreState {
         Ok(protocol::commands::AnimationCamera {
             camera_to_world: camera_to_world.0,
             fov_degrees,
+            mirror: protocol::view::mirrors(&camera_to_world.0),
             time_seconds: session.time_seconds,
             pose_generation: session.pose_generation,
         })
@@ -158,6 +159,37 @@ impl CoreState {
         (time_seconds * f64::from(fps.max(1)) + 1e-6)
             .floor()
             .max(0.0) as u64
+    }
+
+    /// The poses an export or render writes for one timeline time: the
+    /// frame's start and, for motion blur, the sample just before the next
+    /// frame boundary.
+    pub(crate) fn frame_poses(
+        snapshot: &project::ProjectSnapshot,
+        asset_root: Option<&str>,
+        timeline_id: project::AssetId,
+        time_seconds: f64,
+    ) -> Result<pbrt_io::FramePoses, ErrorPayload> {
+        if !snapshot.document().assets.contains_key(&timeline_id) {
+            return Err(invalid("animation timeline not found")
+                .with_details(json!({"reason":"timeline_not_found"})));
+        }
+        let (timeline, clips) = load_timeline_and_clips(snapshot, asset_root, timeline_id)?;
+        let view = snapshot
+            .scene_view()
+            .map_err(crate::project_io::project_error)?;
+        let prepared = project::PreparedAnimation::prepare(&view, &timeline, &clips);
+        let duration = prepared.timeline_duration();
+        Self::validate_animation_time(time_seconds, duration)?;
+        let end_sample = Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
+        let (start, start_pose) = prepared.sample_export_with_pose(time_seconds);
+        Ok(pbrt_io::FramePoses {
+            start,
+            end: Some(prepared.sample_export(end_sample)),
+            world_from_node: start_pose.world_from_node,
+            morph_weights: start_pose.morph_weights,
+            expression_weights: start_pose.expression_weights,
+        })
     }
 
     pub(crate) fn export_end_sample_time(
@@ -701,6 +733,9 @@ pub(crate) fn wire_diagnostic(
                 project::AnimationProperty::Rotation => "rotation",
                 project::AnimationProperty::Scale => "scale",
                 project::AnimationProperty::Fov => "fov",
+                project::AnimationProperty::MorphWeights => "morph_weights",
+                project::AnimationProperty::Expression => "expression",
+                project::AnimationProperty::Active => "active",
             }
             .into()
         }),

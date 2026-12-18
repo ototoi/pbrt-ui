@@ -31,7 +31,7 @@ impl Display {
             let render_request = matches!(&command, Command::Render(_));
             let result = match command {
                 Command::Settings(settings,expected)=>request(&self.core,Method::RenderSetSettings,json!({"settings":settings,"expected_settings_revision":expected})).map(|_|()),
-                Command::ResetLayout=>request(&self.core,Method::WorkspaceResetLayout,json!({})).map(|_|()),
+                Command::ResetLayout(preset)=>request(&self.core,Method::WorkspaceResetLayout,json!({"preset":preset})).map(|_|()),
                 Command::Render(view) => request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
                     let project = &state["project"]["context"]["project"];
                     if !project.is_object() {
@@ -958,6 +958,9 @@ impl Display {
                     };
                     let result = match request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits})) {
                         Ok(result) => {
+                            for warning in result["warnings"].as_array().into_iter().flatten() {
+                                let _ = self.tx.send(Update::Log(format!("Warning: {}", warning.as_str().unwrap_or_default())));
+                            }
                             self.follow_apply(&result, follow);
                             if let Some(selected) = self.selected_project_node.clone() {
                                 match self.node_details(&result["project"], &selected) {
@@ -979,6 +982,9 @@ impl Display {
                         }
                         Err(error) => Err(error.message),
                     };
+                    if let (Err(error), None) = (&result, &form) {
+                        let _ = self.tx.send(Update::EditRefused(error.clone()));
+                    }
                     if let (Err(_), Some(ask)) = (&result, editor_ask) {
                         let _ = self.tx.send(Update::EditorCreateFailed(ask));
                     }

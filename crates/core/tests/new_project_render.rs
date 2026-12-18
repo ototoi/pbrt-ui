@@ -249,3 +249,69 @@ fn long_render_keeps_publishing_the_latest_preview() {
         "previews kept coming after 16 s: last at {elapsed:.1} s"
     );
 }
+
+/// With the Lit renderer, Render Scene draws through the capture adapter
+/// without pbrt-r4: a `render` job whose image is the Film's own size.
+/// Needs a built `pbrt-ui-capture` and a GPU.
+#[test]
+#[ignore = "requires target/release/pbrt-ui-capture and a GPU"]
+fn lit_renderer_renders_the_scene_at_the_film_resolution_without_r4() {
+    let capture = std::env::var_os("PBRT_UI_CAPTURE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/pbrt-ui-capture")
+        });
+    if !capture.is_file() {
+        eprintln!("skipped: need pbrt-ui-capture");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(capture),
+            renderer: None,
+            directory: std::sync::Arc::new(
+                project::jobs_tempdir_in(&std::env::temp_dir()).unwrap(),
+            ),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":temp.path().join("Lit"),"title":"Lit","expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    let reference = state(&core)["context"]["project"].clone();
+    let settings = call(&core, Method::RenderGetSettings, json!({}));
+    call(
+        &core,
+        Method::RenderSetSettings,
+        json!({"settings":{"samples_per_pixel":null,"threads":null,"renderer":"lit","max_depth":null},
+            "expected_settings_revision":settings["settings_revision"]}),
+    );
+    let settings = call(&core, Method::RenderGetSettings, json!({}));
+    let render = call(
+        &core,
+        Method::ProjectRender,
+        json!({"project":reference,"expected_settings_revision":settings["settings_revision"]}),
+    );
+    let done = wait(&core, render);
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(done["kind"], "render");
+    let id = done["artifacts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let artifact = call(&core, Method::ArtifactGet, json!({"artifact_id":id}));
+    let image = image::open(artifact["path"].as_str().unwrap()).unwrap();
+    // The initial scene's Film is 640×360; a capture would be 1280×720.
+    assert_eq!(image.dimensions(), (640, 360));
+}

@@ -18,7 +18,8 @@ pub fn quaternion_from_euler_degrees(euler_degrees: [f64; 3]) -> [f64; 4] {
     quaternion_multiply(quaternion_multiply(qy, qx), qz)
 }
 
-fn quaternion_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+/// Hamilton product, glTF order (x, y, z, w).
+pub(crate) fn quaternion_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
         a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -34,6 +35,10 @@ pub enum AnimationProperty {
     Rotation,
     Scale,
     Fov,
+    MorphWeights,
+    Expression,
+    /// Whether the target is active: one value, 1 or 0, step keys only.
+    Active,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +67,8 @@ pub struct AnimationChannel {
     /// Node labels from the Animator node, inclusive. Empty addresses its root.
     pub target_path: Vec<String>,
     pub property: AnimationProperty,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
     pub interpolation: AnimationInterpolation,
     pub keys: Vec<AnimationKey>,
 }
@@ -85,6 +92,10 @@ pub struct AnimationPlacement {
     pub start_seconds: f64,
     pub source_start_seconds: f64,
     pub duration_seconds: f64,
+    /// Past its end, the clip keeps its last value until the next placement
+    /// on the track (or the timeline's end). Keys recorded with ◆ hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,9 +122,23 @@ pub struct AnimationTimeline {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraKeyOperation {
-    Record { time_seconds: f64 },
-    Delete { time_seconds: f64 },
-    Move { from_seconds: f64, to_seconds: f64 },
+    Record {
+        time_seconds: f64,
+    },
+    RecordExpression {
+        time_seconds: f64,
+        expression: String,
+    },
+    RecordActive {
+        time_seconds: f64,
+    },
+    Delete {
+        time_seconds: f64,
+    },
+    Move {
+        from_seconds: f64,
+        to_seconds: f64,
+    },
 }
 
 /// One undoable edit of a timeline payload. The session applies it to the
@@ -154,6 +179,11 @@ pub enum AnimationTimelineOperation {
     },
     RemovePlacement {
         placement: uuid::Uuid,
+    },
+    /// Whether the placement keeps its last value past its end.
+    SetPlacementHold {
+        placement: uuid::Uuid,
+        hold: bool,
     },
     SetTiming {
         #[serde(default)]
@@ -215,6 +245,7 @@ impl AnimationTimelineOperation {
                     start_seconds: *start_seconds,
                     source_start_seconds: 0.0,
                     duration_seconds: duration,
+                    hold: false,
                 });
                 extend_duration(timeline, *start_seconds, duration)?;
             }
@@ -269,6 +300,15 @@ impl AnimationTimelineOperation {
                     })
                     .ok_or_else(|| invalid("animation placement not found"))?;
                 timeline.tracks[track].placements.remove(index);
+            }
+            Self::SetPlacementHold { placement, hold } => {
+                timeline
+                    .tracks
+                    .iter_mut()
+                    .flat_map(|track| track.placements.iter_mut())
+                    .find(|candidate| candidate.id == *placement)
+                    .ok_or_else(|| invalid("animation placement not found"))?
+                    .hold = *hold;
             }
             Self::SetTiming {
                 fps,
@@ -362,8 +402,22 @@ impl AnimationClip {
         finite_nonnegative(self.duration_seconds, "clip duration")?;
         let mut targets = BTreeSet::new();
         for channel in &self.channels {
+            if (channel.property == AnimationProperty::Expression) != channel.expression.is_some()
+                || channel
+                    .expression
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(invalid(
+                    "expression channels require a nonempty expression name",
+                ));
+            }
             if channel.keys.is_empty()
-                || !targets.insert((channel.target_path.clone(), channel.property))
+                || !targets.insert((
+                    channel.target_path.clone(),
+                    channel.property,
+                    channel.expression.clone(),
+                ))
             {
                 return Err(invalid("animation channel is empty or duplicated"));
             }
@@ -371,7 +425,16 @@ impl AnimationClip {
                 AnimationProperty::Rotation => 4,
                 AnimationProperty::Fov => 1,
                 AnimationProperty::Translation | AnimationProperty::Scale => 3,
+                AnimationProperty::MorphWeights => {
+                    channel.keys.first().map_or(0, |key| key.value.len())
+                }
+                AnimationProperty::Expression | AnimationProperty::Active => 1,
             };
+            if channel.property == AnimationProperty::Active
+                && channel.interpolation != AnimationInterpolation::Step
+            {
+                return Err(invalid("active channels must use step interpolation"));
+            }
             let mut previous = None;
             for key in &channel.keys {
                 finite_nonnegative(key.time_seconds, "animation key time")?;
@@ -386,6 +449,11 @@ impl AnimationClip {
                 if key.value.len() != dimension || !key.value.iter().all(|v| v.is_finite()) {
                     return Err(invalid(
                         "animation key value has an invalid dimension or non-finite value",
+                    ));
+                }
+                if channel.property == AnimationProperty::MorphWeights && dimension == 0 {
+                    return Err(invalid(
+                        "morph weight animation must have at least one target",
                     ));
                 }
                 if channel.property == AnimationProperty::Rotation

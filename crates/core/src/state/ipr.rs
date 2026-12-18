@@ -288,6 +288,8 @@ impl CoreState {
             samples_per_pixel: Some(self.ipr.settings.samples_per_pixel),
             threads: self.ipr.settings.threads,
             gpu: false,
+            renderer: Default::default(),
+            lit_supersample: None,
             max_depth: self.ipr.settings.max_depth,
         }
     }

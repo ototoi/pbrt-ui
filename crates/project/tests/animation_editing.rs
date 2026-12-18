@@ -22,6 +22,7 @@ fn clip_bytes() -> Vec<u8> {
         channels: vec![AnimationChannel {
             target_path: vec!["Root".into()],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![AnimationKey {
                 time_seconds: 0.0,
@@ -83,6 +84,7 @@ fn timeline(clip: AssetId, start: f64) -> AnimationTimeline {
                 start_seconds: start,
                 source_start_seconds: 0.0,
                 duration_seconds: 0.5,
+                hold: false,
             }],
         }],
     }

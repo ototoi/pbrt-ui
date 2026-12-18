@@ -84,6 +84,8 @@ pub struct PreviewFrame {
     pub deformed_meshes: BTreeMap<u64, DeformedMesh>,
     /// Bone gizmo lines for the current pose (scene Bone nodes only).
     pub bone_segments: Vec<BoneSegment>,
+    /// Animation time of this frame (MToon UV animation).
+    pub animation_seconds: f64,
 }
 
 impl PreviewFrame {
@@ -94,6 +96,7 @@ impl PreviewFrame {
         manifest.camera.clone_from(&self.camera);
         manifest.bounds.clone_from(&self.bounds);
         manifest.supported_times.clone_from(&self.supported_times);
+        manifest.animation_seconds = self.animation_seconds;
     }
 }
 

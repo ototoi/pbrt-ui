@@ -306,6 +306,7 @@ fn a_non_target_parent_scope_keeps_its_leading_run_when_a_child_animates() {
         channels: vec![AnimationChannel {
             target_path: Vec::new(),
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![
                 AnimationKey {
@@ -351,6 +352,7 @@ fn a_non_target_parent_scope_keeps_its_leading_run_when_a_child_animates() {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };

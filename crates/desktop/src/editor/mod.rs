@@ -94,6 +94,8 @@ type EditorReady = (
 
 struct Session {
     layout_revision: u64,
+    /// The preset of the last layout reset, applied on the next revision.
+    layout_preset: layout::LayoutPreset,
     jobs: serde_json::Value,
     foreground_jobs: serde_json::Value,
     foreground_seen: std::collections::HashMap<String, std::time::Instant>,
@@ -266,6 +268,8 @@ struct Session {
     inspect_asked: Option<serde_json::Value>,
     /// Outcome of the last in-place save, consumed by the window.
     save_settled: Option<(bool, Option<String>)>,
+    /// A refused edit no form field reports, consumed by the window.
+    edit_refused: Option<String>,
     /// Set while an in-place save job is running.
     save_in_flight: bool,
     /// The core refused a request because the project has unsaved changes.
@@ -336,6 +340,9 @@ struct EditorPanel {
     parameter_forms: Vec<(String, String, Entity<parameter_field::ParameterField>)>,
     /// The Animator component's binding field, keyed by node and binding.
     animator_input: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
+    /// The selected node's VRM expression and morph weight sliders, keyed by
+    /// node, control and value so they survive renders until the value moves.
+    weight_sliders: Vec<(String, Entity<gpui_kit::component::slider::SliderState>)>,
     /// The Inspector header's label field.
     label_input: Option<(
         String,

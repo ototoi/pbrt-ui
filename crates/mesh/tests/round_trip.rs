@@ -21,6 +21,12 @@ fn full() -> Mesh {
             [0.0; 4],
             [0.25; 4],
         ]),
+
+        morph_targets: vec![mesh::MorphTarget {
+            name: "smile".into(),
+            positions: vec![[0.0, 0.1, 0.0]; 4],
+            normals: Some(vec![[0.0, 0.0, 0.1]; 4]),
+        }],
     }
 }
 
@@ -80,10 +86,11 @@ end_header
 
 #[test]
 fn ply_mesh_ply_round_trip() {
-    // PLY has no skin columns, so those optional attributes stay in `.mesh`.
+    // PLY has no skin or morph columns, so those attributes stay in `.mesh`.
     let without_skin = Mesh {
         joints: None,
         weights: None,
+        morph_targets: Vec::new(),
         ..full()
     };
     let first = from_ply("a.ply", &ply(&full())).unwrap().mesh;

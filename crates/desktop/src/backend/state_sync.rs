@@ -450,7 +450,9 @@ impl Display {
                 if !self.last_state.is_null()
                     && state["layout_revision"] != self.last_state["layout_revision"]
                 {
-                    let _ = self.tx.send(Update::LayoutReset);
+                    let preset =
+                        serde_json::from_value(state["layout_preset"].clone()).unwrap_or_default();
+                    let _ = self.tx.send(Update::LayoutReset(preset));
                 }
 
                 let status = if state["project"]["context"]["project"].is_object() {

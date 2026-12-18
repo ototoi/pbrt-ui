@@ -37,6 +37,7 @@ const METHODS: &[&str] = &[
     "project.get_node",
     "project.get_resource",
     "project.get_asset",
+    "project.get_morph_weights",
     "project.get_cache",
     "project.put_cache",
     "project.get_parameters",
@@ -109,7 +110,7 @@ fn describe(method: &str) -> String {
             "Adds an image or PLY mesh as one asset in the given folder (required) as one undoable job. Creates no Texture; does not place it in a scene or save the project."
         }
         "project.import_gltf" => {
-            "Imports a .gltf or .glb into the given folder (default the Assets root) as one undoable job: an Object Definition with its meshes, materials and textures under <folder>/<name>/. match_axes (default true) converts glTF's +Y-up right-handed axes to the project's. Does not place an instance or save the project."
+            "Imports a .gltf, .glb, or VRM 1.0 .vrm into the given folder (default the Assets root) as one undoable job: an Object Definition with its meshes, materials and textures under <folder>/<name>/. match_axes (default true) converts glTF's +Y-up right-handed axes to the project's. Does not place an instance or save the project. A VRM 1.0 .vrma motion needs vrm_target, the id of a VRM group node in the active scene: it is retargeted onto that model as one animation clip asset in folder, keyed to the group's Animator binding; drop it on that binding's timeline track to play it."
         }
         "project.open" => {
             "Opens a native project at path. Needs expected_current; refuses to drop unsaved edits unless discard_unsaved is true."
@@ -175,6 +176,9 @@ fn describe(method: &str) -> String {
         "project.get_asset" => {
             "Returns a managed asset file: location, media type, size, SHA-256, import origin and how many objects use it. A PLY mesh also reports mesh {vertices, faces, normals, uvs, format} from its header (null for other assets). Read-only."
         }
+        "project.get_morph_weights" => {
+            "Returns a shape's effective morph target weights (its own weights plus VRM expressions, after isBinary, overrides and the 0..1 clamp), as the preview and export use them. expressions {vrm_group_node_id: {name: value}} replaces stored expression values for this read only and changes nothing. weights ends at the last target a weight or bind reaches. Read-only."
+        }
         "project.get_cache" => {
             "Reads one entry of the project's regenerable cache (Library/Cache/): {hit, path, media_type} or {hit: false}. Callers read the path directly; entries vanish and regenerate freely."
         }
@@ -237,7 +241,9 @@ fn describe(method: &str) -> String {
         "artifact.export" => {
             "Copies an artifact to absolute_path; set overwrite to replace an existing file."
         }
-        "workspace.reset_layout" => "Resets the desktop dock layout to default.",
+        "workspace.reset_layout" => {
+            "Resets the desktop dock layout. preset picks the arrangement: default, animation (a tall Timeline, about four track rows) or render (a wide Render panel). Every preset keeps the same panels in the same places."
+        }
         "animation.state" => {
             "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing and looping flags, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
         }

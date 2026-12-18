@@ -26,6 +26,7 @@ fn clip_bytes_for(default_binding: Option<&str>) -> Vec<u8> {
         channels: vec![AnimationChannel {
             target_path: vec!["Root".into()],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: vec![AnimationKey {
                 time_seconds: 0.0,
@@ -354,6 +355,42 @@ fn remove_placement_leaves_duration_and_undo_restores_it() {
     assert_eq!(removed.duration_seconds, before.duration_seconds);
     session.undo(&session.revision()).unwrap();
     assert_eq!(payload(&mut session, timeline), before);
+}
+
+#[test]
+fn set_placement_hold_turns_hold_on_and_refuses_an_unknown_placement() {
+    let Fixture {
+        _temp,
+        mut session,
+        timeline,
+        clip,
+    } = fixture();
+    apply(&mut session, timeline, add_track("Actor")).unwrap();
+    apply(&mut session, timeline, place(clip, "Actor", 0.0)).unwrap();
+    let placed = payload(&mut session, timeline).tracks[0].placements[0].clone();
+    // A placed clip returns to the node's own value past its end.
+    assert!(!placed.hold);
+    apply(
+        &mut session,
+        timeline,
+        AnimationTimelineOperation::SetPlacementHold {
+            placement: placed.id,
+            hold: true,
+        },
+    )
+    .unwrap();
+    assert!(payload(&mut session, timeline).tracks[0].placements[0].hold);
+    assert!(
+        apply(
+            &mut session,
+            timeline,
+            AnimationTimelineOperation::SetPlacementHold {
+                placement: uuid::Uuid::new_v4(),
+                hold: true,
+            },
+        )
+        .is_err()
+    );
 }
 
 #[test]

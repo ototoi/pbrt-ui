@@ -39,7 +39,28 @@ branches on them.
    coat are scaled by the AO at the pixel; other lights keep their shadow
    maps. Glass follows, tested `Greater`, with AO 1: glass and transmitting
    mixes neither cast nor receive AO, and a note says so.
-4. **Output**: film exposure, or the debug albedo or AO image.
+4. **MToon outline**: after the opaque draws, draws whose material is VRM
+   MToon with an outline width go again through `vs_outline`/`fs_outline`:
+   the inverted hull, pushed out along the mesh normal (world: scene units;
+   screen: a share of the view height at that depth, times the width
+   multiply map's G), tested and written `Greater`. The fragment drops the
+   hull's eye-facing side instead of culling by winding, so a flipped mesh
+   still gets a rim. Its color is the outline color mixed with the base
+   color under the lights' irradiance.
+5. **Output**: film exposure, or the debug albedo or AO image.
+
+MToon itself shades inside the Lit pass (`mtoon_surface`, a glTF lobe
+flagged `LOBE_MTOON`): per light, a toon step between the shade and lit
+colors on `N·L` plus the shading shift; the image-based and uniform lights
+are its GI, evened by the GI equalization; then the matcap (sampled from the
+view-space normal) and parametric rim. UV animation moves every map but the
+matcap, as three-vrm does: the mask's blue scales it, the UV turns about its
+center by rotation × time, then scrolls by scroll × time, in glTF's UV space
+(import stores v as 1 − v). The time is the manifest's or frame's
+`animation_seconds`, the timeline's position (0 without a timeline). Texture
+lookups take their filter footprint from the moved UV, mask included. The
+alpha cutout moves too, in the shadow maps as well. The outline width map does
+not move, nor does a MToon leaf inside a mix. Render queue is not drawn.
 
 The vertex position is `@invariant`, so both passes produce the same depth.
 Solid, Normal and Wireframe skip PreZ. With PreZ, the reference scenes

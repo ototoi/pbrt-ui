@@ -124,6 +124,11 @@ pub(crate) enum AddImportKind {
     Gltf {
         target: Option<project::CoordinateSystem>,
     },
+    /// A `.vrma` retargeted onto the rig taken from the session.
+    Vrma {
+        target: Option<project::CoordinateSystem>,
+        rig: project::vrma::RetargetTarget,
+    },
 }
 pub(crate) struct IoTask {
     pub control: LoadTask,
@@ -252,6 +257,13 @@ pub(crate) enum Pending {
         debug_ao: bool,
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
+        /// A Render Scene / Render View with the Lit renderer: Lit mode,
+        /// and the scene camera at the full Film resolution.
+        lit_render: bool,
+        /// Draw at this many times the size per axis and average down.
+        supersample: u32,
+        /// A Lit sequence: once the preview is prepared, draw these frames.
+        sequence: Option<Box<crate::sequence::SequencePlan>>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
         destination: String,
         resources: Option<crate::preview_update::PreparedCapture>,
@@ -686,6 +698,8 @@ impl CoreState {
 
 #[cfg(test)]
 mod import_completion_tests;
+#[cfg(test)]
+mod morph_weights_tests;
 #[cfg(test)]
 mod preview_transforms_tests;
 #[cfg(test)]

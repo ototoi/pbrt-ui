@@ -11,6 +11,7 @@ mod animation_preview;
 
 pub use animation_preview::{
     animation_delta, apply_bounds_to_preview, apply_frame_to_preview, apply_pose_to_preview,
+    hide_inactive_in_preview,
 };
 
 const EPSILON: f64 = 1e-9;
@@ -63,6 +64,10 @@ pub struct FramePose {
     pub world_from_light: BTreeMap<NodeId, Mat4>,
     pub camera_to_world: BTreeMap<NodeId, Mat4>,
     pub fov_degrees: BTreeMap<NodeId, f64>,
+    pub morph_weights: BTreeMap<NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>>,
+    /// Keyed active flags; a node absent here keeps its own `active`.
+    pub active: BTreeMap<NodeId, bool>,
     pub diagnostics: Vec<AnimationDiagnostic>,
 }
 
@@ -91,6 +96,8 @@ pub struct ExportFrame {
     pub targets: Vec<ExportTarget>,
     pub camera_to_world: Mat4,
     pub fov_degrees: f64,
+    /// Keyed active flags; a node absent here keeps its own `active`.
+    pub active: BTreeMap<NodeId, bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +127,8 @@ struct PreparedSource {
     track_index: usize,
     placement_index: usize,
     channel: AnimationChannel,
+    /// MorphWeights only: the shapes the weights drive.
+    morph_shapes: Vec<NodeId>,
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +140,7 @@ struct PreparedPlacement {
     start_seconds: f64,
     source_start_seconds: f64,
     duration_seconds: f64,
+    hold: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +154,8 @@ struct PreparedTrack {
 struct ConflictKey {
     node: NodeId,
     property: AnimationProperty,
+    /// Expression channels on one group conflict only per expression.
+    expression: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +315,7 @@ impl PreparedAnimation {
                     start_seconds: placement.start_seconds,
                     source_start_seconds: placement.source_start_seconds,
                     duration_seconds: placement.duration_seconds,
+                    hold: placement.hold,
                 });
             }
             tracks.push(PreparedTrack {
@@ -361,6 +374,19 @@ impl PreparedAnimation {
                         )) {
                             // Same channel reached twice is checked by `conflicts`.
                         }
+                        if channel.property == AnimationProperty::Expression
+                            && !channel.target_path.is_empty()
+                        {
+                            diagnostics.push(context(diag(
+                                "animation_expression_target_invalid",
+                                "expression channels must target the Animator node itself".into(),
+                                Some(target),
+                                Some(track.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(channel.property),
+                            )));
+                            continue;
+                        }
                         if channel.property == AnimationProperty::Fov {
                             let camera_implementation =
                                 scene_nodes.get(&target).and_then(|node| match &node.data {
@@ -399,10 +425,30 @@ impl PreparedAnimation {
                                 }
                             }
                         }
+                        let morph_shapes = if channel.property == AnimationProperty::MorphWeights {
+                            let count = channel.keys.first().map_or(0, |key| key.value.len());
+                            let shapes = morph_shapes(scene_nodes, target, count);
+                            if shapes.is_empty() {
+                                diagnostics.push(context(diag(
+                                    "animation_morph_target_invalid",
+                                    "the morph weight channel reaches no shape with that many morph targets; the channel is ignored"
+                                        .into(),
+                                    Some(target),
+                                    Some(track.binding.clone()),
+                                    channel.target_path.clone(),
+                                    Some(channel.property),
+                                )));
+                                continue;
+                            }
+                            shapes
+                        } else {
+                            Vec::new()
+                        };
                         let source = PreparedSource {
                             track_index,
                             placement_index,
                             channel: channel.clone(),
+                            morph_shapes,
                         };
                         if let Some(existing) = targets.iter_mut().find(|t| t.node == target) {
                             existing.sources.push(source);
@@ -630,6 +676,16 @@ impl PreparedAnimation {
         self.fps
     }
 
+    /// Whether any track keys a node's active flag.
+    pub fn has_active_keys(&self) -> bool {
+        self.targets.iter().any(|target| {
+            target
+                .sources
+                .iter()
+                .any(|source| source.channel.property == AnimationProperty::Active)
+        })
+    }
+
     pub fn sample(&self, time_seconds: f64) -> FramePose {
         self.evaluate_sample(time_seconds).0
     }
@@ -712,6 +768,7 @@ impl PreparedAnimation {
             fov_degrees: camera
                 .and_then(|id| frame.fov_degrees.get(&id).copied())
                 .unwrap_or(0.0),
+            active: frame.active.clone(),
         };
         (export, frame)
     }
@@ -719,6 +776,9 @@ impl PreparedAnimation {
     fn evaluate_sample(&self, time_seconds: f64) -> (FramePose, BTreeMap<NodeId, Replacements>) {
         let mut diagnostics = Vec::new();
         let mut replacements: BTreeMap<NodeId, Replacements> = BTreeMap::new();
+        let mut morph_weights = BTreeMap::new();
+        let mut expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>> = BTreeMap::new();
+        let mut active = BTreeMap::new();
         if !time_seconds.is_finite() || time_seconds < 0.0 {
             diagnostics.push(diag(
                 "animation_time_invalid",
@@ -738,76 +798,123 @@ impl PreparedAnimation {
         }
 
         // Targets, channels and animator paths were resolved in `prepare`.
-        // Sampling only reads prepared source rows and changes pose.
-        for target in &self.targets {
-            for source in &target.sources {
-                let track = &self.tracks[source.track_index];
-                let placement = &track.placements[source.placement_index];
-                let context = |diagnostic: AnimationDiagnostic| {
-                    diagnostic
-                        .with_track(track.name.clone())
-                        .with_clip(placement.clip_name.clone())
-                };
-                let end = placement.start_seconds + placement.duration_seconds;
-                if time_seconds < placement.start_seconds || time_seconds >= end {
-                    continue;
-                }
-                let local_time =
-                    placement.source_start_seconds + (time_seconds - placement.start_seconds);
-                let channel = &source.channel;
-                let property = channel.property;
-                let key = ConflictKey {
-                    node: target.node,
-                    property,
-                };
-                let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
-                    ranges
-                        .iter()
-                        .any(|(start, end)| time_seconds >= *start && time_seconds < *end)
-                });
-                if conflicted {
-                    continue;
-                }
-                if target.invalid_rotation_scale
-                    && matches!(
+        // Sampling only reads prepared source rows and changes pose. Playing
+        // placements go first; then a held placement (past its end, before
+        // the next on its track) keeps its last value where nothing played.
+        let mut sampled = std::collections::BTreeSet::new();
+        for held in [false, true] {
+            for target in &self.targets {
+                for source in &target.sources {
+                    let track = &self.tracks[source.track_index];
+                    let placement = &track.placements[source.placement_index];
+                    let context = |diagnostic: AnimationDiagnostic| {
+                        diagnostic
+                            .with_track(track.name.clone())
+                            .with_clip(placement.clip_name.clone())
+                    };
+                    let end = placement.start_seconds + placement.duration_seconds;
+                    let local_time = if !held {
+                        if time_seconds < placement.start_seconds || time_seconds >= end {
+                            continue;
+                        }
+                        placement.source_start_seconds + (time_seconds - placement.start_seconds)
+                    } else {
+                        let taken_over = track.placements.iter().any(|other| {
+                            other.start_seconds > placement.start_seconds
+                                && other.start_seconds <= time_seconds
+                        });
+                        if !placement.hold || time_seconds < end || taken_over {
+                            continue;
+                        }
+                        placement.source_start_seconds + placement.duration_seconds
+                    };
+                    let channel = &source.channel;
+                    let property = channel.property;
+                    let key = ConflictKey {
+                        node: target.node,
                         property,
-                        AnimationProperty::Rotation | AnimationProperty::Scale
-                    )
-                {
-                    continue;
-                }
-                let component = match sample_channel(channel, local_time) {
-                    Some(v) if v.iter().all(|x| x.is_finite()) => v,
-                    _ => {
-                        diagnostics.push(context(diag(
-                            "animation_sample_invalid",
-                            format!(
-                                "the sampled {} value cannot be normalized",
-                                property_name(property)
-                            ),
-                            Some(target.node),
-                            Some(target.binding.clone()),
-                            channel.target_path.clone(),
-                            Some(property),
-                        )));
+                        expression: channel.expression.clone(),
+                    };
+                    if held {
+                        if sampled.contains(&key) {
+                            continue;
+                        }
+                    } else {
+                        let conflicted = self.conflicts.get(&key).is_some_and(|ranges| {
+                            ranges
+                                .iter()
+                                .any(|(start, end)| time_seconds >= *start && time_seconds < *end)
+                        });
+                        if conflicted {
+                            continue;
+                        }
+                    }
+                    if target.invalid_rotation_scale
+                        && matches!(
+                            property,
+                            AnimationProperty::Rotation | AnimationProperty::Scale
+                        )
+                    {
                         continue;
                     }
-                };
-                let replacement = replacements.entry(target.node).or_default();
-                match property {
-                    AnimationProperty::Translation => {
-                        replacement.translation = Some([component[0], component[1], component[2]])
-                    }
-                    AnimationProperty::Rotation => {
-                        if let Some(q) = normalize_quaternion([
-                            component[0],
-                            component[1],
-                            component[2],
-                            component[3],
-                        ]) {
-                            replacement.rotation = Some(q);
-                        } else {
+                    let component = match sample_channel(channel, local_time) {
+                        Some(v) if v.iter().all(|x| x.is_finite()) => v,
+                        _ => {
                             diagnostics.push(context(diag(
+                                "animation_sample_invalid",
+                                format!(
+                                    "the sampled {} value cannot be normalized",
+                                    property_name(property)
+                                ),
+                                Some(target.node),
+                                Some(target.binding.clone()),
+                                channel.target_path.clone(),
+                                Some(property),
+                            )));
+                            continue;
+                        }
+                    };
+                    sampled.insert(key);
+                    // Weights and expressions move vertices, not the target's transform.
+                    match property {
+                        AnimationProperty::MorphWeights => {
+                            let weights = component.iter().map(|v| *v as f32).collect::<Vec<_>>();
+                            for shape in &source.morph_shapes {
+                                morph_weights.insert(*shape, weights.clone());
+                            }
+                            continue;
+                        }
+                        AnimationProperty::Active => {
+                            active.insert(target.node, component[0] >= 0.5);
+                            continue;
+                        }
+                        AnimationProperty::Expression => {
+                            if let Some(name) = channel.expression.as_ref() {
+                                expression_weights
+                                    .entry(target.node)
+                                    .or_default()
+                                    .insert(name.clone(), component[0] as f32);
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let replacement = replacements.entry(target.node).or_default();
+                    match property {
+                        AnimationProperty::Translation => {
+                            replacement.translation =
+                                Some([component[0], component[1], component[2]])
+                        }
+                        AnimationProperty::Rotation => {
+                            if let Some(q) = normalize_quaternion([
+                                component[0],
+                                component[1],
+                                component[2],
+                                component[3],
+                            ]) {
+                                replacement.rotation = Some(q);
+                            } else {
+                                diagnostics.push(context(diag(
                                 "animation_quaternion_invalid",
                                 "the sampled rotation cannot be normalized; the base rotation is used"
                                     .into(),
@@ -816,12 +923,16 @@ impl PreparedAnimation {
                                 channel.target_path.clone(),
                                 Some(property),
                             )));
+                            }
                         }
+                        AnimationProperty::Scale => {
+                            replacement.scale = Some([component[0], component[1], component[2]])
+                        }
+                        AnimationProperty::Fov => replacement.fov = Some(component[0]),
+                        AnimationProperty::MorphWeights
+                        | AnimationProperty::Expression
+                        | AnimationProperty::Active => {}
                     }
-                    AnimationProperty::Scale => {
-                        replacement.scale = Some([component[0], component[1], component[2]])
-                    }
-                    AnimationProperty::Fov => replacement.fov = Some(component[0]),
                 }
             }
         }
@@ -854,6 +965,10 @@ impl PreparedAnimation {
                 ..self.base_frame.clone()
             },
         };
+        let mut frame = frame;
+        frame.morph_weights = morph_weights;
+        frame.expression_weights = expression_weights;
+        frame.active = active;
         (frame, replacements)
     }
 }
@@ -1325,6 +1440,9 @@ fn frame_from_pose(
         world_from_light,
         camera_to_world,
         fov_degrees,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        active: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -1438,7 +1556,11 @@ pub(crate) fn matching_animators_from_scene(
         .collect()
 }
 
-fn resolve_target_path(scene: &SceneDocument, animator: NodeId, path: &[String]) -> Option<NodeId> {
+pub(crate) fn resolve_target_path(
+    scene: &SceneDocument,
+    animator: NodeId,
+    path: &[String],
+) -> Option<NodeId> {
     let mut current = animator;
     if !scene.nodes.contains_key(&current) {
         return None;
@@ -1767,7 +1889,7 @@ fn scope_children(scene: &SceneDocument, id: NodeId) -> &[NodeId] {
     }
 }
 
-fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)> {
+pub(crate) fn find_parent(scene: &SceneDocument, target: NodeId) -> Option<(NodeId, usize)> {
     for (id, node) in &scene.nodes {
         if let NodeKind::Scope { children, .. } = &node.data
             && let Some(index) = children.iter().position(|child| *child == target)
@@ -1860,7 +1982,9 @@ fn normalize_quaternion(q: [f64; 4]) -> Option<[f64; 4]> {
     q.iter().all(|v| v.is_finite()).then_some(q)
 }
 
-fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
+/// The rotation matrix of a quaternion (x, y, z, w); a zero or non-finite
+/// quaternion is the identity.
+pub fn quaternion_matrix(q: [f64; 4]) -> Mat4 {
     let [x, y, z, w] = normalize_quaternion(q).unwrap_or([0., 0., 0., 1.]);
     Mat4([
         1. - 2. * (y * y + z * z),
@@ -1965,7 +2089,7 @@ fn lerp_vec(a: &[f64], b: &[f64], u: f64) -> Vec<f64> {
     a.iter().zip(b).map(|(a, b)| a + (b - a) * u).collect()
 }
 
-fn slerp(a: &[f64; 4], b: &[f64; 4], u: f64) -> [f64; 4] {
+pub(crate) fn slerp(a: &[f64; 4], b: &[f64; 4], u: f64) -> [f64; 4] {
     let mut b = *b;
     let mut dot = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     if dot < 0. {
@@ -2018,6 +2142,7 @@ fn find_conflicts(
                         .entry(ConflictKey {
                             node: target,
                             property: channel.property,
+                            expression: channel.expression.clone(),
                         })
                         .or_default()
                         .push((
@@ -2139,6 +2264,9 @@ fn frame_from_evaluated(scene: &SceneDocument, evaluated: &EvaluatedScene) -> Fr
         world_from_light,
         camera_to_world,
         fov_degrees,
+        morph_weights: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        active: BTreeMap::new(),
         diagnostics: Vec::new(),
     }
 }
@@ -2227,6 +2355,9 @@ fn property_name(property: AnimationProperty) -> &'static str {
         AnimationProperty::Rotation => "rotation",
         AnimationProperty::Scale => "scale",
         AnimationProperty::Fov => "fov",
+        AnimationProperty::MorphWeights => "morph_weights",
+        AnimationProperty::Expression => "expression",
+        AnimationProperty::Active => "active",
     }
 }
 
@@ -2235,5 +2366,69 @@ fn target_path_text(path: &[String]) -> String {
         "the Animator root".to_owned()
     } else {
         path.join(" / ")
+    }
+}
+
+/// The shapes a MorphWeights channel on `target` drives: the target itself
+/// when it is a shape, else the shapes one scope below it (a glTF node's
+/// primitives), each with `count` morph weights.
+fn morph_shapes(
+    nodes: &BTreeMap<NodeId, crate::Node>,
+    target: NodeId,
+    count: usize,
+) -> Vec<NodeId> {
+    let fits = |id: &NodeId| {
+        nodes
+            .get(id)
+            .and_then(|node| node.morph_weights.as_ref())
+            .is_some_and(|weights| weights.len() == count && count > 0)
+    };
+    if fits(&target) {
+        return vec![target];
+    }
+    let children = |id: &NodeId| match nodes.get(id).map(|node| &node.data) {
+        Some(NodeKind::Scope { children, .. }) => children.clone(),
+        _ => Vec::new(),
+    };
+    children(&target)
+        .iter()
+        .flat_map(|child| children(child))
+        .filter(fits)
+        .collect()
+}
+
+#[cfg(test)]
+mod morph_shape_tests {
+    use super::*;
+    use crate::{Node, ScopeKind};
+
+    fn scope(children: Vec<NodeId>) -> Node {
+        Node::new(
+            "Scope",
+            NodeKind::Scope {
+                scope: ScopeKind::Attribute,
+                children,
+                owned_object: None,
+                parent_camera: None,
+            },
+        )
+    }
+
+    #[test]
+    fn morph_weights_reach_the_primitive_shapes_with_that_target_count() {
+        let mut fits = scope(Vec::new());
+        fits.morph_weights = Some(vec![0.0, 0.0]);
+        let mut other = scope(Vec::new());
+        other.morph_weights = Some(vec![0.0]);
+        let primitive = scope(vec![fits.id, other.id]);
+        let target = scope(vec![primitive.id]);
+        let (want, target_id) = (fits.id, target.id);
+        let nodes = [fits, other, primitive, target]
+            .into_iter()
+            .map(|node| (node.id, node))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(morph_shapes(&nodes, target_id, 2), vec![want]);
+        assert_eq!(morph_shapes(&nodes, want, 2), vec![want]);
+        assert!(morph_shapes(&nodes, target_id, 3).is_empty());
     }
 }

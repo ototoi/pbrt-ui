@@ -78,7 +78,7 @@ impl PreviewKind {
 
 pub enum Command {
     Settings(protocol::jobs::RenderSettings, protocol::Revision),
-    ResetLayout,
+    ResetLayout(protocol::commands::LayoutPreset),
     Render(bool),
     /// Start an animation.render_sequence job for the selected timeline.
     RenderSequence {
@@ -388,7 +388,7 @@ pub(super) type AnimationTimelinePayload = (
 );
 
 pub enum Update {
-    LayoutReset,
+    LayoutReset(protocol::commands::LayoutPreset),
     /// `app.quit` was accepted; the window closes without a dialog.
     Quit,
     Jobs(Value),
@@ -480,6 +480,9 @@ pub enum Update {
     },
     /// A node-editor creation whose apply failed: its ask settles.
     EditorCreateFailed(u64),
+    /// An edit sent without a form field (timeline, ◆, menus) was refused;
+    /// nothing else on screen shows it.
+    EditRefused(String),
     ProjectInspector(Value),
     /// The backend's scene node selection is retired. It follows any
     /// `ProjectInspector` answer still queued from before the deselect,

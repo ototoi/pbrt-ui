@@ -8,7 +8,10 @@ use gpui_kit::{
     },
     *,
 };
-use protocol::{Revision, jobs::RenderSettings};
+use protocol::{
+    Revision,
+    jobs::{RenderSettings, Renderer},
+};
 use std::time::Duration;
 
 pub(super) fn flipped_gpu_settings(
@@ -20,29 +23,49 @@ pub(super) fn flipped_gpu_settings(
     Some((settings, revision))
 }
 
+pub(super) fn renderer_settings(
+    state: &serde_json::Value,
+    renderer: Renderer,
+) -> Option<(RenderSettings, Revision)> {
+    let mut settings = serde_json::from_value::<RenderSettings>(state["settings"].clone()).ok()?;
+    let revision = serde_json::from_value::<Revision>(state["settings_revision"].clone()).ok()?;
+    (settings.renderer != renderer).then(|| {
+        settings.renderer = renderer;
+        (settings, revision)
+    })
+}
+
 pub struct SettingsForm {
     session: Entity<Session>,
-    inputs: [Entity<InputState>; 2],
-    baseline: [String; 2],
+    inputs: [Entity<InputState>; FIELDS],
+    baseline: [String; FIELDS],
     revision: Revision,
-    pending: Option<[String; 2]>,
-    gpu: bool,
+    pending: Option<[String; FIELDS]>,
+    /// The settings this form does not edit (GPU, renderer), kept as they are.
+    kept: RenderSettings,
     message: String,
     step_generation: u64,
 }
+/// Threads, Samples and Supersample.
+const FIELDS: usize = 3;
 /// Threads is an execution-environment setting. Samples overrides the scene's
 /// Sampler for renders started here only; blank leaves image quality to the scene.
-fn fields(settings: &RenderSettings) -> [String; 2] {
+fn fields(settings: &RenderSettings) -> [String; FIELDS] {
     [
         settings.threads.map(|v| v.to_string()).unwrap_or_default(),
         settings
             .samples_per_pixel
             .map(|v| v.to_string())
             .unwrap_or_default(),
+        settings
+            .lit_supersample
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
     ]
 }
-const BLANK: [&str; 2] = ["auto", "scene"];
-fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
+/// Supersample draws Lit renders k times larger and averages down; blank is 1.
+const BLANK: [&str; FIELDS] = ["auto", "scene", "1"];
+fn parse(values: &[String; FIELDS], kept: &RenderSettings) -> Result<RenderSettings, String> {
     let number = |i: usize, label: &str| {
         values[i]
             .trim()
@@ -56,6 +79,10 @@ fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
     };
     let threads = optional(0, "Threads")?;
     let samples_per_pixel = optional(1, "Samples")?;
+    let lit_supersample = optional(2, "Supersample")?;
+    if lit_supersample.is_some_and(|n| n == 0 || n > 4) {
+        return Err("Supersample must be 1 to 4".into());
+    }
     if threads.is_some_and(|n| n == 0 || n > 1024)
         || samples_per_pixel.is_some_and(|n| n == 0 || n > 1_048_576)
     {
@@ -64,17 +91,18 @@ fn parse(values: &[String; 2], gpu: bool) -> Result<RenderSettings, String> {
     Ok(RenderSettings {
         samples_per_pixel,
         threads,
-        gpu,
+        lit_supersample,
         max_depth: None,
+        ..kept.clone()
     })
 }
 
 /// Why one field's text cannot be saved, checked on its own so an invalid
 /// draft in one field never holds back the other.
 fn field_error(index: usize, text: &str) -> Option<String> {
-    let mut values = [String::new(), String::new()];
+    let mut values: [String; FIELDS] = Default::default();
     values[index] = text.to_owned();
-    parse(&values, false).err()
+    parse(&values, &RenderSettings::default()).err()
 }
 
 /// One spin box step. Blank (auto / scene) steps up to the step size; a
@@ -89,8 +117,21 @@ fn stepped_setting(text: &str, action: StepAction, size: u32) -> String {
     }
 }
 
+/// Supersample steps by one from what it shows (blank shows 1) and stops at 4
+/// rather than stepping into an error.
+fn supersample_step(text: &str, action: StepAction) -> String {
+    let shown = if text.trim().is_empty() { "1" } else { text };
+    match stepped_setting(shown, action, 1).parse::<u32>() {
+        Ok(n) if n > 4 => "4".into(),
+        _ => stepped_setting(shown, action, 1),
+    }
+}
+
 /// The fields with each invalid draft replaced by its baseline text.
-fn without_invalid_drafts(values: &[String; 2], baseline: &[String; 2]) -> [String; 2] {
+fn without_invalid_drafts(
+    values: &[String; FIELDS],
+    baseline: &[String; FIELDS],
+) -> [String; FIELDS] {
     std::array::from_fn(|i| match field_error(i, &values[i]) {
         Some(_) => baseline[i].clone(),
         None => values[i].clone(),
@@ -114,14 +155,14 @@ enum SettingsCommit {
 /// backend answers must not resend: the second write would carry the old
 /// revision and report a conflict.
 fn settings_commit(
-    values: &[String; 2],
-    baseline: &[String; 2],
-    pending: Option<&[String; 2]>,
-    gpu: bool,
+    values: &[String; FIELDS],
+    baseline: &[String; FIELDS],
+    pending: Option<&[String; FIELDS]>,
+    kept: &RenderSettings,
 ) -> SettingsCommit {
-    let errors: [Option<String>; 2] = std::array::from_fn(|i| field_error(i, &values[i]));
+    let errors: [Option<String>; FIELDS] = std::array::from_fn(|i| field_error(i, &values[i]));
     let error = errors.iter().flatten().next().cloned();
-    let merged: [String; 2] = std::array::from_fn(|i| {
+    let merged: [String; FIELDS] = std::array::from_fn(|i| {
         if errors[i].is_some() {
             baseline[i].clone()
         } else {
@@ -129,7 +170,7 @@ fn settings_commit(
         }
     });
     let settings = (merged != *baseline)
-        .then(|| parse(&merged, gpu).ok())
+        .then(|| parse(&merged, kept).ok())
         .flatten()
         .filter(|settings| pending != Some(&fields(settings)));
     match (settings, error) {
@@ -144,7 +185,7 @@ impl SettingsForm {
             serde_json::from_value::<RenderSettings>(session.read(cx).settings["settings"].clone())
                 .unwrap_or_default();
         let baseline = fields(&settings);
-        let gpu = settings.gpu;
+        let kept = settings.clone();
         let inputs = std::array::from_fn(|i| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -192,12 +233,12 @@ impl SettingsForm {
             baseline,
             revision: Revision::initial(),
             pending: None,
-            gpu,
+            kept,
             message: String::new(),
             step_generation: 0,
         }
     }
-    fn values(&self, cx: &App) -> [String; 2] {
+    fn values(&self, cx: &App) -> [String; FIELDS] {
         std::array::from_fn(|i| self.inputs[i].read(cx).value().to_string())
     }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,7 +252,7 @@ impl SettingsForm {
             return;
         };
         let incoming = fields(&settings);
-        self.gpu = settings.gpu;
+        self.kept = settings.clone();
         // With no Reload control, a change from elsewhere (CLI, agent)
         // replaces what is typed here instead of blocking it.
         let own = self.pending.as_ref() == Some(&incoming);
@@ -239,7 +280,7 @@ impl SettingsForm {
     }
     fn commit(&mut self, cx: &mut Context<Self>) {
         let values = self.values(cx);
-        match settings_commit(&values, &self.baseline, self.pending.as_ref(), self.gpu) {
+        match settings_commit(&values, &self.baseline, self.pending.as_ref(), &self.kept) {
             SettingsCommit::Unchanged => {}
             SettingsCommit::Apply(settings, error) => {
                 self.message = error.unwrap_or_default();
@@ -288,7 +329,12 @@ impl SettingsForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = stepped_setting(&input.read(cx).value(), action, size);
+        let text = input.read(cx).value().to_string();
+        let value = if *input == self.inputs[2] {
+            supersample_step(&text, action)
+        } else {
+            stepped_setting(&text, action, size)
+        };
         input.update(cx, |state, cx| state.set_value(value, window, cx));
         self.step_generation = self.step_generation.wrapping_add(1);
         let generation = self.step_generation;
@@ -332,7 +378,10 @@ impl Render for SettingsForm {
             .px_2()
             .pb_2()
             .text_xs();
-        for (i, label) in ["Threads", "Samples"].into_iter().enumerate() {
+        for (i, label) in ["Threads", "Samples", "Supersample"]
+            .into_iter()
+            .enumerate()
+        {
             row = row.child(
                 div()
                     .w(px(130.))
@@ -358,18 +407,24 @@ impl Render for SettingsForm {
 #[cfg(test)]
 mod tests {
     use super::{
-        SettingsCommit, StepAction, flipped_gpu_settings, parse, settings_commit, stepped_setting,
-        without_invalid_drafts,
+        RenderSettings, Renderer, SettingsCommit, StepAction, flipped_gpu_settings, parse,
+        settings_commit, stepped_setting, supersample_step, without_invalid_drafts,
     };
     #[test]
     fn leaving_a_field_drops_only_invalid_drafts() {
         assert_eq!(
-            without_invalid_drafts(&["8".into(), "1.".into()], &["".into(), "".into()]),
-            ["8", ""]
+            without_invalid_drafts(
+                &["8".into(), "1.".into(), "".into()],
+                &["".into(), "".into(), "".into()]
+            ),
+            ["8", "", ""]
         );
         assert_eq!(
-            without_invalid_drafts(&["0".into(), "32".into()], &["4".into(), "".into()]),
-            ["4", "32"]
+            without_invalid_drafts(
+                &["0".into(), "32".into(), "".into()],
+                &["4".into(), "".into(), "".into()]
+            ),
+            ["4", "32", ""]
         );
     }
     #[test]
@@ -382,14 +437,19 @@ mod tests {
         assert_eq!(stepped_setting("4", StepAction::Decrement, 1), "3");
         assert_eq!(stepped_setting("4", StepAction::Decrement, 10), "1");
         assert_eq!(stepped_setting("4", StepAction::Increment, 10), "14");
+        // Blank Supersample shows 1, so + goes to 2; it stops at 4.
+        assert_eq!(supersample_step("", StepAction::Increment), "2");
+        assert_eq!(supersample_step("", StepAction::Decrement), "");
+        assert_eq!(supersample_step("2", StepAction::Decrement), "1");
+        assert_eq!(supersample_step("4", StepAction::Increment), "4");
     }
     #[test]
     fn an_invalid_field_does_not_hold_back_the_other() {
         let SettingsCommit::Apply(settings, Some(error)) = settings_commit(
-            &["8".into(), ".".into()],
-            &["".into(), "".into()],
+            &["8".into(), ".".into(), "".into()],
+            &["".into(), "".into(), "".into()],
             None,
-            false,
+            &RenderSettings::default(),
         ) else {
             panic!("the valid Threads saves while Samples reports its error");
         };
@@ -401,27 +461,61 @@ mod tests {
     }
     #[test]
     fn blank_fields_use_scene_and_renderer_defaults() {
-        let settings = parse(&[" ".into(), " ".into()], false).unwrap();
+        let settings = parse(
+            &[" ".into(), " ".into(), "".into()],
+            &RenderSettings::default(),
+        )
+        .unwrap();
         assert_eq!((settings.samples_per_pixel, settings.threads), (None, None));
-        assert_eq!(super::fields(&settings), ["", ""]);
+        assert_eq!(super::fields(&settings), ["", "", ""]);
     }
     #[test]
     fn fields_validate_and_parse_limits() {
-        let settings = parse(&["4".into(), "32".into()], false).unwrap();
+        let settings = parse(
+            &["4".into(), "32".into(), "".into()],
+            &RenderSettings::default(),
+        )
+        .unwrap();
         assert_eq!(
             (settings.threads, settings.samples_per_pixel),
             (Some(4), Some(32))
         );
         for input in [
-            ["1.5".into(), "".into()],
-            ["0".into(), "".into()],
-            ["1025".into(), "".into()],
-            ["".into(), "0".into()],
-            ["".into(), "1048577".into()],
+            ["1.5".into(), "".into(), "".into()],
+            ["0".into(), "".into(), "".into()],
+            ["1025".into(), "".into(), "".into()],
+            ["".into(), "0".into(), "".into()],
+            ["".into(), "1048577".into(), "".into()],
         ] {
-            assert!(parse(&input, false).is_err());
+            assert!(parse(&input, &RenderSettings::default()).is_err());
         }
-        assert!(parse(&["4".into(), "".into()], true).unwrap().gpu);
+        let kept = RenderSettings {
+            gpu: true,
+            renderer: Renderer::Lit,
+            ..RenderSettings::default()
+        };
+        let parsed = parse(&["4".into(), "".into(), "".into()], &kept).unwrap();
+        assert!(parsed.gpu);
+        assert_eq!(parsed.renderer, Renderer::Lit);
+    }
+    #[test]
+    fn supersample_is_blank_or_one_to_four() {
+        let defaults = RenderSettings::default();
+        let parsed = parse(&["".into(), "".into(), "2".into()], &defaults).unwrap();
+        assert_eq!(parsed.lit_supersample, Some(2));
+        assert_eq!(super::fields(&parsed)[2], "2");
+        assert_eq!(
+            parse(&Default::default(), &defaults)
+                .unwrap()
+                .lit_supersample,
+            None
+        );
+        for bad in ["0", "5", "1.5"] {
+            assert!(
+                parse(&["".into(), "".into(), bad.into()], &defaults).is_err(),
+                "{bad}"
+            );
+        }
     }
     #[test]
     fn gpu_toggle_preserves_other_settings() {
@@ -441,46 +535,46 @@ mod tests {
     fn enter_and_blur_share_commit_behavior() {
         assert!(matches!(
             settings_commit(
-                &["4".into(), "32".into()],
-                &["".into(), "".into()],
+                &["4".into(), "32".into(), "".into()],
+                &["".into(), "".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Apply(_, None)
         ));
         assert!(matches!(
             settings_commit(
-                &[" ".into(), "".into()],
-                &["4".into(), "32".into()],
+                &[" ".into(), "".into(), "".into()],
+                &["4".into(), "32".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Apply(_, None)
         ));
         assert!(matches!(
             settings_commit(
-                &["4".into(), "32".into()],
-                &["4".into(), "32".into()],
+                &["4".into(), "32".into(), "".into()],
+                &["4".into(), "32".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Unchanged
         ));
         assert!(matches!(
             settings_commit(
-                &["1.5".into(), "".into()],
-                &["".into(), "".into()],
+                &["1.5".into(), "".into(), "".into()],
+                &["".into(), "".into(), "".into()],
                 None,
-                true
+                &RenderSettings::default()
             ),
             SettingsCommit::Invalid(_)
         ));
         assert!(matches!(
             settings_commit(
-                &["4".into(), "32".into()],
-                &["".into(), "".into()],
-                Some(&["4".into(), "32".into()]),
-                true
+                &["4".into(), "32".into(), "".into()],
+                &["".into(), "".into(), "".into()],
+                Some(&["4".into(), "32".into(), "".into()]),
+                &RenderSettings::default()
             ),
             SettingsCommit::Unchanged
         ));

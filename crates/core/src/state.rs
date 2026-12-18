@@ -52,12 +52,15 @@ struct JobRecord {
 pub struct CoreState {
     pub(crate) projects: project_commands::Projects,
     layout_revision: u64,
+    layout_preset: protocol::commands::LayoutPreset,
     pub(crate) service_config: Option<ServiceConfig>,
     service_tasks: VecDeque<ServiceTask>,
     artifacts: HashMap<protocol::ArtifactId, Artifact>,
     quit_requested: bool,
     settings: RenderSettings,
     settings_revision: u64,
+    /// Where render settings persist across restarts; None keeps them in memory.
+    settings_file: Option<std::path::PathBuf>,
     /// Shared native view of the active project lifecycle: context pins it to
     /// one project activation, the counter is the projects' view revision.
     pub(crate) project_view: Option<(protocol::project::ProjectContext, ViewState, u64)>,
@@ -140,12 +143,14 @@ impl CoreState {
         Self {
             projects: project_commands::Projects::default(),
             layout_revision: 0,
+            layout_preset: Default::default(),
             service_config: None,
             service_tasks: VecDeque::new(),
             artifacts: HashMap::new(),
             quit_requested: false,
             settings: RenderSettings::default(),
             settings_revision: 0,
+            settings_file: None,
             project_view: None,
             limits,
             capabilities: Capabilities {
@@ -180,6 +185,7 @@ impl CoreState {
             settings_revision: Revision::from_u64(self.settings_revision),
             event_sequence: Revision::from_u64(self.sequence),
             layout_revision: Revision::from_u64(self.layout_revision),
+            layout_preset: self.layout_preset,
             ipr: self.ipr_status(),
             animation_pose_generation: self.projects.animation.pose_generation,
             animation_timeline_selected: self.projects.animation.timeline.is_some(),
@@ -280,6 +286,7 @@ impl CoreState {
             | Method::ProjectGetNode
             | Method::ProjectGetResource
             | Method::ProjectGetAsset
+            | Method::ProjectGetMorphWeights
             | Method::ProjectGetCache
             | Method::ProjectPutCache
             | Method::ProjectGetParameters

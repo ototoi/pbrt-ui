@@ -4,7 +4,7 @@ impl CoreState {
     pub(super) fn handle_workspace(&mut self, request: &Request) -> Result<Value, ErrorPayload> {
         match request.method {
             Method::WorkspaceResetLayout => {
-                let _: EmptyParams = params(request)?;
+                let p: protocol::commands::ResetLayoutParams = params(request)?;
                 if !self.capabilities.workspace_layout {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
@@ -12,7 +12,9 @@ impl CoreState {
                     ));
                 }
                 self.layout_revision += 1;
-                let result = json!({"layout_revision":self.layout_revision.to_string()});
+                self.layout_preset = p.preset;
+                let result =
+                    json!({"layout_revision":self.layout_revision.to_string(),"preset":p.preset});
                 self.emit("workspace.layout_reset", None, None, result.clone());
                 Ok(result)
             }
@@ -20,3 +22,6 @@ impl CoreState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

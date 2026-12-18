@@ -19,6 +19,8 @@ pub struct FramePoses {
     /// World matrix of every scene node at the start sample. Empty means
     /// the export uses the evaluated base pose.
     pub world_from_node: BTreeMap<NodeId, project::math::Mat4>,
+    pub morph_weights: BTreeMap<NodeId, Vec<f32>>,
+    pub expression_weights: BTreeMap<NodeId, BTreeMap<String, f32>>,
 }
 
 /// A self-contained sequence input directory: assets are staged once, then
@@ -108,8 +110,11 @@ impl<'a> SequenceExport<'a> {
                 mesh_uv: &self.mesh_uv,
                 directory: &self.job_dir,
                 prefix: &prefix,
+                active: Some(&poses.start.active),
             },
             Some(&poses.world_from_node),
+            Some(&poses.morph_weights),
+            Some(&poses.expression_weights),
             |asset| {
                 self.source_paths
                     .get(&asset)
@@ -127,6 +132,7 @@ impl<'a> SequenceExport<'a> {
         {
             let emitter = Emitter {
                 preview: false,
+                dialect: crate::Dialect::PbrtR4,
                 snapshot: Some(&self.snapshot),
                 view,
                 evaluated: &self.evaluated,
@@ -216,6 +222,8 @@ fn sequence_overrides(
                 .push(replacement);
         }
     }
+    // A motion-blurred frame shows what is active at its start.
+    overrides.active.clone_from(&poses.start.active);
     if let Some(node) = view.scene.render_camera {
         overrides.camera = Some(crate::emit::SequenceCamera {
             node,
@@ -233,6 +241,8 @@ struct DeformOutput<'a, 'b> {
     mesh_uv: &'a BTreeMap<AssetId, crate::mesh_uv::Orientation>,
     directory: &'a Path,
     prefix: &'a str,
+    /// Keyed active flags of the frame start, as the emitter reads them.
+    active: Option<&'a BTreeMap<NodeId, bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -267,7 +277,7 @@ fn split_deformed_uv(
         Some(MaterialBinding::Resource(material)) => {
             view.resource(*material).is_some_and(|resource| {
                 resource.kind == ResourceKind::Material
-                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && project::gltf_material::is_gltf_like(&resource.implementation)
                     && resource.parameters.iter().any(|parameter| {
                         parameter.name == project::gltf_material::NORMAL_MAP
                             && matches!(
@@ -293,6 +303,8 @@ fn split_deformed_uv(
 fn write_deformed_meshes(
     output: DeformOutput<'_, '_>,
     frame_world: Option<&BTreeMap<NodeId, project::math::Mat4>>,
+    frame_morph_weights: Option<&BTreeMap<NodeId, Vec<f32>>>,
+    frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
     source_path: impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<NodeId, crate::emit::DeformedMesh>> {
@@ -300,12 +312,10 @@ fn write_deformed_meshes(
     let frame_world = frame_world.filter(|world| !world.is_empty());
     let mut deformed = BTreeMap::new();
     for (id, node) in &output.view.scene.nodes {
-        if !node.active {
+        let keyed = output.active.and_then(|active| active.get(id).copied());
+        if !keyed.unwrap_or(node.active) {
             continue;
         }
-        let Some(skin) = &node.skin else {
-            continue;
-        };
         let Some((shape_world, joint_world)) = frame_world
             .and_then(|world| world.get(id).map(|shape| (shape, world)))
             .or_else(|| base_world.get(id).map(|shape| (shape, &base_world)))
@@ -316,11 +326,13 @@ fn write_deformed_meshes(
             &output,
             *id,
             node,
-            skin,
+            node.skin.as_ref(),
             SkinPose {
                 shape_world: *shape_world,
                 joint_world,
             },
+            frame_morph_weights,
+            frame_expression_weights,
             &source_path,
             cancelled,
         )? {
@@ -331,9 +343,6 @@ fn write_deformed_meshes(
         if !node.active {
             continue;
         }
-        let Some(skin) = &node.skin else {
-            continue;
-        };
         let Some(shape_world) = base_world.get(id) else {
             continue;
         };
@@ -341,11 +350,13 @@ fn write_deformed_meshes(
             &output,
             *id,
             node,
-            skin,
+            node.skin.as_ref(),
             SkinPose {
                 shape_world: *shape_world,
                 joint_world: &base_world,
             },
+            frame_morph_weights,
+            frame_expression_weights,
             &source_path,
             cancelled,
         )? {
@@ -359,8 +370,10 @@ fn write_deformed_mesh(
     output: &DeformOutput<'_, '_>,
     id: NodeId,
     node: &Node,
-    skin: &Skin,
+    skin: Option<&Skin>,
     pose: SkinPose<'_>,
+    frame_morph_weights: Option<&BTreeMap<NodeId, Vec<f32>>>,
+    frame_expression_weights: Option<&BTreeMap<NodeId, BTreeMap<String, f32>>>,
     source_path: &impl Fn(AssetId) -> Result<PathBuf>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Option<crate::emit::DeformedMesh>> {
@@ -376,21 +389,63 @@ fn write_deformed_mesh(
     if asset.media_type != mesh::MEDIA_TYPE {
         return Ok(None);
     }
+    let vrms = output
+        .view
+        .scene
+        .nodes
+        .values()
+        .chain(output.view.document.definition_nodes.values())
+        .filter_map(|node| node.vrm.as_ref().map(|vrm| (node.id, vrm)))
+        .collect::<Vec<_>>();
+    // Read the mesh only for shapes a skin, a weight or an expression can move.
+    let bound = vrms.iter().any(|(_, vrm)| {
+        vrm.expressions
+            .values()
+            .any(|expression| expression.binds.iter().any(|bind| bind.node == id))
+    });
+    let weighted = node
+        .morph_weights
+        .as_ref()
+        .is_some_and(|weights| weights.iter().any(|weight| *weight != 0.0));
+    let animated = frame_morph_weights.is_some_and(|weights| weights.contains_key(&id));
+    if skin.is_none() && !bound && !weighted && !animated {
+        return Ok(None);
+    }
     check(cancelled)?;
     let source_path = source_path(asset_id)?;
     let source = crate::mesh_uv::read_verified(asset, &source_path)?;
+    let weights = project::effective_morph_weights(
+        id,
+        node.morph_weights.as_deref(),
+        source.morph_targets.len(),
+        &vrms,
+        frame_morph_weights.and_then(|weights| weights.get(&id).map(Vec::as_slice)),
+        frame_expression_weights,
+    );
+    let has_morph = weights.iter().any(|weight| *weight != 0.0);
+    if !has_morph && skin.is_none() {
+        return Ok(None);
+    }
+    let morphed = if has_morph {
+        project::apply_morph(&source, &weights)
+    } else {
+        source.clone()
+    };
     if split_deformed_uv(output.view, output.evaluated, id, node, output.mesh_uv) {
-        let standard = write_deformed_group(output, id, &source, skin, pose, false, cancelled)?;
-        let mirrored = write_deformed_group(output, id, &source, skin, pose, true, cancelled)?;
+        let standard = write_deformed_group(output, id, &morphed, skin, pose, false, cancelled)?;
+        let mirrored = write_deformed_group(output, id, &morphed, skin, pose, true, cancelled)?;
         Ok(Some(crate::emit::DeformedMesh::Split {
             standard,
             mirrored,
         }))
     } else {
-        let deformed =
-            project::linear_blend_skinning(&source, skin, pose.shape_world, pose.joint_world);
+        let deformed = if let Some(skin) = skin {
+            project::linear_blend_skinning(&morphed, skin, pose.shape_world, pose.joint_world).mesh
+        } else {
+            morphed
+        };
         let name = format!("{}skin_{id}.ply", output.prefix);
-        write_deformed_ply(output, &name, &deformed.mesh)?;
+        write_deformed_ply(output, &name, &deformed)?;
         Ok(Some(crate::emit::DeformedMesh::Whole(name)))
     }
 }
@@ -399,18 +454,23 @@ fn write_deformed_group(
     output: &DeformOutput<'_, '_>,
     id: NodeId,
     source: &mesh::Mesh,
-    skin: &Skin,
+    skin: Option<&Skin>,
     pose: SkinPose<'_>,
     mirrored: bool,
     cancelled: &impl Fn() -> bool,
 ) -> Result<String> {
     check(cancelled)?;
     let partition = crate::mesh_uv::partition(source, mirrored);
-    let deformed =
-        project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world);
+    let deformed = match skin {
+        Some(skin) => {
+            project::linear_blend_skinning(&partition, skin, pose.shape_world, pose.joint_world)
+                .mesh
+        }
+        None => partition,
+    };
     let group = if mirrored { "mirrored" } else { "standard" };
     let name = format!("{}skin_{id}_{group}.ply", output.prefix);
-    write_deformed_ply(output, &name, &deformed.mesh)?;
+    write_deformed_ply(output, &name, &deformed)?;
     Ok(name)
 }
 
@@ -433,12 +493,11 @@ fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope:
         if !seen.insert(id) {
             continue;
         }
+        // Inactive nodes count too: a keyed-on emitter must not move
+        // within the shutter, and an off one is not written anyway.
         let Some(node) = view.node(id) else {
             continue;
         };
-        if !node.active {
-            continue;
-        }
         match &node.data {
             NodeKind::Entity {
                 entity: EntityKind::AreaLight,
@@ -457,7 +516,7 @@ fn scope_has_area_light(view: &SceneView<'_>, evaluated: &EvaluatedScene, scope:
                     && let MaterialBinding::Resource(material) = &state.material
                     && let Some(resource) = view.resource(*material)
                     && resource.kind == ResourceKind::Material
-                    && resource.implementation == project::gltf_material::IMPLEMENTATION
+                    && project::gltf_material::is_gltf_like(&resource.implementation)
                     && crate::gltf_export::emissive(resource).is_some()
                 {
                     return true;
@@ -487,6 +546,25 @@ pub fn export_project(
     frame: Option<&FramePoses>,
     cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf> {
+    export_project_as(
+        snapshot,
+        store,
+        destination,
+        frame,
+        crate::Dialect::PbrtR4,
+        cancelled,
+    )
+}
+
+/// `export_project` for a chosen renderer's dialect.
+pub fn export_project_as(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    destination: &Path,
+    frame: Option<&FramePoses>,
+    dialect: crate::Dialect,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
@@ -510,8 +588,11 @@ pub fn export_project(
             mesh_uv: &normal_maps.meshes,
             directory: &staged,
             prefix: "",
+            active: frame.map(|poses| &poses.start.active),
         },
         frame.map(|poses| &poses.world_from_node),
+        frame.map(|poses| &poses.morph_weights),
+        frame.map(|poses| &poses.expression_weights),
         |asset| Ok(snapshot.asset_path(store, asset)?),
         &cancelled,
     )?;
@@ -532,6 +613,7 @@ pub fn export_project(
         {
             let emitter = Emitter {
                 preview: false,
+                dialect,
                 snapshot: Some(snapshot),
                 view,
                 store: Some(store),
@@ -557,7 +639,7 @@ pub fn export_project(
     let manifest = serde_json::json!({
         "format": "pbrt-ui-render-input", "format_version": 1,
         "project_id": document.id, "project_revision": snapshot.revision(),
-        "exporter_version": env!("CARGO_PKG_VERSION"), "dialect": "pbrt_r4", "renderer_semantic_target": crate::R4_SEMANTIC_TARGET,
+        "exporter_version": env!("CARGO_PKG_VERSION"), "dialect": dialect.as_str(), "renderer_semantic_target": crate::R4_SEMANTIC_TARGET,
         "scene_sha256": format!("{:x}", hash.finalize()),
         // An unused asset whose file is gone was not staged.
         "assets": document.assets.iter().filter_map(|(id,a)| Some(serde_json::json!({"id":id,"path":assets.get(id)?,"object":a.object()}))).collect::<Vec<_>>(),
@@ -835,7 +917,7 @@ fn channel_keys(
     for resource in document
         .resources
         .values()
-        .filter(|r| r.implementation == project::gltf_material::IMPLEMENTATION)
+        .filter(|r| project::gltf_material::is_gltf_like(&r.implementation))
     {
         if mirrored.contains(&asset) && resource.parameters.iter().any(|p| {
             p.name == project::gltf_material::NORMAL_MAP
@@ -885,7 +967,7 @@ fn normal_map_plan(
         };
         let Some(resource) = view.resource(material_id).filter(|resource| {
             resource.kind == ResourceKind::Material
-                && resource.implementation == project::gltf_material::IMPLEMENTATION
+                && project::gltf_material::is_gltf_like(&resource.implementation)
         }) else {
             continue;
         };
@@ -958,7 +1040,7 @@ fn channel_assets<'a>(
 ) -> BTreeMap<AssetId, &'a Asset> {
     let mut assets = metallic_roughness_assets(document);
     for resource in document.resources.values() {
-        if resource.implementation != project::gltf_material::IMPLEMENTATION {
+        if !project::gltf_material::is_gltf_like(&resource.implementation) {
             continue;
         }
         let normal = resource
@@ -1005,7 +1087,7 @@ fn metallic_roughness_assets(document: &ProjectDocument) -> BTreeMap<AssetId, &A
         .values()
         .filter(|resource| {
             resource.kind == ResourceKind::Material
-                && resource.implementation == project::gltf_material::IMPLEMENTATION
+                && project::gltf_material::is_gltf_like(&resource.implementation)
         })
         .filter_map(|resource| {
             resource
@@ -1286,6 +1368,7 @@ pub fn program_from_project(
     let mirrored_materials = BTreeSet::new();
     let emitter = Emitter {
         preview: true,
+        dialect: crate::Dialect::PbrtR4,
         snapshot: Some(snapshot),
         view,
         evaluated: &evaluated,
@@ -1341,13 +1424,14 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
         .collect::<std::collections::BTreeSet<_>>();
     for resource in snapshot.document().resources.values().filter(|resource| {
         resource.kind == ResourceKind::Material
-            && resource.implementation == project::gltf_material::IMPLEMENTATION
+            && project::gltf_material::is_gltf_like(&resource.implementation)
     }) {
-        let (_, lost, _) = crate::gltf_export::declarations(
+        let (_, lost, _, _) = crate::gltf_export::declarations(
             resource,
             &resource.label,
             &occupied,
             &BTreeMap::new(),
+            crate::Dialect::PbrtR4,
         );
         // The approximation itself is expected; only what it drops is news.
         if !lost.is_empty() {

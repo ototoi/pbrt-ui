@@ -15,6 +15,7 @@ use crate::editor::{parameter_field, parameter_rows, transform_form::TransformFo
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants as _},
@@ -48,6 +49,9 @@ struct HeaderDetails {
     read_only: bool,
     in_definition: bool,
     active_toggle: Option<(String, bool)>,
+    /// The node's own Animator binding, when a timeline is selected: ◆ keys
+    /// the active flag at the playhead.
+    active_key: Option<String>,
     node_kind: Option<String>,
 }
 
@@ -87,7 +91,7 @@ fn inspector_uses_label_input(action: crate::editor::hierarchy::NodeMenuAction) 
 }
 
 /// Send one edit; the Viewer never gets here because its forms are hidden.
-fn apply(session: &Entity<Session>, form: &str, edit: Value, cx: &mut App) {
+pub(super) fn apply(session: &Entity<Session>, form: &str, edit: Value, cx: &mut App) {
     apply_all(session, form, vec![edit], cx)
 }
 
@@ -396,6 +400,15 @@ impl EditorPanel {
 
     /// A collapsed-by-default section. Open/closed state lives in the
     /// session's UI-only set, never in the project or the fold file.
+    /// The cached slider for one weight control of `node`.
+    fn weight_slider(&self, node: &str, control: &str, weight: f64) -> Option<Entity<SliderState>> {
+        let key = super::weight_slider_key(node, control, weight);
+        self.weight_sliders
+            .iter()
+            .find(|(cached, _)| *cached == key)
+            .map(|(_, slider)| slider.clone())
+    }
+
     fn collapsible_section(
         &self,
         key: String,
@@ -1316,6 +1329,21 @@ impl EditorPanel {
                     cx,
                 ));
             }
+            "morph_weights" => {
+                for item in component["values"].as_array().into_iter().flatten() {
+                    let index = item["index"].as_u64().unwrap_or(0) as usize;
+                    let weight = item["weight"].as_f64().unwrap_or(0.0);
+                    let Some(slider) =
+                        self.weight_slider(&node_id, &format!("morph:{index}"), weight)
+                    else {
+                        continue;
+                    };
+                    body.push(
+                        row(format!("Target {index}"), div().child(Slider::new(&slider)))
+                            .into_any_element(),
+                    );
+                }
+            }
             "bone" => {
                 body.push(
                     div()
@@ -1323,6 +1351,186 @@ impl EditorPanel {
                         .child("Skeleton joint")
                         .into_any_element(),
                 );
+            }
+            "vrm" => {
+                body.push(
+                    row(
+                        "Spec Version",
+                        component["spec_version"].as_str().unwrap_or("").to_owned(),
+                    )
+                    .into_any_element(),
+                );
+                body.push(
+                    row(
+                        "Humanoid Bones",
+                        component["humanoid_bone_count"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .to_string(),
+                    )
+                    .into_any_element(),
+                );
+                for (key, label) in [
+                    ("name", "Name"),
+                    ("version", "Version"),
+                    ("authors", "Authors"),
+                    ("copyright_information", "Copyright"),
+                    ("contact_information", "Contact"),
+                    ("references", "References"),
+                    ("third_party_licenses", "Third Party Licenses"),
+                    ("license_url", "License URL"),
+                    ("other_license_url", "Other License URL"),
+                    ("avatar_permission", "Avatar Permission"),
+                    ("allow_excessively_violent_usage", "Violent Usage"),
+                    ("allow_excessively_sexual_usage", "Sexual Usage"),
+                    ("commercial_usage", "Commercial Usage"),
+                    (
+                        "allow_political_or_religious_usage",
+                        "Political or Religious Usage",
+                    ),
+                    ("allow_antisocial_or_hate_usage", "Antisocial or Hate Usage"),
+                    ("credit_notation", "Credit Notation"),
+                    ("allow_redistribution", "Redistribution"),
+                    ("modification", "Modification"),
+                ] {
+                    let value = &component["meta"][key];
+                    if value.is_null() {
+                        continue;
+                    }
+                    let text = value.as_str().map(str::to_owned).unwrap_or_else(|| {
+                        value
+                            .as_array()
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_else(|| value.to_string())
+                    });
+                    body.push(row(label, text).into_any_element());
+                }
+                let springs = component["spring_count"].as_u64().unwrap_or(0);
+                let constraints = component["node_constraint_count"].as_u64().unwrap_or(0);
+                if springs > 0 {
+                    body.push(row("Spring Bones", springs.to_string()).into_any_element());
+                }
+                if constraints > 0 {
+                    body.push(row("Node Constraints", constraints.to_string()).into_any_element());
+                }
+                if springs > 0 || constraints > 0 {
+                    let timeline = self.session.read(cx).animation_timeline_id.clone();
+                    let no_timeline = timeline.is_none();
+                    let message = feedback.message("bake-secondary-motion").map(str::to_owned);
+                    let session = self.session.clone();
+                    let group = node_id.clone();
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Button::new("inspector-bake-secondary-motion")
+                                    .label("Bake Secondary Motion")
+                                    .xsmall()
+                                    .disabled(read_only || no_timeline)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(timeline) = &timeline {
+                                            apply(
+                                                &session,
+                                                "bake-secondary-motion",
+                                                serde_json::json!({"kind":"bake_secondary_motion",
+                                                    "timeline":timeline,"group":group}),
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                            .when(no_timeline, |this| {
+                                this.child(
+                                    div()
+                                        .text_color(muted())
+                                        .child("Select a Timeline to bake into."),
+                                )
+                            })
+                            .when_some(message, |this, message| this.child(feedback_line(message)))
+                            .into_any_element(),
+                    );
+                }
+                let mut expressions = component["expressions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                expressions.sort_by(|left, right| {
+                    let a = left["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                left["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    let b = right["order"]
+                        .as_u64()
+                        .map(|v| (0, v as usize, String::new()))
+                        .unwrap_or_else(|| {
+                            (
+                                1,
+                                usize::MAX,
+                                right["name"].as_str().unwrap_or_default().to_owned(),
+                            )
+                        });
+                    a.cmp(&b)
+                });
+                for expression in expressions {
+                    let name = expression["name"].as_str().unwrap_or_default().to_owned();
+                    let weight = expression["weight"].as_f64().unwrap_or(0.0);
+                    let Some(slider) =
+                        self.weight_slider(&node_id, &format!("expression:{name}"), weight)
+                    else {
+                        continue;
+                    };
+                    // ◆ keys the expression's value on the node's Animator track.
+                    let binding = node["components"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|component| component["kind"] == "animator")
+                        .and_then(|component| component["binding"].as_str())
+                        .map(str::to_owned);
+                    let keyable = binding.is_some()
+                        && !read_only
+                        && self.session.read(cx).animation_timeline_id.is_some();
+                    let session = self.session.clone();
+                    let key_name = name.clone();
+                    let key = Button::new(SharedString::from(format!("expression-key-{name}")))
+                        .label("◆")
+                        .xsmall()
+                        .tooltip("Key this expression at the playhead")
+                        .accessibility_label("Key expression")
+                        .disabled(!keyable)
+                        .on_click(move |_, _, cx| {
+                            if let Some(binding) = binding.clone() {
+                                session.update(cx, |session, cx| {
+                                    session.record_expression_key(binding, key_name.clone(), cx)
+                                });
+                            }
+                        });
+                    body.push(
+                        row(
+                            name,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().flex_1().child(Slider::new(&slider)))
+                                .child(key),
+                        )
+                        .into_any_element(),
+                    );
+                }
             }
             "object_instance" => {
                 if let Some(id) = component["definition"].as_str() {
@@ -1439,6 +1647,20 @@ impl EditorPanel {
                                     active_edit(&node_id, *value),
                                     cx,
                                 );
+                            })
+                    }))
+                    .children(details.active_key.map(|binding| {
+                        let session = self.session.clone();
+                        Button::new("active-key")
+                            .label("◆")
+                            .xsmall()
+                            .tooltip("Key the active flag at the playhead")
+                            .accessibility_label("Key active")
+                            .on_click(move |_, _, cx| {
+                                let binding = binding.clone();
+                                session.update(cx, |session, cx| {
+                                    session.record_active_key(binding, cx)
+                                });
                             })
                     }))
                     .child(div().flex_1().min_w_0().child(title))
@@ -1565,14 +1787,32 @@ impl EditorPanel {
                         in_definition:
                             crate::editor::project_actions::definition_instances_for_node(details)
                                 .is_some(),
+                        // With the Animator on the object's own group, the
+                        // checkbox and ◆ both act on that group.
                         active_toggle: (!read_only
                             && matches!(kind, "shape" | "light" | "instance" | "group"))
-                        .then(|| {
-                            (
+                        .then(|| match owned_animator(node) {
+                            Some(owner) => (
+                                owner["node_id"].as_str().unwrap_or_default().to_owned(),
+                                owner["active"] != false,
+                            ),
+                            None => (
                                 node["node_id"].as_str().unwrap_or_default().to_owned(),
                                 node["active"] != false,
-                            )
+                            ),
                         }),
+                        active_key: node["components"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|component| component["kind"] == "animator")
+                            .and_then(|component| component["binding"].as_str())
+                            .filter(|_| {
+                                !read_only
+                                    && matches!(kind, "shape" | "light" | "instance" | "group")
+                                    && self.session.read(cx).animation_timeline_id.is_some()
+                            })
+                            .map(str::to_owned),
                         node_kind: Some(kind.to_owned()),
                     },
                 ),
@@ -1768,6 +2008,7 @@ impl EditorPanel {
                     read_only: read_only || details["resource"].is_null(),
                     in_definition: false,
                     active_toggle: None,
+                    active_key: None,
                     node_kind: None,
                 },
             ),
@@ -2333,4 +2574,12 @@ mod transform_header_tests {
             crate::editor::hierarchy::NodeMenuAction::Duplicate
         ));
     }
+}
+
+/// The Animator component carried by an object's own group, if any.
+fn owned_animator(node: &serde_json::Value) -> Option<&serde_json::Value> {
+    node["components"]
+        .as_array()?
+        .iter()
+        .find(|component| component["kind"] == "animator" && component["node_id"].is_string())
 }

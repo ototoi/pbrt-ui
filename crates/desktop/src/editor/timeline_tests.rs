@@ -322,3 +322,13 @@ fn drop_rows_and_tick_steps_are_bounded() {
     assert!(frame_step(24, 160.0, 80.0) >= 12);
     assert!(frame_step(24, 0.0, 80.0) >= 1);
 }
+
+#[test]
+fn hold_menu_flips_the_placements_hold() {
+    let placement = uuid::Uuid::new_v4();
+    assert_eq!(
+        toggle_hold_operation(placement, false),
+        serde_json::json!({"kind":"set_placement_hold","placement":placement,"hold":true})
+    );
+    assert_eq!(toggle_hold_operation(placement, true)["hold"], false);
+}

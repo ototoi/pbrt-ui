@@ -2,7 +2,6 @@
 use crate::backend::Backend;
 use clap::Parser;
 use std::cell::RefCell;
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 #[derive(Parser)]
@@ -29,9 +28,11 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut services = app_core::services::ServiceConfig::discover(renderer)
         .map_err(|e| std::io::Error::other(e.message))?;
     services.gui = true;
-    let core = app_core::CoreHost::start_with_services(
+    let core = app_core::CoreHost::start_with_settings_file(
         protocol::commands::Limits::default(),
         Some(services),
+        app_core::config_directory(|name| std::env::var_os(name))
+            .map(|p| p.join("render-settings.json")),
     );
     let socket = app_core::socket::SocketHost::bind(core.handle(), endpoint)?;
     println!(
@@ -40,7 +41,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let backend = Backend::start(core.handle(), startup);
     let endpoint = socket.endpoint().display().to_string();
-    let config = config_directory(|name| std::env::var_os(name)).map(|p| p.join("layout.json"));
+    let config =
+        app_core::config_directory(|name| std::env::var_os(name)).map(|p| p.join("layout.json"));
     // macOS exits inside NSApplication terminate:, so `run` never returns there.
     // Shut down from the quit hook, or after `run` where it does return; the
     // socket goes first so its file is removed before core stops.
@@ -53,25 +55,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Per-user settings directory.
-/// `XDG_CONFIG_HOME` wins on every OS so tests and development can redirect it;
-/// otherwise the platform default: `~/.config`, `~/Library/Application Support`
-/// or `%APPDATA%`.
-fn config_directory(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let root = match var("XDG_CONFIG_HOME") {
-        Some(root) => PathBuf::from(root),
-        None if cfg!(target_os = "macos") => {
-            PathBuf::from(var("HOME")?).join("Library/Application Support")
-        }
-        None if cfg!(windows) => PathBuf::from(var("APPDATA")?),
-        None => PathBuf::from(var("HOME")?).join(".config"),
-    };
-    Some(root.join("pbrt-ui"))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use app_core::config_directory;
+    use std::{ffi::OsString, path::PathBuf};
 
     fn lookup<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |name| {

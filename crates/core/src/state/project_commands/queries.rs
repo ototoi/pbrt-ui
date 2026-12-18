@@ -474,6 +474,46 @@ impl CoreState {
                     json!({"project":p.project,"node_id":node.id,"label":node.label,"active":node.active,"object":scene_graph::visible_object_kind(&view, node.id),"edition":node.edition,"origin":node.origin,"data":data,"components":components,"components_error":components_error,"path":path,"definition":definition}),
                 )
             }
+            Method::ProjectGetMorphWeights => {
+                let p: dto::ProjectMorphWeightsParams = params(request)?;
+                self.projects.check(&p.project)?;
+                let view = scene_view()?;
+                let node = view
+                    .node(NodeId(p.node_id))
+                    .ok_or_else(|| ErrorPayload::new(ErrorCode::NotFound, "node not found"))?;
+                let vrms: Vec<(NodeId, &project::Vrm)> = view
+                    .scene
+                    .nodes
+                    .values()
+                    .chain(doc.definition_nodes.values())
+                    .filter_map(|node| node.vrm.as_ref().map(|vrm| (node.id, vrm)))
+                    .collect();
+                let overrides: BTreeMap<NodeId, BTreeMap<String, f32>> = p
+                    .expressions
+                    .into_iter()
+                    .map(|(group, values)| (NodeId(group), values))
+                    .collect();
+                // shortcut: the count stops at the last target a stored weight or a
+                // bind reaches (later ones are zero); read the mesh if callers need all.
+                let count = vrms
+                    .iter()
+                    .flat_map(|(_, vrm)| vrm.expressions.values())
+                    .flat_map(|expression| &expression.binds)
+                    .filter(|bind| bind.node == node.id)
+                    .map(|bind| bind.index + 1)
+                    .chain(node.morph_weights.as_ref().map(Vec::len))
+                    .max()
+                    .unwrap_or(0);
+                let weights = project::effective_morph_weights(
+                    node.id,
+                    node.morph_weights.as_deref(),
+                    count,
+                    &vrms,
+                    None,
+                    Some(&overrides),
+                );
+                Ok(json!({"project":p.project,"node_id":node.id,"weights":weights}))
+            }
             Method::ProjectGetAsset => {
                 let p: dto::ProjectAssetParams = params(request)?;
                 self.projects.check(&p.project)?;

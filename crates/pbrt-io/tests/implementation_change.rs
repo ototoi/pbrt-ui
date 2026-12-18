@@ -358,3 +358,18 @@ fn candidates_come_from_the_table() {
     // Directives with neither table nor export support stay empty.
     assert!(candidates("Option").is_empty());
 }
+
+#[test]
+fn an_empty_material_can_change_to_mtoon() {
+    let plan = implementation_change(
+        "Material",
+        "diffuse",
+        None,
+        &std::collections::HashMap::new(),
+        &[],
+        "mtoon",
+    )
+    .unwrap()
+    .unwrap();
+    assert!(plan.breaks_reference.is_empty());
+}

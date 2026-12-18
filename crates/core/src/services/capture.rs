@@ -79,6 +79,45 @@ fn scene_capture_view(
     view
 }
 
+/// The capture renderer's pixel budget (`scene_view::preview::MAX_PREVIEW_PIXELS`;
+/// core does not link scene-view).
+const LIT_MAX_PIXELS: u64 = 12_000_000;
+
+/// The view a Lit Render Scene draws: the scene camera in Lit mode at the
+/// Film's own resolution. The capture size (already at the camera's aspect)
+/// stands where the Film is missing, past the renderer's budget, or of
+/// another aspect than an explicit `frameaspectratio` (the preview's
+/// projection follows the output's aspect, so adopting it would crop).
+fn lit_render_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
+    let mut view = scene_capture_view(manifest, None);
+    if let Some(size) = manifest.camera.as_ref().and_then(lit_film_size) {
+        view.size = size;
+    }
+    view.mode = protocol::view::DisplayMode::Lit;
+    view
+}
+
+fn lit_film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
+    let [width, height] = camera.film_resolution?;
+    let film_aspect = width as f64 / height.max(1) as f64;
+    let same_aspect = camera
+        .frame_aspect_ratio
+        .is_none_or(|aspect| (aspect - film_aspect).abs() <= 1e-3 * aspect.abs());
+    (fits_render_limits(width, height)
+        && u64::from(width) * u64::from(height) <= LIT_MAX_PIXELS
+        && same_aspect)
+        .then_some([width, height])
+}
+
+/// The size limits a render view must meet (`project.render`'s own).
+pub(crate) fn fits_render_limits(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= 8192
+        && height <= 8192
+        && u64::from(width) * u64::from(height) <= 16_777_216
+}
+
 /// Run one capture through the resident daemon when possible; spawn, break
 /// or timeout fall back to the historical one-shot `--spec` adapter run.
 pub(super) fn run_capture(
@@ -89,6 +128,21 @@ pub(super) fn run_capture(
 ) -> Result<Option<Value>, ErrorPayload> {
     if work.task.is_cancelled() {
         return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
+    }
+    // The renderer draws size × supersample; refuse past its budget rather
+    // than let the adapter fail and the fallback draw it differently.
+    let factor = spec.supersample as u64;
+    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > LIT_MAX_PIXELS {
+        let most = ((LIT_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
+            as u64)
+            .max(1);
+        return Err(ErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "supersample {factor} at {}x{} exceeds the capture budget; use at most {most}",
+                spec.size[0], spec.size[1]
+            ),
+        ));
     }
     let geometry_key = fs::read(&spec.geometry_path)
         .map(|bytes| format!("{:x}", sha2::Sha256::digest(&bytes)))
@@ -149,6 +203,8 @@ pub(super) fn execute(
             debug_albedo,
             debug_ao,
             camera,
+            lit_render,
+            supersample,
             animation,
             capture,
             scene,
@@ -164,45 +220,16 @@ pub(super) fn execute(
                 .as_ref()
                 .map(PathBuf::from)
                 .unwrap_or_else(|| directory.join("geometry"));
-            let preview = scene_parse::PreviewGeometry {
-                manifest: resources.manifest.as_ref().clone(),
-                blobs: resources
-                    .blobs
-                    .iter()
-                    .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
-                    .collect(),
-                diagnostics: Vec::new(),
-            };
-            let blob_store = work.config.directory.path().join("capture-blobs");
-            scene_parse::export::write_preview_with_store(
-                &preview,
-                &package_root,
-                false,
-                Some(&blob_store),
-            )
-            .map_err(fail)?;
-            let animation_frame = animation
-                .as_ref()
-                .map(|(prepared, time_seconds)| prepared.sample(*time_seconds));
-            let mut object_bounds = resources.object_bounds.as_ref().clone();
-            let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+            let base = stage_base(work, capture, &package_root)?;
+            let preview = &base.preview;
+            let animated_geometry = pose(
+                &base,
+                capture,
                 scene.as_ref(),
-                &capture.skinning,
-                animation_frame.as_ref(),
-                &mut object_bounds,
-            );
-            let animated_geometry = if animation.is_some() || !deformed_meshes.is_empty() {
-                Some(stage_animated_preview(
-                    &preview,
-                    animation.as_ref().map(|(prepared, _)| prepared.as_ref()),
-                    animation_frame.as_ref(),
-                    &deformed_meshes,
-                    &object_bounds,
-                    &package_root,
-                )?)
-            } else {
-                None
-            };
+                animation
+                    .as_ref()
+                    .map(|(prepared, time)| (prepared.as_ref(), *time)),
+            )?;
             let manifest = animated_geometry
                 .as_ref()
                 .map(|geometry| &geometry.manifest)
@@ -211,7 +238,9 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode where
             // one exists; a shared-view capture keeps it whole.
-            let view = if *camera == Some(protocol::project::RenderCamera::Scene) {
+            let view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene) {
+                lit_render_view(manifest)
+            } else if *camera == Some(protocol::project::RenderCamera::Scene) {
                 scene_capture_view(manifest, view.as_ref())
             } else {
                 view.clone()
@@ -230,6 +259,7 @@ pub(super) fn execute(
                 mode: view.mode,
                 debug_albedo: *debug_albedo,
                 debug_ao: *debug_ao,
+                supersample: *supersample,
                 time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
@@ -292,6 +322,122 @@ pub(super) fn execute(
     }
 }
 
+/// The prepared preview package, written once; frames pose beside it.
+pub(super) struct StagedBase {
+    preview: scene_parse::PreviewGeometry,
+    root: PathBuf,
+}
+
+pub(super) fn stage_base(
+    work: &ServiceTask,
+    capture: &crate::preview_update::PreparedCapture,
+    root: &Path,
+) -> Result<StagedBase, ErrorPayload> {
+    let resources = &capture.resources;
+    let preview = scene_parse::PreviewGeometry {
+        manifest: resources.manifest.as_ref().clone(),
+        blobs: resources
+            .blobs
+            .iter()
+            .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+            .collect(),
+        diagnostics: Vec::new(),
+    };
+    let blob_store = work.config.directory.path().join("capture-blobs");
+    scene_parse::export::write_preview_with_store(&preview, root, false, Some(&blob_store))
+        .map_err(fail)?;
+    Ok(StagedBase {
+        preview,
+        root: root.to_owned(),
+    })
+}
+
+/// The base posed at one animation time (and skinned); `None` when nothing
+/// moves, so the base package draws as it is.
+fn pose(
+    base: &StagedBase,
+    capture: &crate::preview_update::PreparedCapture,
+    scene: Option<&project::SceneDocument>,
+    animation: Option<(&project::PreparedAnimation, f64)>,
+) -> Result<Option<StagedAnimationGeometry>, ErrorPayload> {
+    let frame = animation.map(|(prepared, time_seconds)| prepared.sample(time_seconds));
+    let mut object_bounds = capture.resources.object_bounds.as_ref().clone();
+    let deformed_meshes = crate::preview_update::deform_skinned_meshes(
+        scene,
+        &capture.skinning,
+        frame.as_ref(),
+        &mut object_bounds,
+    );
+    // The base package also holds inactive nodes with an Animator (a key
+    // may turn them on); without a frame they still have to be hidden.
+    let kept_inactive = scene.is_some_and(|scene| {
+        scene
+            .nodes
+            .values()
+            .any(|node| !node.active && node.animator.is_some())
+    });
+    if animation.is_none() && deformed_meshes.is_empty() && !kept_inactive {
+        return Ok(None);
+    }
+    stage_animated_preview(
+        &base.preview,
+        scene,
+        animation.map(|(prepared, _)| prepared).zip(frame.as_ref()),
+        &deformed_meshes,
+        &object_bounds,
+        &base.root,
+        animation.map_or(0.0, |(_, time_seconds)| time_seconds),
+    )
+    .map(Some)
+}
+
+/// One Lit sequence frame: the base posed at `time_seconds`, drawn from the
+/// posed scene camera like a Lit Render Scene, written to `output`.
+pub(super) fn draw_lit_frame(
+    work: &ServiceTask,
+    lit: &super::LitSequence,
+    base: &StagedBase,
+    prepared: &project::PreparedAnimation,
+    time_seconds: f64,
+    directory: &Path,
+    output: &Path,
+) -> Result<(), ErrorPayload> {
+    let posed = pose(
+        base,
+        &lit.capture,
+        lit.scene.as_ref(),
+        Some((prepared, time_seconds)),
+    )?;
+    let manifest = posed
+        .as_ref()
+        .map(|geometry| &geometry.manifest)
+        .unwrap_or(&base.preview.manifest);
+    let view = lit_render_view(manifest);
+    let spec = CaptureSpec {
+        geometry_path: posed
+            .as_ref()
+            .map(|geometry| geometry.path.clone())
+            .unwrap_or_else(|| base.root.join("geometry.json"))
+            .to_str()
+            .ok_or_else(|| fail("non UTF-8 geometry path"))?
+            .into(),
+        camera: view.camera,
+        size: view.size,
+        mode: view.mode,
+        debug_albedo: false,
+        debug_ao: false,
+        supersample: lit.supersample,
+        time: 0.0,
+        frame_key: protocol::view::FrameKey {
+            scene_id: lit.project.project_id,
+            scene_revision: lit.project.revision.clone(),
+            view_revision: lit.view_revision.clone(),
+        },
+    };
+    run_capture(work, directory, &spec, output)?;
+    Ok(())
+}
+
 fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::ArrayRef {
     let offset = protocol::geometry::append_aligned_array(
         blob,
@@ -306,17 +452,24 @@ fn append_f32x3(blob: &mut Vec<u8>, values: &[[f32; 3]]) -> protocol::geometry::
 
 fn stage_animated_preview(
     preview: &scene_parse::PreviewGeometry,
-    prepared: Option<&project::PreparedAnimation>,
-    frame: Option<&project::FramePose>,
+    scene: Option<&project::SceneDocument>,
+    animation: Option<(&project::PreparedAnimation, &project::FramePose)>,
     deformed_meshes: &std::collections::BTreeMap<u64, protocol::preview_update::DeformedMesh>,
     object_bounds: &std::collections::BTreeMap<u64, protocol::Bounds>,
     root: &Path,
+    time_seconds: f64,
 ) -> Result<StagedAnimationGeometry, ErrorPayload> {
     let mut manifest = preview.manifest.clone();
-    if let (Some(prepared), Some(frame)) = (prepared, frame) {
+    manifest.animation_seconds = time_seconds;
+    if let Some((prepared, frame)) = animation {
         project::apply_frame_to_preview(prepared, frame, &mut manifest, object_bounds);
-    } else if !deformed_meshes.is_empty() {
-        project::apply_bounds_to_preview(&mut manifest, object_bounds);
+    } else {
+        if !deformed_meshes.is_empty() {
+            project::apply_bounds_to_preview(&mut manifest, object_bounds);
+        }
+        if let Some(scene) = scene {
+            project::hide_inactive_in_preview(scene, &mut manifest);
+        }
     }
     let mut blobs = Vec::new();
     for (mesh_id, deformed) in deformed_meshes {
@@ -393,6 +546,7 @@ mod tests {
             materials: Vec::new(),
             lights: Vec::new(),
             textures: Vec::new(),
+            animation_seconds: 0.0,
         }
     }
 
@@ -486,6 +640,23 @@ mod tests {
         assert_eq!(film_capture_size(Some(&record(None, None))), None);
         // A degenerate resolution contributes no ratio.
         assert_eq!(film_capture_size(Some(&record(None, Some([0, 800])))), None);
+    }
+
+    #[test]
+    fn lit_render_uses_the_film_size_only_within_budget_and_aspect() {
+        assert_eq!(
+            lit_film_size(&record(None, Some([1920, 1080]))),
+            Some([1920, 1080])
+        );
+        assert_eq!(
+            lit_film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
+            Some([1920, 1080])
+        );
+        // 4096² is within the render limits but past the capture budget.
+        assert_eq!(lit_film_size(&record(None, Some([4096, 4096]))), None);
+        // A square Film framed at 2:1 keeps the capture's 2:1 size.
+        assert_eq!(lit_film_size(&record(Some(2.0), Some([800, 800]))), None);
+        assert_eq!(lit_film_size(&record(None, None)), None);
     }
 
     #[test]

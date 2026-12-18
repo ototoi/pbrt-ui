@@ -216,6 +216,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("capture dimensions exceed limit".into());
     }
+    // Draw larger and average down, as the capture daemon does.
+    let factor = spec.as_ref().map_or(1, |spec| spec.supersample);
+    if factor == 0 || factor > protocol::jobs::MAX_SUPERSAMPLE {
+        return Err("supersample must be 1 to 4".into());
+    }
     if args.next().is_some() {
         return Err("too many arguments".into());
     }
@@ -254,9 +259,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         || manifest.supported_times[manifest.supported_times.len() / 2],
         |spec| spec.time,
     );
-    let frame = render_preview_at_time_with_options(
-        &manifest, &blobs, camera, width, height, mode, time, debug,
-    )?;
+    let frame = scene_view::capture_server::downsample(
+        render_preview_at_time_with_options(
+            &manifest,
+            &blobs,
+            camera,
+            width * factor,
+            height * factor,
+            mode,
+            time,
+            debug,
+        )?,
+        factor,
+    );
     image::RgbaImage::from_raw(width, height, frame.rgba.clone())
         .ok_or("invalid RGBA frame size")?
         .save(&output)?;

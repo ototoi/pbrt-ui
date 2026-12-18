@@ -18,6 +18,20 @@ fn main() {
                     .values()
                     .filter(|resource| resource.kind == project::ResourceKind::Material)
                     .count();
+                let mtoon_materials = document
+                    .resources
+                    .values()
+                    .filter(|resource| {
+                        resource.implementation == project::mtoon_material::IMPLEMENTATION
+                    })
+                    .count();
+                let gltf_materials = materials - mtoon_materials;
+                let humanoid_bones = document
+                    .definition_nodes
+                    .values()
+                    .filter_map(|node| node.vrm.as_ref())
+                    .map(|vrm| vrm.humanoid.len())
+                    .sum::<usize>();
                 let meshes = document
                     .assets
                     .values()
@@ -33,7 +47,7 @@ fn main() {
                     *warnings.entry(diagnostic.code.clone()).or_default() += 1;
                 }
                 println!(
-                    "{}\tdefinitions={definitions}\tmeshes={meshes}\tmaterials={materials}\timages={images}\twarnings={warnings:?}",
+                    "{}\tdefinitions={definitions}\tmeshes={meshes}\tmaterials={materials}\tgltf_materials={gltf_materials}\tmtoon_materials={mtoon_materials}\thumanoid_bones={humanoid_bones}\timages={images}\twarnings={warnings:?}",
                     path.display()
                 );
             }

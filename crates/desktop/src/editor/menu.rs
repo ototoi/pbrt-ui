@@ -34,6 +34,8 @@ actions!(
         ToggleGpu,
         CancelRender,
         ResetPanelLayout,
+        AnimationLayout,
+        RenderLayout,
         ShowAbout,
         ShowControlEndpoint,
         ShowShortcuts,
@@ -251,6 +253,8 @@ pub struct MenuState {
     pub follow_camera: bool,
     /// A Timeline is selected for animation; sequence renders need it.
     pub animation_timeline_selected: bool,
+    /// Render with Lit: sequences are PNG only.
+    pub lit_renderer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,6 +294,7 @@ impl MenuState {
             render_camera_available: false,
             follow_camera: false,
             animation_timeline_selected: false,
+            lit_renderer: false,
         }
     }
 
@@ -498,12 +503,12 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             )
             .disabled(!state.document_action() || state.render_starting),
             MenuItem::action("Render Sequence (EXR)…", RenderSequenceExr)
-                .disabled(!state.render_sequence()),
+                .disabled(!state.render_sequence() || state.lit_renderer),
             MenuItem::action("Render Sequence (PNG)…", RenderSequencePng)
                 .disabled(!state.render_sequence()),
             MenuItem::action("GPU", ToggleGpu)
                 .checked(state.gpu)
-                .disabled(!state.document_action()),
+                .disabled(!state.document_action() || state.lit_renderer),
             MenuItem::action("Cancel Render", CancelRender).disabled(!state.cancel_render()),
         ]),
         Menu::new("Create").items(create_items(state)),
@@ -522,7 +527,13 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
                 })
                 .chain([
                     MenuItem::separator(),
-                    MenuItem::action("Reset Layout", ResetPanelLayout),
+                    // Default is the old Reset Layout; one action may appear
+                    // only once in a menu.
+                    MenuItem::submenu(Menu::new("Layout").items([
+                        MenuItem::action("Default", ResetPanelLayout),
+                        MenuItem::action("Animation", AnimationLayout),
+                        MenuItem::action("Render", RenderLayout),
+                    ])),
                 ]),
         ),
         Menu::new("Help").items([
@@ -969,11 +980,36 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                MenuItem::Action { name, .. } if name != "Reset Layout" => Some(name.as_str()),
+                MenuItem::Action { name, .. } => Some(name.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(labels, ["Scene", "Material Editor", "Array Editor: P"]);
+    }
+
+    #[test]
+    fn the_window_menu_offers_every_layout_preset() {
+        let window = build_menus(&state(&project_document(false)))
+            .into_iter()
+            .find(|menu| menu.name == "Window")
+            .unwrap();
+        let layout = window
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name == "Layout" => Some(menu),
+                _ => None,
+            })
+            .unwrap();
+        let labels: Vec<_> = layout
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Default", "Animation", "Render"]);
     }
 
     #[test]

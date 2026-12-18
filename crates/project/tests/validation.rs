@@ -629,3 +629,134 @@ fn camera_pose_samples_must_match() {
     let error = document.validate().unwrap_err();
     assert!(error.to_string().contains("animated"), "{error}");
 }
+
+#[test]
+fn vrm_requires_hips_and_humanoid_nodes_from_its_object_definition() {
+    let mut missing_hips = ProjectDocument::new("VRM missing hips");
+    let (_, root) = object_definition(&mut missing_hips);
+    missing_hips.definition_nodes.get_mut(&root).unwrap().vrm = Some(Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::new(),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: None,
+        node_constraints: Vec::new(),
+    });
+    assert!(
+        missing_hips
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("hips")
+    );
+
+    let mut foreign = ProjectDocument::new("VRM foreign bone");
+    let (_, root) = object_definition(&mut foreign);
+    let (other_definition, other_root) = object_definition(&mut foreign);
+    foreign
+        .resources
+        .get_mut(&other_definition)
+        .unwrap()
+        .location = "Objects/other.object".into();
+    let foreign_node = match &foreign.definition_nodes[&other_root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    foreign.definition_nodes.get_mut(&root).unwrap().vrm = Some(Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), foreign_node)]),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: None,
+        node_constraints: Vec::new(),
+    });
+    assert!(
+        foreign
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("outside its Object Definition")
+    );
+}
+
+#[test]
+fn vrm_spring_joints_must_stay_inside_their_object_definition() {
+    let mut document = ProjectDocument::new("VRM spring");
+    let (_, root) = object_definition(&mut document);
+    let (other_definition, other_root) = object_definition(&mut document);
+    document
+        .resources
+        .get_mut(&other_definition)
+        .unwrap()
+        .location = "Objects/other.object".into();
+    let own = match &document.definition_nodes[&root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let foreign = match &document.definition_nodes[&other_root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let joint = |node| project::SpringJoint {
+        node,
+        hit_radius: 0.0,
+        stiffness: 1.0,
+        gravity_power: 0.0,
+        gravity_dir: [0.0, -1.0, 0.0],
+        drag_force: 0.5,
+    };
+    let vrm = |tail| Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), own)]),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: Some(project::VrmSpringBone {
+            colliders: Vec::new(),
+            collider_groups: Vec::new(),
+            springs: vec![project::Spring {
+                name: None,
+                joints: vec![joint(root), joint(tail)],
+                collider_groups: Vec::new(),
+                center: None,
+            }],
+        }),
+        node_constraints: Vec::new(),
+    };
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(own));
+    document.validate().unwrap();
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(foreign));
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("spring joint"), "{error}");
+}
+
+#[test]
+fn vrm_node_constraints_need_their_nodes_and_a_valid_weight() {
+    let mut document = ProjectDocument::new("VRM constraint");
+    let (_, root) = object_definition(&mut document);
+    let child = match &document.definition_nodes[&root].data {
+        NodeKind::Scope { children, .. } => children[0],
+        _ => unreachable!(),
+    };
+    let vrm = |weight| Vrm {
+        spec_version: "1.0".into(),
+        humanoid: BTreeMap::from([("hips".into(), child)]),
+        meta: VrmMeta::default(),
+        expressions: BTreeMap::new(),
+        expression_weights: BTreeMap::new(),
+        spring_bone: None,
+        node_constraints: vec![project::NodeConstraint {
+            node: child,
+            source: root,
+            kind: project::NodeConstraintKind::Rotation,
+            weight,
+        }],
+    };
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(0.5));
+    document.validate().unwrap();
+    document.definition_nodes.get_mut(&root).unwrap().vrm = Some(vrm(1.5));
+    let error = document.validate().unwrap_err();
+    assert!(error.to_string().contains("node constraint"), "{error}");
+}

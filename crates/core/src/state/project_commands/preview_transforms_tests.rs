@@ -774,7 +774,9 @@ fn viewless_animated_capture_defers_camera_fallback_until_manifest_is_available(
 
     let project = core.projects.reference().unwrap();
     let result = core
-        .start_capture(project, None, None, None, false, false, None)
+        .start_capture(
+            project, None, None, None, false, false, None, false, None, 1,
+        )
         .unwrap();
     let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
     let Pending::Capture { view, .. } = core.projects.pending.get(&id).unwrap() else {
@@ -783,5 +785,88 @@ fn viewless_animated_capture_defers_camera_fallback_until_manifest_is_available(
     assert!(
         view.is_none(),
         "capture should choose from its posed manifest"
+    );
+}
+
+#[test]
+fn active_keys_take_the_frame_path_not_transform_deltas() {
+    let mut sphere = shape("Sphere");
+    sphere.animator = Some(project::Animator {
+        binding: "S".into(),
+    });
+    let mut document = document(&[&sphere], &[]);
+    let clip_id = project::AssetId::new();
+    document.folders.insert("Animations".into());
+    document.assets.insert(
+        clip_id,
+        project::Asset {
+            id: clip_id,
+            location: "Animations/S.animclip".into(),
+            media_type: project::CLIP_MEDIA_TYPE.into(),
+            sha256: "0".repeat(64),
+            size: 0,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let mut core = load(document.clone());
+    record_preview_base(&mut core);
+    let base_revision = core
+        .projects
+        .preview_base
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .revision()
+        .clone();
+    let scene_id = document.default_scene.unwrap();
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let clip = project::AnimationClip {
+        format: 1,
+        duration_seconds: 1.0,
+        default_binding: None,
+        channels: vec![project::AnimationChannel {
+            target_path: Vec::new(),
+            property: project::AnimationProperty::Active,
+            expression: None,
+            interpolation: project::AnimationInterpolation::Step,
+            keys: vec![project::AnimationKey {
+                time_seconds: 0.0,
+                value: vec![0.0],
+                in_tangent: None,
+                out_tangent: None,
+            }],
+        }],
+    };
+    let timeline = project::AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![project::AnimationTrack {
+            name: None,
+            binding: "S".into(),
+            placements: vec![project::AnimationPlacement {
+                id: Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+                hold: false,
+            }],
+        }],
+    };
+    let prepared =
+        project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    assert!(prepared.has_active_keys(), "{:?}", prepared.diagnostics());
+    core.projects.animation.timeline = Some(project::AssetId::new());
+    core.projects.animation.prepared = Some(prepared);
+    core.projects.animation.scene = Some(scene_id);
+    core.projects.animation.time_seconds = 0.5;
+
+    let answer = ask(&mut core, &base_revision.0);
+    assert_eq!(
+        answer,
+        json!({"fast": false, "reason": "active_keys"}),
+        "{answer}"
     );
 }

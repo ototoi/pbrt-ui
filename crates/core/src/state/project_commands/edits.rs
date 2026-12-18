@@ -510,6 +510,9 @@ fn animation_timeline_operation(
         dto::AnimationTimelineOperation::RemovePlacement { placement } => {
             To::RemovePlacement { placement }
         }
+        dto::AnimationTimelineOperation::SetPlacementHold { placement, hold } => {
+            To::SetPlacementHold { placement, hold }
+        }
         dto::AnimationTimelineOperation::SetTiming {
             fps,
             duration_seconds,
@@ -524,6 +527,16 @@ fn key_operation(operation: dto::CameraKeyOperation) -> project::CameraKeyOperat
     match operation {
         dto::CameraKeyOperation::Record { time_seconds } => {
             project::CameraKeyOperation::Record { time_seconds }
+        }
+        dto::CameraKeyOperation::RecordExpression {
+            time_seconds,
+            expression,
+        } => project::CameraKeyOperation::RecordExpression {
+            time_seconds,
+            expression,
+        },
+        dto::CameraKeyOperation::RecordActive { time_seconds } => {
+            project::CameraKeyOperation::RecordActive { time_seconds }
         }
         dto::CameraKeyOperation::Delete { time_seconds } => {
             project::CameraKeyOperation::Delete { time_seconds }
@@ -622,6 +635,10 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             binding,
             operation: key_operation(operation),
         },
+        dto::ProjectEdit::BakeSecondaryMotion { timeline, group } => Edit::BakeSecondaryMotion {
+            timeline: project::AssetId(timeline),
+            group: project::NodeId(group),
+        },
         dto::ProjectEdit::MoveFolder { from, to } => Edit::MoveFolder { from, to },
         dto::ProjectEdit::DeleteFolder { path } => Edit::DeleteFolder { path },
         dto::ProjectEdit::RenameNode { node_id, label } => {
@@ -647,6 +664,24 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
         dto::ProjectEdit::SetNodeActive { node_id, active } => Edit::SetNodeActive {
             node: project::NodeId(node_id),
             active,
+        },
+        dto::ProjectEdit::SetVrmExpressionWeight {
+            node_id,
+            expression,
+            weight,
+        } => Edit::SetVrmExpressionWeight {
+            node: project::NodeId(node_id),
+            expression,
+            weight,
+        },
+        dto::ProjectEdit::SetMorphWeight {
+            node_id,
+            index,
+            weight,
+        } => Edit::SetMorphWeight {
+            node: project::NodeId(node_id),
+            index,
+            weight,
         },
         dto::ProjectEdit::SetTextureValueType { resource_id, value } => Edit::SetTextureValueType {
             resource: project::ResourceId(resource_id),

@@ -103,6 +103,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
             AnimationChannel {
                 target_path: Vec::new(),
                 property: AnimationProperty::Translation,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: vec![
                     AnimationKey {
@@ -122,6 +123,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
             AnimationChannel {
                 target_path: Vec::new(),
                 property: AnimationProperty::Fov,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: vec![
                     AnimationKey {
@@ -155,6 +157,7 @@ fn fixture_with_capture(capture: Option<std::path::PathBuf>) -> Fixture {
                 start_seconds: 0.0,
                 source_start_seconds: 0.0,
                 duration_seconds: 1.0,
+                hold: false,
             }],
         }],
     };
@@ -272,6 +275,7 @@ fn animation_camera_reports_the_pose_and_state_reports_bindings() {
     let matrix = camera["camera_to_world"].as_array().unwrap();
     assert!((matrix[3].as_f64().unwrap() - 1.0).abs() < 1e-9, "{camera}");
     assert_eq!(camera["fov_degrees"], 45.0);
+    assert_eq!(camera["mirror"], false);
     assert_eq!(camera["time_seconds"], 0.5);
     assert_eq!(camera["pose_generation"], 2);
 

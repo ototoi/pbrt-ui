@@ -21,6 +21,16 @@ pub(crate) fn primitive_mesh_with_basis(
     warn: &mut Vec<ImportDiagnostic>,
     basis: &BasisChange,
 ) -> Option<mesh::Mesh> {
+    primitive_mesh_with_basis_and_names(primitive, buffers, warn, basis, &[])
+}
+
+pub(crate) fn primitive_mesh_with_basis_and_names(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &Buffers,
+    warn: &mut Vec<ImportDiagnostic>,
+    basis: &BasisChange,
+    target_names: &[String],
+) -> Option<mesh::Mesh> {
     let Some(positions) = read_vec3(primitive, buffers, "POSITION") else {
         return invalid(warn);
     };
@@ -116,6 +126,43 @@ pub(crate) fn primitive_mesh_with_basis(
         return invalid(warn);
     }
     let (joints, weights) = read_skin_attributes(primitive, buffers, count, warn);
+    let mut morph_targets = Vec::new();
+    for (index, target) in primitive.morph_targets().enumerate() {
+        let read_delta = |accessor: Option<gltf::Accessor<'_>>| -> Option<Vec<[f32; 3]>> {
+            let accessor = accessor?;
+            let values = read_vec3_accessor(buffers, &accessor)?;
+            Some(
+                values
+                    .into_iter()
+                    .map(|v| {
+                        let point = basis.vector([v[0] as f64, v[1] as f64, v[2] as f64]);
+                        [point[0] as f32, point[1] as f32, point[2] as f32]
+                    })
+                    .collect(),
+            )
+        };
+        let positions = match target.positions() {
+            Some(accessor) => read_delta(Some(accessor))?,
+            None => vec![[0.0; 3]; count],
+        };
+        let normals = match target.normals() {
+            Some(accessor) => Some(read_delta(Some(accessor))?),
+            None => None,
+        };
+        if positions.len() != count || normals.as_ref().is_some_and(|values| values.len() != count)
+        {
+            return invalid(warn);
+        }
+        morph_targets.push(mesh::MorphTarget {
+            name: target_names
+                .get(index)
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("Target_{index}")),
+            positions,
+            normals,
+        });
+    }
     let triangles = if basis.flips_winding() {
         triangles
             .into_iter()
@@ -134,11 +181,24 @@ pub(crate) fn primitive_mesh_with_basis(
         face_indices: None,
         joints,
         weights,
+        morph_targets,
     };
     if mesh.validate().is_err() {
         return invalid(warn);
     }
     Some(mesh)
+}
+
+fn read_vec3_accessor(buffers: &Buffers, accessor: &gltf::Accessor<'_>) -> Option<Vec<[f32; 3]>> {
+    if accessor.dimensions() != gltf::accessor::Dimensions::Vec3
+        || accessor.data_type() != gltf::accessor::DataType::F32
+    {
+        return None;
+    }
+    gltf::accessor::Iter::<[f32; 3]>::new(accessor.clone(), |buffer| {
+        buffers.0.get(&buffer.index()).map(Vec::as_slice)
+    })
+    .map(Iterator::collect)
 }
 
 fn read_vec3(

@@ -41,10 +41,22 @@ pub fn apply_frame_to_preview(
     object_bounds: &BTreeMap<u64, protocol::Bounds>,
 ) -> Vec<AnimationDiagnostic> {
     let mut diagnostics = frame.diagnostics.clone();
+    let off = prepared
+        .document
+        .scene(Some(prepared.scene_id))
+        .map(|scene| preview_off(scene, &frame.active));
+    let keyed_off = |node| off.as_ref().is_some_and(|off| off(node));
     for draw in &mut manifest.draws {
         let Some(node) = draw_node(draw) else {
             continue;
         };
+        // A draw keyed off collapses to a point (still affine): the
+        // renderers keep one instance per draw, and it covers no pixel.
+        if keyed_off(node) {
+            draw.world_from_object = vec![collapsed()];
+            draw.bounds = None;
+            continue;
+        }
         let Some(w) = frame.world_from_node.get(&node).copied() else {
             continue;
         };
@@ -74,6 +86,11 @@ pub fn apply_frame_to_preview(
         else {
             continue;
         };
+        // A light keyed off collapses too; Lit skips a collapsed light.
+        if keyed_off(id) {
+            light.world_from_light = collapsed();
+            continue;
+        }
         let Some(w) = frame.world_from_light.get(&id).copied() else {
             continue;
         };
@@ -108,6 +125,74 @@ pub fn apply_frame_to_preview(
     }
     manifest.bounds = draws_world_bounds(&manifest.draws);
     diagnostics
+}
+
+/// The matrix of a draw or light that is off: every point to the origin,
+/// still affine.
+fn collapsed() -> [f64; 16] {
+    let mut point = [0.; 16];
+    point[15] = 1.;
+    point
+}
+
+/// Whether a node is off in the preview: any node on its parent chain that
+/// is off, by its key at this frame or else by its own flag, hides it, as
+/// the exporter stops at an inactive scope. The preview program keeps
+/// inactive scene nodes with an Animator, since a key may turn them on.
+fn preview_off<'a>(
+    scene: &'a SceneDocument,
+    active: &'a BTreeMap<NodeId, bool>,
+) -> impl Fn(NodeId) -> bool + 'a {
+    let mut parent = BTreeMap::new();
+    for (id, node) in &scene.nodes {
+        if let NodeKind::Scope { children, .. } = &node.data {
+            for child in children {
+                parent.insert(*child, *id);
+            }
+        }
+    }
+    move |mut node| loop {
+        let on = active
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| scene.nodes.get(&node).is_none_or(|n| n.active));
+        if !on {
+            return true;
+        }
+        match parent.get(&node) {
+            Some(up) => node = *up,
+            None => return false,
+        }
+    }
+}
+
+/// Hide what is off in a preview with no animation frame: inactive nodes
+/// the preview program kept because they have an Animator.
+pub fn hide_inactive_in_preview(
+    scene: &SceneDocument,
+    manifest: &mut protocol::geometry::GeometryManifest,
+) {
+    let active = BTreeMap::new();
+    let off = preview_off(scene, &active);
+    for draw in &mut manifest.draws {
+        if draw_node(draw).is_some_and(&off) {
+            draw.world_from_object = vec![collapsed()];
+            draw.bounds = None;
+        }
+    }
+    for light in &mut manifest.lights {
+        if light_node(light).is_some_and(&off) {
+            light.world_from_light = collapsed();
+        }
+    }
+}
+
+fn light_node(light: &protocol::geometry::LightRecord) -> Option<NodeId> {
+    light
+        .entity_id
+        .as_ref()
+        .and_then(|id| uuid::Uuid::parse_str(id.as_str()).ok())
+        .map(NodeId)
 }
 
 fn draw_node(draw: &protocol::geometry::DrawRecord) -> Option<NodeId> {
@@ -305,6 +390,7 @@ mod evaluation_tests {
         let linear = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: keys.clone(),
         };
@@ -323,6 +409,7 @@ mod evaluation_tests {
         let channel = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Translation,
+            expression: None,
             interpolation: AnimationInterpolation::CubicSpline,
             keys: vec![
                 key(0.0, &[0.0], &[0.0], &[1.0]),
@@ -375,6 +462,7 @@ mod evaluation_tests {
         AnimationChannel {
             target_path: Vec::new(),
             property,
+            expression: None,
             interpolation: AnimationInterpolation::Linear,
             keys: keys
                 .into_iter()
@@ -439,6 +527,7 @@ mod evaluation_tests {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             }],
         };
@@ -531,6 +620,7 @@ mod evaluation_tests {
                     start_seconds: 0.0,
                     source_start_seconds: 0.0,
                     duration_seconds: 1.0,
+                    hold: false,
                 }],
             }],
         };
@@ -566,6 +656,7 @@ mod evaluation_tests {
         let cubic = AnimationChannel {
             target_path: vec![],
             property: AnimationProperty::Rotation,
+            expression: None,
             interpolation: AnimationInterpolation::CubicSpline,
             keys: vec![
                 key(0.0, &a, &[0.0; 4], &[0.0; 4]),

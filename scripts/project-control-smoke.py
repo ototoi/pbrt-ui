@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise native project operations through the real host, CLI and MCP bridge."""
 import json
+import uuid
 import os
 import base64
 import hashlib
@@ -21,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
     bundle = directory / 'bundle'
     host = subprocess.Popen([str(ROOT / 'target/debug/pbrt-ui-host'), '--endpoint', str(endpoint)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache')))
+                            env=dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'), XDG_CONFIG_HOME=str(directory / 'config')))
     bridge = None
     try:
         assert select.select([host.stdout], [], [], 10)[0]
@@ -534,6 +535,11 @@ with tempfile.TemporaryDirectory(prefix='pui-project-control-') as temporary:
         assert shared['view']['size'] == [976, 1280], shared
         kept = call('project', 'view', json.dumps(shared))
         assert kept['view']['camera'] == shared['view']['camera'], kept
+        # An edit keeps the shared view, so a capture after it still uses it.
+        call('project', 'apply', json.dumps([{'kind': 'create_animation_timeline',
+                                              'id': str(uuid.uuid4()), 'location': 'ViewKept.timeline'}]))
+        after_edit = call('project', 'view')
+        assert after_edit['view'] == kept['view'], after_edit
 
         # The project is scene-less and dirty here; imports must work in that
         # state, publish as dirty, and never auto-open the added scene.

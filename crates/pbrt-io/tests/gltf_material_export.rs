@@ -1,4 +1,4 @@
-use pbrt_io::{export_project, export_warnings};
+use pbrt_io::{Dialect, export_project, export_project_as, export_warnings};
 use project::*;
 
 fn mr_png() -> Vec<u8> {
@@ -62,6 +62,30 @@ fn material(label: &str, metallic: f64) -> Resource {
 fn output(document: ProjectDocument, temp: &tempfile::TempDir) -> (String, ProjectSnapshot) {
     let (text, snapshot, _) = output_with(document, temp, &[]);
     (text, snapshot)
+}
+
+/// The scene.pbrt `export_project_as` writes for `dialect`.
+fn output_as(document: ProjectDocument, temp: &tempfile::TempDir, dialect: Dialect) -> String {
+    let store = ProjectStore::Folder(
+        FolderStore::create(
+            &temp.path().join("project"),
+            document.id,
+            &document.title,
+            Revision::initial(),
+        )
+        .unwrap(),
+    );
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let path = export_project_as(
+        &snapshot,
+        &store,
+        &temp.path().join("export"),
+        None,
+        dialect,
+        || false,
+    )
+    .unwrap();
+    std::fs::read_to_string(path).unwrap()
 }
 
 /// Export `document` with `files` (an asset's bytes) in its store; also
@@ -346,6 +370,65 @@ fn preview_declares_each_gltf_map_with_its_encoding() {
 }
 
 #[test]
+fn preview_mtoon_carries_the_uv_animation_speeds_and_the_mask_blue() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("MToon UV animation preview");
+    let mut value = material("Toon", 0.);
+    value.implementation = "mtoon".into();
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_scroll_x", [0.25]),
+    );
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_scroll_y", [-0.5]),
+    );
+    set(
+        &mut value,
+        Parameter::floats("uv_animation_rotation", [0.75]),
+    );
+    let mask = image(&mut document, "Textures/mask.png");
+    set(&mut value, map("uv_animation_mask_map", mask));
+    document.resources.insert(value.id, value);
+    let (_, _, program) = output_with(document, &temp, &[(mask, PNG)]);
+    let directives = program_directives(&program);
+    let debug = format!("{directives:?}");
+    let (_, tokens) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "Texture"
+                && tokens
+                    .first()
+                    .is_some_and(|t| t == "\"Toon:uv_animation_mask\"")
+        })
+        .unwrap_or_else(|| panic!("mask texture missing: {debug}"));
+    let text = tokens.join(" ");
+    assert_eq!(tokens[1], "\"float\"", "{text}");
+    assert!(
+        text.contains("linear") && text.contains("channel [Text(\"b\")]"),
+        "{text}"
+    );
+    let (_, material) = directives
+        .iter()
+        .find(|(name, tokens)| {
+            name == "MakeNamedMaterial" && tokens.iter().any(|t| t.contains("mtoon"))
+        })
+        .expect("mtoon material");
+    let text = material.join(" ");
+    for expected in [
+        "uv_animation_scroll_x",
+        "0.25",
+        "uv_animation_scroll_y",
+        "-0.5",
+        "uv_animation_rotation",
+        "0.75",
+        "uv_animation_mask_map",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[test]
 fn preview_alpha_textures_share_the_base_color_encoding() {
     for mode in ["blend", "mask"] {
         let temp = tempfile::tempdir().unwrap();
@@ -512,21 +595,122 @@ fn export_still_approximates_gltf_materials() {
         text.contains("\"conductor\"") || text.contains("\"mix\""),
         "{text}"
     );
-    assert!(text.contains("AreaLightSource"), "{text}");
+    assert!(text.contains("\"emissive\""), "{text}");
     assert!(text.contains("\"float alpha\" [ 0.4 ]"), "{text}");
 }
 
 #[test]
-fn gltf_dielectric_exports_as_coateddiffuse() {
+fn gltf_glossy_dielectric_exports_as_coateddiffuse() {
     let temp = tempfile::tempdir().unwrap();
     let mut document = ProjectDocument::new("glTF material");
-    let value = material("Dielectric", 0.);
+    let mut value = material("Dielectric", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     document.resources.insert(value.id, value);
     let (text, _) = output(document, &temp);
     assert!(text.contains("\"coateddiffuse\""));
+    assert!(!text.contains("\"string type\" [\"diffuse\"]"));
     assert!(text.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"));
-    assert!(text.contains("\"float roughness\" [ 0.25 ]"));
+    assert!(text.contains("\"float roughness\" [ 0.09 ]"));
     assert!(text.contains("\"bool remaproughness\" [ false ]"));
+}
+
+#[test]
+fn gltf_rough_dielectric_exports_as_diffuse_with_reflectance_and_normalmap() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("glTF rough dielectric");
+    let normal = image(&mut document, "Textures/Normal.png");
+    let mut value = material("Rough", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, map("normal_map", normal));
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(normal, PNG)]);
+    let declaration = declaration_of(&text, "Rough");
+    assert!(
+        declaration.contains("\"string type\" [\"diffuse\"]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"string normalmap\""),
+        "{declaration}"
+    );
+    assert!(!declaration.contains("roughness"), "{declaration}");
+    assert!(!declaration.contains("remaproughness"), "{declaration}");
+    assert!(!declaration.contains("eta"), "{declaration}");
+}
+
+#[test]
+fn gltf_roughness_texture_keeps_coateddiffuse() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = mr_png();
+    let mut document = ProjectDocument::new("glTF roughness texture");
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let asset = add_mr_map(&mut document, &mut value, &bytes);
+    document.resources.insert(value.id, value);
+    let (text, _, _) = output_with(document, &temp, &[(asset, &bytes)]);
+    let declaration = declaration_of(&text, "N");
+    assert!(
+        declaration.contains("\"string type\" [\"coateddiffuse\"]"),
+        "{declaration}"
+    );
+    assert!(
+        declaration.contains("\"texture roughness\""),
+        "{declaration}"
+    );
+}
+
+#[test]
+fn gltf_rough_clearcoat_and_transmission_keep_their_own_variants() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("clearcoat", [0.5]));
+    set(&mut value, Parameter::floats("clearcoat_roughness", [0.3]));
+    set(&mut value, Parameter::floats("transmission", [0.5]));
+    let (text, _) = export_gltf_value(value, &[]);
+    // The opaque share follows the rough-dielectric rule...
+    let opaque = declaration_of(&text, "N:opaque");
+    assert!(opaque.contains("\"string type\" [\"diffuse\"]"), "{opaque}");
+    // ...while the glass and the clearcoat keep their own materials.
+    let base = declaration_of(&text, "N:base");
+    assert!(
+        base.contains("\"string materials\" [ \"N:opaque\" \"N:glass\" ]"),
+        "{base}"
+    );
+    let glass = declaration_of(&text, "N:glass");
+    assert!(glass.contains("thindielectric"), "{glass}");
+    let coated = declaration_of(&text, "N:clearcoat");
+    assert!(
+        coated.contains("\"string type\" [\"coateddiffuse\"]"),
+        "{coated}"
+    );
+    assert!(coated.contains("\"float roughness\" [ 0.09 ]"), "{coated}");
+}
+
+#[test]
+fn gltf_rough_metallic_mix_uses_a_diffuse_dielectric() {
+    let mut value = material("N", 0.5);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    let (text, _) = export_gltf_value(value, &[]);
+    let dielectric = declaration_of(&text, "N:dielectric");
+    assert!(
+        dielectric.contains("\"string type\" [\"diffuse\"]"),
+        "{dielectric}"
+    );
+    assert!(
+        dielectric.contains("\"rgb reflectance\" [ 0.8 0.2 0.1 ]"),
+        "{dielectric}"
+    );
+    assert!(!dielectric.contains("roughness"), "{dielectric}");
+    let metal = declaration_of(&text, "N:metal");
+    assert!(metal.contains("\"string type\" [\"conductor\"]"), "{metal}");
+    assert!(
+        text.contains("\"string materials\" [ \"N:dielectric\" \"N:metal\" ]"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1153,6 +1337,174 @@ fn gltf_materials_report_approximation_warnings() {
 #[test]
 fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
     let temp = tempfile::tempdir().unwrap();
+    let document = glow_document();
+    let (text, _) = output(document.clone(), &temp);
+    // r4 lights a one-color emission in the world like pbrt-v4, so it is
+    // sampled as a light; the shape keeps the material's surface.
+    assert!(
+        text.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(text.contains("NamedMaterial \"Glow:surface\""), "{text}");
+    assert!(text.contains("\"float alpha\" [ 0.4 ]"));
+    let v4 = output_as(document, &tempfile::tempdir().unwrap(), Dialect::PbrtV4);
+    assert!(
+        v4.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"),
+        "{v4}"
+    );
+    assert!(!v4.contains("emissive\""), "{v4}");
+    assert!(v4.contains("\"float alpha\" [ 0.4 ]"));
+}
+
+#[test]
+fn r4_emissive_map_scales_by_the_emissive_color() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let asset = image(&mut document, "Textures/Glow.png");
+    let glow = document
+        .resources
+        .values_mut()
+        .find(|r| r.label == "Glow")
+        .unwrap();
+    set(glow, map("emissive_map", asset));
+    let (text, _, _) = output_with(document.clone(), &temp, &[(asset, PNG)]);
+    assert!(
+        text.contains("Texture \"Glow:emission_map\" \"spectrum\" \"imagemap\""),
+        "{text}"
+    );
+    assert!(text.contains("\"string encoding\" [ \"sRGB\" ]"), "{text}");
+    // A mapped emission stays in the material: only one color can be a light.
+    assert!(!text.contains("AreaLightSource"), "{text}");
+    assert!(
+        text.contains("\"texture tex\" [ \"Glow:emission_map\" ] \"rgb scale\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[\"emissive\"] \"texture L\" [ \"Glow:emission_l\" ]"),
+        "{text}"
+    );
+    // r4 carries the map, so it is no longer reported lost.
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    assert!(
+        export_warnings(&snapshot)
+            .unwrap()
+            .iter()
+            .all(|w| !w.message.contains("emissive_map")),
+    );
+}
+
+#[test]
+fn r4_emission_reimports_as_add_of_surface_and_emissive() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let asset = image(&mut document, "Textures/Glow.png");
+    let glow = document
+        .resources
+        .values_mut()
+        .find(|r| r.label == "Glow")
+        .unwrap();
+    set(glow, map("emissive_map", asset));
+    let mut folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    folder
+        .import_asset(&document.assets[&asset], PNG, || false)
+        .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let scene = export_project(&snapshot, &store, &temp.path().join("export"), None, || {
+        false
+    })
+    .unwrap();
+    let (_, reopened) = pbrt_io::import_project(
+        &scene,
+        &temp.path().join("reproject"),
+        &Default::default(),
+        || false,
+    )
+    .unwrap();
+    let document = reopened.snapshot().document().clone();
+    let by_label = |label: &str| {
+        document
+            .resources
+            .values()
+            .find(|r| r.label == label)
+            .unwrap_or_else(|| panic!("{label} missing"))
+            .clone()
+    };
+    let add = by_label("Glow");
+    assert_eq!(add.implementation, "add");
+    let ParameterValues::Resources { ids, .. } = &add
+        .parameters
+        .iter()
+        .find(|p| p.name == "materials")
+        .unwrap()
+        .values
+    else {
+        panic!("materials are not resource references")
+    };
+    let children = ids
+        .iter()
+        .map(|id| document.resources[id].implementation.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(children, ["diffuse", "emissive"]);
+    let emission = by_label("Glow:emission");
+    let l = emission.parameters.iter().find(|p| p.name == "L").unwrap();
+    assert_eq!(l.value_type, "texture");
+    let scaled = by_label("Glow:emission_l");
+    let scale = scaled
+        .parameters
+        .iter()
+        .find(|p| p.name == "scale")
+        .unwrap();
+    assert_eq!(scale.value_type, "rgb");
+    // The shape keeps the add: the material binding resolved.
+    let scene = document.scenes.values().next().unwrap();
+    assert!(scene.nodes.values().any(|node| matches!(
+        &node.data,
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(id))
+        } if *id == add.id
+    )));
+}
+
+#[test]
+fn r4_node_area_light_replaces_the_material_emission() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    let area = Node::new(
+        "Area",
+        NodeKind::Entity {
+            entity: EntityKind::AreaLight,
+            implementation: "diffuse".into(),
+            parameters: Vec::new(),
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.insert(1, area.id);
+    scene.nodes.insert(area.id, area);
+    let (text, _) = output(document, &temp);
+    let shape = text.find("Shape \"sphere\"").unwrap();
+    let before = &text[..shape];
+    assert!(
+        before.ends_with("NamedMaterial \"Glow:surface\"\n"),
+        "{text}"
+    );
+    assert!(text[shape..].contains("AttributeEnd"), "{text}");
+}
+
+/// A sphere under the emitting, half-transparent glTF material "Glow".
+fn glow_document() -> ProjectDocument {
     let mut document = ProjectDocument::new("glTF shape");
     let mut value = material("Glow", 0.);
     value.parameters.extend([
@@ -1197,9 +1549,72 @@ fn gltf_blend_alpha_and_emission_are_applied_to_the_shape() {
     children.extend([binding.id, shape.id]);
     scene.nodes.insert(binding.id, binding);
     scene.nodes.insert(shape.id, shape);
+    document
+}
+
+#[test]
+fn r4_one_color_emission_in_an_object_definition_stays_emissive() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = glow_document();
+    // Move the glowing shape into a definition placed by one instance.
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    let moved = std::mem::take(children);
+    let nodes: Vec<Node> = moved
+        .iter()
+        .map(|id| scene.nodes.remove(id).unwrap())
+        .collect();
+    let root = Node::new(
+        "Definition",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: moved,
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let definition = Resource {
+        id: ResourceId::new(),
+        label: "Object".into(),
+        location: "Objects/object.object".into(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    let instance = Node::new(
+        "Instance",
+        NodeKind::Instance {
+            definition: definition.id,
+        },
+    );
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.push(instance.id);
+    scene.nodes.insert(instance.id, instance);
+    document
+        .definition_nodes
+        .extend(nodes.into_iter().map(|node| (node.id, node)));
+    document.definition_nodes.insert(root.id, root);
+    document.resources.insert(definition.id, definition);
     let (text, _) = output(document, &temp);
-    assert!(text.contains("AreaLightSource \"diffuse\" \"rgb L\" [ 2 1 0 ]"));
-    assert!(text.contains("\"float alpha\" [ 0.4 ]"));
+    // An instanced shape cannot hold an area light, so the material emits.
+    assert!(!text.contains("AreaLightSource"), "{text}");
+    assert!(
+        text.contains("[\"emissive\"] \"rgb L\" [ 2 1 0 ]"),
+        "{text}"
+    );
+    assert!(text.contains("ObjectInstance"), "{text}");
 }
 
 #[test]
@@ -1506,7 +1921,7 @@ fn gltf_without_a_mr_map_exports_as_before() {
     for (metallic, declaration) in [
         (
             0.,
-            "MakeNamedMaterial \"N\" \"string type\" [\"coateddiffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ] \"float roughness\" [ 0.25 ] \"bool remaproughness\" [ false ]",
+            "MakeNamedMaterial \"N\" \"string type\" [\"diffuse\"] \"rgb reflectance\" [ 0.8 0.2 0.1 ]",
         ),
         (
             0.4,
@@ -1679,8 +2094,19 @@ fn gltf_metal_does_not_transmit() {
 }
 
 #[test]
+fn rough_gltf_with_a_high_ior_keeps_its_coat() {
+    let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [1.]));
+    set(&mut value, Parameter::floats("ior", [2.5]));
+    let (text, _) = export_gltf_value(value, &[]);
+    assert!(text.contains("[\"coateddiffuse\"]"), "{text}");
+    assert!(!text.contains("[\"diffuse\"]"), "{text}");
+}
+
+#[test]
 fn gltf_ior_and_specular_set_the_coat_eta() {
     let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     set(&mut value, Parameter::floats("ior", [2.]));
     let (text, _) = export_gltf_value(value.clone(), &[]);
     let eta = text
@@ -1764,6 +2190,7 @@ fn gltf_clearcoat_on_a_partial_metal_keeps_the_dielectric_parameters() {
 fn gltf_zero_dielectric_f0_sets_eta_one() {
     // No dielectric reflection: eta 1, not coateddiffuse's default 1.5.
     let mut value = material("N", 0.);
+    set(&mut value, Parameter::floats("roughness", [0.3]));
     set(&mut value, Parameter::floats("specular", [0.]));
     let (text, _) = export_gltf_value(value, &[]);
     assert!(text.contains("\"float eta\" [ 1 ]"), "{text}");
@@ -2240,4 +2667,48 @@ fn a_tangent_mesh_inline_shape_receives_texture_alpha() {
         text.contains("\"texture alpha\" [ \"Masked:alpha\" ]"),
         "{text}"
     );
+}
+
+#[test]
+fn mtoon_exports_as_diffuse_with_base_color_reflectance() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("MToon export");
+    let mut value = material("Toon", 0.);
+    value.implementation = "mtoon".into();
+    value
+        .parameters
+        .iter_mut()
+        .find(|p| p.name == "roughness")
+        .unwrap()
+        .values = ParameterValues::Floats(vec![FloatValue::Finite(1.)]);
+    let material_id = value.id;
+    document.resources.insert(material_id, value);
+    let binding = Node::new(
+        "Material",
+        NodeKind::State {
+            operation: StateOperation::Material(MaterialBinding::Resource(material_id)),
+        },
+    );
+    let shape = Node::new(
+        "Shape",
+        NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation: "sphere".into(),
+            parameters: vec![Parameter::floats("radius", [1.])],
+            pose: None,
+        },
+    );
+    let scene_id = document.default_scene.unwrap();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&scene.world).unwrap().data
+    else {
+        unreachable!()
+    };
+    children.extend([binding.id, shape.id]);
+    scene.nodes.insert(binding.id, binding);
+    scene.nodes.insert(shape.id, shape);
+    let (text, _) = output(document, &temp);
+    assert!(text.contains("\"diffuse\""), "{text}");
+    assert!(!text.contains("\"gltf\""), "{text}");
+    assert!(text.contains("reflectance"), "{text}");
 }

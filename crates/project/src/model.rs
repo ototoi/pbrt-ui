@@ -239,6 +239,20 @@ pub enum ParameterValues {
     },
 }
 
+impl ParameterValues {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Floats(v) => v.is_empty(),
+            Self::Integers(v) => v.is_empty(),
+            Self::Booleans(v) => v.is_empty(),
+            Self::Strings(v) | Self::BuiltinSpectra(v) => v.is_empty(),
+            Self::Assets(v) => v.is_empty(),
+            Self::Resources { ids, .. } => ids.is_empty(),
+            Self::Array { count, .. } => *count == 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -442,6 +456,177 @@ pub struct Bone {}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Vrm {
+    pub spec_version: String,
+    pub humanoid: std::collections::BTreeMap<String, NodeId>,
+    pub meta: VrmMeta,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expressions: std::collections::BTreeMap<String, VrmExpression>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expression_weights: std::collections::BTreeMap<String, f32>,
+    /// `VRMC_springBone`: swaying chains, baked into keys on request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring_bone: Option<VrmSpringBone>,
+    /// `VRMC_node_constraint`: nodes whose rotation follows another node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_constraints: Vec<NodeConstraint>,
+}
+
+impl Vrm {
+    /// Rewrite every node this VRM references (humanoid bones, expression
+    /// binds, spring joints, colliders and centers) through `map`; ids it
+    /// does not map stay as they are.
+    pub fn remap_nodes(&mut self, map: impl Fn(&NodeId) -> Option<NodeId>) {
+        let mut ids: Vec<&mut NodeId> = self.humanoid.values_mut().collect();
+        ids.extend(
+            self.expressions
+                .values_mut()
+                .flat_map(|expression| &mut expression.binds)
+                .map(|bind| &mut bind.node),
+        );
+        for constraint in &mut self.node_constraints {
+            ids.push(&mut constraint.node);
+            ids.push(&mut constraint.source);
+        }
+        if let Some(spring_bone) = &mut self.spring_bone {
+            ids.extend(spring_bone.colliders.iter_mut().map(|c| &mut c.node));
+            for spring in &mut spring_bone.springs {
+                ids.extend(spring.joints.iter_mut().map(|j| &mut j.node));
+                ids.extend(spring.center.as_mut());
+            }
+        }
+        for id in ids {
+            if let Some(mapped) = map(id) {
+                *id = mapped;
+            }
+        }
+    }
+}
+
+/// One `VRMC_node_constraint` 1.0 constraint: `node`'s rotation follows
+/// `source`, blended with its rest rotation by `weight`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeConstraint {
+    pub node: NodeId,
+    pub source: NodeId,
+    pub kind: NodeConstraintKind,
+    pub weight: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NodeConstraintKind {
+    /// Copy the source's rotation away from its rest.
+    Rotation,
+    /// Copy only the part of it about `axis` of the node's rest frame.
+    Roll { axis: [f64; 3] },
+    /// Turn `axis` of the node toward the source.
+    Aim { axis: [f64; 3] },
+}
+
+/// `VRMC_springBone` 1.0, with node indices resolved to project nodes and
+/// vectors in the project's basis.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VrmSpringBone {
+    pub colliders: Vec<SpringCollider>,
+    /// Each group lists indices into `colliders`.
+    pub collider_groups: Vec<Vec<usize>>,
+    pub springs: Vec<Spring>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringCollider {
+    pub node: NodeId,
+    pub shape: SpringShape,
+}
+
+/// Offsets and tails are in the collider node's space.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpringShape {
+    Sphere {
+        offset: [f64; 3],
+        radius: f64,
+    },
+    Capsule {
+        offset: [f64; 3],
+        radius: f64,
+        tail: [f64; 3],
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spring {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Root first; each joint swings toward the next, the last is the tail.
+    pub joints: Vec<SpringJoint>,
+    /// Indices into `collider_groups`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collider_groups: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringJoint {
+    pub node: NodeId,
+    pub hit_radius: f64,
+    pub stiffness: f64,
+    pub gravity_power: f64,
+    /// World direction, unit length.
+    pub gravity_dir: [f64; 3],
+    pub drag_force: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VrmExpression {
+    pub binds: Vec<MorphBind>,
+    pub is_binary: bool,
+    pub override_blink: String,
+    pub override_look_at: String,
+    pub override_mouth: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MorphBind {
+    pub node: NodeId,
+    pub index: usize,
+    pub weight: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VrmMeta {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub authors: Vec<String>,
+    pub copyright_information: Option<String>,
+    pub contact_information: Option<String>,
+    pub references: Vec<String>,
+    pub third_party_licenses: Option<String>,
+    pub license_url: Option<String>,
+    pub other_license_url: Option<String>,
+    pub avatar_permission: Option<String>,
+    pub allow_excessively_violent_usage: Option<bool>,
+    pub allow_excessively_sexual_usage: Option<bool>,
+    pub commercial_usage: Option<String>,
+    pub allow_political_or_religious_usage: Option<bool>,
+    pub allow_antisocial_or_hate_usage: Option<bool>,
+    pub credit_notation: Option<String>,
+    pub allow_redistribution: Option<bool>,
+    pub modification: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: NodeId,
     pub label: String,
@@ -459,6 +644,10 @@ pub struct Node {
     pub base_trs: Option<crate::BaseTrs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<Skin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph_weights: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm: Option<Vrm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bone: Option<Bone>,
     pub data: NodeKind,
@@ -484,6 +673,8 @@ impl Node {
             binding_override: None,
             base_trs: None,
             skin: None,
+            morph_weights: None,
+            vrm: None,
             bone: None,
             data,
         }

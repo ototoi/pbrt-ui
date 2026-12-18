@@ -65,6 +65,32 @@ impl EditorPanel {
         // Render Settings / Export, with the camera note after them.
         let ipr_label = ipr_status_label(ipr_enabled, &session.ipr);
         let gpu_enabled = session.settings["settings"]["gpu"] == true;
+        let lit_renderer = session.settings["settings"]["renderer"] == "lit";
+        let lit_session = self.session.clone();
+        controls = controls.child(
+            Button::new("lit-renderer-toggle")
+                .label("Lit")
+                .small()
+                .when(lit_renderer, |button| button.primary())
+                .toggled(lit_renderer)
+                .disabled(!has_scene && !lit_renderer)
+                .tooltip("Render with the Lit preview at the Film resolution instead of pbrt-r4")
+                .on_click(move |_, _, cx| {
+                    let state = lit_session.read(cx).settings.clone();
+                    let renderer = if lit_renderer {
+                        protocol::jobs::Renderer::Pbrt
+                    } else {
+                        protocol::jobs::Renderer::Lit
+                    };
+                    if let Some((settings, revision)) =
+                        super::super::render_settings::renderer_settings(&state, renderer)
+                    {
+                        lit_session.update(cx, |session, cx| {
+                            session.send(Command::Settings(settings, revision), cx)
+                        });
+                    }
+                }),
+        );
         let gpu_session = self.session.clone();
         controls = controls.child(
             Button::new("gpu-toggle")
@@ -72,7 +98,7 @@ impl EditorPanel {
                 .small()
                 .when(gpu_enabled, |button| button.primary())
                 .toggled(gpu_enabled)
-                .disabled(!has_scene && !gpu_enabled)
+                .disabled((!has_scene && !gpu_enabled) || lit_renderer)
                 .tooltip("Use the GPU for final renders and Render View")
                 .on_click(move |_, _, cx| {
                     let state = gpu_session.read(cx).settings.clone();

@@ -331,6 +331,17 @@ impl<'a> Components<'a> {
                         _ => statistics(implementation, parameters),
                     },
                 }));
+                if !node.morph_weights.as_ref().is_none_or(Vec::is_empty) {
+                    let morph_weights = node
+                        .morph_weights
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, weight)| json!({"index":index,"weight":weight}))
+                        .collect::<Vec<_>>();
+                    components.push(json!({"kind":"morph_weights","values":morph_weights}));
+                }
                 if let Some(skin) = &node.skin {
                     let joint_labels = skin
                         .joints
@@ -433,9 +444,28 @@ impl<'a> Components<'a> {
         }
         if let Some(animator) = &node.animator {
             components.push(json!({"kind":"animator","binding":animator.binding}));
+        } else if let Some((owner, animator)) = self
+            .parents
+            .get(&id)
+            .filter(|parent| owned_object(&self.view, **parent) == Some(id))
+            .and_then(|parent| {
+                self.view
+                    .node(*parent)
+                    .and_then(|scope| scope.animator.as_ref().map(|a| (*parent, a)))
+            })
+        {
+            // The object's own group carries the Animator: shown on the object
+            // row, with the node it keys (its active flag included).
+            components.push(json!({
+                "kind":"animator","binding":animator.binding,"node_id":owner,
+                "active":self.view.node(owner).is_none_or(|scope| scope.active),
+            }));
         }
         if node.bone.is_some() {
             components.push(json!({"kind":"bone"}));
+        }
+        if let Some(vrm) = &node.vrm {
+            components.push(json!({"kind":"vrm","spec_version":vrm.spec_version,"humanoid_bone_count":vrm.humanoid.len(),"spring_count":vrm.spring_bone.as_ref().map_or(0, |spring_bone| spring_bone.springs.len()),"node_constraint_count":vrm.node_constraints.len(),"meta":vrm.meta,"expressions":vrm.expressions.keys().map(|name| json!({"name":name,"weight":vrm.expression_weights.get(name).copied().unwrap_or(0.0),"order":preset_expression_order(name)})).collect::<Vec<_>>() }));
         }
         components
     }
@@ -835,6 +865,31 @@ impl<'a> Components<'a> {
             "local":self.local(id, state.and_then(|state| state.medium_node)),
         })
     }
+}
+
+fn preset_expression_order(name: &str) -> Option<usize> {
+    [
+        "happy",
+        "angry",
+        "sad",
+        "relaxed",
+        "surprised",
+        "aa",
+        "ih",
+        "ou",
+        "ee",
+        "oh",
+        "blink",
+        "blinkLeft",
+        "blinkRight",
+        "lookUp",
+        "lookDown",
+        "lookLeft",
+        "lookRight",
+        "neutral",
+    ]
+    .iter()
+    .position(|preset| *preset == name)
 }
 
 /// A PLY or mesh asset's header counts and attributes as the wire shows them

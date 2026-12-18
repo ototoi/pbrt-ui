@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 binaries=Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='pui-dist-') as tmp:
     directory=Path(tmp);directory.chmod(0o700);endpoint=directory/'control.sock'
-    host=subprocess.Popen([str(binaries/'pbrt-ui-host'),'--endpoint',str(endpoint)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=dict(os.environ,XDG_CACHE_HOME=str(directory/'cache')))
+    host=subprocess.Popen([str(binaries/'pbrt-ui-host'),'--endpoint',str(endpoint)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=dict(os.environ,XDG_CACHE_HOME=str(directory/'cache'), XDG_CONFIG_HOME=str(directory / 'config')))
     def ctl(*arguments):
         result=subprocess.run([str(binaries/'pbrt-ui-ctl'),'--endpoint',str(endpoint),*arguments],capture_output=True,text=True,timeout=60)
         assert result.returncode==0,result.stdout+result.stderr

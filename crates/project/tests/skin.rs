@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use project::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 const IDENTITY: [f64; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
@@ -210,6 +211,137 @@ fn unpack_remaps_skin_joints_across_the_definition_body() {
 }
 
 #[test]
+fn unpack_keeps_vrm_humanoid_on_the_copied_root() {
+    let (mut document, _, _) = native_scene();
+    let hip = joint("Hip");
+    let shape = skinned_shape("Skinned", hip.id);
+    let mut root = Node::new(
+        "Rig",
+        NodeKind::Scope {
+            scope: ScopeKind::ObjectDefinition,
+            children: vec![hip.id, shape.id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let root_id = root.id;
+    root.vrm = Some(project::Vrm {
+        spec_version: "1.0".into(),
+        humanoid: [("hips".to_owned(), hip.id)].into(),
+        meta: Default::default(),
+        expressions: BTreeMap::from([(
+            "happy".into(),
+            project::VrmExpression {
+                binds: vec![project::MorphBind {
+                    node: shape.id,
+                    index: 0,
+                    weight: 1.0,
+                }],
+                is_binary: false,
+                override_blink: "none".into(),
+                override_look_at: "none".into(),
+                override_mouth: "none".into(),
+            },
+        )]),
+        expression_weights: Default::default(),
+        spring_bone: None,
+        node_constraints: Vec::new(),
+    });
+    let definition = Resource {
+        id: ResourceId::new(),
+        label: "Rig".into(),
+        location: "Objects/Rig.object".into(),
+        edition: Revision::initial(),
+        kind: ResourceKind::ObjectDefinition,
+        texture_value_type: None,
+        implementation: String::new(),
+        parameters: Vec::new(),
+        definition_scope: Some(root.id),
+        declared_in: None,
+        origin: None,
+    };
+    document.definition_nodes.insert(hip.id, hip.clone());
+    document.definition_nodes.insert(shape.id, shape.clone());
+    document.definition_nodes.insert(root.id, root);
+    let definition_id = definition.id;
+    document.resources.insert(definition_id, definition);
+    let instance = Node::new(
+        "Rig instance",
+        NodeKind::Instance {
+            definition: definition_id,
+        },
+    );
+    append_world(&mut document, instance.clone());
+    let mut session = ProjectSession::new(document).unwrap();
+
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::UnpackObjectInstance { node: instance.id }],
+        )
+        .unwrap();
+
+    let scene = scene(session.document());
+    let copied_hip = scene
+        .nodes
+        .values()
+        .find(|node| node.label == "Hip" && node.id != hip.id)
+        .unwrap();
+    let copied_root = scene
+        .nodes
+        .values()
+        .find(|node| node.vrm.is_some())
+        .unwrap();
+    assert_eq!(
+        copied_root.vrm.as_ref().unwrap().humanoid["hips"],
+        copied_hip.id
+    );
+    let copied_shape = scene
+        .nodes
+        .values()
+        .find(|node| node.label == "Skinned" && node.id != shape.id)
+        .unwrap();
+    assert_eq!(
+        copied_root.vrm.as_ref().unwrap().expressions["happy"].binds[0].node,
+        copied_shape.id
+    );
+    session.document().validate().unwrap();
+
+    // The unpacked group can become an Object Definition again.
+    let group = copied_root.id;
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CopyObjectDefinition {
+                node: group,
+                folder: "Objects".into(),
+                label: Some("Rig again".into()),
+            }],
+        )
+        .unwrap();
+    let document = session.document();
+    let copied = document
+        .definition_nodes
+        .values()
+        .find(|node| node.vrm.is_some() && node.id != root_id)
+        .unwrap();
+    assert!(
+        document
+            .definition_nodes
+            .contains_key(&copied.vrm.as_ref().unwrap().humanoid["hips"])
+    );
+    let copied_shape = document
+        .definition_nodes
+        .values()
+        .find(|node| node.label == "Skinned" && node.id != shape.id)
+        .unwrap();
+    assert_eq!(
+        copied.vrm.as_ref().unwrap().expressions["happy"].binds[0].node,
+        copied_shape.id
+    );
+}
+
+#[test]
 fn duplicate_node_remaps_skin_joints_inside_the_copy() {
     let (mut document, _, _) = native_scene();
     let hip = joint("Hip");
@@ -394,4 +526,13 @@ fn duplicate_scene_remaps_skin_joints_to_the_copied_scene() {
         vec![copied_hip.id]
     );
     document.validate().unwrap();
+}
+
+#[test]
+fn morph_weights_are_part_of_the_content_identity() {
+    let (mut document, _, shape_id) = native_scene();
+    let baseline = ContentId::of(&document);
+    let scene = scene_mut(&mut document);
+    scene.nodes.get_mut(&shape_id).unwrap().morph_weights = Some(vec![0.5]);
+    assert_ne!(baseline, ContentId::of(&document));
 }

@@ -1669,6 +1669,43 @@ impl Session {
         );
     }
 
+    /// Key the node's active flag at the playhead.
+    pub(super) fn record_active_key(&mut self, binding: String, cx: &mut Context<Self>) {
+        let Some(time_seconds) = self
+            .animation_state
+            .as_ref()
+            .map(|state| state.time_seconds)
+        else {
+            return;
+        };
+        self.key_operation(
+            binding,
+            json!({"kind":"record_active","time_seconds":time_seconds}),
+            cx,
+        );
+    }
+
+    /// Key one VRM expression's current value at the playhead.
+    pub(super) fn record_expression_key(
+        &mut self,
+        binding: String,
+        expression: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(time_seconds) = self
+            .animation_state
+            .as_ref()
+            .map(|state| state.time_seconds)
+        else {
+            return;
+        };
+        self.key_operation(
+            binding,
+            json!({"kind":"record_expression","time_seconds":time_seconds,"expression":expression}),
+            cx,
+        );
+    }
+
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let animation_playing = self
             .animation_state
@@ -1803,7 +1840,10 @@ impl Session {
                         while let Ok(update) = this.backend.updates.try_recv() {
                             changed = true;
                             match update {
-                                Update::LayoutReset => this.layout_revision += 1,
+                                Update::LayoutReset(preset) => {
+                                    this.layout_revision += 1;
+                                    this.layout_preset = preset;
+                                }
                                 Update::SelectionBounds(bounds) => this.selection_bounds_center = bounds,
                                 Update::Quit => cx.quit(),
                                 Update::Jobs(jobs) => {
@@ -2283,6 +2323,9 @@ impl Session {
                                 Update::ProjectScenes(scenes) => this.project_scenes = scenes,
                                 Update::ProjectPresets(presets) => this.project_presets = presets,
                                 Update::ResourceSchemas(summary) => this.resource_schema = summary,
+                                Update::EditRefused(error) => {
+                                    this.edit_refused = Some(error);
+                                }
                                 Update::EditorCreateFailed(ask) => {
                                     this.node_editor_creates.remove(&ask);
                                 }
@@ -2986,6 +3029,7 @@ impl Session {
         .detach();
         let mut this = Self {
             layout_revision: 0,
+            layout_preset: Default::default(),
             jobs: serde_json::json!({}),
             foreground_jobs: serde_json::json!({"jobs": []}),
             foreground_seen: std::collections::HashMap::new(),
@@ -3081,6 +3125,7 @@ impl Session {
             node_editor_create_key: 0,
             inspect_asked: None,
             save_settled: None,
+            edit_refused: None,
             save_in_flight: false,
             unsaved_changes: false,
             import_warnings: 0,

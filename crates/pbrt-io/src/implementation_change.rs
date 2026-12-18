@@ -104,8 +104,7 @@ pub fn implementation_change(
     let mut kept_unknown = Vec::new();
     let mut breaks_reference = Vec::new();
     for p in parameters {
-        if directive == "MakeNamedMaterial"
-            && implementation == project::gltf_material::IMPLEMENTATION
+        if directive == "MakeNamedMaterial" && project::gltf_material::is_gltf_like(&implementation)
         {
             if !compatible(p, rows.unwrap_or_default()) {
                 // The glTF resource validator rejects unknown fields, so these
@@ -117,7 +116,7 @@ pub fn implementation_change(
         if crate::schema::parameter(directive, &implementation, p).is_err() {
             breaks_reference.push(p.name.clone());
         } else if directive == "MakeNamedMaterial"
-            && current == project::gltf_material::IMPLEMENTATION
+            && project::gltf_material::is_gltf_like(&current)
             && !rows.is_some_and(|rows| compatible(p, rows))
         {
             // A glTF material's source-only fields cannot remain as free-form

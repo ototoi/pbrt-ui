@@ -9,17 +9,17 @@ use super::document::{
 use super::gltf_import::{dropped_source, is_gltf_import_path};
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
-    CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode, ContentsDelete,
-    ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove, ContentsNewFolder,
-    ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
+    AnimationLayout, CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode,
+    ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
+    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
     CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
     DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
     MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
     OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
     OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout, RevealDefinition,
-    RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout, ShowControlEndpoint,
-    ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
+    RenderLayout, RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout,
+    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
+    ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
     UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
@@ -57,7 +57,7 @@ impl Workspace {
         gpui_kit::component::Theme::global_mut(cx).font_family = "DejaVu Sans".into();
         let session = cx.new(|cx| Session::new(backend, window, cx));
         cx.observe_in(&session, window, |this, session, window, cx| {
-            let (revision, scope, title, settled, unsaved, recent) = {
+            let (revision, scope, title, settled, unsaved, recent, refused) = {
                 let session = session.read(cx);
                 let document = session.document();
                 let scene = status::scene_label(&session.project_tree);
@@ -71,17 +71,19 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 (
-                    session.layout_revision,
+                    (session.layout_revision, session.layout_preset),
                     scope,
                     status::window_title(&document, scene.as_deref()),
                     session.save_settled.clone(),
                     session.unsaved_changes,
                     recent_entry(&document),
+                    session.edit_refused.clone(),
                 )
             };
+            let (revision, preset) = revision;
             if this.layout_revision != revision {
                 this.layout_revision = revision;
-                Self::reset(&this.dock, &this.panels, window, cx);
+                Self::reset(&this.dock, &this.panels, preset, window, cx);
             }
             if this.scope != scope {
                 // The document switch succeeded; no request is pending replay.
@@ -99,6 +101,11 @@ impl Workspace {
             }
             if settled.is_some() {
                 session.update(cx, |session, _| session.save_settled = None);
+            }
+            if let Some(error) = refused {
+                session.update(cx, |session, _| session.edit_refused = None);
+                // The Console is often behind another tab.
+                window.push_notification(Notification::warning(error).title("Edit refused"), cx);
             }
             if unsaved {
                 session.update(cx, |session, _| session.unsaved_changes = false);
@@ -155,7 +162,7 @@ impl Workspace {
                     .is_ok()
             });
         if !loaded {
-            Self::reset(&dock, &panels, window, cx);
+            Self::reset(&dock, &panels, layout::LayoutPreset::Default, window, cx);
         }
         // A saved dock may hold only editor tabs, which are never restored.
         Self::settle_docks(&dock, window, cx);
@@ -753,7 +760,7 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let (mut state, timeline_selected) = {
+        let (mut state, timeline_selected, lit_renderer) = {
             let session = self.session.read(cx);
             (
                 MenuState::from_parts(
@@ -766,9 +773,11 @@ impl Workspace {
                     session.preview_mode,
                 ),
                 session.animation_timeline_id.is_some(),
+                session.settings["settings"]["renderer"] == "lit",
             )
         };
         state.animation_timeline_selected = timeline_selected;
+        state.lit_renderer = lit_renderer;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -984,9 +993,11 @@ impl Workspace {
     fn reset(
         dock: &Entity<DockArea>,
         panels: &[Entity<EditorPanel>],
+        preset: layout::LayoutPreset,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let sizes = layout::preset_sizes(preset);
         let tabs = |kinds: &[PanelKind], cx: &mut App| {
             kinds.iter().fold(DockLayout::tabs(), |tabs, kind| {
                 let index = PanelKind::ALL
@@ -999,10 +1010,13 @@ impl Workspace {
         let [hierarchy, scene, timeline, render, bottom, inspector] = layout::DEFAULT_GROUPS;
         let left = DockLayout::v_split()
             .child(tabs(scene, cx), None)
-            .child(tabs(timeline, cx), Some(px(layout::TIMELINE_HEIGHT)));
+            .child(tabs(timeline, cx), Some(px(sizes.timeline_height)));
+        // Split sizes are flex bases that share any leftover space, so both
+        // sides get one that fills the center.
+        let widths = layout::center_widths(sizes, f32::from(window.viewport_size().width));
         let center = DockLayout::h_split()
-            .child(left, None)
-            .child(tabs(render, cx), None);
+            .child(left, widths.map(|(scene, _)| px(scene)))
+            .child(tabs(render, cx), widths.map(|(_, render)| px(render)));
         let sides = [
             (DockPlacement::Left, tabs(hierarchy, cx)),
             (DockPlacement::Right, tabs(inspector, cx)),
@@ -1012,7 +1026,11 @@ impl Workspace {
             dock.set_center(center, window, cx);
             for (side, tabs) in sides {
                 dock.set_dock(side, tabs, window, cx);
-                if let Some(size) = layout::dock_size(side) {
+                let size = match side {
+                    DockPlacement::Bottom => Some(sizes.bottom_dock),
+                    _ => layout::dock_size(side),
+                };
+                if let Some(size) = size {
                     dock.set_dock_size(side, px(size), window, cx);
                 }
             }
@@ -1294,6 +1312,7 @@ impl Workspace {
                                 &path,
                                 None,
                                 None,
+                                None,
                                 cx,
                             );
                         } else {
@@ -1324,7 +1343,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF, GLB, image, PLY or SPD".into()),
+                prompt: Some("Import glTF, GLB, VRM, VRMA, image, PLY or SPD".into()),
             },
             home_directory(),
             cx,
@@ -1346,11 +1365,12 @@ impl Workspace {
                                 &path,
                                 Some(folder.clone()),
                                 None,
+                                None,
                                 cx,
                             );
                         } else {
                             this.set_status(
-                                "Choose a glTF, GLB, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
+                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
                                 cx,
                             );
                         }
@@ -1375,7 +1395,7 @@ impl Workspace {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Import glTF or GLB".into()),
+                prompt: Some("Import glTF, GLB, VRM or VRMA".into()),
             },
             home_directory(),
             cx,
@@ -1387,7 +1407,7 @@ impl Workspace {
                         if is_gltf_import_path(&path) {
                             this.confirm_gltf_import(path, folder, window, cx);
                         } else {
-                            this.set_status("Choose a .gltf or .glb file".into(), cx);
+                            this.set_status("Choose a .gltf, .glb, .vrm or .vrma file".into(), cx);
                         }
                     });
                 }
@@ -1409,6 +1429,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A motion lands on the selected VRM model. It asks for axes like a
+        // model import: the choice must match the one the model was given.
+        let vrm_target = if super::gltf_import::is_vrma_path(&path) {
+            let Some(target) = self.session.read(cx).selected_project_node.clone() else {
+                self.set_status(
+                    "Select a VRM model in the Hierarchy, then import the .vrma".into(),
+                    cx,
+                );
+                return;
+            };
+            Some(target)
+        } else {
+            None
+        };
         let workspace = cx.entity();
         prompt::gltf_import(window, cx, move |match_axes, _, app| {
             workspace.update(app, |this, cx| {
@@ -1417,6 +1451,7 @@ impl Workspace {
                     &path,
                     Some(folder.clone()),
                     Some(match_axes),
+                    vrm_target.clone(),
                     cx,
                 )
             });
@@ -1431,6 +1466,7 @@ impl Workspace {
         source: &std::path::Path,
         folder: Option<String>,
         match_axes: Option<bool>,
+        vrm_target: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let session = self.session.read(cx);
@@ -1449,6 +1485,9 @@ impl Workspace {
         }
         if let Some(match_axes) = match_axes {
             params["match_axes"] = serde_json::json!(match_axes);
+        }
+        if let Some(target) = vrm_target {
+            params["vrm_target"] = serde_json::json!(target);
         }
         self.set_status("Importing…".into(), cx);
         self.send_project(method, params, cx);
@@ -2147,8 +2186,19 @@ impl Render for Workspace {
                     .update(cx, |s, cx| s.send(Command::CancelRender, cx));
             }))
             .on_action(cx.listener(|this, _: &ResetPanelLayout, _, cx| {
-                this.session
-                    .update(cx, |s, cx| s.send(Command::ResetLayout, cx));
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Default), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &AnimationLayout, _, cx| {
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Animation), cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &RenderLayout, _, cx| {
+                this.session.update(cx, |s, cx| {
+                    s.send(Command::ResetLayout(layout::LayoutPreset::Render), cx)
+                });
             }))
             .on_action(cx.listener(|this, action: &TogglePanel, window, cx| {
                 this.toggle_window_item(&action.item, window, cx)

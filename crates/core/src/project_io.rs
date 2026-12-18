@@ -172,6 +172,24 @@ fn execute(
                         .map_err(project_error)?;
                     (imported.prepared, imported.diagnostics)
                 }
+                crate::state::project_commands::AddImportKind::Vrma { target, rig } => {
+                    let imported = gltf_io::prepare_vrma(
+                        Path::new(&source),
+                        &gltf_io::ImportOptions { target },
+                        &rig,
+                        &staging_base,
+                        cancelled,
+                    )
+                    .map_err(|error| match error {
+                        gltf_io::GltfError::Cancelled => {
+                            project_error(project::ProjectError::Cancelled)
+                        }
+                        error => crate::state::invalid(error.to_string()),
+                    })?;
+                    crate::import_prepare::validate_batch(&imported.prepared, cancelled)
+                        .map_err(project_error)?;
+                    (imported.prepared, imported.diagnostics)
+                }
                 crate::state::project_commands::AddImportKind::Scene => {
                     let (batch, report) = pbrt_io::prepare_scene_in(
                         Path::new(&source),

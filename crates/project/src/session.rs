@@ -214,6 +214,14 @@ pub enum Edit {
         binding: String,
         operation: CameraKeyOperation,
     },
+    /// Solve the VRM group's node constraints and simulate its spring bones
+    /// over the timeline, and put the result on its own track,
+    /// `<group binding>.secondary`, bound to an Animator added on the
+    /// armature root. Baking again replaces the clip.
+    BakeSecondaryMotion {
+        timeline: AssetId,
+        group: NodeId,
+    },
     SetAnimator {
         node: NodeId,
         animator: Option<Animator>,
@@ -320,6 +328,16 @@ pub enum Edit {
         node: NodeId,
         active: bool,
     },
+    SetVrmExpressionWeight {
+        node: NodeId,
+        expression: String,
+        weight: f32,
+    },
+    SetMorphWeight {
+        node: NodeId,
+        index: usize,
+        weight: f32,
+    },
     RenameResource {
         resource: ResourceId,
         label: String,
@@ -387,6 +405,8 @@ pub struct ChangeSet {
     pub resources: Vec<ResourceId>,
     pub created: Vec<NodeId>,
     pub created_items: Vec<ItemId>,
+    /// What an applied edit could not do in full (e.g. nodes a bake left out).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -808,7 +828,7 @@ impl ProjectSession {
             })
             .map(|lease| lease.asset())
             .collect::<BTreeSet<_>>();
-        let edited_timelines = self
+        let edited_payloads = self
             .live_payloads
             .iter()
             .filter_map(|(id, lease)| {
@@ -816,7 +836,7 @@ impl ProjectSession {
                     .assets
                     .get(id)
                     .is_some_and(|asset| {
-                        asset.media_type == TIMELINE_MEDIA_TYPE
+                        session_edited(asset)
                             && asset.sha256 == lease.sha256()
                             && asset.size == lease.size()
                     })
@@ -851,10 +871,10 @@ impl ProjectSession {
                 }
                 _ => BTreeMap::new(),
             };
-            // Unsaved timeline edits are the current record even while the old
-            // persisted body remains on disk. Other history leases stand in
+            // Unsaved timeline and clip edits are the current record even while
+            // the old persisted body remains on disk. Other history leases stand in
             // only when their file is gone.
-            held.retain(|id| edited_timelines.contains(id) || !files.contains_key(id));
+            held.retain(|id| edited_payloads.contains(id) || !files.contains_key(id));
             let missing = self
                 .document
                 .assets
@@ -871,7 +891,7 @@ impl ProjectSession {
                 let persisted = files.remove(&id);
                 let staged = match self.stage_asset_at(&asset, persisted.clone(), true) {
                     Err(error @ ProjectError::SourceChanged(_))
-                        if persisted.is_some() && asset.media_type == TIMELINE_MEDIA_TYPE =>
+                        if persisted.is_some() && session_edited(&asset) =>
                     {
                         return Err(error);
                     }
@@ -1573,6 +1593,137 @@ impl ProjectSession {
         Ok((copy.id, clip, true))
     }
 
+    /// [`Edit::BakeSecondaryMotion`]; returns the armature root it bound.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_secondary_bake(
+        &self,
+        document: &mut ProjectDocument,
+        timeline_id: AssetId,
+        group: NodeId,
+        scene_id: SceneId,
+        staged_payloads: &mut Vec<Arc<PayloadLease>>,
+        asset_records: &mut BTreeSet<AssetId>,
+        created_items: &mut Vec<ItemId>,
+        warnings: &mut Vec<String>,
+    ) -> Result<NodeId> {
+        let current_timeline = document
+            .assets
+            .get(&timeline_id)
+            .cloned()
+            .ok_or_else(|| invalid("missing timeline asset"))?;
+        if current_timeline.media_type != TIMELINE_MEDIA_TYPE {
+            return Err(invalid("asset is not an animation timeline"));
+        }
+        let mut timeline = self.timeline_for_edit(&current_timeline, staged_payloads)?;
+        let group_binding = node(document, NodeLocation::Scene(scene_id), group)
+            .and_then(|node| node.animator.as_ref())
+            .map(|animator| animator.binding.clone())
+            .ok_or_else(|| invalid("secondary motion needs a VRM group with an Animator"))?;
+        let binding = format!("{group_binding}.secondary");
+        // Simulate under every other track, so the old swing does not feed back.
+        let mut others = timeline.clone();
+        others.tracks.retain(|track| track.binding != binding);
+        let ids = others
+            .tracks
+            .iter()
+            .flat_map(|track| &track.placements)
+            .map(|placement| placement.clip)
+            .collect();
+        let clips = self.animation_clips_for_edit(document, ids, staged_payloads)?;
+        let baked = {
+            let view = document.scene_view(Some(scene_id))?;
+            crate::secondary_motion::bake(&view, &others, &clips, group, &binding)?
+        };
+        warnings.extend(
+            baked
+                .skipped
+                .iter()
+                .map(|skip| format!("left out of the bake: {skip}")),
+        );
+        let (root, _) = node_mut(document, Some(scene_id), baked.root)?;
+        match &root.animator {
+            Some(animator) if animator.binding != binding => {
+                return Err(invalid(
+                    "the armature root already has another Animator binding",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                root.animator = Some(Animator {
+                    binding: binding.clone(),
+                })
+            }
+        }
+        let mut clip = baked.clip;
+        clip.default_binding = Some(binding.clone());
+        let track_index = match timeline.tracks.iter().position(|t| t.binding == binding) {
+            Some(index) => index,
+            None => {
+                timeline.tracks.push(AnimationTrack {
+                    binding: binding.clone(),
+                    name: None,
+                    placements: Vec::new(),
+                });
+                timeline.tracks.len() - 1
+            }
+        };
+        // Overwrite the clip of an earlier bake when nothing else uses it.
+        let reusable = match timeline.tracks[track_index].placements.as_slice() {
+            [placement]
+                if !Self::clip_is_shared(document, timeline_id, &timeline, placement.clip) =>
+            {
+                document
+                    .assets
+                    .get(&placement.clip)
+                    .filter(|asset| asset.media_type == CLIP_MEDIA_TYPE)
+                    .cloned()
+            }
+            _ => None,
+        };
+        let clip_id = if let Some(asset) = reusable {
+            let updated = self.stage_clip_payload(&asset, &clip, staged_payloads)?;
+            document.assets.insert(asset.id, updated);
+            asset_records.insert(asset.id);
+            asset.id
+        } else {
+            let folder = current_timeline
+                .location
+                .rsplit_once('/')
+                .map(|(folder, _)| folder)
+                .unwrap_or("");
+            let mut namer = crate::layout::LocationNamer::new();
+            for scene in document.scenes.values() {
+                namer.reserve(&scene.location);
+            }
+            for resource in document.resources.values() {
+                namer.reserve(&resource.location);
+            }
+            for asset in document.assets.values() {
+                namer.reserve(&asset.location);
+            }
+            let location = namer.take(folder, &binding, "animclip");
+            let asset = self.stage_new_clip(location, &clip, staged_payloads)?;
+            document.assets.insert(asset.id, asset.clone());
+            asset_records.insert(asset.id);
+            created_items.push(ItemId::Asset(asset.id));
+            asset.id
+        };
+        timeline.tracks[track_index].placements = vec![AnimationPlacement {
+            id: uuid::Uuid::new_v4(),
+            clip: clip_id,
+            start_seconds: 0.0,
+            source_start_seconds: 0.0,
+            duration_seconds: clip.duration_seconds,
+            hold: false,
+        }];
+        timeline.duration_seconds = timeline.duration_seconds.max(clip.duration_seconds);
+        let updated =
+            self.stage_timeline_payload(document, &current_timeline, &timeline, staged_payloads)?;
+        document.assets.insert(timeline_id, updated);
+        asset_records.insert(timeline_id);
+        Ok(baked.root)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_key_edit(
         &self,
@@ -1595,14 +1746,78 @@ impl ProjectSession {
         }
         let keyed_node = node_key_target(document, scene_id, binding)?;
         let mut timeline = self.timeline_for_edit(&current_timeline, staged_payloads)?;
-        let track_index = timeline
+        // Recording a key for a binding with no track yet adds one, in the
+        // same edit; moving or deleting keys still needs the track.
+        let track_index = match timeline
             .tracks
             .iter()
             .position(|track| track.binding == binding)
-            .ok_or_else(|| invalid("timeline track not found"))?;
+        {
+            Some(index) => index,
+            None if !matches!(
+                operation,
+                CameraKeyOperation::Record { .. }
+                    | CameraKeyOperation::RecordExpression { .. }
+                    | CameraKeyOperation::RecordActive { .. }
+            ) =>
+            {
+                return Err(invalid("timeline track not found"));
+            }
+            None => {
+                timeline.tracks.push(AnimationTrack {
+                    binding: binding.to_owned(),
+                    name: None,
+                    placements: Vec::new(),
+                });
+                timeline.tracks.len() - 1
+            }
+        };
         let fps = timeline.fps.max(1);
         match operation {
-            CameraKeyOperation::Record { time_seconds } => {
+            CameraKeyOperation::Record { time_seconds }
+            | CameraKeyOperation::RecordExpression { time_seconds, .. }
+            | CameraKeyOperation::RecordActive { time_seconds } => {
+                // The active flag is keyed as is; it needs no TRS, so a
+                // node whose transform cannot be decomposed still takes it.
+                let active_value = match operation {
+                    CameraKeyOperation::RecordActive { .. } => {
+                        let keyed = node(document, NodeLocation::Scene(scene_id), keyed_node)
+                            .ok_or_else(|| invalid("keyed node is missing"))?;
+                        // The render camera is written whatever its flag.
+                        if matches!(
+                            keyed.data,
+                            NodeKind::Entity {
+                                entity: EntityKind::Camera,
+                                ..
+                            }
+                        ) {
+                            return Err(invalid("a camera cannot take active keys"));
+                        }
+                        Some(keyed.active)
+                    }
+                    _ => None,
+                };
+                let expression = match operation {
+                    CameraKeyOperation::RecordExpression { expression, .. } => Some(expression),
+                    _ => None,
+                };
+                let expression_value = if let Some(expression) = expression {
+                    let vrm = node(document, NodeLocation::Scene(scene_id), keyed_node)
+                        .and_then(|node| node.vrm.as_ref())
+                        .ok_or_else(|| invalid("expression keys need a VRM group"))?;
+                    if !vrm.expressions.contains_key(expression) {
+                        return Err(invalid("unknown VRM expression"));
+                    }
+                    // An expression never set is at rest.
+                    Some(
+                        vrm.expression_weights
+                            .get(expression)
+                            .copied()
+                            .unwrap_or(0.0),
+                    )
+                } else {
+                    None
+                };
                 let time = snap_key_time(*time_seconds, fps)?;
                 let placement_index = {
                     let track = &timeline.tracks[track_index];
@@ -1623,6 +1838,9 @@ impl ProjectSession {
                                         && time
                                             < placement.start_seconds + placement.duration_seconds
                                 })
+                                // A held placement shows its last value up to the next
+                                // placement, so a key there extends it.
+                                .or_else(|| held_placement_at(&track.placements, time))
                                 .ok_or_else(|| {
                                     invalid("no clip placement contains the key time")
                                 })?,
@@ -1632,23 +1850,29 @@ impl ProjectSession {
                 let original_placement = placement_index
                     .map(|index| timeline.tracks[track_index].placements[index].clone());
                 let original_duration = timeline.duration_seconds;
-                let (clip_time, mut clip, clip_id, is_new, duplicated) =
-                    if let Some(index) = placement_index {
-                        let placement = &timeline.tracks[track_index].placements[index];
-                        let clip_time = key_clip_time(placement, time);
-                        if clip_time < 0.0 {
-                            return Err(invalid("key time is before the clip"));
-                        }
-                        let (clip_id, mut clip, duplicated) = self.clip_for_edit(
-                            document,
-                            timeline_id,
-                            &mut timeline,
-                            track_index,
-                            index,
-                            staged_payloads,
-                            asset_records,
-                            created_items,
-                        )?;
+                let (clip_time, mut clip, clip_id, is_new, duplicated) = if let Some(index) =
+                    placement_index
+                {
+                    let placement = &timeline.tracks[track_index].placements[index];
+                    let clip_time = key_clip_time(placement, time);
+                    if clip_time < 0.0 {
+                        return Err(invalid("key time is before the clip"));
+                    }
+                    let (clip_id, mut clip, duplicated) = self.clip_for_edit(
+                        document,
+                        timeline_id,
+                        &mut timeline,
+                        track_index,
+                        index,
+                        staged_payloads,
+                        asset_records,
+                        created_items,
+                    )?;
+                    if let Some(active) = active_value {
+                        set_active_key(&mut clip, clip_time, active);
+                    } else if let (Some(name), Some(value)) = (expression, expression_value) {
+                        set_expression_key(&mut clip, name, clip_time, value);
+                    } else {
                         let values = node_key_values(document, scene_id, keyed_node, binding)?;
                         if clip.channels.iter().any(|channel| {
                             channel.target_path.is_empty()
@@ -1658,27 +1882,36 @@ impl ProjectSession {
                             return Err(invalid("keys can only be recorded into linear channels"));
                         }
                         set_node_keys(&mut clip, clip_time, values);
-                        (clip_time, clip, Some(clip_id), false, duplicated)
+                    }
+                    (clip_time, clip, Some(clip_id), false, duplicated)
+                } else {
+                    let clip_time = time;
+                    let mut clip = AnimationClip {
+                        default_binding: Some(binding.to_owned()),
+                        format: 1,
+                        duration_seconds: 0.0,
+                        channels: Vec::new(),
+                    };
+                    if let Some(active) = active_value {
+                        set_active_key(&mut clip, clip_time, active);
+                    } else if let (Some(name), Some(value)) = (expression, expression_value) {
+                        set_expression_key(&mut clip, name, clip_time, value);
                     } else {
                         let values = node_key_values(document, scene_id, keyed_node, binding)?;
-                        let clip_time = time;
-                        let mut clip = AnimationClip {
-                            default_binding: Some(binding.to_owned()),
-                            format: 1,
-                            duration_seconds: 0.0,
-                            channels: Vec::new(),
-                        };
                         set_node_keys(&mut clip, clip_time, values);
-                        (clip_time, clip, None, true, false)
-                    };
+                    }
+                    (clip_time, clip, None, true, false)
+                };
                 let mut placement = match original_placement.clone() {
                     Some(placement) => placement,
+                    // A key clip keeps its last key's value to the timeline's end.
                     None => AnimationPlacement {
                         id: uuid::Uuid::new_v4(),
                         clip: AssetId::new(),
                         start_seconds: 0.0,
                         source_start_seconds: 0.0,
                         duration_seconds: 0.0,
+                        hold: true,
                     },
                 };
                 extend_key_clip(
@@ -1974,6 +2207,7 @@ impl ProjectSession {
         let mut created_nodes = Vec::<(NodeLocation, Node)>::new();
         let mut deleted_nodes = Vec::<(NodeLocation, Node)>::new();
         let mut created_items = Vec::<ItemId>::new();
+        let mut warnings = Vec::<String>::new();
         let mut scene_records = BTreeSet::<SceneId>::new();
         let mut asset_records = BTreeSet::<AssetId>::new();
         let mut import_records = BTreeSet::<ImportId>::new();
@@ -2496,6 +2730,20 @@ impl ProjectSession {
                         &mut asset_records,
                         &mut created_items,
                     )?;
+                }
+                Edit::BakeSecondaryMotion { timeline, group } => {
+                    let scene = active.ok_or_else(|| invalid("no active scene"))?;
+                    let root = self.apply_secondary_bake(
+                        &mut document,
+                        *timeline,
+                        *group,
+                        scene,
+                        &mut staged_payloads,
+                        &mut asset_records,
+                        &mut created_items,
+                        &mut warnings,
+                    )?;
+                    node_ids.insert(root, NodeLocation::Scene(scene));
                 }
                 Edit::SetAnimator {
                     node,
@@ -3407,6 +3655,7 @@ impl ProjectSession {
                         return Err(invalid("instance definition body is not a scope"));
                     };
                     let body = body.clone();
+                    let mut vrm = root.vrm.clone();
                     let evaluated = crate::evaluate(&document.scene_view(active)?)?;
                     let site = evaluated
                         .nodes
@@ -3696,6 +3945,11 @@ impl ProjectSession {
                     );
                     group.active = instance.active;
                     group.animator = replacement_animator;
+                    // The group stands in for the definition root, so it keeps the VRM humanoid.
+                    if let Some(vrm) = &mut vrm {
+                        vrm.remap_nodes(|id| fresh.get(id).copied());
+                    }
+                    group.vrm = vrm;
                     let mut updated = document.scene(active).unwrap().clone();
                     let NodeKind::Scope { children, .. } = &mut updated
                         .nodes
@@ -4589,6 +4843,61 @@ impl ProjectSession {
                         node_ids.insert(*target_node, location);
                     }
                 }
+                Edit::SetVrmExpressionWeight {
+                    node: target_node,
+                    expression,
+                    weight,
+                } => {
+                    if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                        return Err(invalid(
+                            "VRM expression weight must be finite and between 0 and 1",
+                        ));
+                    }
+                    let location = {
+                        let (target, location) = node_mut(&mut document, active, *target_node)?;
+                        let vrm = target
+                            .vrm
+                            .as_mut()
+                            .ok_or_else(|| invalid("node has no VRM expressions"))?;
+                        if !vrm.expressions.contains_key(expression) {
+                            return Err(invalid("unknown VRM expression"));
+                        }
+                        vrm.expression_weights.insert(expression.clone(), *weight);
+                        location
+                    };
+                    node_ids.insert(*target_node, location);
+                }
+                Edit::SetMorphWeight {
+                    node: target_node,
+                    index,
+                    weight,
+                } => {
+                    if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                        return Err(invalid("morph weight must be finite and between 0 and 1"));
+                    }
+                    let location = {
+                        let (target, location) = node_mut(&mut document, active, *target_node)?;
+                        if !matches!(
+                            target.data,
+                            NodeKind::Entity {
+                                entity: EntityKind::Shape,
+                                ..
+                            }
+                        ) {
+                            return Err(invalid("morph weights can only be set on a shape"));
+                        }
+                        let values = target
+                            .morph_weights
+                            .as_mut()
+                            .ok_or_else(|| invalid("shape has no morph weights"))?;
+                        let value = values
+                            .get_mut(*index)
+                            .ok_or_else(|| invalid("morph weight index is out of range"))?;
+                        *value = *weight;
+                        location
+                    };
+                    node_ids.insert(*target_node, location);
+                }
                 Edit::RenameResource { resource, label } => {
                     document
                         .resources
@@ -5150,6 +5459,9 @@ impl ProjectSession {
                     {
                         return Err(invalid("parameter key does not match replacement"));
                     }
+                    if value.as_ref().is_some_and(|value| value.values.is_empty()) {
+                        return Err(invalid("parameter values must not be empty"));
+                    }
                     let parameters = match target {
                         ParameterTarget::Node(id) => {
                             let (node, location) = node_mut(&mut document, active, *id)?;
@@ -5298,6 +5610,7 @@ impl ProjectSession {
                 resources: Vec::new(),
                 created: Vec::new(),
                 created_items: Vec::new(),
+                warnings,
             });
         }
         let next = self
@@ -5413,6 +5726,7 @@ impl ProjectSession {
             resources: resource_ids.into_iter().collect(),
             created,
             created_items,
+            warnings,
         })
     }
 
@@ -6012,6 +6326,9 @@ fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
                 *joint = *mapped;
             }
         }
+    }
+    if let Some(vrm) = &mut node.vrm {
+        vrm.remap_nodes(|id| ids.get(id).copied());
     }
 }
 
@@ -7215,6 +7532,8 @@ fn is_key_property(property: AnimationProperty) -> bool {
             | AnimationProperty::Rotation
             | AnimationProperty::Scale
             | AnimationProperty::Fov
+            | AnimationProperty::Expression
+            | AnimationProperty::Active
     )
 }
 
@@ -7229,6 +7548,7 @@ fn upsert_key(clip: &mut AnimationClip, property: AnimationProperty, time: f64, 
             clip.channels.push(AnimationChannel {
                 target_path: Vec::new(),
                 property,
+                expression: None,
                 interpolation: AnimationInterpolation::Linear,
                 keys: Vec::new(),
             });
@@ -7273,6 +7593,84 @@ fn set_node_keys(clip: &mut AnimationClip, time: f64, values: NodeKeyValues) {
     upsert_key(clip, AnimationProperty::Scale, time, values.scale.to_vec());
     if let Some(fov) = values.fov {
         upsert_key(clip, AnimationProperty::Fov, time, vec![fov]);
+    }
+}
+
+fn set_active_key(clip: &mut AnimationClip, time: f64, active: bool) {
+    let value = vec![if active { 1.0 } else { 0.0 }];
+    let channel = match clip.channels.iter_mut().find(|channel| {
+        channel.target_path.is_empty() && channel.property == AnimationProperty::Active
+    }) {
+        Some(channel) => channel,
+        None => {
+            clip.channels.push(AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Active,
+                expression: None,
+                interpolation: AnimationInterpolation::Step,
+                keys: Vec::new(),
+            });
+            clip.channels.last_mut().expect("just pushed")
+        }
+    };
+    match channel
+        .keys
+        .iter_mut()
+        .find(|key| (key.time_seconds - time).abs() < 1e-9)
+    {
+        Some(key) => key.value = value,
+        None => {
+            let index = channel.keys.partition_point(|key| key.time_seconds < time);
+            channel.keys.insert(
+                index,
+                AnimationKey {
+                    time_seconds: time,
+                    value,
+                    in_tangent: None,
+                    out_tangent: None,
+                },
+            );
+        }
+    }
+}
+
+fn set_expression_key(clip: &mut AnimationClip, expression: &str, time: f64, value: f32) {
+    let channel = match clip.channels.iter_mut().find(|channel| {
+        channel.target_path.is_empty()
+            && channel.property == AnimationProperty::Expression
+            && channel.expression.as_deref() == Some(expression)
+    }) {
+        Some(channel) => channel,
+        None => {
+            clip.channels.push(AnimationChannel {
+                target_path: Vec::new(),
+                property: AnimationProperty::Expression,
+                expression: Some(expression.to_owned()),
+                interpolation: AnimationInterpolation::Linear,
+                keys: Vec::new(),
+            });
+            clip.channels.last_mut().expect("just pushed")
+        }
+    };
+    if let Some(key) = channel
+        .keys
+        .iter_mut()
+        .find(|key| (key.time_seconds - time).abs() < 1e-9)
+    {
+        key.value = vec![f64::from(value)];
+        key.in_tangent = None;
+        key.out_tangent = None;
+    } else {
+        let index = channel.keys.partition_point(|key| key.time_seconds < time);
+        channel.keys.insert(
+            index,
+            AnimationKey {
+                time_seconds: time,
+                value: vec![f64::from(value)],
+                in_tangent: None,
+                out_tangent: None,
+            },
+        );
     }
 }
 
@@ -7334,6 +7732,17 @@ fn move_keys(clip: &mut AnimationClip, from: f64, to: f64) {
             .partition_point(|candidate| candidate.time_seconds < to);
         channel.keys.insert(at, key);
     }
+}
+
+/// The held placement showing its last value at `time`: the latest one
+/// started before it, past its end, with no other placement started since.
+fn held_placement_at(placements: &[AnimationPlacement], time: f64) -> Option<usize> {
+    let (index, latest) = placements
+        .iter()
+        .enumerate()
+        .filter(|(_, placement)| placement.start_seconds <= time)
+        .max_by(|a, b| a.1.start_seconds.total_cmp(&b.1.start_seconds))?;
+    latest.hold.then_some(index)
 }
 
 fn extend_key_clip(
@@ -7410,6 +7819,7 @@ fn changes(delta: &Delta, revision: u64, forward: bool) -> ChangeSet {
                 (source.is_none() && target.is_some()).then_some(ItemId::Asset(*id))
             }))
             .collect(),
+        warnings: Vec::new(),
     }
 }
 fn bump(revision: &Revision) -> Result<Revision> {
@@ -7417,4 +7827,10 @@ fn bump(revision: &Revision) -> Result<Revision> {
         .checked_add(1)
         .map(Revision::from_u64)
         .ok_or_else(|| invalid("record edition overflow"))
+}
+
+/// Payloads the session rewrites itself: their staged bytes win over the
+/// saved file until the next save.
+fn session_edited(asset: &Asset) -> bool {
+    asset.media_type == TIMELINE_MEDIA_TYPE || asset.media_type == CLIP_MEDIA_TYPE
 }

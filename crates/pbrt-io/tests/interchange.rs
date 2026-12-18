@@ -1337,3 +1337,35 @@ fn imported_scopes_are_labeled_group() {
         .collect();
     assert_eq!(labels, ["Group", "Group"]);
 }
+
+#[test]
+fn export_writes_only_object_definitions_an_instance_uses() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("scene.pbrt");
+    // An unused definition holding an area light: r4 builds every written
+    // definition and refuses area lights in one.
+    write(
+        &source,
+        "WorldBegin\nObjectBegin \"unused\"\nAreaLightSource \"diffuse\"\nShape \"sphere\"\nObjectEnd\nObjectBegin \"ball\"\nShape \"sphere\"\nObjectEnd\nObjectInstance \"ball\"\n",
+    );
+    let (store, session) = import_project(
+        &source,
+        &temp.path().join("project"),
+        &ImportOptions::default(),
+        || false,
+    )
+    .unwrap();
+    let output = export_project(
+        &session.snapshot(),
+        &store,
+        &temp.path().join("bundle"),
+        None,
+        || false,
+    )
+    .unwrap();
+    let text = fs::read_to_string(output).unwrap();
+    assert!(text.contains("ObjectBegin \"ball\""), "{text}");
+    assert!(text.contains("ObjectInstance \"ball\""), "{text}");
+    assert!(!text.contains("ObjectBegin \"unused\""), "{text}");
+    assert!(!text.contains("AreaLightSource"), "{text}");
+}

@@ -210,6 +210,34 @@ impl CoreState {
                         .map(|scene| scene.coordinate_system)
                         .unwrap_or_default()
                 });
+                let is_vrma = std::path::Path::new(&p.source_path)
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("vrma"));
+                let kind = match (is_vrma, p.vrm_target) {
+                    (true, Some(group)) => {
+                        let scene = active
+                            .session
+                            .active_scene()
+                            .ok_or_else(|| invalid("a .vrma import needs an open scene"))?;
+                        let view = active
+                            .session
+                            .document()
+                            .scene_view(scene)
+                            .map_err(crate::project_io::project_error)?;
+                        let rig = project::vrma::retarget_target(&view, project::NodeId(group))
+                            .map_err(crate::project_io::project_error)?;
+                        AddImportKind::Vrma { target, rig }
+                    }
+                    (true, None) => {
+                        return Err(invalid("a .vrma import needs vrm_target (a VRM group)"));
+                    }
+                    (false, Some(_)) => {
+                        return Err(invalid("vrm_target applies only to a .vrma import"));
+                    }
+                    (false, None) => AddImportKind::Gltf { target },
+                };
+                let nested = matches!(kind, AddImportKind::Gltf { .. });
                 let store_id = active.store_id;
                 Ok(self.project_job(
                     "project.import_gltf",
@@ -217,7 +245,7 @@ impl CoreState {
                     Some(p.project.clone()),
                     Work::AddImport {
                         source: p.source_path,
-                        kind: AddImportKind::Gltf { target },
+                        kind,
                         staging_base: crate::import_prepare::staging_base(
                             (active.mode == dto::ProjectMode::Project)
                                 .then_some(active.path.as_deref())
@@ -232,7 +260,7 @@ impl CoreState {
                         reference: p.project,
                         store_id,
                         folder: Some(p.folder),
-                        nested: true,
+                        nested,
                     },
                 ))
             }
@@ -394,33 +422,12 @@ impl CoreState {
                     )
                 };
                 let frame = match (p.timeline, p.time_seconds) {
-                    (Some(timeline), Some(time_seconds)) => {
-                        let timeline_id = project::AssetId(timeline);
-                        if !snapshot.document().assets.contains_key(&timeline_id) {
-                            return Err(invalid("animation timeline not found")
-                                .with_details(json!({"reason":"timeline_not_found"})));
-                        }
-                        let (timeline, clips) = super::animation::load_timeline_and_clips(
-                            &snapshot,
-                            asset_root.as_deref(),
-                            timeline_id,
-                        )?;
-                        let view = snapshot
-                            .scene_view()
-                            .map_err(crate::project_io::project_error)?;
-                        let prepared =
-                            project::PreparedAnimation::prepare(&view, &timeline, &clips);
-                        let duration = prepared.timeline_duration();
-                        Self::validate_animation_time(time_seconds, duration)?;
-                        let end_sample =
-                            Self::export_end_sample_time(time_seconds, prepared.fps(), duration);
-                        let (start, start_pose) = prepared.sample_export_with_pose(time_seconds);
-                        Some(pbrt_io::FramePoses {
-                            start,
-                            end: Some(prepared.sample_export(end_sample)),
-                            world_from_node: start_pose.world_from_node,
-                        })
-                    }
+                    (Some(timeline), Some(time_seconds)) => Some(Self::frame_poses(
+                        &snapshot,
+                        asset_root.as_deref(),
+                        project::AssetId(timeline),
+                        time_seconds,
+                    )?),
                     (None, None) => None,
                     _ => {
                         return Err(
@@ -507,9 +514,7 @@ impl CoreState {
                 if let Some(view) = &p.view {
                     crate::view::validate(&view.camera)?;
                     crate::view::validate_time(view.time)?;
-                    if view.size.iter().any(|n| *n == 0 || *n > 8192)
-                        || u64::from(view.size[0]) * u64::from(view.size[1]) > 16_777_216
-                    {
+                    if !crate::services::fits_render_limits(view.size[0], view.size[1]) {
                         return Err(invalid("render view size exceeds limits"));
                     }
                 }
@@ -543,7 +548,9 @@ impl CoreState {
                             .with_details(json!({"reason":"no_render_camera","scene_id":scene.id,"action":"open_render_settings"})));
                     }
                 }
-                if !self.capabilities.render || self.service_config.is_none() {
+                // The Lit renderer draws through the capture adapter, without r4.
+                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
+                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -580,6 +587,24 @@ impl CoreState {
                     );
                 }
                 self.ipr_preempt();
+                if lit {
+                    let view = view.map(|view| ViewState {
+                        mode: protocol::view::DisplayMode::Lit,
+                        ..view
+                    });
+                    return self.start_capture(
+                        p.project,
+                        view,
+                        None,
+                        p.scene,
+                        false,
+                        false,
+                        Some(camera),
+                        true,
+                        None,
+                        self.settings.lit_supersample.unwrap_or(1),
+                    );
+                }
                 let active = self.projects.active.as_mut().unwrap();
                 let config = self.service_config.as_ref().unwrap().for_project(
                     (active.mode == dto::ProjectMode::Project)
@@ -596,11 +621,35 @@ impl CoreState {
                     .ok_or_else(|| invalid("non UTF-8 render path"))?
                     .to_owned();
                 let snapshot = snapshot_for_scene(active, p.scene)?;
+                // A selected timeline of this scene renders at the playhead,
+                // one sample only: a still matches the preview and Render View,
+                // without the sequence's motion blur.
+                let frame = match (
+                    &self.projects.animation.timeline,
+                    self.projects.animation.scene,
+                ) {
+                    (Some(timeline), Some(scene))
+                        if snapshot
+                            .scene_view()
+                            .is_ok_and(|view| view.scene.id == scene) =>
+                    {
+                        Some(
+                            Self::frame_poses(
+                                &snapshot,
+                                active.asset_root.as_deref(),
+                                *timeline,
+                                self.projects.animation.time_seconds,
+                            )
+                            .map(|poses| pbrt_io::FramePoses { end: None, ..poses })?,
+                        )
+                    }
+                    _ => None,
+                };
                 let work = Work::Export {
                     store_id: active.store_id,
                     snapshot,
                     destination,
-                    frame: None,
+                    frame,
                 };
                 let job_path = active
                     .path
@@ -697,10 +746,22 @@ impl CoreState {
                             })),
                     );
                 }
-                if !self.capabilities.render || self.service_config.is_none() {
+                // The Lit renderer draws each frame through the capture adapter.
+                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
+                if lit && p.format == protocol::commands::SequenceFormat::Exr {
+                    return Err(invalid("Lit sequences are written as PNG")
+                        .with_details(json!({"reason":"lit_sequence_png_only"})));
+                }
+                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                    ));
+                }
+                if self.service_config.is_none() {
+                    return Err(ErrorPayload::new(
+                        ErrorCode::Unsupported,
+                        "capture adapter unavailable",
                     ));
                 }
                 if self.jobs.iter().any(|record| {
@@ -717,12 +778,19 @@ impl CoreState {
                     .as_ref()
                     .unwrap()
                     .for_project(self.projects.project_folder())?;
-                let renderer_path = config.renderer.clone().ok_or_else(|| {
-                    ErrorPayload::new(
-                        ErrorCode::Unsupported,
-                        crate::state::ipr::RENDERER_NOT_CONFIGURED,
-                    )
-                })?;
+                // A Lit sequence's manifest names the capture adapter it was drawn with.
+                let renderer_path = if lit {
+                    config.capture.clone().ok_or_else(|| {
+                        ErrorPayload::new(ErrorCode::Unsupported, "capture adapter unavailable")
+                    })?
+                } else {
+                    config.renderer.clone().ok_or_else(|| {
+                        ErrorPayload::new(
+                            ErrorCode::Unsupported,
+                            crate::state::ipr::RENDERER_NOT_CONFIGURED,
+                        )
+                    })?
+                };
                 if p.format == protocol::commands::SequenceFormat::Png && config.capture.is_none() {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
@@ -732,11 +800,13 @@ impl CoreState {
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
                 let mut settings = self.settings.clone();
-                if let Some(samples) = p.samples_per_pixel {
+                // Lit takes no samples; the override is ignored there.
+                if let Some(samples) = p.samples_per_pixel.filter(|_| !lit) {
                     settings.samples_per_pixel = Some(samples);
                 }
-                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too.
-                let motion_blur = true;
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; Lit
+                // draws each frame at its start time.
+                let motion_blur = !lit;
                 let timeline_sha = snapshot
                     .document()
                     .assets
@@ -801,17 +871,31 @@ impl CoreState {
                 }
                 crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
                 self.ipr_preempt();
-                let work = Work::SequenceExport {
-                    store_id,
-                    snapshot,
-                    plan: plan.clone(),
+                let mut response = if lit {
+                    self.start_capture(
+                        p.project,
+                        None,
+                        None,
+                        Some(scene_id.0),
+                        false,
+                        false,
+                        Some(dto::RenderCamera::Scene),
+                        true,
+                        Some(plan.clone()),
+                        self.settings.lit_supersample.unwrap_or(1),
+                    )?
+                } else {
+                    let work = Work::SequenceExport {
+                        store_id,
+                        snapshot,
+                        plan: plan.clone(),
+                    };
+                    let pending = Pending::SequenceRender {
+                        config: config.clone(),
+                        plan: plan.clone(),
+                    };
+                    self.project_job("render_sequence", job_path, Some(p.project), work, pending)
                 };
-                let pending = Pending::SequenceRender {
-                    config: config.clone(),
-                    plan: plan.clone(),
-                };
-                let mut response =
-                    self.project_job("render_sequence", job_path, Some(p.project), work, pending);
                 let job_id: Uuid = serde_json::from_value(response["job_id"].clone())
                     .map_err(|error| ErrorPayload::new(ErrorCode::IoError, error.to_string()))?;
                 if let Some(&index) = self.job_indices.get(&job_id) {
@@ -823,7 +907,7 @@ impl CoreState {
                 Ok(response)
             }
             Method::ProjectCapture | Method::ProjectPick => {
-                let (project, view, pick, scene, debug_albedo, debug_ao, camera) =
+                let (project, view, pick, scene, debug_albedo, debug_ao, camera, supersample) =
                     if request.method == Method::ProjectPick {
                         let p: dto::PickProjectParams = params(request)?;
                         if p.normalized_xy
@@ -840,9 +924,15 @@ impl CoreState {
                             false,
                             false,
                             None,
+                            1,
                         )
                     } else {
                         let p: dto::CaptureProjectParams = params(request)?;
+                        if p.supersample
+                            .is_some_and(|n| n == 0 || n > protocol::jobs::MAX_SUPERSAMPLE)
+                        {
+                            return Err(invalid("supersample must be 1 to 4"));
+                        }
                         if p.debug_albedo && p.debug_ao {
                             return Err(invalid("debug_albedo and debug_ao are exclusive"));
                         }
@@ -866,6 +956,7 @@ impl CoreState {
                             p.debug_albedo,
                             p.debug_ao,
                             p.camera,
+                            p.supersample.unwrap_or(1),
                         )
                     };
                 // Without an explicit view, captures reuse the stored shared
@@ -881,7 +972,18 @@ impl CoreState {
                         .then(|| self.stored_project_view().map(|(view, _)| view.clone()))
                         .flatten()
                 });
-                self.start_capture(project, view, pick, scene, debug_albedo, debug_ao, camera)
+                self.start_capture(
+                    project,
+                    view,
+                    pick,
+                    scene,
+                    debug_albedo,
+                    debug_ao,
+                    camera,
+                    false,
+                    None,
+                    supersample,
+                )
             }
             Method::AnimationState => {
                 let p: protocol::commands::AnimationStateParams = params(request)?;
@@ -1020,6 +1122,7 @@ impl CoreState {
                             | dto::ProjectEdit::CreateAnimationTimeline { .. }
                             | dto::ProjectEdit::EditAnimationTimeline { .. }
                             | dto::ProjectEdit::EditCameraKeys { .. }
+                            | dto::ProjectEdit::BakeSecondaryMotion { .. }
                     )
                 }) && let Some(root) = active.asset_root.as_deref()
                 {
@@ -1270,7 +1373,7 @@ impl CoreState {
                         project::ItemId::Asset(id) => json!({"kind":"asset","id":id}),
                     }))
                     .collect::<Vec<_>>();
-                let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown});
+                let mut result = json!({"project":self.projects.reference(),"nodes":change.nodes,"resources":change.resources,"created":created,"kept_unknown":kept_unknown,"warnings":change.warnings});
                 if changed {
                     self.project_changed();
                 }
@@ -1288,6 +1391,9 @@ impl CoreState {
                         false,
                         false,
                         None,
+                        false,
+                        None,
+                        1,
                     ) {
                         Ok(job) => result["capture_job_id"] = job["job_id"].clone(),
                         Err(error) => result["capture_error"] = json!(error),
@@ -1526,6 +1632,9 @@ impl CoreState {
         debug_albedo: bool,
         debug_ao: bool,
         camera: Option<dto::RenderCamera>,
+        lit_render: bool,
+        sequence: Option<crate::sequence::SequencePlan>,
+        supersample: u32,
     ) -> Result<Value, ErrorPayload> {
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
@@ -1548,7 +1657,9 @@ impl CoreState {
         let animation_scene = scene
             .or_else(|| active.session.active_scene().map(|id| id.0))
             .unwrap();
-        if self.projects.animation.timeline.is_some()
+        // A sequence poses each frame from its own plan, not the selected timeline.
+        if sequence.is_none()
+            && self.projects.animation.timeline.is_some()
             && self
                 .projects
                 .animation
@@ -1560,7 +1671,11 @@ impl CoreState {
                     .with_details(json!({"reason":"animation_scene_mismatch"})),
             );
         }
-        let animation = self.prepared_animation_for_capture(animation_scene, &snapshot)?;
+        let animation = if sequence.is_some() {
+            None
+        } else {
+            self.prepared_animation_for_capture(animation_scene, &snapshot)?
+        };
         let resources = self.capture_preview_resources(&project, &snapshot);
         let active = self.projects.active.as_mut().unwrap();
         let work = Work::PreviewUpdate {
@@ -1574,6 +1689,7 @@ impl CoreState {
             .clone()
             .or_else(|| active.source_path.clone())
             .unwrap_or_default();
+        let is_sequence = sequence.is_some();
         let pending = Pending::Capture {
             config: config.clone(),
             reference: project.clone(),
@@ -1586,18 +1702,24 @@ impl CoreState {
             debug_albedo,
             debug_ao,
             camera,
+            lit_render,
+            supersample,
+            sequence: sequence.map(Box::new),
             animation,
             destination,
             resources: resources.clone(),
             snapshot,
         };
-        let result = self.project_job(
-            if pick.is_some() { "pick" } else { "capture" },
-            path,
-            Some(project.clone()),
-            work,
-            pending,
-        );
+        let kind = if is_sequence {
+            "render_sequence"
+        } else if pick.is_some() {
+            "pick"
+        } else if lit_render {
+            "render"
+        } else {
+            "capture"
+        };
+        let result = self.project_job(kind, path, Some(project.clone()), work, pending);
         if resources.is_some() {
             // A prepared snapshot goes directly to the capture adapter.
             let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();
@@ -1608,9 +1730,16 @@ impl CoreState {
     }
 
     /// The stored shared view when it belongs to the current activation.
+    /// Content edits keep it: it is only a camera, so a script can set the
+    /// view once and capture after each edit.
     pub(crate) fn stored_project_view(&self) -> Option<(&ViewState, &u64)> {
         let (context, view, revision) = self.project_view.as_ref()?;
-        (context == &self.projects.context()).then_some((view, revision))
+        let now = self.projects.context();
+        let id = |context: &protocol::project::ProjectContext| {
+            context.project.as_ref().map(|project| project.project_id)
+        };
+        (context.activation == now.activation && id(context) == id(&now))
+            .then_some((view, revision))
     }
 
     /// Store the shared native view for the current activation, advancing its

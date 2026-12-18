@@ -8,6 +8,26 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct EmptyParams {}
 
+/// A purpose-made dock arrangement: the same panels in the same places,
+/// sized for the job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutPreset {
+    #[default]
+    Default,
+    /// A tall Timeline.
+    Animation,
+    /// A wide Render panel.
+    Render,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetLayoutParams {
+    #[serde(default)]
+    pub preset: LayoutPreset,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloParams {
@@ -153,6 +173,9 @@ pub struct AppState {
     pub settings_revision: Revision,
     pub event_sequence: Revision,
     pub layout_revision: Revision,
+    /// The preset the last layout reset applied.
+    #[serde(default)]
+    pub layout_preset: LayoutPreset,
     pub ipr: crate::jobs::IprStatus,
     /// Current session pose generation, sampled with the project context.
     #[serde(default)]
@@ -257,6 +280,8 @@ pub struct AnimationCameraParams {
 pub struct AnimationCamera {
     pub camera_to_world: [f64; 16],
     pub fov_degrees: f64,
+    /// The image is mirrored (negative determinant); pass it on as the view's `mirror`.
+    pub mirror: bool,
     pub time_seconds: f64,
     pub pose_generation: u64,
 }

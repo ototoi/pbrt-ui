@@ -14,9 +14,29 @@ pub struct RenderSettings {
     /// Use the renderer's GPU backend for final renders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu: bool,
+    /// Which renderer Render Scene / Render View use: pbrt-r4, or Lit (the
+    /// GPU preview, at the Film resolution through the capture path).
+    #[serde(default, skip_serializing_if = "Renderer::is_pbrt")]
+    pub renderer: Renderer,
+    /// Lit renders and sequences draw at this many times the Film size per
+    /// axis and average down to it (anti-aliasing); None draws once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit_supersample: Option<u32>,
     /// Deprecated compatibility field; final renders require None because
     /// the scene's Integrator controls maximum depth.
     pub max_depth: Option<u32>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renderer {
+    #[default]
+    Pbrt,
+    Lit,
+}
+impl Renderer {
+    fn is_pbrt(&self) -> bool {
+        *self == Renderer::Pbrt
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,7 +135,18 @@ pub struct CaptureSpec {
     #[serde(default)]
     pub time: f64,
     pub frame_key: FrameKey,
+    /// Draw at this many times `size` per axis and average down to `size`.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub supersample: u32,
 }
+fn one() -> u32 {
+    1
+}
+fn is_one(value: &u32) -> bool {
+    *value == 1
+}
+/// Largest supersampling factor a capture accepts.
+pub const MAX_SUPERSAMPLE: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -134,6 +165,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(serde_json::to_value(enabled).unwrap()["gpu"], true);
+    }
+
+    #[test]
+    fn render_settings_renderer_defaults_to_pbrt_and_omits_it() {
+        let legacy: RenderSettings = serde_json::from_value(serde_json::json!({
+            "samples_per_pixel": null, "threads": null, "max_depth": null
+        }))
+        .unwrap();
+        assert_eq!(legacy.renderer, Renderer::Pbrt);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("renderer")
+                .is_none()
+        );
+        let lit: RenderSettings = serde_json::from_value(serde_json::json!({
+            "samples_per_pixel": null, "threads": null, "renderer": "lit", "max_depth": null
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(lit).unwrap()["renderer"], "lit");
     }
 
     #[test]

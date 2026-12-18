@@ -96,6 +96,67 @@ pub(crate) fn preview_declarations(
             1.,
         ),
     ];
+    let mtoon = resource.implementation == project::mtoon_material::IMPLEMENTATION;
+    if mtoon {
+        use project::mtoon_material as mt;
+        // MToon 1.0 reads the shading shift from R and the outline width from G.
+        reads.extend([
+            (
+                mt::SHADE_MULTIPLY_MAP,
+                "shade_multiply",
+                "shade_multiply_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::SHADING_SHIFT_MAP,
+                "shading_shift",
+                "shading_shift_map",
+                "float",
+                "linear",
+                Some("r"),
+                1.,
+            ),
+            (
+                mt::MATCAP_MAP,
+                "matcap",
+                "matcap_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::RIM_MULTIPLY_MAP,
+                "rim_multiply",
+                "rim_multiply_map",
+                "spectrum",
+                "sRGB",
+                None,
+                1.,
+            ),
+            (
+                mt::OUTLINE_WIDTH_MULTIPLY_MAP,
+                "outline_width",
+                "outline_width_multiply_map",
+                "float",
+                "linear",
+                Some("g"),
+                1.,
+            ),
+            (
+                mt::UV_ANIMATION_MASK_MAP,
+                "uv_animation_mask",
+                "uv_animation_mask_map",
+                "float",
+                "linear",
+                Some("b"),
+                1.,
+            ),
+        ]);
+    }
     match mode.as_str() {
         "blend" => reads.push((
             gltf::BASE_COLOR_MAP,
@@ -176,7 +237,16 @@ pub(crate) fn preview_declarations(
             ParameterValues::Floats(color(resource).map(project::FloatValue::Finite).into()),
         ),
         floats("base_alpha", [base_alpha]),
-        floats("metallic", [scalar(resource, gltf::METALLIC, 1.)]),
+        floats(
+            "metallic",
+            [
+                if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+                    0.
+                } else {
+                    scalar(resource, gltf::METALLIC, 1.)
+                },
+            ],
+        ),
         floats("roughness", [scalar(resource, gltf::ROUGHNESS, 1.)]),
         floats(
             "occlusion_strength",
@@ -211,11 +281,50 @@ pub(crate) fn preview_declarations(
         ),
         strings("alpha_mode", [mode]),
     ];
+    if mtoon {
+        use project::mtoon_material as mt;
+        // MToon 1.0 defaults for the values a file leaves out.
+        for (key, default) in [
+            (mt::SHADE_COLOR, [1.; 3]),
+            (mt::MATCAP_COLOR, [1.; 3]),
+            (mt::RIM_COLOR, [0.; 3]),
+            (mt::OUTLINE_COLOR, [0.; 3]),
+        ] {
+            let value = floats_for(resource, key).unwrap_or_else(|| default.to_vec());
+            parameters.push(param(
+                key,
+                "rgb",
+                ParameterValues::Floats(
+                    value.into_iter().map(project::FloatValue::Finite).collect(),
+                ),
+            ));
+        }
+        for (key, default) in [
+            (mt::SHADING_SHIFT, 0.),
+            (mt::SHADING_SHIFT_MAP_SCALE, 1.),
+            (mt::SHADING_TOONY, 0.9),
+            (mt::GI_EQUALIZATION, 0.9),
+            (mt::RIM_FRESNEL_POWER, 5.),
+            (mt::RIM_LIFT, 0.),
+            (mt::RIM_LIGHTING_MIX, 1.),
+            (mt::OUTLINE_WIDTH, 0.),
+            (mt::OUTLINE_LIGHTING_MIX, 1.),
+            (mt::UV_ANIMATION_SCROLL_X, 0.),
+            (mt::UV_ANIMATION_SCROLL_Y, 0.),
+            (mt::UV_ANIMATION_ROTATION, 0.),
+        ] {
+            parameters.push(floats(key, [scalar(resource, key, default)]));
+        }
+        let outline = words(resource, mt::OUTLINE_WIDTH_MODE)
+            .and_then(|values| values.first().cloned())
+            .unwrap_or_else(|| "none".into());
+        parameters.push(strings(mt::OUTLINE_WIDTH_MODE, [outline]));
+    }
     parameters.extend(maps);
     declarations.push(Declaration {
         name: name.into(),
         kind: DeclarationKind::Material,
-        implementation: "gltf".into(),
+        implementation: if mtoon { "mtoon" } else { "gltf" }.into(),
         parameters,
     });
     (declarations, mask)
@@ -346,16 +455,41 @@ fn dielectric_f0(ior: f64, specular: f64, color: &[f64]) -> [f64; 3] {
     [0, 1, 2].map(|index| (base * color[index]).min(1.))
 }
 
+// At or above this constant roughness the F0 0.04 GGX highlight is negligible next to coateddiffuse's coat loss.
+const ROUGH_DIELECTRIC_AS_DIFFUSE: f64 = 0.5;
+// Up to this F0 (the glTF default is 0.04); a higher IOR or specular keeps its reflection.
+const DIFFUSE_DIELECTRIC_MAX_F0: f64 = 0.05;
+
 pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> (Vec<Declaration>, Vec<String>, Option<Parameter>) {
+    dialect: crate::Dialect,
+) -> (
+    Vec<Declaration>,
+    Vec<String>,
+    Option<Parameter>,
+    Option<String>,
+) {
     let mut used = occupied.clone();
+    // r4 emits through the material: the scattering part is renamed and an
+    // `add` with an `emissive` takes the material's own name. pbrt-v4 wraps
+    // the shape in an AreaLightSource instead (emit.rs).
+    let emission = (dialect == crate::Dialect::PbrtR4)
+        .then(|| emissive(resource))
+        .flatten();
     let base_color = color(resource);
-    let roughness = scalar(resource, gltf::ROUGHNESS, 1.);
-    let metallic = scalar(resource, gltf::METALLIC, 1.);
+    let roughness = if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+        1.
+    } else {
+        scalar(resource, gltf::ROUGHNESS, 1.)
+    };
+    let metallic = if resource.implementation == project::mtoon_material::IMPLEMENTATION {
+        0.
+    } else {
+        scalar(resource, gltf::METALLIC, 1.)
+    };
     let transmission = scalar(resource, gltf::TRANSMISSION, 0.);
     let ior = scalar(resource, gltf::IOR, 1.5);
     let thickness = scalar(resource, gltf::THICKNESS, 0.);
@@ -370,7 +504,7 @@ pub(crate) fn declarations(
     let mut declarations = Vec::new();
     let mut lost = BTreeSet::new();
     for key in [gltf::OCCLUSION_MAP, gltf::EMISSIVE_MAP] {
-        if asset(resource, key).is_some() {
+        if asset(resource, key).is_some() && !(key == gltf::EMISSIVE_MAP && emission.is_some()) {
             lost.insert(key.to_owned());
         }
     }
@@ -637,6 +771,24 @@ pub(crate) fn declarations(
         let root = f0_luminance.sqrt();
         dielectric.push(floats("eta", [(1. + root) / (1. - root)]));
     }
+    // A constant rough dielectric keeps more light as plain diffuse than
+    // through coateddiffuse's coat; glossy or textured roughness keeps it.
+    let (dielectric_implementation, dielectric_parameters) = if roughness_texture.is_none()
+        && roughness >= ROUGH_DIELECTRIC_AS_DIFFUSE
+        && f0_luminance <= DIFFUSE_DIELECTRIC_MAX_F0
+    {
+        let mut parameters = vec![reflectance.clone()];
+        if let Some(normal) = asset(resource, gltf::NORMAL_MAP) {
+            parameters.push(param(
+                "normalmap",
+                "string",
+                ParameterValues::Assets(vec![normal]),
+            ));
+        }
+        ("diffuse", parameters)
+    } else {
+        ("coateddiffuse", dielectric.clone())
+    };
     let mut metal = vec![
         reflectance.clone(),
         roughness_texture.as_ref().map_or_else(
@@ -658,11 +810,16 @@ pub(crate) fn declarations(
     }
     let clearcoat_enabled = clearcoat > 0.;
     let transmission_enabled = transmission > 0. && metallic < 1.;
-    let final_name = name.to_owned();
+    let surface_name = if emission.is_some() {
+        unique(format!("{name}:surface"), &mut used)
+    } else {
+        name.to_owned()
+    };
+    let final_name = surface_name.clone();
     let body_name = if clearcoat_enabled {
         unique(format!("{name}:base"), &mut used)
     } else {
-        name.to_owned()
+        surface_name.clone()
     };
     let opaque_name = if transmission_enabled {
         unique(format!("{name}:opaque"), &mut used)
@@ -673,8 +830,8 @@ pub(crate) fn declarations(
         declarations.push(Declaration {
             name: opaque_name.clone(),
             kind: DeclarationKind::Material,
-            implementation: "coateddiffuse".into(),
-            parameters: dielectric.clone(),
+            implementation: dielectric_implementation.into(),
+            parameters: dielectric_parameters.clone(),
         });
     } else if metallic < 1. || metallic_texture.is_some() {
         let dname = unique(format!("{name}:dielectric"), &mut used);
@@ -682,8 +839,8 @@ pub(crate) fn declarations(
         declarations.push(Declaration {
             name: dname.clone(),
             kind: DeclarationKind::Material,
-            implementation: "coateddiffuse".into(),
-            parameters: dielectric.clone(),
+            implementation: dielectric_implementation.into(),
+            parameters: dielectric_parameters.clone(),
         });
         declarations.push(Declaration {
             name: mname.clone(),
@@ -868,19 +1025,82 @@ pub(crate) fn declarations(
             ],
         });
     }
-    (declarations, lost.into_iter().collect(), shape_alpha)
+    let surface = if let Some(strength) = emission {
+        let light = match asset(resource, gltf::EMISSIVE_MAP) {
+            Some(image) => {
+                let map_name = unique(format!("{name}:emission_map"), &mut used);
+                let mut parameters = vec![
+                    param("filename", "string", ParameterValues::Assets(vec![image])),
+                    strings("encoding", ["sRGB".into()]),
+                ];
+                parameters.extend(map_placement(resource, gltf::EMISSIVE_MAP));
+                declarations.push(Declaration {
+                    name: map_name.clone(),
+                    kind: DeclarationKind::Texture,
+                    implementation: "imagemap".into(),
+                    parameters,
+                });
+                let scaled_name = unique(format!("{name}:emission_l"), &mut used);
+                declarations.push(Declaration {
+                    name: scaled_name.clone(),
+                    kind: DeclarationKind::Texture,
+                    implementation: "scale".into(),
+                    // r4's spectrum scale takes an rgb factor per channel.
+                    parameters: vec![
+                        texture("tex", &map_name),
+                        param(
+                            "scale",
+                            "rgb",
+                            ParameterValues::Floats(
+                                strength.map(project::FloatValue::Finite).to_vec(),
+                            ),
+                        ),
+                    ],
+                });
+                texture("L", &scaled_name)
+            }
+            None => param(
+                "L",
+                "rgb",
+                ParameterValues::Floats(strength.map(project::FloatValue::Finite).to_vec()),
+            ),
+        };
+        let emissive_name = unique(format!("{name}:emission"), &mut used);
+        declarations.push(Declaration {
+            name: emissive_name.clone(),
+            kind: DeclarationKind::Material,
+            implementation: "emissive".into(),
+            parameters: vec![light],
+        });
+        declarations.push(Declaration {
+            name: name.to_owned(),
+            kind: DeclarationKind::Material,
+            implementation: "add".into(),
+            parameters: vec![strings("materials", [surface_name.clone(), emissive_name])],
+        });
+        Some(surface_name)
+    } else {
+        None
+    };
+    (
+        declarations,
+        lost.into_iter().collect(),
+        shape_alpha,
+        surface,
+    )
 }
 
 /// The material's declarations again with every normal map flipped in
 /// green, for shapes under a mirroring transform; names are allocated like
-/// any other declaration. Returns them with the variant material's name.
+/// any other declaration. Returns them with each original name's variant.
 pub(crate) fn mirrored_declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
-) -> (Vec<Declaration>, String) {
-    let mut declarations = declarations(resource, name, occupied, channels).0;
+    dialect: crate::Dialect,
+) -> (Vec<Declaration>, std::collections::BTreeMap<String, String>) {
+    let mut declarations = declarations(resource, name, occupied, channels, dialect).0;
     // The originals are declared too: their names are taken as well.
     let mut used = occupied.clone();
     used.extend(declarations.iter().map(|d| d.name.to_lowercase()));
@@ -893,10 +1113,6 @@ pub(crate) fn mirrored_declarations(
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    let material = names
-        .get(name)
-        .cloned()
-        .unwrap_or_else(|| format!("{name}:mirrored"));
     for declaration in &mut declarations {
         declaration.name = names[&declaration.name].clone();
         for parameter in &mut declaration.parameters {
@@ -920,7 +1136,7 @@ pub(crate) fn mirrored_declarations(
             }
         }
     }
-    (declarations, material)
+    (declarations, names)
 }
 
 /// How a glTF material covers its shape in render and Export.
@@ -978,6 +1194,15 @@ pub(crate) fn alpha(resource: &Resource) -> Option<f64> {
         "blend" if value < 1. => Some(value),
         _ => None,
     }
+}
+
+/// The emission when it is one color with no emissive map: r4 writes such a
+/// world shape as an AreaLightSource so the integrator samples it as a light.
+pub(crate) fn constant_emissive(resource: &Resource) -> Option<[f64; 3]> {
+    asset(resource, gltf::EMISSIVE_MAP)
+        .is_none()
+        .then(|| emissive(resource))
+        .flatten()
 }
 
 pub(crate) fn emissive(resource: &Resource) -> Option<[f64; 3]> {
