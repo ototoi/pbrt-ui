@@ -465,6 +465,7 @@ impl PreviewRenderer {
             },
             required_limits,
             experimental_features: Default::default(),
+            default_queue: Default::default(),
             memory_hints: Default::default(),
             trace: Default::default(),
         }))
@@ -615,6 +616,7 @@ impl PreviewRenderer {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("preview-shadow-array-view"),
@@ -1201,6 +1203,7 @@ impl PreviewRenderer {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             placeholder_texture.as_image_copy(),
@@ -1288,6 +1291,7 @@ impl PreviewRenderer {
                     format: super::targets::AO_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 Default::default(),
                 &[255],
@@ -2233,6 +2237,7 @@ impl PreviewRenderer {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut encoder = self
             .device
@@ -2855,6 +2860,7 @@ impl PreviewRenderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let gpu_started = Instant::now();
             recorded = true;
@@ -2932,6 +2938,7 @@ impl PreviewRenderer {
                             usage: wgpu::TextureUsages::TEXTURE_BINDING
                                 | wgpu::TextureUsages::COPY_DST,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         });
                         self.queue.write_texture(
                             wgpu::TexelCopyTextureInfo {
@@ -3031,6 +3038,7 @@ impl PreviewRenderer {
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             views.push(dummy.create_view(&Default::default()));
         }
@@ -4145,6 +4153,7 @@ fn ltc_table(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
         format: wgpu::TextureFormat::Rgba32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     for (layer, data) in lit::ltc::ltc_layers().iter().enumerate() {
         queue.write_texture(
@@ -4757,6 +4766,7 @@ fn environment_cube(device: &wgpu::Device, label: &str, face: u32, levels: u32) 
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -5115,6 +5125,7 @@ impl PreviewRenderer {
                     format: wgpu::TextureFormat::Rgba32Float,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 bytemuck::cast_slice(&image.texels),

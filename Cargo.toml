@@ -46,7 +46,7 @@ gltf = { version = "1.4.1", default-features = false, features = ["allow_empty_t
 
 # Dependencies used by verification tools and preview compatibility checks.
 # wgpu matches the version used by pbrt-r4.
-wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
 image = "0.24"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
