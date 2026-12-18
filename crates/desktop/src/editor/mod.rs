@@ -488,11 +488,12 @@ pub(crate) fn run(
                 let endpoint = endpoint.clone();
                 cx.new(|cx| Workspace::new(backend, config, endpoint, menu_bar, window, cx))
             });
-            cx.spawn(async move |_| {
+            // Activate once the window exists, as before open_window became async.
+            cx.spawn(async move |cx| {
                 opened.await.expect("failed to open editor window");
+                cx.update(|cx| cx.activate(true));
             })
             .detach();
-            cx.activate(true);
         });
 }
 
