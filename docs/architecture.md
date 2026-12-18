@@ -28,8 +28,9 @@ core ──spawns──► pbrt-r4           (one process per render; progress o
   snapshot of the project to a private bundle and runs `pbrt-r4` on it. On Windows renderers
   run in a kill-on-close Job Object; on Linux they get `PR_SET_PDEATHSIG`.
 - **Lit renders use the capture adapter.** With the `lit` renderer setting, Render Scene,
-  Render View and sequences run as capture work: `pbrt-ui-capture` draws the scene camera at
-  the Film resolution instead of running pbrt-r4.
+  Render View and sequences run as capture work: `pbrt-ui-capture` draws them at the Film
+  resolution instead of running pbrt-r4. Render Scene and sequences use the scene camera;
+  Render View uses the viewport's camera.
 - **The viewport renders in-process.** The desktop draws its viewport with `scene-view` on
   its own GPU thread. `pbrt-ui-capture` serves the same renderer to the core for
   `project.capture` and `project.pick`, so a windowless host can capture too. It stays

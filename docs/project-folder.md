@@ -18,7 +18,8 @@ my-project/
     Images/wood.png
     Meshes/teapot.ply
     Robot/Robot.object     a glTF or VRM import: its object definition,
-    Robot/Meshes/...       meshes (.mesh) and materials
+    Robot/Meshes/...       meshes (.mesh)
+    Robot/Materials/...    and materials
     Dance.animclip         an animation clip
     Shot.timeline          a timeline
     ...
