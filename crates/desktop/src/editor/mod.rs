@@ -483,12 +483,15 @@ pub(crate) fn run(
                 ..Default::default()
             };
             let menu_bar = AppMenuBar::new(cx);
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 let menu_bar = menu_bar.clone();
                 let endpoint = endpoint.clone();
                 cx.new(|cx| Workspace::new(backend, config, endpoint, menu_bar, window, cx))
+            });
+            cx.spawn(async move |_| {
+                opened.await.expect("failed to open editor window");
             })
-            .expect("failed to open editor window");
+            .detach();
             cx.activate(true);
         });
 }

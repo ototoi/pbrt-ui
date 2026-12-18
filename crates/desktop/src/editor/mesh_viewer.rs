@@ -418,7 +418,7 @@ impl Render for MeshViewer {
                             cx.notify();
                         }
                     }))
-                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         let delta = match event.delta {
                             ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)) * 0.005,
                             ScrollDelta::Lines(p) => f64::from(p.y) * 0.12,
