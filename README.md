@@ -4,9 +4,9 @@ A scene editor for [PBRT v4](https://pbrt.org/) scenes. Open a `.pbrt` file, loo
 real-time viewport, edit objects, lights and materials, animate them, and render still images or
 image sequences with [pbrt-r4](https://crates.io/crates/pbrt-r4).
 
-> pbrt-ui is an independent, unofficial project. It is not made, endorsed or supported by the
-> authors of pbrt or *Physically Based Rendering*. "pbrt" here names the scene format and renderer
-> family it works with.
+> pbrt-ui is an independent, unofficial project, not affiliated with or endorsed by the authors of
+> pbrt and *Physically Based Rendering: From Theory to Implementation*. It edits PBRT v4 scenes and
+> uses pbrt-r4 for physically based rendering.
 
 ![A bathroom scene: Lit preview on the left, the finished pbrt-r4 render on the right](docs/screenshots/editor.png)
 
@@ -138,8 +138,9 @@ Import Resource… in the Contents panel.
 ### glTF and VRM
 
 Drop a `.gltf`, `.glb` or `.vrm` file on the window, or use Import Resource… in Contents. The
-model becomes an object in Contents; drag it into the Scene or the Hierarchy to place it. Drop a
-`.vrma` motion the same way to import it as an animation clip for a VRM model. From a script:
+model becomes an object in Contents; drag it into the Scene or the Hierarchy to place it. To add a
+`.vrma` motion, select the VRM model in the Hierarchy first, then drop or import the file; it
+becomes an animation clip for that model. From a script:
 `pbrt-ui-ctl project import-gltf model.vrm`.
 
 ![Dropping a glTF file on the window](docs/screenshots/gltf-file-drop.png)
