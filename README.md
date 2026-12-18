@@ -286,7 +286,7 @@ the control socket works.
 - [PBRT import and export](docs/pbrt-interchange.md): how scenes map onto projects.
 - [Architecture](docs/architecture.md): processes, threads, revisions and snapshots.
 - [Development](docs/development.md): building, testing, the workspace layout and packaging.
-- [Project format 3](docs/project-format-three.md): the file format versions.
+- [Project format](docs/project-format.md): the file format versions.
 
 ## License
 

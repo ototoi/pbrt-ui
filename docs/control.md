@@ -44,7 +44,7 @@ pbrt-ui-ctl --endpoint /path/control.sock project node NODE_ID
 pbrt-ui-ctl --endpoint /path/control.sock project contents Materials
 pbrt-ui-ctl --endpoint /path/control.sock project apply '[{"kind":"rename_node","node_id":"…","label":"Floor"}]'
 pbrt-ui-ctl --endpoint /path/control.sock project capture --wait
-pbrt-ui-ctl --endpoint /path/control.sock settings '{"samples_per_pixel":null,"threads":4,"max_depth":null}'
+pbrt-ui-ctl --endpoint /path/control.sock settings '{"samples_per_pixel":null,"threads":4,"renderer":"pbrt","max_depth":null}'
 pbrt-ui-ctl --endpoint /path/control.sock project render --wait --timeout-ms 300000
 pbrt-ui-ctl --endpoint /path/control.sock job JOB_ID
 pbrt-ui-ctl --endpoint /path/control.sock cancel JOB_ID
@@ -108,9 +108,56 @@ them.
   (`capture_job_id` in the result).
   - It is rejected before any edit if capture is unavailable.
   - Capture and pick need `pbrt-ui-capture` beside the host.
-- **Render settings:** `settings` accepts `samples_per_pixel` from 1 through 1,048,576;
-  null uses the scene's Sampler. `max_depth` must remain null and is controlled by the scene's
-  Integrator. Threads remains a shared setting. IPR keeps its own sample budget.
+- **Render settings:** `settings` (`render.set_settings`) accepts:
+  - `samples_per_pixel` from 1 through 1,048,576; null uses the scene's Sampler;
+  - `threads` (null uses every core) and `gpu`;
+  - `renderer`: `pbrt` (pbrt-r4, the default) or `lit`, which makes Render Scene, Render View
+    and sequences draw with the Lit preview at the Film resolution;
+  - `lit_supersample` from 1 through 4: Lit renders and sequences draw that many times larger
+    per axis and average down; null draws once. `project capture --supersample N` does the
+    same for one capture.
+
+  `max_depth` must remain null and is controlled by the scene's Integrator. The settings are
+  shared by the GUI and every client and are kept across restarts in `render-settings.json`.
+  IPR keeps its own sample budget.
+
+### glTF and VRM
+
+- **`project import-gltf SOURCE`** (`project.import_gltf`) imports a `.gltf`, `.glb` or `.vrm`
+  model as an object definition with its materials, meshes, skins, morph targets and clips.
+  `--folder` picks the Contents folder; `--axes gltf` keeps glTF's own axes instead of the
+  project's (`project`, the default).
+- **VRMA motions:** import a `.vrma` with `--vrm-target VRM_GROUP_ID`, the placed VRM model's
+  group. The motion is retargeted onto that model as a clip. Use the same `--axes` choice as the
+  model.
+- **`project morph-weights NODE [EXPRESSIONS_JSON]`** (`project.get_morph_weights`) returns a
+  shape's effective morph weights, optionally with VRM expression weights applied, such as
+  `'{"VRM_GROUP_ID":{"happy":1}}'`.
+- **Spring bones and constraints** are not simulated at playback. The `project.apply` edit
+  `bake_secondary_motion` (timeline and VRM group; Bake Secondary Motion in the Inspector)
+  simulates them over the timeline and writes their motion into a track.
+
+### Animation
+
+Timelines (`.timeline`) place animation clips (`.animclip`) on tracks bound to nodes. The
+timeline selection and playhead are session state: they change no revision, undo history or
+saved file.
+
+- **`animation select-timeline ID`**, **`animation unselect`**, **`animation state`**: choose a
+  timeline for the active scene and read the playhead, the frame and how each track's binding
+  resolved.
+- **`animation seek T`**, **`animation play [--loop]`**, **`animation pause`**,
+  **`animation advance FRAME`**: move the playhead. The viewport, captures and Render Scene /
+  Render View all use the pose at the playhead.
+- **`animation camera NODE`** returns a camera's matrix and fov at the playhead.
+- **`animation render-sequence TIMELINE DIR [--format exr|png] [--frames A:B]`**
+  (`animation.render_sequence`) renders a frame range into an absolute folder as one job, with
+  the current renderer setting (pbrt-r4 with motion blur, or Lit). The end frame is exclusive.
+  Calling it again with the same input and folder resumes; a changed input or an output lock
+  held by another job is refused.
+- **Keys and placements** are edited with `project.apply`. Key operations include `record`
+  and `record_active`; timeline operations include `set_placement_hold`. See the schema for
+  the full list.
 
 ### Jobs and artifacts
 

@@ -27,6 +27,9 @@ core ──spawns──► pbrt-r4           (one process per render; progress o
 - **The renderer is a separate program.** pbrt-r4 is never linked. A render exports a
   snapshot of the project to a private bundle and runs `pbrt-r4` on it. On Windows renderers
   run in a kill-on-close Job Object; on Linux they get `PR_SET_PDEATHSIG`.
+- **Lit renders use the capture adapter.** With the `lit` renderer setting, Render Scene,
+  Render View and sequences run as capture work: `pbrt-ui-capture` draws the scene camera at
+  the Film resolution instead of running pbrt-r4.
 - **The viewport renders in-process.** The desktop draws its viewport with `scene-view` on
   its own GPU thread. `pbrt-ui-capture` serves the same renderer to the core for
   `project.capture` and `project.pick`, so a windowless host can capture too. It stays
@@ -42,7 +45,7 @@ session and never blocks on I/O; slow work goes to executors and comes back as a
 | Core driver | Takes one request at a time, applies edits, answers queries, starts jobs |
 | Project I/O | Open, save, Save As, import, export, preview bundles. Holds the store locks |
 | Capture executor | Captures and picks |
-| Render executor | Renders, so a render never blocks a capture |
+| Render executor | pbrt-r4 renders and sequences, so a render never blocks a capture |
 | Preview workers (2) | Inspector, node editor and Contents previews |
 
 The command queue is bounded. When it is full, a request gets `busy` instead of waiting.
@@ -58,6 +61,8 @@ The command queue is bounded. When it is full, a request gets `busy` instead of 
   moved.
 - **Transactions.** `project.apply` takes a list of edits and commits them all or none. A
   failed batch leaves values, revisions and history unchanged.
+- **Animation state.** The selected timeline and its playhead are session state, outside
+  revisions and history. Previews, captures and renders evaluate the pose at the playhead.
 - **Undo history.** One shared history covers edits, imports, moves, renames and deletions.
   The last 128 operations are kept in memory; the history is not saved with the project.
 - **Snapshots.** Save, export, preview and render work on an immutable snapshot taken when the

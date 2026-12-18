@@ -1,12 +1,16 @@
-# Project format 3
+# Project format
 
-`pbrt-ui.project/3` uses `pbrt-ui.meta/2` sidecars. Current scene and resource
-bodies use `pbrt-ui.scene/4` and `pbrt-ui.resource/2`; scene/4 adds the scene's
-coordinate system (up axis and handedness). Readers retain support for scene/1
-to scene/3 and resource/1. For the folder layout, see
-[project-folder.md](project-folder.md). Unknown versions and mixed project/sidecar
-versions are rejected. An empty project and a null default scene are valid; the
-active scene is session state.
+A project folder is `pbrt-ui.project/4` with `pbrt-ui.meta/2` sidecars. Scene bodies are
+`pbrt-ui.scene/4`, which records the scene's coordinate system (up axis and handedness), and
+resource bodies are `pbrt-ui.resource/2`. Inside a format 4 project, readers also accept the older
+body versions scene/1 to scene/3 and resource/1; saving writes the latest ones. Format 4 added animation clips, timelines and mesh
+assets. For the folder layout, see [project-folder.md](project-folder.md). Unknown versions and
+mixed project/sidecar versions are rejected. An empty project and a null default scene are valid;
+the active scene is session state.
+
+Projects saved in older formats (2 and 3) are not opened. pbrt-ui refuses them with "this project
+was saved in an older pbrt-ui format; open the original .pbrt file again", and there is no
+conversion: re-import the source scene instead.
 
 Scene and ObjectDefinition scopes may include `owned_object`, identifying an
 internally generated Attribute scope's sole visible object child. This metadata
@@ -47,23 +51,6 @@ checks texture-reference lineage across all scenes, definitions and resources
 before committing. A mismatch returns `texture_type_mismatch` details, including
 consumers, with no history mutation. Inspector and Node Editor share the editor.
 
-## Compatibility and migration
-
-Formats 1 and 2 open read-only. Explicit Save As builds a detached migration plan
-and publishes a new format-3 directory after byte and reference validation. The
-source project is never overwritten. A failed or cancelled conversion does not
-activate a partial destination. A cancelled plan can be retried as is.
-
-Conversion keeps every UUID and location. Images stay Assets and imagemap
-Textures keep their `.texture` bodies and references; nothing is copied.
-Unregistered source files cause an explicit diagnostic rather than being
-silently omitted. Missing required bytes also prevent migration.
-
-Save As completion adopts converted records only for a compatibility session
-without edit history; ordinary editable Save As preserves history and concurrent
-edits. Staging is prepared before switching the active store. Existing snapshots
-keep their leases after relocation or session close.
-
 ## Save recovery and snapshots
 
 The save journal includes the intended folder set. Its recovery record survives
@@ -78,7 +65,7 @@ and decode staged payloads independently of their temporary file extension.
 Snapshot pinning currently copies assets eagerly, so large projects incur staging
 I/O when jobs are issued.
 
-Behavior coverage lives in `format_three`, `meta_v2`, `migration_three`,
+Behavior coverage lives in `format_four`, `format_three`, `meta_v2`,
 `snapshot_payload`, core project-runtime tests and the CLI/MCP control smoke.
 
 Value-type changes also check literal parameter declarations against the

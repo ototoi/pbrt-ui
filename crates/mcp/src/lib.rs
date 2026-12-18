@@ -242,7 +242,7 @@ fn describe(method: &str) -> String {
             "Copies an artifact to absolute_path; set overwrite to replace an existing file."
         }
         "workspace.reset_layout" => {
-            "Resets the desktop dock layout. preset picks the arrangement: default, animation (a tall Timeline, about four track rows) or render (a wide Render panel). Every preset keeps the same panels in the same places."
+            "Resets the desktop dock layout. preset picks the arrangement: default, animation (a tall Timeline, about six track rows) or render (a wide Render panel). Every preset keeps the same panels in the same places."
         }
         "animation.state" => {
             "Returns session-only timeline selection, seconds playhead, frame, pose generation, playing and looping flags, resolution diagnostics, and per-track binding resolution. Does not change project revision or history."
@@ -251,7 +251,7 @@ fn describe(method: &str) -> String {
             "Returns one camera node's current camera-to-world matrix and fov in degrees at the session playhead, with the pose generation and time. Static when no timeline is selected. Read-only."
         }
         "animation.select_timeline" => {
-            "Selects a PR1 .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
+            "Selects a .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
         }
         "animation.seek" => {
             "Moves the selected timeline playhead to finite seconds 0 <= time_seconds < duration (only 0 when duration=0). No timeline selection is an error. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."
