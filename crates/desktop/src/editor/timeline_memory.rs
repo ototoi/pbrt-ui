@@ -60,9 +60,7 @@ impl TimelineMemory {
             }
             return self.seen.clone();
         }
-        let Some(key) = self.key.clone() else {
-            return None;
-        };
+        let key = self.key.clone()?;
         if current == self.seen {
             if std::mem::take(&mut self.restoring) {
                 self.remember(key, current);
