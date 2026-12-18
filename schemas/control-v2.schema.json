@@ -2496,8 +2496,7 @@
                 },
                 "required": [
                   "kind",
-                  "node_id",
-                  "binding"
+                  "node_id"
                 ],
                 "additionalProperties": false
               },

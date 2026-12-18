@@ -144,7 +144,7 @@ def generate():
         obj({'kind':{'const':'set_node_active'},'node_id':identifier,'active':{'type':'boolean'}},['kind','node_id','active']),
         obj({'kind':{'const':'set_vrm_expression_weight'},'node_id':identifier,'expression':text,'weight':{'type':'number','minimum':0,'maximum':1}},['kind','node_id','expression','weight']),
         obj({'kind':{'const':'set_morph_weight'},'node_id':identifier,'index':{'type':'integer','minimum':0},'weight':{'type':'number','minimum':0,'maximum':1}},['kind','node_id','index','weight']),
-        obj({'kind':{'const':'set_animator'},'node_id':identifier,'binding':nullable({'type':'string'})},['kind','node_id','binding']),
+        obj({'kind':{'const':'set_animator'},'node_id':identifier,'binding':nullable({'type':'string'})},['kind','node_id']),
         obj({'kind':{'const':'rename_resource'},'resource_id':identifier,'label':{'type':'string','maxLength':1024}},['kind','resource_id','label']),
         obj({'kind':{'const':'set_texture_value_type'},'resource_id':identifier,'value':{'enum':['float','spectrum']}},['kind','resource_id','value']),
         obj({'kind':{'const':'set_transform'},'node_id':identifier,'value':transform},['kind','node_id','value']),
