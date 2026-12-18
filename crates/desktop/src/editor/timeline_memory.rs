@@ -25,15 +25,20 @@ pub struct TimelineMemory {
 
 impl TimelineMemory {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let entries = path
-            .as_deref()
-            .and_then(|path| std::fs::read(path).ok())
-            .map(|bytes| parse(&bytes))
-            .unwrap_or_default();
-        Self {
+        let mut memory = Self {
             path,
-            entries,
             ..Self::default()
+        };
+        memory.reload();
+        memory
+    }
+
+    /// Another window may have written the file since.
+    fn reload(&mut self) {
+        if let Some(path) = &self.path {
+            self.entries = std::fs::read(path)
+                .map(|bytes| parse(&bytes))
+                .unwrap_or_default();
         }
     }
 
@@ -41,16 +46,27 @@ impl TimelineMemory {
     /// to select when a scene with a remembered timeline has just opened.
     pub fn observe(&mut self, key: Option<SceneKey>, current: Option<String>) -> Option<String> {
         if key != self.key {
+            self.reload();
             self.seen = key.as_ref().and_then(|key| self.lookup(key));
-            self.key = key;
+            self.key = key.clone();
             self.restoring = self.seen.is_some() && self.seen != current;
-            return self.restoring.then(|| self.seen.clone()).flatten();
+            if !self.restoring {
+                return None;
+            }
+            // Forgotten until the restore lands, so a timeline deleted since
+            // is tried once instead of on every reopen.
+            if let Some(key) = key {
+                self.remember(key, None);
+            }
+            return self.seen.clone();
         }
         let Some(key) = self.key.clone() else {
             return None;
         };
         if current == self.seen {
-            self.restoring = false;
+            if std::mem::take(&mut self.restoring) {
+                self.remember(key, current);
+            }
             return None;
         }
         // Before the restore lands the scene still shows no timeline.
@@ -59,15 +75,20 @@ impl TimelineMemory {
         }
         self.restoring = false;
         self.seen = current.clone();
+        self.remember(key, current);
+        None
+    }
+
+    fn remember(&mut self, key: SceneKey, timeline: Option<String>) {
+        self.reload();
         self.entries.retain(|(entry, _)| *entry != key);
-        if let Some(timeline) = current {
+        if let Some(timeline) = timeline {
             self.entries.insert(0, (key, timeline));
             self.entries.truncate(LIMIT);
         }
         if let Some(path) = &self.path {
             let _ = save(path, &self.entries);
         }
-        None
     }
 
     fn lookup(&self, key: &SceneKey) -> Option<String> {
@@ -166,6 +187,34 @@ mod tests {
             ..TimelineMemory::default()
         };
         assert_eq!(memory.observe(key(), Some(T.into())), None);
+    }
+
+    #[test]
+    fn a_restore_that_never_lands_is_not_retried() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("timelines.json");
+        save(&path, &[((P.into(), S.into()), T.into())]).unwrap();
+        let mut memory = TimelineMemory::load(Some(path.clone()));
+        // The timeline was deleted: the select fails and nothing changes.
+        assert_eq!(memory.observe(key(), None), Some(T.into()));
+        assert_eq!(memory.observe(key(), None), None);
+        assert_eq!(TimelineMemory::load(Some(path)).observe(key(), None), None);
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_selections() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("timelines.json");
+        let other: SceneKey = (U.into(), S.into());
+        let mut first = TimelineMemory::load(Some(path.clone()));
+        let mut second = TimelineMemory::load(Some(path.clone()));
+        first.observe(key(), None);
+        second.observe(Some(other.clone()), None);
+        first.observe(key(), Some(T.into()));
+        second.observe(Some(other.clone()), Some(T.into()));
+        let reread = TimelineMemory::load(Some(path));
+        assert_eq!(reread.lookup(&key().unwrap()), Some(T.into()));
+        assert_eq!(reread.lookup(&other), Some(T.into()));
     }
 
     #[test]
