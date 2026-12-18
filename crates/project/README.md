@@ -8,13 +8,13 @@ dependencies.
   (128 operations, in memory).
 - `ProjectSnapshot` is immutable and `Send + Sync`, so saves, exports and renders run on a
   snapshot while editing continues.
-- `store/` reads and writes the project folder (format 3), with a save journal for recovery.
-  It opens formats 1 and 2 read-only and converts them with Save As.
+- `store/` reads and writes the project folder (format 4), with a save journal for recovery.
+  It refuses projects saved in older formats.
 - `presets.rs` holds the built-in Create menu presets, each with a fixed UUID.
 
 See [docs/architecture.md](../../docs/architecture.md),
 [docs/project-folder.md](../../docs/project-folder.md) and
-[docs/project-format-three.md](../../docs/project-format-three.md).
+[docs/project-format.md](../../docs/project-format.md).
 
 ```sh
 cargo test -p project
