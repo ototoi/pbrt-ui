@@ -1,8 +1,12 @@
 # pbrt-ui
 
 A scene editor for [PBRT v4](https://pbrt.org/) scenes. Open a `.pbrt` file, look at it in a
-real-time viewport, edit objects, lights and materials, and render the final image with
-[pbrt-r4](https://crates.io/crates/pbrt-r4).
+real-time viewport, edit objects, lights and materials, animate them, and render still images or
+image sequences with [pbrt-r4](https://crates.io/crates/pbrt-r4).
+
+> pbrt-ui is an independent, unofficial project. It is not made, endorsed or supported by the
+> authors of pbrt or *Physically Based Rendering*. "pbrt" here names the scene format and renderer
+> family it works with.
 
 ![A bathroom scene: Lit preview on the left, the finished pbrt-r4 render on the right](docs/screenshots/editor.png)
 
@@ -17,6 +21,13 @@ The screenshots show the Contemporary Bathroom scene from
   and a Render panel. Panels can be docked, split and combined.
 - **Preview and render.** The viewport shows Solid, Normal, Wireframe and Lit previews. Render
   Scene and Render View run pbrt-r4 in the background, with live intermediate images.
+- **glTF and VRM.** Import `.gltf`, `.glb` and VRM 1.0 models, with their materials, skins,
+  morph targets and animations. VRM models keep MToon shading, expressions, spring bones and
+  constraints (baked into a track), and VRMA motions play on them.
+- **Animation.** Place clips on a Timeline, play them live, and record ◆ keys for position,
+  rotation, scale, camera fov and whether a node is active.
+- **Image sequences.** Render a frame range to EXR or PNG with pbrt-r4 (CPU or GPU, with motion
+  blur), or quickly with the Lit renderer.
 - **Undo and redo** cover every edit, import, move, rename and delete.
 - **Export** the project back to a `.pbrt` scene, in a folder with every file it needs.
 - **Automation.** A command-line tool (`pbrt-ui-ctl`) and an MCP server (`pbrt-ui-mcp`) control
@@ -124,6 +135,30 @@ Import Resource… in the Contents panel.
 
 ![Contents showing the scene's materials as preview spheres](docs/screenshots/contents.png)
 
+### glTF and VRM
+
+Drop a `.gltf`, `.glb` or `.vrm` file on the window, or use Import Resource… in Contents. The
+model becomes an object in Contents; drag it into the Scene or the Hierarchy to place it. Drop a
+`.vrma` motion the same way to import it as an animation clip for a VRM model. From a script:
+`pbrt-ui-ctl project import-gltf model.vrm`.
+
+![Dropping a glTF file on the window](docs/screenshots/gltf-file-drop.png)
+
+VRM spring bones and constraints are not computed during playback. Use **Bake Secondary
+Motion** in the VRM Inspector: it simulates them over the timeline and writes their motion into
+a track, which the preview and every render then follow.
+
+### Animation
+
+1. Create a Timeline in Contents and open it (Window > Layout > Animation gives it room).
+2. Drop a clip, or a Hierarchy node, on the Timeline to make a track.
+3. Press Play. Playback runs in real time and skips frames it cannot keep up with.
+4. Select a node, move the playhead and press ◆ Key to record its transform. The ◆ next to the
+   Inspector's Active checkbox keys whether the node is shown. Right-click a clip and choose
+   Hold Last Value to keep its last value to the end.
+5. Right-click a camera in the Hierarchy and choose Follow Camera to preview through it.
+6. Render > Render Sequence (EXR or PNG)… renders a frame range into a folder.
+
 ### Materials and textures
 
 Contents shows each material as a small preview sphere. To see how it is built, select a
@@ -167,13 +202,10 @@ On macOS, use Cmd instead of Ctrl.
 
 In the Scene viewport:
 
-| Fly | Right drag + W/A/S/D, Q/E (Shift: faster) |
-
-Right drag orbits about the object under the cursor.
-
 | Action | Input |
 |---|---|
-| Orbit / Pan / Zoom | Right drag / Middle drag / Wheel |
+| Fly | Right drag + W/A/S/D, Q/E (Shift: faster) |
+| Orbit / Pan / Zoom | Right drag (about the object under the cursor) / Middle drag / Wheel |
 | Orbit / Pan without a middle button | Alt+left drag / Shift+right drag |
 | Pan on macOS / Linux / Windows | Option+Command+left drag / Alt+Ctrl+left drag |
 | Pinch zoom | Trackpad pinch |
@@ -187,7 +219,7 @@ Choose View > Align View to Scene Camera to restore the camera from the scene. T
 command also moves the open desktop viewport when it sets a camera.
 
 Window lists every panel and brings back closed ones. Window > Layout arranges the panels for a
-job: Default restores the default layout, Animation gives the Timeline room for about four tracks,
+job: Default restores the default layout, Animation gives the Timeline room for about six tracks,
 and Render widens the Render panel. Every preset keeps the panels in the same places;
 `pbrt-ui-ctl reset-layout --preset animation` does the same from outside. The layout is saved in `layout.json` in the config folder:
 
@@ -200,7 +232,12 @@ The renderer always runs as a separate program, so a render never blocks editing
 Inspector's Render Settings choose the camera Render Scene uses. The scene's Sampler and
 Integrator set samples per pixel and maximum depth by default; the Render panel can override
 samples per pixel for renders started in pbrt-ui. Leave Samples blank to use the scene Sampler,
-and Threads blank to use all cores.
+and Threads blank to use all cores. These settings are kept across restarts.
+
+The **Lit** button in the Render panel switches Render Scene, Render View and Render Sequence to
+the Lit renderer: the GPU preview shading, at full resolution, in seconds. Supersample (1 to 4)
+renders Lit images larger and scales them down for smoother edges. pbrt-r4 stays the renderer
+for the final, physically based image.
 
 The Render panel shows intermediate images while the renderer works. Parts it has not reached
 yet show a grey checker. The panel shows the result tone-mapped. The full-range EXR is kept, and
@@ -232,6 +269,9 @@ the control socket works.
   - object instances.
 - **Size limits.** Each source file, PLY file and preview package is limited to 128 MiB.
   Very large scenes may preview only in part or not at all.
+- **VRM.** Only VRM 1.0 is supported, not VRM 0.x. Spring bones and constraints move only after
+  they are baked; bake again after changing the motion.
+- **Timelines.** Reopening a project does not reopen the timeline that was open.
 - **Parameters.** The Inspector shows the parameters a scene declares. It does not fill in every
   renderer default.
 - **Platforms.** Linux and macOS are tested in daily use. On Windows the build and the test
@@ -245,7 +285,7 @@ the control socket works.
 - [PBRT import and export](docs/pbrt-interchange.md): how scenes map onto projects.
 - [Architecture](docs/architecture.md): processes, threads, revisions and snapshots.
 - [Development](docs/development.md): building, testing, the workspace layout and packaging.
-- [Project format 3](docs/project-format-three.md): file format versions and migration.
+- [Project format 3](docs/project-format-three.md): the file format versions.
 
 ## License
 
