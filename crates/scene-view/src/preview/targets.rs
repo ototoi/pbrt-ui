@@ -53,6 +53,7 @@ impl Targets {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let copy = wgpu::TextureUsages::COPY_SRC;
@@ -77,6 +78,7 @@ impl Targets {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let read = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {

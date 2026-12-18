@@ -31,7 +31,7 @@ path = "src/bin/pbrt-ui-capture.rs"
 [dev-dependencies]
 tempfile = "3"
 # Same naga major as wgpu 30 so WGSL parsing tests match the driver-visible rules.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 
 # DXC, statically linked: FXC (wgpu's default DX12 compiler) took about 17
 # minutes for the Lit shaders. Building needs MSVC's "C++ ATL" component.
