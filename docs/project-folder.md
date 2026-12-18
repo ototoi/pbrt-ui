@@ -2,8 +2,8 @@
 
 What a pbrt-ui project looks like on disk, and where pbrt-ui keeps its temporary files.
 
-- **File formats:** the version strings and how older versions are migrated are in
-  [project-format-three.md](project-format-three.md).
+- **File formats:** the version strings and what older versions do are in
+  [project-format.md](project-format.md).
 - **Code:** `crates/project/src/store/` and `crates/project/src/layout.rs`.
 
 ## Layout
@@ -17,6 +17,11 @@ my-project/
     Textures/wood.texture
     Images/wood.png
     Meshes/teapot.ply
+    Robot/Robot.object     a glTF or VRM import: its object definition,
+    Robot/Meshes/...       meshes (.mesh)
+    Robot/Materials/...    and materials
+    Dance.animclip         an animation clip
+    Shot.timeline          a timeline
     ...
   Imports/<id>/import.json one record per PBRT import
   Library/                 rebuildable and per-process files
@@ -27,7 +32,7 @@ my-project/
 
 ### `project.pbrtui.json`
 
-The manifest names the format (`pbrt-ui.project/3`), the project UUID and the title. It also
+The manifest names the format (`pbrt-ui.project/4`), the project UUID and the title. It also
 holds these fields:
 
 - **`default_scene`:** the scene to open first, or `null`.
@@ -44,10 +49,12 @@ the sidecars. A sidecar is JSON with `"format": "pbrt-ui.meta/2"` and a `kind`:
 |---|---|---|---|
 | `scene` | SceneId | `.scene` | — |
 | `resource` | ResourceId | `.material`, `.texture`, `.medium`, `.object`, `.spectrum` | — |
-| `asset` | AssetId | Images, `.ply`, `.array` and other files | `media_type`, `sha256`, `size`, `origin` |
+| `asset` | AssetId | Images, `.ply`, `.mesh`, `.array`, `.animclip`, `.timeline` and other files | `media_type`, `sha256`, `size`, `origin`, `references` |
 
 - **References use UUIDs.** A material that uses a texture names the texture's UUID, not its
   path. That is why items can be moved and renamed freely in Contents.
+- **Asset references.** An asset that names other assets lists their UUIDs in `references`;
+  a timeline, for example, lists the clips it places.
 - **Deleting a used item is refused.** For example, an image that a texture uses cannot be
   deleted.
 - **Unknown fields are refused.** A sidecar or body with a field the reader does not know is
@@ -67,6 +74,8 @@ New items and imports go to these folders. Users may move items anywhere under `
 | Spectrum data | `Spectra/` | `.spectrum` |
 | Image | `Images/` | as imported |
 | PLY mesh | `Meshes/` | `.ply` |
+| glTF or VRM import | `<model name>/` with `Meshes/` and `Materials/` inside | `.object`, `.mesh`, `.material` |
+| Animation clip, timeline | the folder they are created or imported into | `.animclip`, `.timeline` |
 | SPD spectrum file | `Spectra/` | as imported |
 | Large parameter array | `Data/` | `.array` |
 | Other referenced file (measured BRDFs, lens files) | `Other/` | as imported |
@@ -153,9 +162,10 @@ The desktop's own settings are in the config folder:
 - `layout.json`, the dock layout;
 - `recent.json`, the recent projects;
 - `inspector.json`, which components are collapsed.
-- `render-settings.json`, the render settings (samples, threads, GPU), kept by the desktop and
-  by `pbrt-ui-host`.
- That folder is `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux, and
+- `render-settings.json`, the render settings (samples, threads, GPU, renderer, Lit
+  supersample), kept by the desktop and by `pbrt-ui-host`.
+
+That folder is `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux, and
 `~/Library/Application Support/pbrt-ui` on macOS.
 
 ## Limits
