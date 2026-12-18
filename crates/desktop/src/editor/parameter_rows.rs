@@ -326,11 +326,22 @@ fn spec_value_types(spec: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A spectrum-capable row: the table knows it and its value types hold
-/// `spectrum`, so spectral values of any shape may sit in it.
+/// glTF colours shown on one line with their texture map: the map row
+/// sits beside the colour box and drops its own label.
+pub const COLOUR_MAPS: &[(&str, &str)] = &[
+    ("base_color", "base_color_map"),
+    ("emissive", "emissive_map"),
+];
+
+/// A colour row: the table knows it and its value types hold `spectrum`
+/// (spectral values of any shape) or `rgb` (a glTF colour, RGB tab only).
 fn spectrum_sources(row: &Row) -> Option<&[String]> {
-    (row.known && row.value_types.iter().any(|kind| kind == "spectrum"))
-        .then_some(row.value_types.as_slice())
+    (row.known
+        && row
+            .value_types
+            .iter()
+            .any(|kind| kind == "spectrum" || kind == "rgb"))
+    .then_some(row.value_types.as_slice())
 }
 
 /// How a row shows its spectrum-ish value (see `SpectrumView`).
@@ -2610,7 +2621,8 @@ mod tests {
         tex1["texture"] = json!({"kind":"spectrum_albedo"});
         let page = json!({"parameters":[], "schema":[
             reflectance, eta, light, tex1,
-            spec("roughness",json!(["float"]),json!({"value_type":"float","values":[0.0]}),"constant")]});
+            spec("roughness",json!(["float"]),json!({"value_type":"float","values":[0.0]}),"constant"),
+            spec("base_color",json!(["rgb"]),json!({"value_type":"rgb","values":[1.0,1.0,1.0]}),"constant")]});
         let rows = rows(&page);
         // The schema's value types and the raw texture kind ride the row.
         assert_eq!(rows[0].value_types, ["spectrum", "rgb"]);
@@ -2629,6 +2641,15 @@ mod tests {
         assert_eq!(spectrum_view(&rows[3]), SpectrumView::Colour);
         // Not spectrum-capable: the typed field stays.
         assert_eq!(spectrum_view(&rows[4]), SpectrumView::Typed);
+        // An rgb-only row (a glTF colour) takes the colour box, RGB tab only.
+        assert_eq!(spectrum_view(&rows[5]), SpectrumView::Colour);
+        assert_eq!(
+            spectrum_tabs(&rows[5]),
+            SpectrumTabs {
+                rgb: true,
+                ..SpectrumTabs::default()
+            }
+        );
         // A number on a spectrum-capable slot (dielectric `float eta`,
         // declared or as the default) keeps its number field.
         let dielectric_eta = spec(

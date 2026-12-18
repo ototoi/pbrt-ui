@@ -1080,11 +1080,18 @@ impl Render for ParameterField {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(parameter_label(
-                        format!("{}-parameter-label", self.form),
-                        display_name,
-                        label,
-                    ))
+                    .when(
+                        !parameter_rows::COLOUR_MAPS
+                            .iter()
+                            .any(|(_, map)| *map == self.row.name),
+                        |this| {
+                            this.child(parameter_label(
+                                format!("{}-parameter-label", self.form),
+                                display_name,
+                                label,
+                            ))
+                        },
+                    )
                     .child(
                         div()
                             .flex_1()
