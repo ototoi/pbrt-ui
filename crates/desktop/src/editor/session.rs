@@ -2323,6 +2323,9 @@ impl Session {
                                 Update::ProjectScenes(scenes) => this.project_scenes = scenes,
                                 Update::ProjectPresets(presets) => this.project_presets = presets,
                                 Update::ResourceSchemas(summary) => this.resource_schema = summary,
+                                Update::EditRefused(error) => {
+                                    this.edit_refused = Some(error);
+                                }
                                 Update::EditorCreateFailed(ask) => {
                                     this.node_editor_creates.remove(&ask);
                                 }
@@ -3122,6 +3125,7 @@ impl Session {
             node_editor_create_key: 0,
             inspect_asked: None,
             save_settled: None,
+            edit_refused: None,
             save_in_flight: false,
             unsaved_changes: false,
             import_warnings: 0,

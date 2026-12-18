@@ -268,6 +268,8 @@ struct Session {
     inspect_asked: Option<serde_json::Value>,
     /// Outcome of the last in-place save, consumed by the window.
     save_settled: Option<(bool, Option<String>)>,
+    /// A refused edit no form field reports, consumed by the window.
+    edit_refused: Option<String>,
     /// Set while an in-place save job is running.
     save_in_flight: bool,
     /// The core refused a request because the project has unsaved changes.

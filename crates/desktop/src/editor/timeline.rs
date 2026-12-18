@@ -1228,11 +1228,21 @@ impl EditorPanel {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // The ruler stays at the top while the tracks scroll under it: it is
+        // drawn last, moved down by the vertical scroll, over a spacer.
+        let scroll_y = -f32::from(self.timeline.scroll.offset().y);
+        let ruler = div()
+            .absolute()
+            .left_0()
+            .top(px(scroll_y.max(0.0)))
+            .bg(rgb(0x202228))
+            .child(self.timeline_ruler(metrics, playhead_x, cx));
         let mut scroll_content = div()
+            .relative()
             .flex()
             .flex_col()
             .w(px(HEADER_WIDTH + right_width))
-            .child(self.timeline_ruler(metrics, playhead_x, cx))
+            .child(div().h(px(RULER_HEIGHT)).flex_none())
             .children(track_rows);
         if let Some(error) = timeline_error {
             scroll_content = scroll_content.child(
@@ -1244,6 +1254,7 @@ impl EditorPanel {
                     .child(error),
             );
         }
+        scroll_content = scroll_content.child(ruler);
         // The drop target is pinned below the scrolled track list so a short
         // panel never hides it. The wheel scrolls this area manually; the
         // scrollbar overlays it, so Ctrl+wheel can zoom without also
@@ -2143,6 +2154,11 @@ impl EditorPanel {
             .flex_none()
             .h(px(ROW_HEIGHT * 0.6))
             .w_full()
+            // A rule above the hint shows where the scrolled track list ends,
+            // so a row cut by the panel edge does not read as overlapped.
+            .border_t_1()
+            .border_color(rgb(0x454a55))
+            .items_center()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

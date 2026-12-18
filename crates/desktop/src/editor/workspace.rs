@@ -57,7 +57,7 @@ impl Workspace {
         gpui_kit::component::Theme::global_mut(cx).font_family = "DejaVu Sans".into();
         let session = cx.new(|cx| Session::new(backend, window, cx));
         cx.observe_in(&session, window, |this, session, window, cx| {
-            let (revision, scope, title, settled, unsaved, recent) = {
+            let (revision, scope, title, settled, unsaved, recent, refused) = {
                 let session = session.read(cx);
                 let document = session.document();
                 let scene = status::scene_label(&session.project_tree);
@@ -77,6 +77,7 @@ impl Workspace {
                     session.save_settled.clone(),
                     session.unsaved_changes,
                     recent_entry(&document),
+                    session.edit_refused.clone(),
                 )
             };
             let (revision, preset) = revision;
@@ -100,6 +101,11 @@ impl Workspace {
             }
             if settled.is_some() {
                 session.update(cx, |session, _| session.save_settled = None);
+            }
+            if let Some(error) = refused {
+                session.update(cx, |session, _| session.edit_refused = None);
+                // The Console is often behind another tab.
+                window.push_notification(Notification::warning(error).title("Edit refused"), cx);
             }
             if unsaved {
                 session.update(cx, |session, _| session.unsaved_changes = false);
