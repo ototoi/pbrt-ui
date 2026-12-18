@@ -136,3 +136,39 @@ fn appendix_edits_match_the_rust_wire_and_schema() {
         }
     }
 }
+
+/// Every `ProjectEdit` kind the Rust wire accepts has a `project.apply`
+/// schema variant, so MCP clients that validate input can send it. serde's
+/// unknown-variant error lists every kind, so a new variant fails here until
+/// the generator learns it.
+#[test]
+fn test_schema_covers_every_project_edit_kind() {
+    let error = serde_json::from_value::<protocol::project::ProjectEdit>(
+        serde_json::json!({"kind":"__no_such_edit__"}),
+    )
+    .unwrap_err()
+    .to_string();
+    let listed = error
+        .split_once("expected one of ")
+        .unwrap_or_else(|| panic!("unexpected error: {error}"))
+        .1;
+    let kinds: Vec<&str> = listed
+        .split(", ")
+        .map(|kind| kind.trim_matches(|c: char| c == '`' || c.is_whitespace()))
+        .map(|kind| kind.split('`').next().unwrap())
+        .collect();
+    assert!(kinds.len() > 40, "{kinds:?}");
+    let schema = schema();
+    let variants = schema["$defs"]["params.project.apply"]["properties"]["edits"]["items"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let missing: Vec<&str> = kinds
+        .into_iter()
+        .filter(|kind| {
+            !variants
+                .iter()
+                .any(|variant| variant["properties"]["kind"]["const"] == *kind)
+        })
+        .collect();
+    assert!(missing.is_empty(), "no schema variant for {missing:?}");
+}
