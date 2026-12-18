@@ -117,11 +117,12 @@ pub fn preset_sizes(preset: LayoutPreset) -> PresetSizes {
             bottom_dock: bottom,
             render_share: None,
         },
-        // About four track rows.
+        // About six track rows; Scene takes most of the width, since the
+        // animation is watched there and Render sits idle while keying.
         LayoutPreset::Animation => PresetSizes {
-            timeline_height: 340.,
-            bottom_dock: 200.,
-            render_share: None,
+            timeline_height: 420.,
+            bottom_dock: 180.,
+            render_share: Some(0.35),
         },
         LayoutPreset::Render => PresetSizes {
             timeline_height: 140.,
@@ -209,14 +210,16 @@ pub fn reopen(kind: PanelKind, location: impl Fn(PanelKind) -> Option<DockPlacem
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_animation_preset_fits_at_least_three_track_rows() {
+    fn the_animation_preset_fits_six_track_rows_and_widens_scene() {
         use crate::editor::timeline::{ROW_HEIGHT, RULER_HEIGHT};
         let default = preset_sizes(LayoutPreset::Default).timeline_height;
         let animation = preset_sizes(LayoutPreset::Animation).timeline_height;
         // The Default height fits one row; the rest is the toolbar and ruler.
         let chrome = default - ROW_HEIGHT;
         assert!(chrome > RULER_HEIGHT);
-        assert!(animation - chrome >= 3. * ROW_HEIGHT, "{animation}");
+        assert!(animation - chrome >= 6. * ROW_HEIGHT, "{animation}");
+        let (scene, render) = center_widths(preset_sizes(LayoutPreset::Animation), 1920.).unwrap();
+        assert!(scene > render, "{scene} {render}");
     }
 
     #[test]

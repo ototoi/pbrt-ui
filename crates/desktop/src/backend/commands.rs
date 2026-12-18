@@ -982,6 +982,9 @@ impl Display {
                         }
                         Err(error) => Err(error.message),
                     };
+                    if let (Err(error), None) = (&result, &form) {
+                        let _ = self.tx.send(Update::EditRefused(error.clone()));
+                    }
                     if let (Err(_), Some(ask)) = (&result, editor_ask) {
                         let _ = self.tx.send(Update::EditorCreateFailed(ask));
                     }
