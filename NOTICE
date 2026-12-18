@@ -26,3 +26,6 @@ Copyright Toru Matsuoka.
 The screenshots in docs/screenshots show the Contemporary Bathroom scene from
 pbrt-v4-scenes (https://github.com/mmp/pbrt-v4-scenes). The model is by Mareck,
 via Blend Swap, and is in the public domain (CC0).
+
+docs/screenshots/gltf-vrm-lit.png shows the HALO-07 VRM model and the Orbit-07
+stage, both by OpenAI Codex and in the public domain (CC0 1.0).
