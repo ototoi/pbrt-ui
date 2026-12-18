@@ -117,6 +117,16 @@ fn stepped_setting(text: &str, action: StepAction, size: u32) -> String {
     }
 }
 
+/// Supersample steps by one from what it shows (blank shows 1) and stops at 4
+/// rather than stepping into an error.
+fn supersample_step(text: &str, action: StepAction) -> String {
+    let shown = if text.trim().is_empty() { "1" } else { text };
+    match stepped_setting(shown, action, 1).parse::<u32>() {
+        Ok(n) if n > 4 => "4".into(),
+        _ => stepped_setting(shown, action, 1),
+    }
+}
+
 /// The fields with each invalid draft replaced by its baseline text.
 fn without_invalid_drafts(
     values: &[String; FIELDS],
@@ -319,11 +329,12 @@ impl SettingsForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut value = stepped_setting(&input.read(cx).value(), action, size);
-        // Supersample stops at its limit rather than stepping into an error.
-        if *input == self.inputs[2] && value.parse::<u32>().is_ok_and(|n| n > 4) {
-            value = "4".into();
-        }
+        let text = input.read(cx).value().to_string();
+        let value = if *input == self.inputs[2] {
+            supersample_step(&text, action)
+        } else {
+            stepped_setting(&text, action, size)
+        };
         input.update(cx, |state, cx| state.set_value(value, window, cx));
         self.step_generation = self.step_generation.wrapping_add(1);
         let generation = self.step_generation;
@@ -397,7 +408,7 @@ impl Render for SettingsForm {
 mod tests {
     use super::{
         RenderSettings, Renderer, SettingsCommit, StepAction, flipped_gpu_settings, parse,
-        settings_commit, stepped_setting, without_invalid_drafts,
+        settings_commit, stepped_setting, supersample_step, without_invalid_drafts,
     };
     #[test]
     fn leaving_a_field_drops_only_invalid_drafts() {
@@ -426,6 +437,11 @@ mod tests {
         assert_eq!(stepped_setting("4", StepAction::Decrement, 1), "3");
         assert_eq!(stepped_setting("4", StepAction::Decrement, 10), "1");
         assert_eq!(stepped_setting("4", StepAction::Increment, 10), "14");
+        // Blank Supersample shows 1, so + goes to 2; it stops at 4.
+        assert_eq!(supersample_step("", StepAction::Increment), "2");
+        assert_eq!(supersample_step("", StepAction::Decrement), "");
+        assert_eq!(supersample_step("2", StepAction::Decrement), "1");
+        assert_eq!(supersample_step("4", StepAction::Increment), "4");
     }
     #[test]
     fn an_invalid_field_does_not_hold_back_the_other() {
