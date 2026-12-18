@@ -25,7 +25,7 @@ use super::menu::{
 use super::prompt;
 use super::status;
 use super::{EditorPanel, FrameAll, FrameSelected, PanelKind, Session, Workspace};
-use super::{layout, recent};
+use super::{layout, recent, timeline_memory};
 use crate::backend::Backend;
 use crate::backend::Command;
 use gpui_kit::component::dialog::DialogFooter;
@@ -57,7 +57,7 @@ impl Workspace {
         gpui_kit::component::Theme::global_mut(cx).font_family = "DejaVu Sans".into();
         let session = cx.new(|cx| Session::new(backend, window, cx));
         cx.observe_in(&session, window, |this, session, window, cx| {
-            let (revision, scope, title, settled, unsaved, recent, refused) = {
+            let (revision, scope, title, settled, unsaved, recent, refused, timeline) = {
                 let session = session.read(cx);
                 let document = session.document();
                 let scene = status::scene_label(&session.project_tree);
@@ -78,6 +78,7 @@ impl Workspace {
                     session.unsaved_changes,
                     recent_entry(&document),
                     session.edit_refused.clone(),
+                    open_timeline(session),
                 )
             };
             let (revision, preset) = revision;
@@ -94,6 +95,19 @@ impl Workspace {
             }
             this.sync_editors(window, cx);
             this.remember_recent(recent);
+            let (scene, current) = timeline;
+            if let Some(timeline) = this.timeline_memory.observe(scene, current) {
+                session.update(cx, |session, cx| {
+                    let project = session.project_value();
+                    session.send(
+                        Command::Animation {
+                            method: Method::AnimationSelectTimeline,
+                            params: json!({"project":project,"timeline":timeline}),
+                        },
+                        cx,
+                    );
+                });
+            }
             this.refresh_menu(cx);
             if this.window_title != title {
                 this.window_title = title.clone();
@@ -183,6 +197,12 @@ impl Workspace {
             .and_then(|path| path.parent())
             .map(|directory| directory.join("recent.json"));
         let recent = recent_path.as_deref().map(recent::load).unwrap_or_default();
+        let timeline_memory = timeline_memory::TimelineMemory::load(
+            layout_path
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(|directory| directory.join("timelines.json")),
+        );
         if let Some(path) = layout_path
             .as_ref()
             .and_then(|path| path.parent())
@@ -275,6 +295,7 @@ impl Workspace {
             recent_path,
             recent,
             recent_key: None,
+            timeline_memory,
             editors: Vec::new(),
             editors_checked: serde_json::Value::Null,
             editor_scope: String::new(),
@@ -2603,4 +2624,27 @@ mod resource_import_path_tests {
         assert!(is_resource_import_path(Path::new("luminaire.SPD")));
         assert!(!is_resource_import_path(Path::new("spectra.spdx")));
     }
+}
+
+/// The open project scene and the timeline it shows, for
+/// [`timeline_memory::TimelineMemory`]. A Viewer is not remembered.
+fn open_timeline(session: &Session) -> (Option<timeline_memory::SceneKey>, Option<String>) {
+    let project = &session.project;
+    let scene = project
+        .context
+        .project
+        .as_ref()
+        .filter(|_| !project.read_only)
+        .zip(project.active_scene)
+        .map(|(reference, scene)| (reference.project_id.to_string(), scene.to_string()));
+    let current = session
+        .animation_state
+        .as_ref()
+        .filter(|state| {
+            scene.as_ref().map(|(_, scene)| scene.as_str())
+                == state.scene_id.map(|id| id.to_string()).as_deref()
+        })
+        .and_then(|state| state.timeline)
+        .map(|timeline| timeline.to_string());
+    (scene, current)
 }
