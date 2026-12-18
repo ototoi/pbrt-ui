@@ -143,7 +143,7 @@ model becomes an object in Contents; drag it into the Scene or the Hierarchy to 
 becomes an animation clip for that model. From a script:
 `pbrt-ui-ctl project import-gltf model.vrm`.
 
-![Dropping a glTF file on the window](docs/screenshots/gltf-file-drop.png)
+![The HALO-07 VRM model dancing a VRMA clip on the Timeline, in the Lit preview and a Lit render, with its VRM metadata in the Inspector](docs/screenshots/gltf-vrm-lit.png)
 
 VRM spring bones and constraints are not computed during playback. Use **Bake Secondary
 Motion** in the VRM Inspector: it simulates them over the timeline and writes their motion into
