@@ -1,4 +1,4 @@
-use scene_view::{PreviewMode, ViewerCamera, render_preview};
+use scene_view::{PreviewMode, PreviewRenderer, ViewerCamera, render_preview};
 use std::path::PathBuf;
 use std::sync::Mutex;
 static GPU: Mutex<()> = Mutex::new(());
@@ -95,15 +95,15 @@ fn lit_matches_r4_reference_regions() {
     for name in NAMES {
         let scene = parse(name);
         let camera = ViewerCamera::from_manifest(&scene.manifest, 1.0);
-        let frame = render_preview(
-            &scene.manifest,
-            &scene.blobs,
-            camera,
-            128,
-            128,
-            PreviewMode::Lit,
-        )
-        .unwrap();
+        // Region averages compare shading; FXAA would move edge energy.
+        let mut renderer = PreviewRenderer::new().unwrap();
+        renderer.set_fxaa(false);
+        renderer
+            .upload_scene(&scene.manifest, &scene.blobs)
+            .unwrap();
+        let frame = renderer
+            .render(camera, 128, 128, PreviewMode::Lit, 0.)
+            .unwrap();
         let reference = image::open(root.join(format!("{name}.png")))
             .unwrap()
             .to_rgb8();

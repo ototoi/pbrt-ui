@@ -377,6 +377,11 @@ pub struct PreviewRenderer {
     lit_mip_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     output_layout: wgpu::BindGroupLayout,
     output_bind_group: Option<wgpu::BindGroup>,
+    /// The last pass: FXAA from the scene target into the colour target.
+    fxaa_pipeline: wgpu::RenderPipeline,
+    fxaa_layout: wgpu::BindGroupLayout,
+    fxaa_bind_group: Option<wgpu::BindGroup>,
+    fxaa: bool,
     texture_bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     repeat_sampler: wgpu::Sampler,
@@ -412,6 +417,12 @@ pub struct PreviewRenderer {
 }
 
 impl PreviewRenderer {
+    /// FXAA on the finished Lit frame, on by default. Shading comparisons
+    /// turn it off so edge pixels keep their own values.
+    pub fn set_fxaa(&mut self, on: bool) {
+        self.fxaa = on;
+    }
+
     pub fn new() -> Result<Self, String> {
         Self::new_with_texture_arrays(true)
     }
@@ -1144,7 +1155,46 @@ impl PreviewRenderer {
                 bind_group_layouts: &[Some(&output_layout)],
                 immediate_size: 0,
             });
-        let output_pipeline = output_pipeline(&device, &output_shader, &output_pipeline_layout);
+        let output_pipeline = fullscreen_pipeline(
+            &device,
+            &output_shader,
+            &output_pipeline_layout,
+            ["vs_output", "fs_output"],
+        );
+        let fxaa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("preview-fxaa-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let fxaa_pipeline = fullscreen_pipeline(
+            &device,
+            &device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("preview-fxaa-shader"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("fxaa.wgsl").into()),
+            }),
+            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("preview-fxaa-pipeline-layout"),
+                bind_group_layouts: &[Some(&fxaa_layout)],
+                immediate_size: 0,
+            }),
+            ["vs_fxaa", "fs_fxaa"],
+        );
         let texture_entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1355,6 +1405,10 @@ impl PreviewRenderer {
             lit_mip_pipelines: HashMap::new(),
             output_layout,
             output_bind_group: None,
+            fxaa_pipeline,
+            fxaa_layout,
+            fxaa_bind_group: None,
+            fxaa: true,
             texture_bind_group,
             sampler,
             repeat_sampler,
@@ -3273,6 +3327,9 @@ impl PreviewRenderer {
     ) -> Result<PreviewFrame, String> {
         let debug_albedo = debug == LitDebug::Albedo;
         let lit_mode = mode == PreviewMode::Lit || debug != LitDebug::Off;
+        // Lit only: the other modes are inspection views, and debug captures
+        // are data (albedo, AO) whose values FXAA would blend.
+        let fxaa = self.fxaa && mode == PreviewMode::Lit && debug == LitDebug::Off;
         // The deferred lit texture stage runs on the first render
         // that needs it — before any pass reads the lit scene, so the
         // instruction buffer and the texture bindings belong to this
@@ -3540,6 +3597,21 @@ impl PreviewRenderer {
             }
             self.targets = Some(targets?);
             let target = self.targets.as_ref().unwrap();
+            self.fxaa_bind_group =
+                Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("preview-fxaa-bindings"),
+                    layout: &self.fxaa_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&target.scene_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                }));
             self.output_bind_group =
                 Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("preview-output-bindings"),
@@ -3783,7 +3855,7 @@ impl PreviewRenderer {
             let first_color_view = if lit_mode {
                 &targets.hdr_view
             } else {
-                &targets.color_view
+                targets.pre_aa(fxaa)
             };
             let clear = if lit_mode {
                 wgpu::Color {
@@ -3939,7 +4011,7 @@ impl PreviewRenderer {
                 label: Some("preview-interface-pick-pass"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.color_view,
+                        view: targets.pre_aa(fxaa),
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -3993,7 +4065,7 @@ impl PreviewRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("preview-output-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.color_view,
+                    view: targets.pre_aa(fxaa),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -4012,6 +4084,33 @@ impl PreviewRenderer {
                 self.output_bind_group
                     .as_ref()
                     .ok_or("missing output bindings")?,
+                &[],
+            );
+            pass.draw(0..3, 0..1);
+        }
+        if fxaa {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("preview-fxaa-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.fxaa_pipeline);
+            pass.set_bind_group(
+                0,
+                self.fxaa_bind_group
+                    .as_ref()
+                    .ok_or("missing FXAA bindings")?,
                 &[],
             );
             pass.draw(0..3, 0..1);
@@ -4602,17 +4701,19 @@ fn ao_pipeline(
     })
 }
 
-fn output_pipeline(
+/// A full-screen triangle writing the sRGB colour target.
+fn fullscreen_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
+    [vertex, fragment]: [&str; 2],
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("preview-output-pipeline"),
+        label: Some(fragment),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_output"),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
             buffers: &[],
         },
@@ -4624,7 +4725,7 @@ fn output_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_output"),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
