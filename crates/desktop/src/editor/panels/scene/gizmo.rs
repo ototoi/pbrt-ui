@@ -207,13 +207,14 @@ impl EditorPanel {
             return false;
         };
         let xy = Self::image_point(view.origin, view.scale, position);
+        // A keyed node's handles do not drag (the timeline would put it
+        // back on the next frame), so the press selects as usual.
+        if view.target.animated {
+            return false;
+        }
         let Some(handle) = view.gizmo.hit(&view.projector, xy) else {
             return false;
         };
-        // The timeline would put a keyed node back on the next frame.
-        if view.target.animated {
-            return true;
-        }
         let session = self.session.read(cx);
         let (Some(camera), image_size) = (session.view_camera, session.image_size) else {
             return false;
@@ -291,7 +292,7 @@ impl EditorPanel {
             return;
         }
         let hover = match self.gizmo_view(cx) {
-            Some(Ok(view)) => view
+            Some(Ok(view)) if !view.target.animated => view
                 .gizmo
                 .hit(
                     &view.projector,
@@ -453,10 +454,11 @@ impl EditorPanel {
                 } else {
                     base
                 };
-                let alpha = if matches!(handle, Handle::Plane(_)) {
-                    0x99
-                } else {
-                    0xff
+                let alpha = match (view.target.animated, handle) {
+                    // A keyed node's gizmo only shows where it is.
+                    (true, _) => 0x66,
+                    (false, Handle::Plane(_)) => 0x99,
+                    (false, _) => 0xff,
                 };
                 let color: Hsla = rgba((color << 8) | alpha).into();
                 match shape {

@@ -447,3 +447,84 @@ fn animation_node_world_follows_the_playhead_and_flags_keyed_nodes() {
     ));
     assert!(missing.error.is_some());
 }
+
+/// The gizmo draws a camera at `animation.node_world`, so it must report the
+/// world the Inspector does, mirror included. (A camera's transform parent
+/// is always root, so the gizmo never re-derives one from it.)
+#[test]
+fn node_world_matches_the_inspector_world_for_a_mirrored_camera() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("project");
+    let mut document = ProjectDocument::new_project("Camera mirror");
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let pose = Mat4::translation(1.0, 2.0, 3.0)
+        .compose(Mat4::rotation(30.0, 0.0, 1.0, 0.0))
+        .compose(Mat4::scale(-1.0, 1.0, 1.0));
+    let camera = Node::new(
+        "Camera",
+        NodeKind::Entity {
+            entity: EntityKind::Camera,
+            implementation: "perspective".into(),
+            parameters: vec![Parameter::floats("fov", [30.0])],
+            pose: Some(CameraPose {
+                start: pose.0,
+                end: pose.0,
+            }),
+        },
+    );
+    let camera_id = camera.id;
+    scene.options.push(camera_id);
+    scene.render_camera = Some(camera_id);
+    scene.nodes.insert(camera_id, camera);
+    document.scenes.insert(scene_id, std::sync::Arc::new(scene));
+    document.validate().unwrap();
+    let mut session = ProjectSession::new(document).unwrap();
+    let mut store = FolderStore::create_v4(
+        &path,
+        session.document().id,
+        "Camera mirror",
+        session.revision(),
+    )
+    .unwrap();
+    let receipt = store.save(&session.snapshot()).unwrap();
+    session.mark_saved(&receipt).unwrap();
+    drop(store);
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let state = call(&core, Method::ProjectGetState, json!({}));
+    let job = call(
+        &core,
+        Method::ProjectOpen,
+        json!({"path":path,"expected_current":state["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+
+    let details = call(
+        &core,
+        Method::ProjectGetNode,
+        json!({"project":current_project(&core),"node_id":camera_id}),
+    );
+    let transform = details["components"]
+        .as_array()
+        .or_else(|| details["node"]["components"].as_array())
+        .unwrap()
+        .iter()
+        .find(|component| component["kind"] == "transform")
+        .unwrap()
+        .clone();
+    assert_eq!(transform["local"]["parent"], "root");
+    let inspector: Vec<f64> = serde_json::from_value(transform["world"]["start"].clone()).unwrap();
+    let posed = call(
+        &core,
+        Method::AnimationNodeWorld,
+        json!({"project":current_project(&core),"node":camera_id}),
+    );
+    let posed: Vec<f64> = serde_json::from_value(posed["world"].clone()).unwrap();
+    for (a, b) in inspector.iter().zip(&posed) {
+        assert!(
+            (a - b).abs() < 1e-9,
+            "inspector {inspector:?} posed {posed:?}"
+        );
+    }
+}
