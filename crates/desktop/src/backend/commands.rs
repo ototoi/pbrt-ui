@@ -398,6 +398,21 @@ impl Display {
                     });
                     Ok(())
                 }
+                Command::NodeWorld { project, node_id } => {
+                    let world = request(
+                        &self.core,
+                        Method::AnimationNodeWorld,
+                        json!({"project":project,"node":node_id}),
+                    )
+                    .ok()
+                    .and_then(|value| serde_json::from_value(value).ok());
+                    let _ = self.tx.send(Update::NodeWorld {
+                        project,
+                        node_id,
+                        world,
+                    });
+                    Ok(())
+                }
                 Command::FollowCamera { project, node_id } => {
                     let result = (|| -> Result<(), String> {
                         let value = request_error(

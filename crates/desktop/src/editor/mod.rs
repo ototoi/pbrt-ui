@@ -190,6 +190,13 @@ struct Session {
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
     /// Viewport-only camera follow state (never saved or sent on the wire).
     pub(super) follow_camera: Option<project::NodeId>,
+    /// The selected node's world at the playhead (`node id`, the project
+    /// it was asked against, the answer), which the gizmo draws at.
+    pub(super) node_world: Option<(
+        String,
+        serde_json::Value,
+        protocol::commands::AnimationNodeWorld,
+    )>,
     /// Debounce for the follow-mode wheel/pinch commit.
     pub(super) follow_wheel: session::FollowWheelCommit,
     pub(super) follow_camera_label: Option<String>,

@@ -676,6 +676,64 @@ impl PreparedAnimation {
         self.fps
     }
 
+    /// Whether a track moves `id`'s own transform (translation, rotation or
+    /// scale), as opposed to only an ancestor's: a track on the node itself,
+    /// or one that replaces the transform nodes the node's local is made of
+    /// (a group's leading ones, an entity's preceding siblings).
+    pub fn transform_animated(&self, id: NodeId) -> bool {
+        let own = self.local_transform_nodes(id);
+        self.targets.iter().any(|target| {
+            (target.node == id || target.transform_ids.iter().any(|t| own.contains(t)))
+                && target.sources.iter().any(|source| {
+                    matches!(
+                        source.channel.property,
+                        AnimationProperty::Translation
+                            | AnimationProperty::Rotation
+                            | AnimationProperty::Scale
+                    )
+                })
+        })
+    }
+
+    /// The transform state nodes `id`'s local transform is made of.
+    fn local_transform_nodes(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(scene) = self.document.scene(Some(self.scene_id)) else {
+            return Vec::new();
+        };
+        let scope_children = |node: NodeId| match scene.nodes.get(&node).map(|node| &node.data) {
+            Some(NodeKind::Scope { children, .. }) => Some(children.as_slice()),
+            _ => None,
+        };
+        let is_state = |node: &NodeId| {
+            matches!(
+                scene.nodes.get(node).map(|node| &node.data),
+                Some(NodeKind::State { .. })
+            )
+        };
+        if let Some(children) = scope_children(id) {
+            return children
+                .iter()
+                .take_while(|c| is_state(c))
+                .copied()
+                .collect();
+        }
+        scene
+            .nodes
+            .keys()
+            .find_map(|parent| {
+                let children = scope_children(*parent)?;
+                let end = children.iter().position(|child| *child == id)?;
+                Some(
+                    children[..end]
+                        .iter()
+                        .filter(|c| is_state(c))
+                        .copied()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether any track keys a node's active flag.
     pub fn has_active_keys(&self) -> bool {
         self.targets.iter().any(|target| {

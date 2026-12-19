@@ -995,6 +995,13 @@ impl CoreState {
                     self.animation_camera(&p.project, project::NodeId(p.node))?
                 ))
             }
+            Method::AnimationNodeWorld => {
+                let p: protocol::commands::AnimationCameraParams = params(request)?;
+                Ok(json!(self.animation_node_world(
+                    &p.project,
+                    project::NodeId(p.node)
+                )?))
+            }
             Method::AnimationSelectTimeline => {
                 let p: protocol::commands::AnimationSelectTimelineParams = params(request)?;
                 Ok(json!(self.animation_select_timeline(

@@ -696,6 +696,7 @@ impl EditorPanel {
             Some(Ok(view)) => self.gizmo_paint_list(view),
             _ => Vec::new(),
         };
+        let animated = matches!(&gizmo, Some(Ok(view)) if view.target.animated);
         let gizmo_reason = match gizmo {
             Some(Err(reason)) => Some(reason),
             _ => None,
@@ -849,6 +850,7 @@ impl EditorPanel {
                         } else {
                             match gizmo_reason {
                                 Some(reason) => format!("No gizmo: {reason}"),
+                                None if animated => super::gizmo::ANIMATED_BY_TIMELINE.to_owned(),
                                 None => {
                                 let verb = match self.gizmo_tool {
                                     Tool::None => "W/E/R move/rotate/scale · click to select",

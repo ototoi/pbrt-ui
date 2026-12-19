@@ -242,6 +242,11 @@ fn prepares_once_and_samples_local_translation_against_unchanged_parent() {
     );
     assert_eq!(frame.world_from_node[&shape_id].0[3], 1.0);
     assert_eq!(frame.world_from_node[&still_id].0[7], 5.0);
+    // The gizmo's question: the keyed group and the shape whose local is
+    // the group's replaced transform both move; the static scope does not.
+    assert!(prepared.transform_animated(group_id));
+    assert!(prepared.transform_animated(shape_id));
+    assert!(!prepared.transform_animated(still_id));
 }
 
 fn one_shape_document() -> (ProjectDocument, SceneId, NodeId) {

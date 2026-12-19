@@ -76,6 +76,7 @@ def generate():
     parameter_schemas.update({
         'animation.state': obj({'project': project_ref}, ['project']),
         'animation.camera': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
+        'animation.node_world': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
         'animation.play': obj({'project': project_ref, 'loop': {'type': 'boolean', 'default': False}}, ['project']),

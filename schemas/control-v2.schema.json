@@ -602,6 +602,41 @@
       ],
       "additionalProperties": false
     },
+    "params.animation.node_world": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "object",
+          "properties": {
+            "project_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/counter"
+            },
+            "activation": {
+              "$ref": "#/$defs/counter"
+            }
+          },
+          "required": [
+            "project_id",
+            "revision",
+            "activation"
+          ],
+          "additionalProperties": false
+        },
+        "node": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "project",
+        "node"
+      ],
+      "additionalProperties": false
+    },
     "params.animation.select_timeline": {
       "type": "object",
       "properties": {
@@ -6319,6 +6354,32 @@
             },
             "params": {
               "$ref": "#/$defs/params.animation.camera"
+            }
+          },
+          "required": [
+            "protocol",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "2"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "method": {
+              "const": "animation.node_world"
+            },
+            "params": {
+              "$ref": "#/$defs/params.animation.node_world"
             }
           },
           "required": [

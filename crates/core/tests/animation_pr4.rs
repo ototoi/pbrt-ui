@@ -416,3 +416,34 @@ fn set_animator_crosses_the_wire_and_rebinds_the_camera() {
         "{state}"
     );
 }
+
+#[test]
+fn animation_node_world_follows_the_playhead_and_flags_keyed_nodes() {
+    let fixture = fixture();
+    let node_world = |fixture: &Fixture| {
+        call(
+            &fixture.core,
+            Method::AnimationNodeWorld,
+            json!({"project":current_project(&fixture.core),"node":fixture.camera}),
+        )
+    };
+    let still = node_world(&fixture);
+    assert_eq!(still["animated"], false, "no timeline: nothing animates");
+    select(&fixture);
+    call(
+        &fixture.core,
+        Method::AnimationSeek,
+        json!({"project":current_project(&fixture.core),"time_seconds":0.5}),
+    );
+    let posed = node_world(&fixture);
+    assert_eq!(posed["animated"], true, "{posed}");
+    assert_eq!(posed["time_seconds"], 0.5);
+    assert_eq!(posed["pose_generation"], 2);
+    assert_ne!(posed["world"], still["world"], "the keyed camera moved");
+
+    let missing = fixture.core.request(request(
+        Method::AnimationNodeWorld,
+        json!({"project":current_project(&fixture.core),"node":uuid::Uuid::new_v4()}),
+    ));
+    assert!(missing.error.is_some());
+}

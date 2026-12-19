@@ -15,6 +15,9 @@ use scene_view::preview::light_gizmo as light_wireframe;
 
 /// Handle length in screen pixels.
 const LENGTH: f64 = 90.;
+/// Why a keyed node's gizmo does not drag.
+pub(super) const ANIMATED_BY_TIMELINE: &str =
+    "Animated by the timeline · edit its keys in the Timeline";
 /// The light wire-frame uses one warm yellow colour,
 /// thinner than the gizmo's handles. A dragged or hovered spot handle
 /// takes the lighter `LIGHT_HIGHLIGHT`, like the gizmo's hover.
@@ -130,6 +133,9 @@ impl EditorPanel {
             Ok(target) => target,
             Err(reason) => return Some(Err(reason)),
         };
+        if let Some(posed) = session.posed_world(&target.node_id, &target.project) {
+            target.posed(project::math::Mat4(posed.world), posed.animated);
+        }
         if let Some(reason) = target.tool_error(self.gizmo_tool) {
             return Some(Err(reason.into()));
         }
@@ -204,6 +210,10 @@ impl EditorPanel {
         let Some(handle) = view.gizmo.hit(&view.projector, xy) else {
             return false;
         };
+        // The timeline would put a keyed node back on the next frame.
+        if view.target.animated {
+            return true;
+        }
         let session = self.session.read(cx);
         let (Some(camera), image_size) = (session.view_camera, session.image_size) else {
             return false;
@@ -503,7 +513,12 @@ impl EditorPanel {
         if !details["node"]["node_id"].is_string() {
             return None;
         }
-        let light = crate::editor::light_gizmo::light(details)?;
+        let mut light = crate::editor::light_gizmo::light(details)?;
+        if let Some(posed) = session.posed_world(&light.target.node_id, &light.target.project) {
+            light
+                .target
+                .posed(project::math::Mat4(posed.world), posed.animated);
+        }
         // The Inspector refreshes after an edit; drawing the stale values
         // would lag the scene the preview shows.
         if light.target.project != session.project_value() {
