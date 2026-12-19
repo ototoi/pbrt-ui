@@ -1638,11 +1638,12 @@ impl Session {
     pub(crate) fn posed_world(
         &self,
         node_id: &str,
-        project: &serde_json::Value,
     ) -> Option<&protocol::commands::AnimationNodeWorld> {
         self.animation_state.as_ref()?.timeline?;
-        let (node, asked, world) = self.node_world.as_ref()?;
-        (node == node_id && asked["revision"] == project["revision"]).then_some(world)
+        // Kept across a revision until the new pose arrives, like the one
+        // frame of lag playback already has.
+        let (node, _, world) = self.node_world.as_ref()?;
+        (node == node_id).then_some(world)
     }
 
     /// One node key edit against the selected timeline.
@@ -2523,6 +2524,10 @@ impl Session {
                                                 previous.as_ref(),
                                                 &parsed,
                                             );
+                                            let pose_changed = previous.as_ref().is_none_or(|old| {
+                                                old.pose_generation != parsed.pose_generation
+                                                    || old.project.revision != parsed.project.revision
+                                            });
                                             for line in new_animation_diagnostic_lines(
                                                 previous.as_ref(),
                                                 &parsed,
@@ -2567,7 +2572,7 @@ impl Session {
                                                 let project = state["project"].clone();
                                                 this.query_follow_camera_at(project, cx);
                                             }
-                                            if follow_needs_query(true, previous.as_ref(), this.animation_state.as_ref().expect("just set")) {
+                                            if pose_changed {
                                                 this.query_node_world_at(state["project"].clone(), cx);
                                             }
                                         }

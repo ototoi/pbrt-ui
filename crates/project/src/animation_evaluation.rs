@@ -177,6 +177,18 @@ pub struct PreparedAnimation {
     diagnostics: Vec<AnimationDiagnostic>,
     timeline_duration: f64,
     fps: u32,
+    last_sample: LastSample,
+}
+
+/// The last [`PreparedAnimation::sample`], so the preview and the gizmo
+/// asking for the same playhead evaluate the scene once.
+#[derive(Debug, Default)]
+struct LastSample(std::sync::Mutex<Option<(u64, FramePose)>>);
+
+impl Clone for LastSample {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 pub type BindingNodeInfo = (NodeId, String, bool);
@@ -499,6 +511,7 @@ impl PreparedAnimation {
             diagnostics,
             timeline_duration: timeline.duration_seconds,
             fps: timeline.fps.max(1),
+            last_sample: LastSample::default(),
         }
         .with_target_diagnostics()
     }
@@ -519,6 +532,7 @@ impl PreparedAnimation {
             diagnostics,
             timeline_duration: timeline.duration_seconds,
             fps: timeline.fps.max(1),
+            last_sample: LastSample::default(),
         }
     }
 
@@ -745,7 +759,14 @@ impl PreparedAnimation {
     }
 
     pub fn sample(&self, time_seconds: f64) -> FramePose {
-        self.evaluate_sample(time_seconds).0
+        let key = time_seconds.to_bits();
+        let mut last = self.last_sample.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, frame)) = last.as_ref().filter(|(bits, _)| *bits == key) {
+            return frame.clone();
+        }
+        let frame = self.evaluate_sample(time_seconds).0;
+        *last = Some((key, frame.clone()));
+        frame
     }
 
     /// The same evaluation as [`Self::sample`], arranged for PBRT export:

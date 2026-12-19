@@ -133,7 +133,7 @@ impl EditorPanel {
             Ok(target) => target,
             Err(reason) => return Some(Err(reason)),
         };
-        if let Some(posed) = session.posed_world(&target.node_id, &target.project) {
+        if let Some(posed) = session.posed_world(&target.node_id) {
             target.posed(project::math::Mat4(posed.world), posed.animated);
         }
         if let Some(reason) = target.tool_error(self.gizmo_tool) {
@@ -516,7 +516,7 @@ impl EditorPanel {
             return None;
         }
         let mut light = crate::editor::light_gizmo::light(details)?;
-        if let Some(posed) = session.posed_world(&light.target.node_id, &light.target.project) {
+        if let Some(posed) = session.posed_world(&light.target.node_id) {
             light
                 .target
                 .posed(project::math::Mat4(posed.world), posed.animated);
