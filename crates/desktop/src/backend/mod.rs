@@ -145,6 +145,11 @@ pub enum Command {
         project: Value,
         timeline: String,
     },
+    /// Read the selected node's world at the playhead, for the gizmo.
+    NodeWorld {
+        project: Value,
+        node_id: String,
+    },
     /// Follow mode: read the camera's current evaluated pose and frame the
     /// viewport through it, preserving the camera's roll.
     FollowCamera {
@@ -622,6 +627,12 @@ pub enum Update {
         /// The payload, the file names of the clips it places, and the clip
         /// payloads the key markers read.
         payload: Result<AnimationTimelinePayload, String>,
+    },
+    /// The answer to `Command::NodeWorld`: `None` when the core refused.
+    NodeWorld {
+        project: Value,
+        node_id: String,
+        world: Option<protocol::commands::AnimationNodeWorld>,
     },
     /// A follow query failed (the camera was deleted or is not a camera);
     /// the editor stops following the node.

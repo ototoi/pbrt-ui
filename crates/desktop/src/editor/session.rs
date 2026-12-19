@@ -1617,6 +1617,35 @@ impl Session {
         );
     }
 
+    /// Ask for the selected node's world at the playhead while a timeline
+    /// is selected; without one the gizmo keeps the Inspector's world.
+    fn query_node_world_at(&mut self, project: serde_json::Value, cx: &mut Context<Self>) {
+        let timeline = self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.timeline.is_some());
+        match self.selected_project_node.clone() {
+            Some(node_id) if timeline && project.is_object() => {
+                self.send(Command::NodeWorld { project, node_id }, cx)
+            }
+            _ => self.node_world = None,
+        }
+    }
+
+    /// The selected node's world at the playhead, if the last answer is
+    /// for `node_id` and `project`. During playback it may be one pose
+    /// behind; falling back to the authored world instead would flicker.
+    pub(crate) fn posed_world(
+        &self,
+        node_id: &str,
+    ) -> Option<&protocol::commands::AnimationNodeWorld> {
+        self.animation_state.as_ref()?.timeline?;
+        // Kept across a revision until the new pose arrives, like the one
+        // frame of lag playback already has.
+        let (node, _, world) = self.node_world.as_ref()?;
+        (node == node_id).then_some(world)
+    }
+
     /// One node key edit against the selected timeline.
     pub(super) fn key_operation(
         &mut self,
@@ -2429,6 +2458,8 @@ impl Session {
                                     this.selected_project_node =
                                         inspector["node"]["node_id"].as_str().map(str::to_owned);
                                     this.project_inspector = inspector;
+                                    let project = this.project_value();
+                                    this.query_node_world_at(project, cx);
                                 }
                                 Update::ProjectDeselected => {
                                     // An Inspector answer queued before the
@@ -2493,6 +2524,10 @@ impl Session {
                                                 previous.as_ref(),
                                                 &parsed,
                                             );
+                                            let pose_changed = previous.as_ref().is_none_or(|old| {
+                                                old.pose_generation != parsed.pose_generation
+                                                    || old.project.revision != parsed.project.revision
+                                            });
                                             for line in new_animation_diagnostic_lines(
                                                 previous.as_ref(),
                                                 &parsed,
@@ -2536,6 +2571,9 @@ impl Session {
                                             if follow_changed {
                                                 let project = state["project"].clone();
                                                 this.query_follow_camera_at(project, cx);
+                                            }
+                                            if pose_changed {
+                                                this.query_node_world_at(state["project"].clone(), cx);
                                             }
                                         }
                                         if seek {
@@ -2604,6 +2642,13 @@ impl Session {
                                             serde_json::from_value(project["revision"].clone())
                                                 .ok();
                                     }
+                                }
+                                Update::NodeWorld {
+                                    project,
+                                    node_id,
+                                    world,
+                                } => {
+                                    this.node_world = world.map(|world| (node_id, project, world));
                                 }
                                 Update::FollowCameraLost { node } => {
                                     if this
@@ -3075,6 +3120,7 @@ impl Session {
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
+            node_world: None,
             follow_wheel: FollowWheelCommit::default(),
             follow_camera_label: None,
             animation_scrub_pending: None,

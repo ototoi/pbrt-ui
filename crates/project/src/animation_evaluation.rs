@@ -177,6 +177,18 @@ pub struct PreparedAnimation {
     diagnostics: Vec<AnimationDiagnostic>,
     timeline_duration: f64,
     fps: u32,
+    last_sample: LastSample,
+}
+
+/// The last [`PreparedAnimation::sample`], so the preview and the gizmo
+/// asking for the same playhead evaluate the scene once.
+#[derive(Debug, Default)]
+struct LastSample(std::sync::Mutex<Option<(u64, FramePose)>>);
+
+impl Clone for LastSample {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 pub type BindingNodeInfo = (NodeId, String, bool);
@@ -499,6 +511,7 @@ impl PreparedAnimation {
             diagnostics,
             timeline_duration: timeline.duration_seconds,
             fps: timeline.fps.max(1),
+            last_sample: LastSample::default(),
         }
         .with_target_diagnostics()
     }
@@ -519,6 +532,7 @@ impl PreparedAnimation {
             diagnostics,
             timeline_duration: timeline.duration_seconds,
             fps: timeline.fps.max(1),
+            last_sample: LastSample::default(),
         }
     }
 
@@ -676,6 +690,64 @@ impl PreparedAnimation {
         self.fps
     }
 
+    /// Whether a track moves `id`'s own transform (translation, rotation or
+    /// scale), as opposed to only an ancestor's: a track on the node itself,
+    /// or one that replaces the transform nodes the node's local is made of
+    /// (a group's leading ones, an entity's preceding siblings).
+    pub fn transform_animated(&self, id: NodeId) -> bool {
+        let own = self.local_transform_nodes(id);
+        self.targets.iter().any(|target| {
+            (target.node == id || target.transform_ids.iter().any(|t| own.contains(t)))
+                && target.sources.iter().any(|source| {
+                    matches!(
+                        source.channel.property,
+                        AnimationProperty::Translation
+                            | AnimationProperty::Rotation
+                            | AnimationProperty::Scale
+                    )
+                })
+        })
+    }
+
+    /// The transform state nodes `id`'s local transform is made of.
+    fn local_transform_nodes(&self, id: NodeId) -> Vec<NodeId> {
+        let Some(scene) = self.document.scene(Some(self.scene_id)) else {
+            return Vec::new();
+        };
+        let scope_children = |node: NodeId| match scene.nodes.get(&node).map(|node| &node.data) {
+            Some(NodeKind::Scope { children, .. }) => Some(children.as_slice()),
+            _ => None,
+        };
+        let is_state = |node: &NodeId| {
+            matches!(
+                scene.nodes.get(node).map(|node| &node.data),
+                Some(NodeKind::State { .. })
+            )
+        };
+        if let Some(children) = scope_children(id) {
+            return children
+                .iter()
+                .take_while(|c| is_state(c))
+                .copied()
+                .collect();
+        }
+        scene
+            .nodes
+            .keys()
+            .find_map(|parent| {
+                let children = scope_children(*parent)?;
+                let end = children.iter().position(|child| *child == id)?;
+                Some(
+                    children[..end]
+                        .iter()
+                        .filter(|c| is_state(c))
+                        .copied()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether any track keys a node's active flag.
     pub fn has_active_keys(&self) -> bool {
         self.targets.iter().any(|target| {
@@ -687,7 +759,14 @@ impl PreparedAnimation {
     }
 
     pub fn sample(&self, time_seconds: f64) -> FramePose {
-        self.evaluate_sample(time_seconds).0
+        let key = time_seconds.to_bits();
+        let mut last = self.last_sample.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, frame)) = last.as_ref().filter(|(bits, _)| *bits == key) {
+            return frame.clone();
+        }
+        let frame = self.evaluate_sample(time_seconds).0;
+        *last = Some((key, frame.clone()));
+        frame
     }
 
     /// The same evaluation as [`Self::sample`], arranged for PBRT export:

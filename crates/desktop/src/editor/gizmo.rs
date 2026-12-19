@@ -23,6 +23,12 @@ pub struct Target {
     /// right-handed scenes, so their drags use the matrix path and the
     /// scale tool is refused.
     pub camera: bool,
+    /// The node's own local matrix under a non-root parent, to re-derive
+    /// `parent` from a posed world.
+    pub local: Option<Mat4>,
+    /// A timeline track moves this node's own transform: the gizmo shows
+    /// where it is but does not drag it.
+    pub animated: bool,
 }
 
 /// The selected node as a gizmo target, or why it has no gizmo.
@@ -71,6 +77,8 @@ pub fn target(details: &Value) -> Result<Target, String> {
         // the existing matrix path for all its edits.
         trs: (!camera && local["trs"].is_object()).then(|| local["trs"].clone()),
         camera,
+        local: (local["parent"] != "root").then_some(local_matrix),
+        animated: false,
     })
 }
 
@@ -84,6 +92,16 @@ fn matrix(value: &Value) -> Option<Mat4> {
 }
 
 impl Target {
+    /// Draw at `world`, the node's pose at the playhead. The local matrix is
+    /// the authored one, so the parent follows the posed world.
+    pub fn posed(&mut self, world: Mat4, animated: bool) {
+        if let Some(inverse_local) = self.local.and_then(inverse) {
+            self.parent = world.compose(inverse_local);
+        }
+        self.world = world;
+        self.animated = animated;
+    }
+
     /// Why `tool` cannot drag this target, if it cannot. Cameras move and
     /// rotate but never scale.
     pub fn tool_error(&self, tool: Tool) -> Option<&'static str> {
@@ -384,5 +402,25 @@ mod tests {
         let pivot_mode = target.delta_matrix(drag);
         target.pivot = Some([90., -40., 12.]);
         assert_eq!(pivot_mode, target.delta_matrix(drag));
+    }
+
+    #[test]
+    fn a_posed_world_moves_the_gizmo_and_the_parent_it_commits_against() {
+        let local = Mat4::translation(1., 0., 0.);
+        let authored_parent = Mat4::translation(0., 5., 0.);
+        let world = authored_parent.compose(local);
+        let mut t = target(&details(world, local, "group", Value::Null)).unwrap();
+        // The parent group is keyed to x = 10 at the playhead.
+        let posed_parent = Mat4::translation(10., 5., 0.);
+        t.posed(posed_parent.compose(local), false);
+        assert_eq!(t.origin(), [11., 5., 0.]);
+        assert_eq!(t.parent, posed_parent);
+        assert!(!t.animated);
+
+        // A root node keeps the identity parent; a keyed one is flagged.
+        let mut root = target(&details(world, world, "root", Value::Null)).unwrap();
+        root.posed(Mat4::translation(3., 0., 0.), true);
+        assert_eq!(root.parent, Mat4::identity());
+        assert!(root.animated);
     }
 }

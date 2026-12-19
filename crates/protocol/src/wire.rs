@@ -148,6 +148,8 @@ pub enum Method {
     AnimationState,
     #[serde(rename = "animation.camera")]
     AnimationCamera,
+    #[serde(rename = "animation.node_world")]
+    AnimationNodeWorld,
     #[serde(rename = "animation.select_timeline")]
     AnimationSelectTimeline,
     #[serde(rename = "animation.seek")]
