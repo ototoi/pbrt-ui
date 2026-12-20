@@ -28,6 +28,8 @@ pub(super) struct Mesh {
     pub(super) triangles: wgpu::Buffer,
     /// Wireframe edges, built the first time Wireframe draws the mesh.
     pub(super) lines: Option<wgpu::Buffer>,
+    /// The edge buffer could not be allocated; Wireframe skips the mesh.
+    lines_failed: bool,
     pub(super) triangle_count: u32,
     pub(super) line_count: u32,
     pub(super) extent: [f64; 3],
@@ -49,9 +51,10 @@ impl Mesh {
     /// Build the wireframe edge buffer once; `None` when it would not fit
     /// one GPU buffer.
     pub(super) fn ensure_lines(&mut self, device: &wgpu::Device) -> Option<&wgpu::Buffer> {
-        if self.lines.is_none() {
+        if self.lines.is_none() && !self.lines_failed {
             let bytes = self.line_count as u64 * 4;
             if bytes > device.limits().max_buffer_size {
+                self.lines_failed = true;
                 return None;
             }
             let lines = self
@@ -61,22 +64,30 @@ impl Mesh {
                 .iter()
                 .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
                 .collect::<Vec<_>>();
-            self.lines = Some(
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("preview-mesh-lines"),
-                    contents: if lines.is_empty() {
-                        &[0; 4]
-                    } else {
-                        bytemuck::cast_slice(&lines)
-                    },
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-            );
+            let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("preview-mesh-lines"),
+                contents: if lines.is_empty() {
+                    &[0; 4]
+                } else {
+                    bytemuck::cast_slice(&lines)
+                },
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            if pollster::block_on(scope.pop()).is_some() {
+                self.lines_failed = true;
+            } else {
+                self.lines = Some(buffer);
+            }
         }
         self.lines.as_ref()
     }
 
     pub(super) fn validate_deformed(&self, data: &DeformedMesh) -> Result<(), String> {
+        // A proxy box stays a box in every pose.
+        if self.proxy {
+            return Ok(());
+        }
         if data.positions.len() != self.base_vertices.len() {
             return Err("deformed vertex count does not match the mesh".into());
         }
@@ -99,6 +110,9 @@ impl Mesh {
     /// change, UVs, index buffers and pick ids stay exactly as they were.
     pub(super) fn apply_deformed(&mut self, queue: &wgpu::Queue, data: &DeformedMesh) {
         debug_assert!(self.validate_deformed(data).is_ok());
+        if self.proxy {
+            return;
+        }
         let generated;
         let normals = if data.normals.is_empty() {
             generated = generated_normals(&data.positions, &self.triangle_indices);
@@ -348,6 +362,30 @@ impl PreparedMesh {
             .ok_or_else(|| format!("missing geometry blob {}", record.blob))?;
         check_blob_header(blob)?;
         let positions = read_f32x3_array(blob, &record.positions)?;
+        // The same source checks as `read`, so a malformed mesh is refused
+        // whether or not it fits.
+        let triangles = read_indices(blob, &record.indices)?;
+        if triangles.len() % 3 != 0 || triangles.iter().any(|i| *i as usize >= positions.len()) {
+            return Err(format!(
+                "mesh {} has invalid triangle indices",
+                record.mesh_id
+            ));
+        }
+        if let Some(uvs) = &record.uv
+            && (uvs.count != record.positions.count
+                || read_f32x2_array(blob, uvs)?.len() != positions.len())
+        {
+            return Err("preview uv count does not match positions".into());
+        }
+        if let Some(normals) = &record.normals {
+            let normals = read_f32x3_array(blob, normals)?;
+            if normals.len() != positions.len() {
+                return Err("preview normal count does not match positions".into());
+            }
+            if normals.iter().flatten().any(|n| !n.is_finite()) {
+                return Err("preview mesh contains nonfinite values".into());
+            }
+        }
         let (low, high) =
             positions
                 .iter()
@@ -422,6 +460,7 @@ impl PreparedMesh {
                 wgpu::BufferUsages::INDEX,
             ),
             lines: None,
+            lines_failed: false,
             triangle_count: self.triangles.len() as u32,
             line_count: self.triangles.len() as u32 * 2,
             extent: self.extent,
@@ -495,6 +534,14 @@ mod tests {
             let face = proxy.vertices[t[0] as usize].normal.map(f64::from);
             assert!(n.iter().zip(face).map(|(x, y)| x * y).sum::<f64>() > 0.);
         }
+    }
+
+    #[test]
+    fn a_malformed_mesh_is_refused_even_as_a_box() {
+        let (mut record, blobs) = record();
+        record.positions.count = 2;
+        let error = PreparedMesh::bounding_box(&record, &blobs).err().unwrap();
+        assert!(error.contains("invalid triangle indices"), "{error}");
     }
 
     #[test]

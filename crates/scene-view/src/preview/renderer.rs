@@ -1717,6 +1717,9 @@ impl PreviewRenderer {
         let mut geometry_changed = false;
         let mut changed_emitters = Vec::new();
         for (id, mesh) in &mut scene.meshes {
+            if mesh.proxy {
+                continue;
+            }
             if let Some(data) = deformed.get(id) {
                 mesh.apply_deformed(queue, data);
                 geometry_changed = true;
