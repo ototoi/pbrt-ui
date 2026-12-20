@@ -58,6 +58,7 @@ mod shader_tests {
         );
         validates(super::lit::pipeline::SHADOW_WGSL, "shadow pass WGSL");
         validates(include_str!("preview/lit/output.wgsl"), "output WGSL");
+        validates(include_str!("preview/fxaa.wgsl"), "FXAA WGSL");
         validates(
             include_str!("preview/lit/environment_prefilter.wgsl"),
             "environment prefilter WGSL",

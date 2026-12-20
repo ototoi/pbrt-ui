@@ -223,6 +223,7 @@ fn transparent_draws_receive_no_ao() {
         let scene = scene_parse::parse_scene(path, scene_parse::ParseOptions::default()).unwrap();
         let camera = ViewerCamera::from_manifest(&scene.manifest, WIDTH as f64 / HEIGHT as f64);
         let mut renderer = PreviewRenderer::new().unwrap();
+        renderer.set_fxaa(false);
         renderer
             .upload_scene(&scene.manifest, &scene.blobs)
             .unwrap();
