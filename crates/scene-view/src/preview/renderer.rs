@@ -20,7 +20,7 @@ mod tests {
     }
 }
 
-use super::mesh::{MAX_UPLOAD_BYTES, Mesh, PreparedMesh, Vertex, validate_draws};
+use super::mesh::{MAX_UPLOAD_BYTES, Mesh, OVER_BUDGET, PreparedMesh, Vertex, validate_draws};
 use super::targets::Targets;
 
 #[repr(C)]
@@ -1806,19 +1806,25 @@ impl PreviewRenderer {
                 .as_ref()
                 .filter(|_| reuse)
                 .and_then(|scene| scene.meshes.get(&record.mesh_id))
-                .filter(|mesh| mesh.edition == edition);
+                // A proxy is read again: the budget may have room now.
+                .filter(|mesh| mesh.edition == edition && !mesh.proxy);
             if let Some(mesh) = cached {
                 bytes = bytes
                     .checked_add(mesh.bytes)
                     .ok_or("preview mesh size overflow")?;
                 meshes.insert(record.mesh_id, mesh.clone());
             } else {
-                let mesh = PreparedMesh::read(
+                let mesh = match PreparedMesh::read(
                     record,
                     blobs,
                     self.device.limits().max_buffer_size,
                     MAX_UPLOAD_BYTES.saturating_sub(bytes),
-                )?;
+                ) {
+                    Err(error) if error == OVER_BUDGET => {
+                        PreparedMesh::bounding_box(record, blobs)?
+                    }
+                    mesh => mesh?,
+                };
                 bytes = bytes
                     .checked_add(mesh.bytes)
                     .ok_or("preview mesh size overflow")?;
@@ -1845,7 +1851,7 @@ impl PreviewRenderer {
             self.prepare_environment(&manifest.lights, &manifest.blobs, blobs)?;
         timings.environment = started.elapsed();
         let started = Instant::now();
-        let lit = lit::evaluate_with_lit_environment(
+        let mut lit = lit::evaluate_with_lit_environment(
             manifest,
             blobs,
             lit::MAX_TEXTURES,
@@ -1854,6 +1860,17 @@ impl PreviewRenderer {
             environment.summary(),
             environment.notes.clone(),
         );
+        let proxies = meshes.values().filter(|mesh| mesh.proxy).count();
+        if proxies > 0 {
+            // shortcut: reported through the Lit notes the Console already shows; give it its own status if users miss it.
+            lit.notes.push(lit::LitNote {
+                reason: format!(
+                    "{proxies} meshes exceed the preview memory limit and are drawn as bounding boxes"
+                ),
+                material: None,
+                draws: 0,
+            });
+        }
         timings.lit_evaluate = started.elapsed();
         // Lit texture uploads run when a render first needs them.
         let pending = self.pending_lit_stage(&lit, manifest, blobs);
@@ -3337,6 +3354,15 @@ impl PreviewRenderer {
         if lit_mode {
             self.run_pending_lit_textures()?;
         }
+        // Wireframe edges are built on first use, so the other modes do not
+        // hold them on the GPU.
+        if mode == PreviewMode::Wireframe
+            && let Some(scene) = self.scene.as_mut()
+        {
+            for mesh in scene.meshes.values_mut() {
+                mesh.ensure_lines(&self.device);
+            }
+        }
         let mut view = view(camera, width, height, mode)?;
         // Shadow layout for Lit; maps are re-rendered only when the scene,
         // its placements or the shadowed lights change, never for the camera.
@@ -3949,23 +3975,19 @@ impl PreviewRenderer {
                     continue;
                 }
                 let mesh = &scene.meshes[&draw.mesh_id];
-                let count = if wire {
-                    mesh.line_count
+                let (count, indices) = if wire {
+                    match &mesh.lines {
+                        Some(lines) => (mesh.line_count, lines),
+                        None => continue,
+                    }
                 } else {
-                    mesh.triangle_count
+                    (mesh.triangle_count, &mesh.triangles)
                 };
                 if count == 0 {
                     continue;
                 }
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(
-                    if wire {
-                        mesh.lines.slice(..)
-                    } else {
-                        mesh.triangles.slice(..)
-                    },
-                    wgpu::IndexFormat::Uint32,
-                );
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
             }
             if lit_mode && !debug_albedo {
