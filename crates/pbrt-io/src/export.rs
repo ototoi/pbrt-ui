@@ -147,6 +147,8 @@ impl<'a> SequenceExport<'a> {
                 sequence: Some(&overrides),
                 asset_paths: Some(&self.source_paths),
                 deformed_meshes: &deformed_meshes,
+                shared: Default::default(),
+                defining: Default::default(),
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -628,6 +630,8 @@ pub fn export_project_as(
                 sequence: overrides.as_ref(),
                 asset_paths: None,
                 deformed_meshes: &deformed_meshes,
+                shared: Default::default(),
+                defining: Default::default(),
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -1383,6 +1387,8 @@ pub fn program_from_project(
         sequence: None,
         asset_paths: None,
         deformed_meshes: &BTreeMap::new(),
+        shared: Default::default(),
+        defining: Default::default(),
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();
