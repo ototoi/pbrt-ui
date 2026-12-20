@@ -113,15 +113,15 @@ const HEADER_96: &str = "Film \"rgb\" \"integer xresolution\" 96 \"integer yreso
 fn render(source: &str) -> (scene_parse::PreviewGeometry, scene_view::PreviewFrame) {
     let scene = parsed(source);
     let camera = ViewerCamera::from_manifest(&scene.manifest, 1.0);
-    let frame = scene_view::render_preview(
-        &scene.manifest,
-        &scene.blobs,
-        camera,
-        96,
-        96,
-        PreviewMode::Lit,
-    )
-    .unwrap();
+    // FXAA would blend the shadow edges these tests measure.
+    let mut renderer = scene_view::PreviewRenderer::new().unwrap();
+    renderer.set_fxaa(false);
+    renderer
+        .upload_scene(&scene.manifest, &scene.blobs)
+        .unwrap();
+    let frame = renderer
+        .render(camera, 96, 96, PreviewMode::Lit, 0.)
+        .unwrap();
     (scene, frame)
 }
 
