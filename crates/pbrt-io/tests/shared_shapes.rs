@@ -78,3 +78,66 @@ fn repeated_shapes_export_as_one_object() {
         .count();
     assert_eq!(instances, 2);
 }
+
+/// Mirrored placements and reversed orientation are different objects; the
+/// reversed one carries ReverseOrientation inside its definition.
+#[test]
+fn mirrored_and_reversed_shapes_are_separate_objects() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("tri.ply"), PLY).unwrap();
+    let place = |state: &str| {
+        format!(
+            "AttributeBegin\n{state}\nShape \"plymesh\" \"string filename\" [\"tri.ply\"]\nAttributeEnd\n"
+        )
+    };
+    let mut scene = String::from("WorldBegin\n");
+    for state in [
+        "Translate 0 0 0",
+        "Translate 2 0 0",
+        "Scale -1 1 1",
+        "Translate 4 0 0\nScale -1 1 1",
+        "ReverseOrientation",
+        "Translate 6 0 0\nReverseOrientation",
+    ] {
+        scene.push_str(&place(state));
+    }
+    fs::write(home.path().join("scene.pbrt"), scene).unwrap();
+    let (store, session) = import_project(
+        &home.path().join("scene.pbrt"),
+        &home.path().join("project"),
+        &Default::default(),
+        || false,
+    )
+    .unwrap();
+    let scene = export_project(
+        &session.snapshot(),
+        &store,
+        &home.path().join("export"),
+        None,
+        || false,
+    )
+    .unwrap();
+    let text = fs::read_to_string(&scene).unwrap();
+    assert_eq!(count(&text, "ObjectBegin"), 3, "{text}");
+    assert_eq!(count(&text, "ObjectInstance"), 6, "{text}");
+    let objects = text
+        .split("ObjectBegin")
+        .skip(1)
+        .map(|block| block.split("ObjectEnd").next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        objects
+            .iter()
+            .filter(|block| block.contains("ReverseOrientation"))
+            .count(),
+        1,
+        "{text}"
+    );
+    // Definitions are written at identity: no transform inside a block.
+    assert!(
+        objects
+            .iter()
+            .all(|block| !block.contains("Transform") && !block.contains("Scale")),
+        "{text}"
+    );
+}
