@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use wgpu::util::DeviceExt;
 
 pub(super) const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// `PreparedMesh::read`'s error when the mesh does not fit the budget left;
+/// the caller then shows the mesh as its bounding box.
+pub(super) const OVER_BUDGET: &str = "preview mesh exceeds the GPU upload limit";
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -23,13 +26,18 @@ pub(super) struct Mesh {
     pub(super) edition: u64,
     pub(super) vertices: wgpu::Buffer,
     pub(super) triangles: wgpu::Buffer,
-    pub(super) lines: wgpu::Buffer,
+    /// Wireframe edges, built the first time Wireframe draws the mesh.
+    pub(super) lines: Option<wgpu::Buffer>,
+    /// The edge buffer could not be allocated; Wireframe skips the mesh.
+    lines_failed: bool,
     pub(super) triangle_count: u32,
     pub(super) line_count: u32,
     pub(super) extent: [f64; 3],
     /// Center of the mesh-local bounding box, for sorting glass by depth.
     pub(super) center: [f64; 3],
     pub(super) bytes: u64,
+    /// Drawn as its bounding box: the mesh did not fit the upload budget.
+    pub(super) proxy: bool,
     /// Bind-pose vertices and bounds, kept so a frame can rewrite the
     /// existing buffer for skinning and restore it when the pose goes back.
     base_vertices: Vec<Vertex>,
@@ -40,7 +48,46 @@ pub(super) struct Mesh {
 }
 
 impl Mesh {
+    /// Build the wireframe edge buffer once; `None` when it would not fit
+    /// one GPU buffer.
+    pub(super) fn ensure_lines(&mut self, device: &wgpu::Device) -> Option<&wgpu::Buffer> {
+        if self.lines.is_none() && !self.lines_failed {
+            let bytes = self.line_count as u64 * 4;
+            if bytes > device.limits().max_buffer_size {
+                self.lines_failed = true;
+                return None;
+            }
+            let lines = self
+                .triangle_indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
+                .collect::<Vec<_>>();
+            let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("preview-mesh-lines"),
+                contents: if lines.is_empty() {
+                    &[0; 4]
+                } else {
+                    bytemuck::cast_slice(&lines)
+                },
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            if pollster::block_on(scope.pop()).is_some() {
+                self.lines_failed = true;
+            } else {
+                self.lines = Some(buffer);
+            }
+        }
+        self.lines.as_ref()
+    }
+
     pub(super) fn validate_deformed(&self, data: &DeformedMesh) -> Result<(), String> {
+        // A proxy box stays a box in every pose.
+        if self.proxy {
+            return Ok(());
+        }
         if data.positions.len() != self.base_vertices.len() {
             return Err("deformed vertex count does not match the mesh".into());
         }
@@ -63,6 +110,9 @@ impl Mesh {
     /// change, UVs, index buffers and pick ids stay exactly as they were.
     pub(super) fn apply_deformed(&mut self, queue: &wgpu::Queue, data: &DeformedMesh) {
         debug_assert!(self.validate_deformed(data).is_ok());
+        if self.proxy {
+            return;
+        }
         let generated;
         let normals = if data.normals.is_empty() {
             generated = generated_normals(&data.positions, &self.triangle_indices);
@@ -171,10 +221,10 @@ pub(super) fn validate_draws(
 pub(super) struct PreparedMesh {
     vertices: Vec<Vertex>,
     triangles: Vec<u32>,
-    lines: Vec<u32>,
     extent: [f64; 3],
     center: [f64; 3],
     pub(super) bytes: u64,
+    proxy: bool,
 }
 
 impl PreparedMesh {
@@ -189,24 +239,23 @@ impl PreparedMesh {
             .count
             .checked_mul(std::mem::size_of::<Vertex>() as u64)
             .ok_or("preview vertex size overflow")?;
-        let line_bytes = record
+        let index_bytes = record
             .indices
             .count
-            .checked_mul(8)
+            .checked_mul(4)
             .ok_or("preview index size overflow")?;
         let bytes = vertex_bytes
             .max(4)
-            .checked_add(line_bytes.max(4))
-            .and_then(|size| size.checked_add((record.indices.count * 4).max(4)))
+            .checked_add(index_bytes.max(4))
             .ok_or("preview mesh size overflow")?;
         if vertex_bytes > limit
-            || line_bytes > limit
+            || index_bytes > limit
             || bytes > MAX_UPLOAD_BYTES
             || bytes > budget
             || record.positions.count > 12_000_000
             || record.indices.count > 60_000_000
         {
-            return Err("preview mesh exceeds the GPU upload limit".into());
+            return Err(OVER_BUDGET.into());
         }
         let blob = blobs
             .get(&record.blob)
@@ -282,12 +331,6 @@ impl PreparedMesh {
                 });
             if low <= high { (low + high) * 0.5 } else { 0. }
         });
-        let lines = triangles
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]])
-            .collect();
         let vertices = positions
             .into_iter()
             .zip(normals)
@@ -301,10 +344,94 @@ impl PreparedMesh {
         Ok(Self {
             vertices,
             triangles,
-            lines,
             extent,
             center,
             bytes,
+            proxy: false,
+        })
+    }
+
+    /// The mesh's bounding box as a closed box, drawn in its place when the
+    /// mesh does not fit the upload budget.
+    pub(super) fn bounding_box(
+        record: &MeshRecord,
+        blobs: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, String> {
+        let blob = blobs
+            .get(&record.blob)
+            .ok_or_else(|| format!("missing geometry blob {}", record.blob))?;
+        check_blob_header(blob)?;
+        let positions = read_f32x3_array(blob, &record.positions)?;
+        // The same source checks as `read`, so a malformed mesh is refused
+        // whether or not it fits.
+        let triangles = read_indices(blob, &record.indices)?;
+        if triangles.len() % 3 != 0 || triangles.iter().any(|i| *i as usize >= positions.len()) {
+            return Err(format!(
+                "mesh {} has invalid triangle indices",
+                record.mesh_id
+            ));
+        }
+        if let Some(uvs) = &record.uv
+            && (uvs.count != record.positions.count
+                || read_f32x2_array(blob, uvs)?.len() != positions.len())
+        {
+            return Err("preview uv count does not match positions".into());
+        }
+        if let Some(normals) = &record.normals {
+            let normals = read_f32x3_array(blob, normals)?;
+            if normals.len() != positions.len() {
+                return Err("preview normal count does not match positions".into());
+            }
+            if normals.iter().flatten().any(|n| !n.is_finite()) {
+                return Err("preview mesh contains nonfinite values".into());
+            }
+        }
+        let (low, high) =
+            positions
+                .iter()
+                .fold(([f32::MAX; 3], [f32::MIN; 3]), |(low, high), p| {
+                    (
+                        std::array::from_fn(|a| low[a].min(p[a])),
+                        std::array::from_fn(|a| high[a].max(p[a])),
+                    )
+                });
+        if positions.is_empty() || low.iter().chain(&high).any(|v| !v.is_finite()) {
+            return Err("preview mesh contains nonfinite values".into());
+        }
+        let corner =
+            |i: usize| std::array::from_fn(|a| if i >> a & 1 == 1 { high[a] } else { low[a] });
+        let mut vertices = Vec::with_capacity(24);
+        let mut triangles = Vec::with_capacity(36);
+        // Per face: its axis, side, and the four corners in counter-clockwise
+        // order seen from outside.
+        for (axis, side, corners) in [
+            (0, -1., [0, 4, 6, 2]),
+            (0, 1., [1, 3, 7, 5]),
+            (1, -1., [0, 1, 5, 4]),
+            (1, 1., [2, 6, 7, 3]),
+            (2, -1., [0, 2, 3, 1]),
+            (2, 1., [4, 5, 7, 6]),
+        ] {
+            let base = vertices.len() as u32;
+            let mut normal = [0f32; 3];
+            normal[axis] = side;
+            vertices.extend(corners.map(|i| Vertex {
+                position: corner(i),
+                normal,
+                uv: [0.; 2],
+            }));
+            triangles.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        let center = std::array::from_fn(|a| (low[a] as f64 + high[a] as f64) * 0.5);
+        let extent = std::array::from_fn(|a| (low[a] as f64).abs().max((high[a] as f64).abs()));
+        let bytes = (vertices.len() * std::mem::size_of::<Vertex>() + triangles.len() * 4) as u64;
+        Ok(Self {
+            vertices,
+            triangles,
+            extent,
+            center,
+            bytes,
+            proxy: true,
         })
     }
 
@@ -332,21 +459,95 @@ impl PreparedMesh {
                 bytemuck::cast_slice(&self.triangles),
                 wgpu::BufferUsages::INDEX,
             ),
-            lines: buffer(
-                "preview-mesh-lines",
-                bytemuck::cast_slice(&self.lines),
-                wgpu::BufferUsages::INDEX,
-            ),
+            lines: None,
+            lines_failed: false,
             triangle_count: self.triangles.len() as u32,
-            line_count: self.lines.len() as u32,
+            line_count: self.triangles.len() as u32 * 2,
             extent: self.extent,
             center: self.center,
             bytes: self.bytes,
+            proxy: self.proxy,
             base_vertices: self.vertices,
             base_extent: self.extent,
             base_center: self.center,
             triangle_indices: self.triangles,
             deformed: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::geometry::{
+        ArrayRef, append_aligned_array, blob_header, indices_bytes, positions_bytes,
+    };
+
+    fn record() -> (MeshRecord, BTreeMap<String, Vec<u8>>) {
+        let mut blob = blob_header().to_vec();
+        let positions = [[-1., 2., 3.], [4., 2., 3.], [-1., 5., 6.]];
+        let p = append_aligned_array(&mut blob, &positions_bytes(&positions));
+        let i = append_aligned_array(&mut blob, &indices_bytes(&[0, 1, 2]));
+        let array = |offset, count, stride| ArrayRef {
+            offset,
+            count,
+            stride,
+        };
+        let record = MeshRecord {
+            mesh_id: 7,
+            blob: "b".into(),
+            positions: array(p, 3, 12),
+            normals: None,
+            uv: None,
+            indices: array(i, 3, 4),
+            origin_f64: [0.; 3],
+            bounds: protocol::Bounds {
+                min: [-1., 2., 3.],
+                max: [4., 5., 6.],
+            },
+        };
+        (record, BTreeMap::from([("b".into(), blob)]))
+    }
+
+    #[test]
+    fn a_mesh_over_the_budget_is_drawn_as_its_bounding_box() {
+        let (record, blobs) = record();
+        let over = PreparedMesh::read(&record, &blobs, u64::MAX, 8).err();
+        assert_eq!(over.as_deref(), Some(OVER_BUDGET));
+        let proxy = PreparedMesh::bounding_box(&record, &blobs).unwrap();
+        assert!(proxy.proxy);
+        assert_eq!((proxy.vertices.len(), proxy.triangles.len()), (24, 36));
+        assert_eq!(proxy.center, [1.5, 3.5, 4.5]);
+        for v in &proxy.vertices {
+            for axis in 0..3 {
+                assert!(
+                    [[-1., 2., 3.], [4., 5., 6.]]
+                        .iter()
+                        .any(|corner| corner[axis] == v.position[axis])
+                );
+            }
+        }
+        // Every face winds counter-clockwise seen from outside.
+        for t in proxy.triangles.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| proxy.vertices[i as usize].position.map(f64::from));
+            let n = cross(sub(b, a), sub(c, a));
+            let face = proxy.vertices[t[0] as usize].normal.map(f64::from);
+            assert!(n.iter().zip(face).map(|(x, y)| x * y).sum::<f64>() > 0.);
+        }
+    }
+
+    #[test]
+    fn a_malformed_mesh_is_refused_even_as_a_box() {
+        let (mut record, blobs) = record();
+        record.positions.count = 2;
+        let error = PreparedMesh::bounding_box(&record, &blobs).err().unwrap();
+        assert!(error.contains("invalid triangle indices"), "{error}");
+    }
+
+    #[test]
+    fn the_budget_counts_no_wireframe_edges() {
+        let (record, blobs) = record();
+        let mesh = PreparedMesh::read(&record, &blobs, u64::MAX, u64::MAX).unwrap();
+        assert_eq!(mesh.bytes, 3 * 32 + 3 * 4);
     }
 }
