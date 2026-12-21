@@ -153,3 +153,106 @@ fn image_payload_edits_change_appearance_but_light_placement_does_not() {
     assert_ne!(before.appearance_keys, replacement.appearance_keys);
     assert_eq!(before.mesh_keys, replacement.mesh_keys);
 }
+
+const TWO_SPHERES: &str = "WorldBegin\n\
+    AttributeBegin\nTranslate 0 0 0\nShape \"sphere\" \"float radius\" [1]\nAttributeEnd\n\
+    AttributeBegin\nTranslate 5 0 0\nShape \"sphere\" \"float radius\" [1]\nAttributeEnd\n";
+
+fn resolve_entities(dir: &std::path::Path, body: &str, options: ParseOptions) -> ResolvedPreview {
+    let path = write(dir, body);
+    let document = scene_parse::document::read_document(&path).unwrap();
+    // Each Shape line belongs to its own entity, as in a project preview.
+    let entities: std::collections::BTreeMap<u32, protocol::EntityId> = body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("Shape"))
+        .map(|(index, _)| {
+            let line = index as u32 + 1;
+            (line, protocol::EntityId(format!("node-{line}")))
+        })
+        .collect();
+    let program = PreviewProgram {
+        directives: document.directives,
+        sources: document.sources,
+        ..PreviewProgram::default()
+    };
+    resolve_preview(
+        program,
+        Some(&entities),
+        dir,
+        options,
+        &mut GeometryCache::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn shapes_with_the_same_tessellation_draw_one_mesh() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = resolve_entities(dir.path(), TWO_SPHERES, ParseOptions::default());
+    let manifest = &preview.manifest;
+    assert_eq!(manifest.meshes.len(), 1);
+    assert_eq!(manifest.draws.len(), 2);
+    assert!(
+        manifest
+            .draws
+            .iter()
+            .all(|draw| draw.mesh_id == manifest.meshes[0].mesh_id)
+    );
+    // Distinct entities and placements, one mesh whose bounds cover both.
+    assert_ne!(manifest.draws[0].entity_id, manifest.draws[1].entity_id);
+    let bounds = &manifest.meshes[0].bounds;
+    assert!(
+        bounds.min[0] <= -0.99 && bounds.max[0] >= 5.99,
+        "{bounds:?}"
+    );
+}
+
+#[test]
+fn a_shared_mesh_counts_once_against_the_geometry_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = resolve_entities(
+        dir.path(),
+        "WorldBegin\nShape \"sphere\" \"float radius\" [1]\n",
+        ParseOptions::default(),
+    );
+    let bytes = one
+        .manifest
+        .blobs
+        .values()
+        .map(|file| file.size)
+        .sum::<u64>() as usize;
+    let preview = resolve_entities(
+        dir.path(),
+        TWO_SPHERES,
+        ParseOptions {
+            max_geometry_bytes: bytes,
+            ..ParseOptions::default()
+        },
+    );
+    assert_eq!(preview.manifest.draws.len(), 2);
+    assert!(
+        preview
+            .diagnostics
+            .iter()
+            .all(|d| d.code != "preview_geometry_limit")
+    );
+}
+
+#[test]
+fn a_deformable_entity_keeps_its_own_mesh() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = resolve_entities(
+        dir.path(),
+        TWO_SPHERES,
+        ParseOptions {
+            unshared: ["node-8".to_string()].into(),
+            ..ParseOptions::default()
+        },
+    );
+    assert_eq!(preview.manifest.meshes.len(), 2);
+    assert_ne!(
+        preview.manifest.draws[0].mesh_id,
+        preview.manifest.draws[1].mesh_id
+    );
+}

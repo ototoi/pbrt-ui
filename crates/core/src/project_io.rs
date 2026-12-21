@@ -534,6 +534,7 @@ fn execute(
             let options = scene_parse::ParseOptions {
                 asset_sha256,
                 stored_blobs,
+                unshared: unshared_entities(&snapshot),
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
@@ -679,6 +680,7 @@ fn execute(
                 scene_parse::ParseOptions {
                     asset_sha256,
                     stored_blobs,
+                    unshared: unshared_entities(&snapshot),
                     ..Default::default()
                 },
                 cache,
@@ -879,6 +881,15 @@ fn interchange_error(error: pbrt_io::Error) -> ErrorPayload {
                 .with_details(serde_json::json!({"published":true,"path":directory}))
         }
     }
+}
+
+/// Entity ids of the nodes whose preview meshes deform (see
+/// [`crate::preview_update::movable_nodes`]); their shapes keep their own mesh.
+fn unshared_entities(snapshot: &project::ProjectSnapshot) -> std::collections::BTreeSet<String> {
+    crate::preview_update::movable_nodes(snapshot.document())
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect()
 }
 
 #[cfg(test)]
