@@ -534,7 +534,7 @@ fn execute(
             let options = scene_parse::ParseOptions {
                 asset_sha256,
                 stored_blobs,
-                unshared: unshared_entities(&snapshot),
+                unshared: unshared_entities(snapshot.document()),
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
@@ -680,7 +680,7 @@ fn execute(
                 scene_parse::ParseOptions {
                     asset_sha256,
                     stored_blobs,
-                    unshared: unshared_entities(&snapshot),
+                    unshared: unshared_entities(snapshot.document()),
                     ..Default::default()
                 },
                 cache,
@@ -885,8 +885,8 @@ fn interchange_error(error: pbrt_io::Error) -> ErrorPayload {
 
 /// Entity ids of the nodes whose preview meshes deform (see
 /// [`crate::preview_update::movable_nodes`]); their shapes keep their own mesh.
-fn unshared_entities(snapshot: &project::ProjectSnapshot) -> std::collections::BTreeSet<String> {
-    crate::preview_update::movable_nodes(snapshot.document())
+fn unshared_entities(document: &project::ProjectDocument) -> std::collections::BTreeSet<String> {
+    crate::preview_update::movable_nodes(document)
         .into_iter()
         .map(|id| id.to_string())
         .collect()
@@ -922,5 +922,63 @@ mod preview_store_tests {
         );
         assert!(store.join(".hidden").is_file());
         assert_eq!(fs::read(bundle.join("blob")).unwrap(), b"live");
+    }
+}
+
+#[cfg(test)]
+mod unshared_entity_tests {
+    use super::unshared_entities;
+    use project::{MorphBind, Vrm, VrmExpression};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn morphed_and_expression_bound_nodes_keep_their_own_mesh() {
+        let mut document = project::ProjectDocument::new("Unshared");
+        let scene_id = document.default_scene.unwrap();
+        let mut scene = (*document.scenes[&scene_id]).clone();
+        let world = scene.world;
+        // Plain copies of World's node stand in for shapes; only the map is read.
+        let node = |label: &str| {
+            let mut node = scene.nodes[&world].clone();
+            node.id = project::NodeId::new();
+            node.label = label.into();
+            node.vrm = None;
+            node
+        };
+        let (morphed, bound) = (node("morphed"), node("bound"));
+        let ids = (morphed.id, bound.id);
+        for node in [morphed, bound, node("plain")] {
+            scene.nodes.insert(node.id, node);
+        }
+        let (morphed, bound) = ids;
+        scene.nodes.get_mut(&morphed).unwrap().morph_weights = Some(vec![0.0]);
+        scene.nodes.get_mut(&world).unwrap().vrm = Some(Vrm {
+            spec_version: "1.0".into(),
+            humanoid: BTreeMap::new(),
+            meta: Default::default(),
+            expressions: BTreeMap::from([(
+                "blink".into(),
+                VrmExpression {
+                    binds: vec![MorphBind {
+                        node: bound,
+                        index: 0,
+                        weight: 1.0,
+                    }],
+                    is_binary: false,
+                    override_blink: "none".into(),
+                    override_look_at: "none".into(),
+                    override_mouth: "none".into(),
+                },
+            )]),
+            expression_weights: BTreeMap::new(),
+            spring_bone: None,
+            node_constraints: Vec::new(),
+        });
+        document.scenes.insert(scene_id, Arc::new(scene));
+        // The parser matches these against the entity ids of shape origins.
+        assert_eq!(
+            unshared_entities(&document),
+            [morphed.to_string(), bound.to_string()].into()
+        );
     }
 }
