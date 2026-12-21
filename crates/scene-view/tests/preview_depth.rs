@@ -287,7 +287,9 @@ fn mesh_buffers_are_shared_and_survive_camera_mode_and_placement_changes() {
 fn advancing_a_mesh_edition_rebuilds_only_that_mesh_and_failed_updates_keep_the_cache() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let mut preview = parse(&format!(
-        "WorldBegin\n{TRIANGLE}Translate 3 0 0\n{TRIANGLE}"
+        "WorldBegin\n{TRIANGLE}Translate 3 0 0\n{}",
+        // A different shape: identical tessellations share one mesh.
+        TRIANGLE.replace("0 1 0]", "0 2 0]")
     ));
     assert_eq!(preview.manifest.meshes.len(), 2);
     let record = &preview.manifest.meshes[0];

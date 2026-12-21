@@ -152,10 +152,10 @@ fn preview_geometry_budget_keeps_partial_scene_and_reports_skipped_shape() {
 }
 
 #[test]
-fn default_preview_geometry_budget_is_256_mib() {
+fn default_preview_geometry_budget_matches_the_512_mib_upload_limit() {
     assert_eq!(
         ParseOptions::default().max_geometry_bytes,
-        256 * 1024 * 1024
+        512 * 1024 * 1024
     );
 }
 

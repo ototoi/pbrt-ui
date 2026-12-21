@@ -70,6 +70,9 @@ pub(super) fn build(
     let mut object_bounds = BTreeMap::new();
     let mut scene_bounds: Option<Bounds> = None;
     let mut geometry_bytes = 0usize;
+    // Shapes with the same tessellation and origin draw one mesh: a model
+    // placed thousands of times uploads (and counts against the budget) once.
+    let mut shared = BTreeMap::<(String, [u64; 3]), usize>::new();
     for shape in shapes {
         let kind = shape.d.positional_text(0).unwrap_or("unknown").to_string();
         // Unchanged shape directives (with their asset contents) reuse the
@@ -313,6 +316,13 @@ pub(super) fn build(
                     )
                 }
             };
+        let origin = points.first().copied().unwrap_or([0.; 3]);
+        let entity = entity_of.and_then(|table| table.get(&shape.d.line));
+        // A skinned or morphed shape deforms its own vertices; it never shares.
+        let share_key = entity
+            .is_none_or(|entity| !options.unshared.contains(&entity.0))
+            .then(|| (blob_sha256.clone(), origin.map(f64::to_bits)));
+        let reuse = share_key.as_ref().and_then(|key| shared.get(key)).copied();
         let blob_size = options
             .stored_blobs
             .get(&blob_sha256)
@@ -323,7 +333,7 @@ pub(super) fn build(
                 message: "preview geometry byte count overflowed".into(),
             });
         };
-        if next_geometry_bytes > options.max_geometry_bytes {
+        if reuse.is_none() && next_geometry_bytes > options.max_geometry_bytes {
             diagnostics.push(
                 Diagnostic::warning(
                     "preview_geometry_limit",
@@ -337,8 +347,9 @@ pub(super) fn build(
             );
             break;
         }
-        geometry_bytes = next_geometry_bytes;
-        let origin = points.first().copied().unwrap_or([0.; 3]);
+        if reuse.is_none() {
+            geometry_bytes = next_geometry_bytes;
+        }
         if !pull {
             cache.put(
                 key,
@@ -358,10 +369,12 @@ pub(super) fn build(
         // With an origin table the mesh id derives from the shape's
         // originating node: node insertion no longer shifts
         // every downstream mesh id. Unresolved shapes keep the ordinal.
-        let mesh_id = entity_of
-            .and_then(|table| table.get(&shape.d.line))
-            .map(stable_mesh_id)
-            .unwrap_or_else(|| manifest.meshes.len() as u64);
+        let mesh_id = match reuse {
+            Some(index) => manifest.meshes[index].mesh_id,
+            None => entity
+                .map(stable_mesh_id)
+                .unwrap_or_else(|| manifest.meshes.len() as u64),
+        };
         let filename = format!("geometry/{mesh_id:08}.bin");
         let mut local = Bounds {
             min: points[0],
@@ -373,17 +386,19 @@ pub(super) fn build(
                 local.max[a] = local.max[a].max(p[a]);
             }
         }
-        mesh_keys.insert(
-            mesh_id,
-            format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(key)),
-        );
-        object_bounds.insert(
-            mesh_id,
-            Bounds {
-                min: std::array::from_fn(|axis| (local.min[axis] - origin[axis]) as f32 as f64),
-                max: std::array::from_fn(|axis| (local.max[axis] - origin[axis]) as f32 as f64),
-            },
-        );
+        if reuse.is_none() {
+            mesh_keys.insert(
+                mesh_id,
+                format!("{:x}", sha2::digest::Output::<sha2::Sha256>::from(key)),
+            );
+            object_bounds.insert(
+                mesh_id,
+                Bounds {
+                    min: std::array::from_fn(|axis| (local.min[axis] - origin[axis]) as f32 as f64),
+                    max: std::array::from_fn(|axis| (local.max[axis] - origin[axis]) as f32 as f64),
+                },
+            );
+        }
         let mut mesh_bounds: Option<Bounds> = None;
         for (transforms, instance_source) in placements {
             let mut world_bounds: Option<Bounds> = None;
@@ -432,6 +447,14 @@ pub(super) fn build(
                 emitter_shape: emitter_shape(&kind, &shape.d, shape.area_light.is_some()),
                 alpha: shape.alpha.clone(),
             });
+        }
+        if let Some(index) = reuse {
+            let record = &mut manifest.meshes[index];
+            record.bounds = record.bounds.union(&mesh_bounds.unwrap());
+            continue;
+        }
+        if let Some(key) = share_key {
+            shared.insert(key, manifest.meshes.len());
         }
         manifest.meshes.push(MeshRecord {
             mesh_id,

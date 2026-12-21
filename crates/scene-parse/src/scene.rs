@@ -12,7 +12,8 @@ use protocol::{geometry::*, package::SourceLocation};
 use sha2::Digest;
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
-const DEFAULT_MAX_GEOMETRY_BYTES: usize = 256 * 1024 * 1024;
+// The renderer uploads at most 512 MiB (scene-view `MAX_UPLOAD_BYTES`).
+const DEFAULT_MAX_GEOMETRY_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ParseOptions {
@@ -29,6 +30,9 @@ pub struct ParseOptions {
     /// Existing content-store entries, keyed by sha256 and carrying their
     /// metadata size. A hit lets parsing omit payload reads and mesh clones.
     pub stored_blobs: BTreeMap<String, u64>,
+    /// Entity ids (skinned or morphed nodes) whose shapes keep a mesh of their
+    /// own instead of sharing one with shapes of the same tessellation.
+    pub unshared: std::collections::BTreeSet<String>,
 }
 impl Default for ParseOptions {
     fn default() -> Self {
@@ -39,6 +43,7 @@ impl Default for ParseOptions {
             max_asset_bytes: 128 * 1024 * 1024,
             asset_sha256: BTreeMap::new(),
             stored_blobs: BTreeMap::new(),
+            unshared: Default::default(),
         }
     }
 }
