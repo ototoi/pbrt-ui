@@ -192,6 +192,39 @@ fn ply_asset_budget_reports_failure_without_loading_oversized_data() {
 }
 
 #[test]
+fn an_oversized_light_map_names_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scene.pbrt");
+    fs::write(dir.path().join("sky.exr"), [0u8; 64]).unwrap();
+    fs::write(
+        &path,
+        "WorldBegin\nLightSource \"infinite\" \"string filename\" [ \"sky.exr\" ]\n",
+    )
+    .unwrap();
+
+    let preview = parse_scene(
+        &path,
+        ParseOptions {
+            max_asset_bytes: 8,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    let diagnostic = &preview.diagnostics[0];
+    assert_eq!(diagnostic.code, "light_image_failed");
+    assert!(
+        diagnostic.message.contains("preview budget"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_4k_float_sky_fits_the_default_asset_budget() {
+    assert!(ParseOptions::default().max_asset_bytes >= 4096 * 4096 * 4 * 4);
+}
+
+#[test]
 fn expanded_gzip_source_budget_rejects_before_parsing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.pbrt.gz");

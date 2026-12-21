@@ -4961,7 +4961,7 @@ impl PreviewRenderer {
         let mut work = EnvironmentWork::default();
         let mut notes = Vec::new();
         let (lights, environment) = lit::environment::evaluate(&inputs, &mut notes, |input| {
-            let missing = || "its file was not found".to_owned();
+            let missing = || "its file was not read".to_owned();
             let sha = input.sha256.as_ref().ok_or_else(missing)?;
             if !sources.contains_key(sha) {
                 let source = if let Some(resident) =

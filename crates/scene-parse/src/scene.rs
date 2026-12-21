@@ -14,6 +14,8 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
 // The renderer uploads at most 512 MiB (scene-view `MAX_UPLOAD_BYTES`).
 const DEFAULT_MAX_GEOMETRY_BYTES: usize = 512 * 1024 * 1024;
+// One file: a 4096² float EXR sky is about 190 MiB.
+const DEFAULT_MAX_ASSET_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ParseOptions {
@@ -40,7 +42,7 @@ impl Default for ParseOptions {
             angular_segments: 64,
             include_depth: 64,
             max_geometry_bytes: DEFAULT_MAX_GEOMETRY_BYTES,
-            max_asset_bytes: 128 * 1024 * 1024,
+            max_asset_bytes: DEFAULT_MAX_ASSET_BYTES,
             asset_sha256: BTreeMap::new(),
             stored_blobs: BTreeMap::new(),
             unshared: Default::default(),

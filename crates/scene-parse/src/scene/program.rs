@@ -219,10 +219,10 @@ pub(super) fn analyze(
                     blobs.insert(name, bytes);
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 let warning = Diagnostic::warning(
                     "light_image_failed",
-                    format!("{kind} light map {filename} could not be read within the budget"),
+                    format!("{kind} light map {filename} could not be read: {error}"),
                 );
                 diagnostics.push(match &record.source {
                     Some(source) => warning.at(&source.path, source.line),
