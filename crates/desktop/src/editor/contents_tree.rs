@@ -647,11 +647,20 @@ pub fn rename_edits(entry: &Value, new_name: &str, taken: &[String]) -> Vec<Valu
     if stem.starts_with('.') {
         stem.replace_range(..1, "_");
     }
-    let others: Vec<_> = taken.iter().filter(|name| *name != file).cloned().collect();
-    let to = join(parent(location), &unique_name(&others, &stem, extension));
-    std::iter::once(json!({"kind":"rename_resource","resource_id":entry["id"],"label":label}))
-        .chain(move_edit(entry, &to))
-        .collect()
+    let mut edits = vec![json!({"kind":"rename_resource","resource_id":entry["id"],"label":label})];
+    // The file keeps its case: on a case-insensitive disk the new spelling is
+    // the old file, and the next Save would refuse it as changed outside.
+    let same_file = |name: &str| name.to_lowercase() == file.to_lowercase();
+    if !same_file(&format!("{stem}{extension}")) {
+        let others: Vec<_> = taken
+            .iter()
+            .filter(|name| !same_file(name))
+            .cloned()
+            .collect();
+        let to = join(parent(location), &unique_name(&others, &stem, extension));
+        edits.extend(move_edit(entry, &to));
+    }
+    edits
 }
 
 /// The edit for dropping an entry on a folder. None when
@@ -1347,6 +1356,15 @@ mod tests {
             edits("Polka", &["7.texture", "polka.texture"]),
             both("Polka", "Materials/Polka (1).texture")
         );
+        // A name differing only in case is the same file on Windows and
+        // macOS, where moving to it would make the next Save refuse.
+        let glass = json!({"kind":"resource","id":"r","name":"glass","location":"Materials/glass.material"});
+        for listed in ["glass.material", "Glass.material"] {
+            assert_eq!(
+                rename_edits(&glass, "Glass", &taken(&[listed])),
+                vec![json!({"kind":"rename_resource","resource_id":"r","label":"Glass"})]
+            );
+        }
         // Its own file is not in the way, so only the name changes.
         assert_eq!(
             edits("7", &["7.texture"]),
