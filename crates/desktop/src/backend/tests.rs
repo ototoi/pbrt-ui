@@ -2160,6 +2160,33 @@ fn a_created_resource_arrives_with_the_revision_that_holds_it() {
 }
 
 #[test]
+fn a_renamed_resource_is_inspected_at_its_new_path() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let applied = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":reference,"edits":[{"kind":"create_resource","resource_kind":"material",
+            "implementation":"diffuse","label":"Fresh","folder":"Materials"}]}),
+    )
+    .unwrap();
+    let project = &applied["project"];
+    let id = applied["created"][0]["id"].as_str().unwrap();
+    let before = project_items(&core, project).unwrap()[id].clone();
+    let edits = crate::editor::contents_tree::rename_edits(&before, "Gold", &[]);
+    let applied = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":edits}),
+    )
+    .unwrap();
+    // The Inspector's refresh asks again with the entry it already shows.
+    let details = project_item_details(&core, &applied["project"], &before).unwrap();
+    assert_eq!(details["item"]["location"], "Materials/Gold.material");
+    assert_eq!(details["resource"]["label"], "Gold");
+}
+
+#[test]
 fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
     let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
     let core = host.handle();

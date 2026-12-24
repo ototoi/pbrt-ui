@@ -1,6 +1,6 @@
 //! Workspace actions that edit the project structure: scenes, Contents
 //! folders and items, and the Create menu.
-use super::contents_tree::{self, delete_edit, file_name, join, move_edit, parent, renamed};
+use super::contents_tree::{self, delete_edit, file_name, join, move_edit, parent, rename_edits};
 use super::create_menu::{self, OBJECT_INSTANCE_PRESET};
 use super::resource_menu;
 use super::{PanelKind, Session, Workspace, prompt};
@@ -270,17 +270,33 @@ impl Workspace {
     }
 
     pub(super) fn contents_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.contents_selection(cx).filter(contents_tree::editable) else {
-            return;
+        if let Some(entry) = self.contents_selection(cx).filter(contents_tree::editable) {
+            self.rename_item(entry, window, cx);
+        }
+    }
+
+    pub(super) fn rename_item(
+        &mut self,
+        entry: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let location = entry["location"].as_str().unwrap_or_default();
+        let initial = if entry["kind"] == "resource" {
+            entry["name"].as_str().unwrap_or_default().to_owned()
+        } else {
+            file_name(location).to_owned()
         };
-        let location = entry["location"].as_str().unwrap_or_default().to_owned();
+        let folder = parent(location).to_owned();
         let workspace = cx.entity();
-        let initial = file_name(&location).to_owned();
         prompt::text(window, cx, "Rename", &initial, move |name, _, cx| {
-            let edit = renamed(&location, &name).and_then(|to| move_edit(&entry, &to));
-            if let Some(edit) = edit {
-                workspace.update(cx, |this, cx| this.apply(vec![edit], Follow::Nothing, cx));
-            }
+            workspace.update(cx, |this, cx| {
+                let taken = this.session.read(cx).contents.names_in(&folder);
+                let edits = rename_edits(&entry, &name, &taken);
+                if !edits.is_empty() {
+                    this.apply(edits, Follow::Nothing, cx);
+                }
+            });
         });
     }
 

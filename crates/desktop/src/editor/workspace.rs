@@ -56,6 +56,14 @@ impl Workspace {
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, Some(window), cx);
         gpui_kit::component::Theme::global_mut(cx).font_family = "DejaVu Sans".into();
         let session = cx.new(|cx| Session::new(backend, window, cx));
+        cx.subscribe_in(
+            &session,
+            window,
+            |this, _, created: &super::session::NameCreatedItem, window, cx| {
+                this.rename_item(created.0.clone(), window, cx)
+            },
+        )
+        .detach();
         cx.observe_in(&session, window, |this, session, window, cx| {
             let (revision, scope, title, settled, unsaved, recent, refused, timeline) = {
                 let session = session.read(cx);

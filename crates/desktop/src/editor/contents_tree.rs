@@ -625,6 +625,44 @@ pub fn move_edit(entry: &Value, location: &str) -> Option<Value> {
     Some(json!({"kind":"move_item","item":item(entry)?,"location":location}))
 }
 
+/// The edits of Contents ▸ Rename. A resource is listed by its label, so the
+/// label changes and its file follows; any other item only has a file name.
+/// `taken` is the file names already in the entry's folder.
+pub fn rename_edits(entry: &Value, new_name: &str, taken: &[String]) -> Vec<Value> {
+    let location = entry["location"].as_str().unwrap_or_default();
+    if entry["kind"] != "resource" {
+        return renamed(location, new_name)
+            .and_then(|to| move_edit(entry, &to))
+            .into_iter()
+            .collect();
+    }
+    let file = file_name(location);
+    let extension = file.rfind('.').map_or("", |index| &file[index..]);
+    let label = new_name.trim();
+    let label = label.strip_suffix(extension).unwrap_or(label).trim();
+    if label.is_empty() || entry["name"] == label {
+        return Vec::new();
+    }
+    let mut stem = project::layout::sanitize(label, "resource");
+    if stem.starts_with('.') {
+        stem.replace_range(..1, "_");
+    }
+    let mut edits = vec![json!({"kind":"rename_resource","resource_id":entry["id"],"label":label})];
+    // The file keeps its case: on a case-insensitive disk the new spelling is
+    // the old file, and the next Save would refuse it as changed outside.
+    let same_file = |name: &str| name.to_lowercase() == file.to_lowercase();
+    if !same_file(&format!("{stem}{extension}")) {
+        let others: Vec<_> = taken
+            .iter()
+            .filter(|name| !same_file(name))
+            .cloned()
+            .collect();
+        let to = join(parent(location), &unique_name(&others, &stem, extension));
+        edits.extend(move_edit(entry, &to));
+    }
+    edits
+}
+
 /// The edit for dropping an entry on a folder. None when
 /// the drop would change nothing or put a folder inside itself.
 pub fn drop_edit(entry: &Value, folder: &str) -> Option<Value> {
@@ -1279,6 +1317,87 @@ mod tests {
         assert_eq!(renamed("Wood", "Oak").as_deref(), Some("Oak"));
         assert_eq!(renamed("a.ply", " "), None);
         assert_eq!(renamed("a.ply", "x/y"), None);
+    }
+
+    #[test]
+    fn renaming_a_resource_changes_its_name_and_its_file_together() {
+        let dots =
+            json!({"kind":"resource","id":"r","name":"dots","location":"Materials/7.texture"});
+        let item = json!({"kind":"resource","id":"r"});
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let edits = |name: &str, names: &[&str]| rename_edits(&dots, name, &taken(names));
+        let both = |label: &str, location: &str| {
+            vec![
+                json!({"kind":"rename_resource","resource_id":"r","label":label}),
+                json!({"kind":"move_item","item":item,"location":location}),
+            ]
+        };
+        assert_eq!(
+            edits(" Polka ", &["7.texture"]),
+            both("Polka", "Materials/Polka.texture")
+        );
+        // The extension is the file's business, typed or not.
+        assert_eq!(
+            edits("Polka.texture", &[]),
+            both("Polka", "Materials/Polka.texture")
+        );
+        assert_eq!(edits("v1.5", &[]), both("v1.5", "Materials/v1.5.texture"));
+        // The name keeps what a file name cannot hold.
+        assert_eq!(
+            edits("red/blue?", &[]),
+            both("red/blue?", "Materials/red_blue_.texture")
+        );
+        assert_eq!(
+            edits(".hidden", &[]),
+            both(".hidden", "Materials/_hidden.texture")
+        );
+        // Only the file is numbered; names may repeat.
+        assert_eq!(
+            edits("Polka", &["7.texture", "polka.texture"]),
+            both("Polka", "Materials/Polka (1).texture")
+        );
+        // A name differing only in case is the same file on Windows and
+        // macOS, where moving to it would make the next Save refuse.
+        let glass = json!({"kind":"resource","id":"r","name":"glass","location":"Materials/glass.material"});
+        for listed in ["glass.material", "Glass.material"] {
+            assert_eq!(
+                rename_edits(&glass, "Glass", &taken(&[listed])),
+                vec![json!({"kind":"rename_resource","resource_id":"r","label":"Glass"})]
+            );
+        }
+        // Its own file is not in the way, so only the name changes.
+        assert_eq!(
+            edits("7", &["7.texture"]),
+            vec![json!({"kind":"rename_resource","resource_id":"r","label":"7"})]
+        );
+        assert!(edits("dots", &[]).is_empty(), "unchanged");
+        assert!(edits(" ", &[]).is_empty());
+        assert!(edits(".texture", &[]).is_empty());
+    }
+
+    #[test]
+    fn renaming_other_items_changes_only_the_file() {
+        for (entry, location) in [
+            (
+                json!({"kind":"asset","id":"a","name":"oak.png","location":"T/oak.png"}),
+                "T/pine.png",
+            ),
+            (
+                json!({"kind":"scene","id":"s","name":"Main","location":"T/oak.scene"}),
+                "T/pine.scene",
+            ),
+        ] {
+            assert_eq!(
+                rename_edits(&entry, "pine", &[]),
+                vec![json!({"kind":"move_item",
+                    "item":{"kind":entry["kind"],"id":entry["id"]},"location":location})]
+            );
+        }
+        let folder = json!({"kind":"folder","name":"Wood","location":"T/Wood"});
+        assert_eq!(
+            rename_edits(&folder, "Oak", &[]),
+            vec![json!({"kind":"move_folder","from":"T/Wood","to":"T/Oak"})]
+        );
     }
 
     #[test]
