@@ -356,7 +356,14 @@ pub(super) fn project_item_details_with(
     entry: &Value,
     items: Value,
 ) -> Result<Value, String> {
-    let mut details = json!({"item":entry,"items":items});
+    // A refresh asks with the entry already shown: read this revision's row,
+    // or a renamed or moved item keeps its old path.
+    let item = entry["id"]
+        .as_str()
+        .and_then(|id| items.get(id))
+        .unwrap_or(entry)
+        .clone();
+    let mut details = json!({"item":item,"items":items});
     if entry["kind"] == "asset" {
         details["asset"] = request(
             core,

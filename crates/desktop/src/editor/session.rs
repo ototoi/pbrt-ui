@@ -11,6 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Contents ▸ New made this entry: ask for its name. It carries the entry, as
+/// a scene node's Inspector refresh may clear the Contents selection first.
+pub(super) struct NameCreatedItem(pub(super) serde_json::Value);
+impl EventEmitter<NameCreatedItem> for Session {}
+
 pub(super) fn same_preview_owner(
     old_project: Option<&protocol::project::ProjectRef>,
     old_scene: Option<protocol::SceneId>,
@@ -2398,6 +2403,7 @@ impl Session {
                                         // the hand-off reads the id from the entry.
                                         let created_id =
                                             entry["id"].as_str().map(str::to_owned);
+                                        let created = entry.clone();
                                         this.select_contents(entry, project, cx);
                                         if let Some(ask) = ask {
                                             window.dispatch_action(
@@ -2414,10 +2420,7 @@ impl Session {
                                                 });
                                             }
                                         } else {
-                                            window.dispatch_action(
-                                                Box::new(super::menu::ContentsRename),
-                                                cx,
-                                            );
+                                            cx.emit(NameCreatedItem(created));
                                         }
                                     }
                                 }
