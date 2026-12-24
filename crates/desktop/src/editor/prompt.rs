@@ -93,8 +93,13 @@ pub fn text(
             )
             .detach();
     }
+    // Built again on every frame, also while closing: focus only the first
+    // time, or the closed prompt takes the focus back from the workspace.
+    let focused = std::cell::Cell::new(false);
     window.open_dialog(cx, move |dialog, window, cx| {
-        state.update(cx, |state, cx| state.focus(window, cx));
+        if !focused.replace(true) {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
         let ok_state = state.clone();
         let ok = on_ok.clone();
         dialog
