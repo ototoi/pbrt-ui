@@ -61,6 +61,46 @@ impl ProjectSnapshot {
         })
     }
 
+    /// Same revision and scene with only the resources that scene reaches: a
+    /// render must not stop at a material or texture nothing uses. Not for
+    /// saving, nor for an export that should carry the whole project.
+    pub fn with_used_resources(&self) -> Result<ProjectSnapshot> {
+        let index = self.reference_index();
+        let used = index.used_resources(self.scene_view()?.scene.id);
+        let document = &self.document;
+        Ok(ProjectSnapshot {
+            document: Arc::new(ProjectDocument {
+                id: document.id,
+                title: document.title.clone(),
+                default_scene: document.default_scene,
+                scenes: document.scenes.clone(),
+                resources: document
+                    .resources
+                    .iter()
+                    .filter(|(id, _)| used.contains(id))
+                    .map(|(id, resource)| (*id, resource.clone()))
+                    .collect(),
+                definition_nodes: document
+                    .definition_nodes
+                    .iter()
+                    .filter(|(id, _)| {
+                        index
+                            .definition_owner(**id)
+                            .is_some_and(|owner| used.contains(&owner))
+                    })
+                    .map(|(id, node)| (*id, node.clone()))
+                    .collect(),
+                assets: document.assets.clone(),
+                folders: document.folders.clone(),
+                imports: document.imports.clone(),
+            }),
+            revision: self.revision.clone(),
+            scene: self.scene,
+            payloads: self.payloads.clone(),
+            references: Default::default(),
+        })
+    }
+
     /// Resolve by identity, preferring the bytes retained by this snapshot.
     pub fn asset_path(&self, store: &ProjectStore, asset: AssetId) -> Result<std::path::PathBuf> {
         if !self.document.assets.contains_key(&asset) {

@@ -481,10 +481,16 @@ fn execute(
             snapshot,
             destination,
             frame,
+            used_only,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
+            let snapshot = if used_only {
+                snapshot.with_used_resources().map_err(project_error)?
+            } else {
+                snapshot
+            };
             let path = pbrt_io::export_project(
                 &snapshot,
                 store,
@@ -507,6 +513,7 @@ fn execute(
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
             let control = task.control.clone();
+            let snapshot = snapshot.with_used_resources().map_err(project_error)?;
             let sequence =
                 pbrt_io::SequenceExport::prepare(&snapshot, store, &plan.job_dir, move || {
                     control.is_cancelled()
