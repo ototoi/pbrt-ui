@@ -441,6 +441,7 @@ impl CoreState {
                     snapshot,
                     destination: p.destination.clone(),
                     frame,
+                    used_only: false,
                 };
                 Ok(self.project_job(
                     "project.export",
@@ -650,6 +651,7 @@ impl CoreState {
                     snapshot,
                     destination,
                     frame,
+                    used_only: true,
                 };
                 let job_path = active
                     .path

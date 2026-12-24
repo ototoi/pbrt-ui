@@ -315,3 +315,62 @@ fn lit_renderer_renders_the_scene_at_the_film_resolution_without_r4() {
     // The initial scene's Film is 640×360; a capture would be 1280×720.
     assert_eq!(image.dimensions(), (640, 360));
 }
+
+/// An unfinished mix nothing uses does not keep Render Scene from the
+/// renderer, and the job then carries the renderer's own reason.
+#[cfg(unix)]
+#[test]
+fn a_render_skips_an_unused_mix_and_reports_why_the_renderer_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let renderer = temp.path().join("renderer.sh");
+    std::fs::write(
+        &renderer,
+        "#!/bin/sh\necho '[2026-01-01T00:00:00Z ERROR] This file is not supported: a.png' >&2\nexit 255\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&renderer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: None,
+            renderer: Some(renderer),
+            directory: std::sync::Arc::new(
+                project::jobs_tempdir_in(&std::env::temp_dir()).unwrap(),
+            ),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let job = call(
+        &core,
+        Method::ProjectCreate,
+        json!({"path":temp.path().join("Mix"),"title":"Mix","expected_current":state(&core)["context"]}),
+    );
+    assert_eq!(wait(&core, job)["state"], "succeeded");
+    call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":state(&core)["context"]["project"],"edits":[{"kind":"create_resource",
+            "resource_kind":"material","implementation":"mix","label":"Blend","parameters":[]}]}),
+    );
+    let settings = call(&core, Method::RenderGetSettings, json!({}));
+    let render = call(
+        &core,
+        Method::ProjectRender,
+        json!({"project":state(&core)["context"]["project"],
+            "expected_settings_revision":settings["settings_revision"]}),
+    );
+    let done = wait(&core, render);
+    assert_eq!(done["state"], "failed", "{done}");
+    assert!(
+        done["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("This file is not supported: a.png"),
+        "{done}"
+    );
+}
