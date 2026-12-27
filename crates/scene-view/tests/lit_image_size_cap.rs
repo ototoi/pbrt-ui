@@ -140,7 +140,7 @@ fn oversized_images_are_stored_downscaled_to_the_cap() {
 
 /// `count` distinct 16-bit 2048² images, one quad each: every stored image
 /// costs its full RGBA16Float mip chain, so 24 fit the 1 GiB budget and
-/// the 25th's header rejects it.
+/// 25 do not.
 fn budget_overflow_scene(dir: &Path, count: u8) -> scene_parse::PreviewGeometry {
     for index in 0..count {
         let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_pixel(2048, 2048, {
@@ -167,7 +167,7 @@ fn budget_overflow_scene(dir: &Path, count: u8) -> scene_parse::PreviewGeometry 
 
 #[test]
 #[ignore = "requires a GPU adapter"]
-fn an_image_its_header_rejects_is_never_decoded() {
+fn images_over_the_budget_are_all_shown_smaller() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new().unwrap();
     let geometry = budget_overflow_scene(dir.path(), 25);
@@ -175,9 +175,40 @@ fn an_image_its_header_rejects_is_never_decoded() {
     renderer
         .update_scene(&geometry.manifest, &geometry.blobs, &EDITIONS)
         .unwrap();
-    // The stage defers; render lit once to run it. 24 decode and
-    // upload; the 25th's header rejects it against the byte budget
-    // before any pixel decode.
+    lit_albedo(&mut renderer, &geometry);
+    assert_eq!(renderer.stats().image_decodes, 25);
+    assert_eq!(
+        renderer.stats().lit_image_bytes,
+        storage_bytes(1024, 1024, 8) * 25
+    );
+    let notes = renderer.lit_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.reason.contains("shown at 1024 pixels"))
+            && !notes.iter().any(|n| n.reason.contains("exceeded")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn an_image_its_header_rejects_is_never_decoded() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    // 24 images fill the budget; the one added after them has no room left.
+    let full = budget_overflow_scene(dir.path(), 24);
+    let mut renderer = PreviewRenderer::new_with_texture_arrays(true).unwrap();
+    renderer
+        .update_scene(&full.manifest, &full.blobs, &EDITIONS)
+        .unwrap();
+    lit_albedo(&mut renderer, &full);
+    let geometry = budget_overflow_scene(dir.path(), 25);
+    renderer
+        .update_scene(&geometry.manifest, &geometry.blobs, &EDITIONS)
+        .unwrap();
+    // The stage defers; render lit once to run it. The 25th's header
+    // rejects it against the byte budget before any pixel decode.
     lit_albedo(&mut renderer, &geometry);
     assert_eq!(
         renderer.stats().image_decodes,

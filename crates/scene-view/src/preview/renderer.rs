@@ -2543,6 +2543,38 @@ impl PreviewRenderer {
         })
     }
 
+    /// The longest edge this update's new material images are stored at, from
+    /// their headers and the images already on the GPU.
+    fn image_edge(
+        &self,
+        lit: &lit::LitScene,
+        manifest: &GeometryManifest,
+        blobs: &BTreeMap<String, Vec<u8>>,
+    ) -> u32 {
+        let mut seen = BTreeSet::new();
+        let mut kept = 0u64;
+        let mut plans = Vec::new();
+        for (_, key) in &lit.image_slots {
+            let Some(identity) = lit::image_identity(key, manifest, &manifest.textures) else {
+                continue;
+            };
+            if let Some(cached) = self.lit_binding_images.get(&identity) {
+                if seen.insert(identity) {
+                    kept += cached.bytes;
+                }
+            } else if !key.starts_with("light/")
+                && let Some((record, bytes)) = lit::texture_from_key(key, &manifest.textures)
+                    .zip(lit::texture_bytes(key, blobs))
+                && let Ok(plan) =
+                    lit::image_store::plan_texture(record, bytes, lit::TEXTURE_MAX_EDGE)
+                && seen.insert(identity)
+            {
+                plans.push(plan);
+            }
+        }
+        lit::image_store::fitting_edge(&plans, lit::TEXTURE_MEMORY_BUDGET.saturating_sub(kept))
+    }
+
     /// The binding-array path: an identity → texture map outlives the
     /// slot layout. The same content reuses its texture whatever slot it
     /// lands in, identities that leave the scene drop, undecodable ones fold
@@ -2578,6 +2610,16 @@ impl PreviewRenderer {
         let mut staged: BTreeMap<lit::ImageIdentity, LitBindingImage> = BTreeMap::new();
         let mut rejects: BTreeMap<lit::ImageIdentity, RejectedBinding> = BTreeMap::new();
         let mut bytes_used = 0u64;
+        let max_edge = self.image_edge(lit, manifest, blobs);
+        if max_edge < lit::TEXTURE_MAX_EDGE {
+            lit.notes.push(lit::LitNote {
+                reason: format!(
+                    "images shown at {max_edge} pixels or less to fit the image memory budget"
+                ),
+                material: None,
+                draws: 0,
+            });
+        }
         for (slot, key) in &lit.image_slots {
             if slots.contains_key(slot) || fallbacks.contains_key(slot) {
                 continue;
@@ -2717,7 +2759,7 @@ impl PreviewRenderer {
                     {
                         None => None,
                         Some((record, image_bytes)) => {
-                            match lit::image_store::plan_texture(record, image_bytes) {
+                            match lit::image_store::plan_texture(record, image_bytes, max_edge) {
                                 Err(_) => {
                                     // A header that cannot even be probed is
                                     // today's failed decode attempt: counted,
@@ -2797,7 +2839,7 @@ impl PreviewRenderer {
                                         let source_long = plan.source_width.max(plan.source_height);
                                         let source_fits = source_long
                                             <= self.device.limits().max_texture_dimension_2d
-                                            && source_long <= 2 * lit::TEXTURE_MAX_EDGE;
+                                            && source_long <= 2 * max_edge;
                                         match lit::image_store::stored_image(
                                             record,
                                             image_bytes,

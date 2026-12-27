@@ -138,28 +138,32 @@ pub(crate) struct TexturePlan {
 }
 
 /// The stored size of a `source` image: its own size while its
-/// longest edge fits `TEXTURE_MAX_EDGE`, else scaled down to the cap with
+/// longest edge fits `max_edge`, else scaled down to the cap with
 /// the aspect kept.
-pub(crate) fn capped_dimensions(source_width: u32, source_height: u32) -> (u32, u32) {
+pub(crate) fn capped_dimensions(
+    source_width: u32,
+    source_height: u32,
+    max_edge: u32,
+) -> (u32, u32) {
     let long = source_width.max(source_height);
-    if long <= super::TEXTURE_MAX_EDGE {
+    if long <= max_edge {
         return (source_width, source_height);
     }
-    let scale = super::TEXTURE_MAX_EDGE as f64 / long as f64;
-    let scaled = |value: u32| {
-        (value as f64 * scale)
-            .round()
-            .clamp(1., super::TEXTURE_MAX_EDGE as f64) as u32
-    };
+    let scale = max_edge as f64 / long as f64;
+    let scaled = |value: u32| (value as f64 * scale).round().clamp(1., max_edge as f64) as u32;
     (scaled(source_width), scaled(source_height))
 }
 
 /// The storage plan for a texture's bytes, from its header alone.
-pub(crate) fn plan_texture(record: &TextureRecord, bytes: &[u8]) -> Result<TexturePlan, String> {
+pub(crate) fn plan_texture(
+    record: &TextureRecord,
+    bytes: &[u8],
+    max_edge: u32,
+) -> Result<TexturePlan, String> {
     let (source_width, source_height, kind) = header_probe(record, bytes)?;
     let encoding = super::resolve_encoding(record, matches!(kind, SampleKind::Float))?;
     let format = classify(super::scalar_use(record), kind, &encoding);
-    let (width, height) = capped_dimensions(source_width, source_height);
+    let (width, height) = capped_dimensions(source_width, source_height, max_edge);
     Ok(TexturePlan {
         format,
         width,
@@ -168,6 +172,25 @@ pub(crate) fn plan_texture(record: &TextureRecord, bytes: &[u8]) -> Result<Textu
         source_width,
         source_height,
     })
+}
+
+impl TexturePlan {
+    /// The bytes this image takes when stored within `max_edge`.
+    fn bytes_within(&self, max_edge: u32) -> u64 {
+        let (width, height) = capped_dimensions(self.source_width, self.source_height, max_edge);
+        storage_bytes(width, height, self.format)
+    }
+}
+
+/// The longest edge to store a scene's new images at: `TEXTURE_MAX_EDGE`,
+/// halved until all of them fit in `room` bytes. A softer image everywhere
+/// beats a flat grey in place of the ones that come last.
+pub(crate) fn fitting_edge(plans: &[TexturePlan], room: u64) -> u32 {
+    let mut edge = super::TEXTURE_MAX_EDGE;
+    while edge > 256 && plans.iter().map(|p| p.bytes_within(edge)).sum::<u64>() > room {
+        edge /= 2;
+    }
+    edge
 }
 
 /// The image's dimensions and sample width from its header, without
@@ -565,13 +588,13 @@ mod tests {
     /// `stored_image`'s answer when the device can hold a capped source's
     /// temporary texture — the GPU downscale path.
     fn stored(record: &TextureRecord, bytes: &[u8]) -> StoredImage {
-        let plan = plan_texture(record, bytes).unwrap();
+        let plan = plan_texture(record, bytes, super::super::TEXTURE_MAX_EDGE).unwrap();
         stored_image(record, bytes, &plan, true).unwrap()
     }
 
     /// `stored_image`'s answer when it cannot: the CPU downscale.
     fn stored_off_device(record: &TextureRecord, bytes: &[u8]) -> StoredImage {
-        let plan = plan_texture(record, bytes).unwrap();
+        let plan = plan_texture(record, bytes, super::super::TEXTURE_MAX_EDGE).unwrap();
         stored_image(record, bytes, &plan, false).unwrap()
     }
 
@@ -584,7 +607,7 @@ mod tests {
 
     /// The plan a record's header produces.
     fn plan(record: &TextureRecord, bytes: &[u8]) -> TexturePlan {
-        plan_texture(record, bytes).unwrap()
+        plan_texture(record, bytes, super::super::TEXTURE_MAX_EDGE).unwrap()
     }
 
     /// `decode_texture`'s result — today's pipeline — for the same bytes.
@@ -808,6 +831,23 @@ mod tests {
     }
 
     #[test]
+    fn images_over_the_budget_shrink_together() {
+        let plan = |edge| TexturePlan {
+            format: TextureFormat::Rgba8UnormSrgb,
+            width: edge,
+            height: edge,
+            bytes: storage_bytes(edge, edge, TextureFormat::Rgba8UnormSrgb),
+            source_width: edge,
+            source_height: edge,
+        };
+        let room = 10 * plan(2048).bytes;
+        assert_eq!(fitting_edge(&[plan(2048); 10], room), 2048);
+        assert_eq!(fitting_edge(&[plan(2048); 11], room), 1024);
+        assert_eq!(fitting_edge(&[plan(4096); 41], room), 512);
+        assert_eq!(fitting_edge(&[plan(2048)], 0), 256);
+    }
+
+    #[test]
     fn a_plan_selects_format_and_cap_from_the_header_alone() {
         // Formats are selected from the header without decoding a pixel.
         assert_eq!(
@@ -861,7 +901,7 @@ mod tests {
             (2, 1)
         );
         // Garbage bytes answer an error, like a decode failure does.
-        assert!(plan_texture(&hdr, b"not an image at all").is_err());
+        assert!(plan_texture(&hdr, b"not an image at all", 2048).is_err());
     }
 
     #[test]
