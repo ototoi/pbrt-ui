@@ -170,7 +170,7 @@ pub fn prepare(
         if let Some(normal) = material.normal_texture()
             && let Some(image) = normal.texture().source()
             && let Some((data, _)) = images.0.get(&image.index())
-            && source::is_grayscale(data)
+            && project::image_header::is_grayscale(data)
         {
             // pbrt stops at a normal map without R, G and B. Such an image is a
             // height map put in the wrong slot; it holds no directions.

@@ -491,6 +491,8 @@ fn execute(
             } else {
                 snapshot
             };
+            let (snapshot, mut warnings) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
             let path = pbrt_io::export_project(
                 &snapshot,
                 store,
@@ -499,9 +501,10 @@ fn execute(
                 cancelled,
             )
             .map_err(interchange_error)?;
+            warnings.extend(pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?);
             Ok(IoOutput::Exported {
                 path: path.to_string_lossy().into_owned(),
-                warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
+                warnings,
             })
         }
         Work::SequenceExport {
@@ -514,6 +517,8 @@ fn execute(
             })?;
             let control = task.control.clone();
             let snapshot = snapshot.with_used_resources().map_err(project_error)?;
+            let (snapshot, _) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
             let sequence =
                 pbrt_io::SequenceExport::prepare(&snapshot, store, &plan.job_dir, move || {
                     control.is_cancelled()
@@ -759,6 +764,10 @@ fn execute(
                 preview_timing::record("prune", prune, job_id);
             }
             preview_timing::record("total", total, job_id);
+            // The preview draws the map; a render will leave it out.
+            let (_, mut warnings) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
+            warnings.extend(pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?);
             Ok(IoOutput::Previewed {
                 path: destination.to_string_lossy().into_owned(),
                 draws: preview.manifest.draws.len(),
@@ -766,7 +775,7 @@ fn execute(
                 // the manifest's own unsupported list in the one number the
                 // wire already carries.
                 unsupported: preview.manifest.unsupported.len() + preview.warning_count(),
-                warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
+                warnings,
             })
         }
     }

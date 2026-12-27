@@ -16,7 +16,7 @@ pub use emit::spectrum_samples;
 pub use export::{
     ExportWarning, FramePoses, SequenceExport, asset_store_channel_paths, asset_store_paths,
     export_project, export_project_as, export_warnings, program_asset_sha256, program_from_project,
-    stage_assets, stage_snapshot_assets, stage_snapshot_channels,
+    stage_assets, stage_snapshot_assets, stage_snapshot_channels, without_gray_normal_maps,
 };
 pub use import::{
     ImportOptions, ImportReport, import_into, import_project, import_project_with_report,
