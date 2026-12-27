@@ -1277,6 +1277,32 @@ fn normal_and_occlusion_transforms_are_kept() {
     }
 }
 
+/// pbrt refuses a normal map without R, G and B, which would stop the render.
+#[test]
+fn a_grayscale_normal_map_is_skipped_with_a_warning() {
+    const GRAY: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==";
+    const RGB: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNoaGgAAAMEAYFL09IQAAAAAElFTkSuQmCC";
+    for (image, kept) in [(GRAY, false), (RGB, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut root, bytes) = base_model_with_material(json!([{"name":"M",
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+            "normalTexture":{"index":0,"scale":0.5}}]));
+        root["images"] = json!([{"uri": format!("data:image/png;base64,{image}")}]);
+        root["textures"] = json!([{"source":0}]);
+        let path = write_gltf(dir.path(), "Gray.gltf", root, Some(bytes));
+        let result = prepare(&path, &ImportOptions::default(), dir.path(), || false).unwrap();
+        let material = gltf_material(&result);
+        let has = |name: &str| material.parameters.iter().any(|p| p.name == name);
+        assert!(has("base_color_map"));
+        assert_eq!((has("normal_map"), has("normal_scale")), (kept, kept));
+        let warned = result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "gltf_normal_map_skipped");
+        assert_eq!(warned, !kept);
+    }
+}
+
 #[test]
 fn primitives_without_a_material_get_the_gltf_default() {
     let dir = tempfile::tempdir().unwrap();
