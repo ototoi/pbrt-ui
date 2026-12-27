@@ -2233,6 +2233,80 @@ fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
     assert_eq!(asset["media_type"], json!(project::TIMELINE_MEDIA_TYPE));
 }
 
+/// The editor numbers a new name around the files it has listed. In a folder
+/// of several pages it cannot see them all, so the backend numbers it again.
+#[test]
+fn a_new_name_is_numbered_around_files_the_editor_has_not_listed() {
+    let (_temp, host, mut reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let mut edits = (0..260)
+        .map(|n| json!({"kind":"create_folder","path":format!("A{n:03}")}))
+        .collect::<Vec<_>>();
+    edits
+        .extend(["New Folder", "New Folder (1)"].map(|p| json!({"kind":"create_folder","path":p})));
+    edits.push(json!({"kind":"create_folder","path":"Shots"}));
+    edits.extend(
+        ["Shots/Timeline.timeline", "Shots/v1.2.timeline"]
+            .map(|l| json!({"kind":"create_animation_timeline","location":l})),
+    );
+    for edits in edits.chunks(64) {
+        reference = request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":reference,"edits":edits}),
+        )
+        .unwrap()["project"]
+            .clone();
+    }
+    let renumbered = |edits: Value| {
+        super::core_client::renumber_taken_names(&core, &reference, edits.as_array().unwrap())
+    };
+    assert_eq!(
+        renumbered(json!([
+            {"kind":"create_folder","path":"New Folder (1)"},
+            {"kind":"create_animation_timeline","location":"Shots/timeline.timeline"},
+            {"kind":"create_animation_timeline","location":"Shots/v1.2.timeline"},
+        ])),
+        Some(vec![
+            json!({"kind":"create_folder","path":"New Folder (2)"}),
+            json!({"kind":"create_animation_timeline","location":"Shots/timeline (1).timeline"}),
+            json!({"kind":"create_animation_timeline","location":"Shots/v1.2 (1).timeline"}),
+        ])
+    );
+    let moved = json!({"kind":"move_item","item":{},"location":"Shots/Timeline.timeline"});
+    // A place the user chose stays refused; a rename takes a number.
+    assert_eq!(renumbered(json!([moved])), None);
+    assert!(renumbered(json!([{"kind":"rename_resource"}, moved])).is_some());
+
+    // And the apply itself goes through with the new name.
+    let backend = Backend::start(core.clone(), None);
+    backend
+        .commands
+        .send(Command::Apply {
+            project: reference.clone(),
+            edits: vec![json!({"kind":"create_folder","path":"New Folder"})],
+            follow: Follow::Nothing,
+            form: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let current =
+            request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"]
+                .clone();
+        let found = request(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":current,"folder":"New Folder (2)"}),
+        );
+        if found.is_ok() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{found:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The node editor's background create asks for the same
 /// selection but no rename — the response identifies the selection, and the update the
 /// session hands to the editor carries it.

@@ -82,6 +82,69 @@ pub(super) fn project_contents_page(
     )
 }
 
+/// The same edits with a free number for each name the editor chose itself
+/// and that is already taken; `None` when nothing collides. The editor numbers
+/// names around the files it has listed, and a large folder is listed only
+/// in part.
+pub(super) fn renumber_taken_names(
+    core: &CoreHandle,
+    project: &Value,
+    edits: &[Value],
+) -> Option<Vec<Value>> {
+    use crate::editor::contents_tree::{PAGE_LIMIT, file_name, join, parent, unique_name};
+    // A rename moves the file along with the label; a plain move is where
+    // the user put it, so it stays refused.
+    let renames = edits.iter().any(|edit| {
+        matches!(
+            edit["kind"].as_str(),
+            Some("rename_resource" | "rename_scene")
+        )
+    });
+    let mut edits = edits.to_vec();
+    let mut changed = false;
+    for edit in &mut edits {
+        let field = match edit["kind"].as_str() {
+            Some("create_scene" | "duplicate_scene" | "create_animation_timeline") => "location",
+            Some("move_item") if renames => "location",
+            Some("create_folder") => "path",
+            _ => continue,
+        };
+        let Some(location) = edit[field].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let (folder, name) = (parent(&location), file_name(&location));
+        let mut taken = Vec::new();
+        let mut offset = Some(0);
+        while let Some(at) = offset {
+            let page = project_contents_page(core, project, folder, at, PAGE_LIMIT).ok()?;
+            taken.extend(
+                page["entries"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|entry| entry["location"].as_str())
+                    .map(|location| file_name(location).to_owned()),
+            );
+            offset = page["next_offset"].as_u64().map(|next| next as usize);
+        }
+        if !taken.iter().any(|other| other.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let (stem, extension) = match name.rfind('.') {
+            Some(dot) if field == "location" => name.split_at(dot),
+            _ => (name, ""),
+        };
+        // "Scene (2)" becomes "Scene (3)", not "Scene (2) (1)".
+        let stem = stem
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .filter(|(_, number)| number.parse::<usize>().is_ok())
+            .map_or(stem, |(stem, _)| stem);
+        edit[field] = join(folder, &unique_name(&taken, stem, extension)).into();
+        changed = true;
+    }
+    changed.then_some(edits)
+}
+
 /// The scene-graph roots: the `Scene` node, paged to completion.
 pub(super) fn project_roots(core: &CoreHandle, project: &Value) -> Result<Vec<Value>, String> {
     let mut records = Vec::new();
