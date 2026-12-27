@@ -1747,6 +1747,28 @@
                 "type": "object",
                 "properties": {
                   "kind": {
+                    "const": "rename_scene"
+                  },
+                  "scene": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                },
+                "required": [
+                  "kind",
+                  "scene",
+                  "label"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
                     "const": "set_scene_coordinate_system"
                   },
                   "scene": {

@@ -282,7 +282,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let location = entry["location"].as_str().unwrap_or_default();
-        let initial = if entry["kind"] == "resource" {
+        let initial = if contents_tree::has_label(&entry) {
             entry["name"].as_str().unwrap_or_default().to_owned()
         } else {
             file_name(location).to_owned()

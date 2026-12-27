@@ -573,6 +573,13 @@ pub(super) fn convert(edit: dto::ProjectEdit) -> Result<Edit, ErrorPayload> {
             scene: project::SceneId(scene),
             camera: camera.map(project::NodeId),
         },
+        dto::ProjectEdit::RenameScene { scene, label } => {
+            label_limit(&label)?;
+            Edit::RenameScene {
+                scene: project::SceneId(scene),
+                label,
+            }
+        }
         dto::ProjectEdit::SetSceneCoordinateSystem {
             scene,
             up,

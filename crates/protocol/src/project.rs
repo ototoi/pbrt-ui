@@ -771,6 +771,11 @@ pub enum ProjectEdit {
         scene: Uuid,
         camera: Option<Uuid>,
     },
+    /// Change the Scene's label; its file stays where it is.
+    RenameScene {
+        scene: Uuid,
+        label: String,
+    },
     /// Set the Scene's up axis and world handedness. It is
     /// metadata for display and creation only: no node moves, and nothing
     /// changes on a PBRT export.

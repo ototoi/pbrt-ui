@@ -204,6 +204,10 @@ pub enum Edit {
     },
     /// set a scene's up axis and handedness. Metadata only — node
     /// matrices never move, and exports write nothing.
+    RenameScene {
+        scene: SceneId,
+        label: String,
+    },
     SetSceneCoordinateSystem {
         scene: SceneId,
         up: Axis,
@@ -2341,6 +2345,18 @@ impl ProjectSession {
                     if current.render_camera != *camera {
                         let mut updated = current.as_ref().clone();
                         updated.render_camera = *camera;
+                        document.scenes.insert(*scene, Arc::new(updated));
+                        scene_records.insert(*scene);
+                    }
+                }
+                Edit::RenameScene { scene, label } => {
+                    let current = document
+                        .scenes
+                        .get(scene)
+                        .ok_or_else(|| invalid("missing scene to rename"))?;
+                    if current.label != *label {
+                        let mut updated = current.as_ref().clone();
+                        updated.label = label.clone();
                         document.scenes.insert(*scene, Arc::new(updated));
                         scene_records.insert(*scene);
                     }

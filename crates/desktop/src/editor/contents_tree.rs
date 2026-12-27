@@ -625,12 +625,17 @@ pub fn move_edit(entry: &Value, location: &str) -> Option<Value> {
     Some(json!({"kind":"move_item","item":item(entry)?,"location":location}))
 }
 
-/// The edits of Contents ▸ Rename. A resource is listed by its label, so the
-/// label changes and its file follows; any other item only has a file name.
+/// Whether Contents lists the entry by its own label, not its file name.
+pub fn has_label(entry: &Value) -> bool {
+    matches!(entry["kind"].as_str(), Some("resource" | "scene"))
+}
+
+/// The edits of Contents ▸ Rename. A resource or scene is listed by its label,
+/// so the label changes and its file follows; any other item only has a file name.
 /// `taken` is the file names already in the entry's folder.
 pub fn rename_edits(entry: &Value, new_name: &str, taken: &[String]) -> Vec<Value> {
     let location = entry["location"].as_str().unwrap_or_default();
-    if entry["kind"] != "resource" {
+    if !has_label(entry) {
         return renamed(location, new_name)
             .and_then(|to| move_edit(entry, &to))
             .into_iter()
@@ -643,11 +648,15 @@ pub fn rename_edits(entry: &Value, new_name: &str, taken: &[String]) -> Vec<Valu
     if label.is_empty() || entry["name"] == label {
         return Vec::new();
     }
-    let mut stem = project::layout::sanitize(label, "resource");
+    let mut stem = project::layout::sanitize(label, entry["kind"].as_str().unwrap_or("resource"));
     if stem.starts_with('.') {
         stem.replace_range(..1, "_");
     }
-    let mut edits = vec![json!({"kind":"rename_resource","resource_id":entry["id"],"label":label})];
+    let mut edits = vec![if entry["kind"] == "scene" {
+        json!({"kind":"rename_scene","scene":entry["id"],"label":label})
+    } else {
+        json!({"kind":"rename_resource","resource_id":entry["id"],"label":label})
+    }];
     // The file keeps its case: on a case-insensitive disk the new spelling is
     // the old file, and the next Save would refuse it as changed outside.
     let same_file = |name: &str| name.to_lowercase() == file.to_lowercase();
@@ -1376,17 +1385,23 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_scene_changes_its_name_and_its_file_together() {
+        let scene = json!({"kind":"scene","id":"s","name":"Main","location":"Scenes/main.scene"});
+        assert_eq!(
+            rename_edits(&scene, "Night", &["main.scene".into()]),
+            vec![
+                json!({"kind":"rename_scene","scene":"s","label":"Night"}),
+                json!({"kind":"move_item","item":{"kind":"scene","id":"s"},"location":"Scenes/Night.scene"}),
+            ]
+        );
+    }
+
+    #[test]
     fn renaming_other_items_changes_only_the_file() {
-        for (entry, location) in [
-            (
-                json!({"kind":"asset","id":"a","name":"oak.png","location":"T/oak.png"}),
-                "T/pine.png",
-            ),
-            (
-                json!({"kind":"scene","id":"s","name":"Main","location":"T/oak.scene"}),
-                "T/pine.scene",
-            ),
-        ] {
+        for (entry, location) in [(
+            json!({"kind":"asset","id":"a","name":"oak.png","location":"T/oak.png"}),
+            "T/pine.png",
+        )] {
             assert_eq!(
                 rename_edits(&entry, "pine", &[]),
                 vec![json!({"kind":"move_item",
