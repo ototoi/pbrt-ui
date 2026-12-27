@@ -153,6 +153,7 @@ pub(super) fn build(
             Cached(Box<CachedGeometry>),
         }
         let mut shape_uvs: Option<Vec<[f32; 2]>> = None;
+        let mut flat = false;
         let geometry = match cached {
             Some(entry) => Geometry::Cached(Box::new(entry)),
             None => {
@@ -187,6 +188,7 @@ pub(super) fn build(
                         }
                     }
                 };
+                flat = shape_geometry::is_flat(&input, ply_bytes.as_deref());
                 let Some(result) =
                     shape_geometry::build(&input, ply_bytes.as_deref(), &mut shape_uvs)
                 else {
@@ -268,7 +270,12 @@ pub(super) fn build(
                     let mut blob = blob_header().to_vec();
                     let pb = positions_bytes(&positions);
                     let po = append_aligned_array(&mut blob, &pb);
-                    let normals = mesh_build::vertex_normals(&points, &indices);
+                    // Zero normals tell the viewport to shade each triangle flat.
+                    let normals = if flat {
+                        vec![[0.; 3]; points.len()]
+                    } else {
+                        mesh_build::vertex_normals(&points, &indices)
+                    };
                     let nb = protocol::geometry::positions_bytes(&normals);
                     let no = append_aligned_array(&mut blob, &nb);
                     let uo = shape_uvs.as_ref().map(|uvs| {

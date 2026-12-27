@@ -50,7 +50,7 @@ impl<'a> MeshInput<'a> {
 
     pub(super) fn key(&self, asset_digest: Option<&str>) -> [u8; 32] {
         let mut hash = sha2::Sha256::new();
-        hash.update(b"geometry-4\0");
+        hash.update(b"geometry-5\0");
         hash.update(self.kind.as_bytes());
         hash.update([0]);
         if matches!(self.kind, "sphere" | "cylinder" | "disk" | "cone") {
@@ -83,6 +83,17 @@ impl<'a> MeshInput<'a> {
             hash.update(asset_digest.as_bytes());
         }
         hash.finalize().into()
+    }
+}
+
+/// Whether pbrt shades the shape's triangles flat: a mesh that declares no
+/// normals. Other shapes have a smooth surface of their own.
+pub(super) fn is_flat(input: &MeshInput<'_>, ply_asset: Option<&[u8]>) -> bool {
+    match input.kind {
+        "trianglemesh" => input.directive.params().floats("N").is_empty(),
+        "plymesh" => ply_asset
+            .is_some_and(|bytes| crate::ply::ply_info("", bytes).is_ok_and(|info| !info.normals)),
+        _ => false,
     }
 }
 
