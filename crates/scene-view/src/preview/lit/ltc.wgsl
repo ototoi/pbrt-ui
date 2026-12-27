@@ -74,7 +74,7 @@ fn ltc_polygon_light(light: Light, lobe: LtcLobe, p: vec3<f32>) -> f32 {
         let a = emitter_vertices[first + t].xyz - p;
         let b = emitter_vertices[first + t + 1u].xyz - p;
         let c = emitter_vertices[first + t + 2u].xyz - p;
-        if !two_sided && dot(cross(b - a, c - a), -a) <= 0.0 {
+        if !triangle_lights(two_sided, a, b, c, p) {
             continue;
         }
         sum += ltc_triangle(lobe, a, b, c);
