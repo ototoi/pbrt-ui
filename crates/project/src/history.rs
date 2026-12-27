@@ -139,6 +139,7 @@ impl Edit {
             Self::CreateCamera { .. } => "create_camera",
             Self::CreateConfiguration { .. } => "create_configuration",
             Self::SetRenderCamera { .. } => "set_render_camera",
+            Self::RenameScene { .. } => "rename_scene",
             Self::SetSceneCoordinateSystem { .. } => "set_scene_coordinate_system",
             Self::ImportBatch { .. } => "import",
             Self::CreateScene { .. } => "create_scene",

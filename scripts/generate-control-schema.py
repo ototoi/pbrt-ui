@@ -127,6 +127,7 @@ def generate():
              'implementation':nullable({'type':'string','minLength':1,'maxLength':128})},
             ['kind','scene','configuration']),
         obj({'kind':{'const':'set_render_camera'},'scene':identifier,'camera':nullable(identifier)},['kind','scene','camera']),
+        obj({'kind':{'const':'rename_scene'},'scene':identifier,'label':{'type':'string','maxLength':1024}},['kind','scene','label']),
         obj({'kind':{'const':'set_scene_coordinate_system'},'scene':identifier,'up':{'enum':['+X','-X','+Y','-Y','+Z','-Z']},'handedness':{'enum':['left','right']}},['kind','scene','up','handedness']),
         obj({'kind':{'const':'create_scene'},'location':text},['kind','location']),
         obj({'kind':{'const':'duplicate_scene'},'scene':identifier,'location':text},['kind','scene','location']),
