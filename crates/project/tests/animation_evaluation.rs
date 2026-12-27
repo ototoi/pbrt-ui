@@ -720,3 +720,105 @@ fn a_held_placement_keeps_its_last_value_until_the_next_placement() {
     assert_eq!(sample(true), [f, f, t, None, t, None]);
     assert_eq!(sample(false), [f, None, t, None, t, None]);
 }
+
+/// A group whose transform cannot be animated still turns on and off.
+#[test]
+fn active_keys_work_on_a_group_with_a_named_coordinate_system() {
+    let (mut document, scene_id, shape_id) = one_shape_document();
+    let scene = std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap());
+    let coordinates = Node::new(
+        "Coordinates",
+        NodeKind::State {
+            operation: StateOperation::DefineCoordinates("here".into()),
+        },
+    );
+    let mut group = Node::new(
+        "Group",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: vec![coordinates.id, shape_id],
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    group.animator = Some(Animator {
+        binding: "G".into(),
+    });
+    let (group_id, world) = (group.id, scene.world);
+    scene.nodes.insert(coordinates.id, coordinates);
+    scene.nodes.insert(group_id, group);
+    if let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data {
+        children.retain(|id| *id != shape_id);
+        children.push(group_id);
+    }
+    let clip_id = AssetId::new();
+    document.folders.insert("Animations".into());
+    document.assets.insert(
+        clip_id,
+        Asset {
+            id: clip_id,
+            location: "Animations/Off.animclip".into(),
+            media_type: CLIP_MEDIA_TYPE.into(),
+            sha256: "0".repeat(64),
+            size: 0,
+            origin: None,
+            references: Vec::new(),
+        },
+    );
+    let channel = |property, value: Vec<f64>| AnimationChannel {
+        target_path: Vec::new(),
+        property,
+        expression: None,
+        interpolation: AnimationInterpolation::Step,
+        keys: vec![AnimationKey {
+            time_seconds: 0.0,
+            value,
+            in_tangent: None,
+            out_tangent: None,
+        }],
+    };
+    let clip = AnimationClip {
+        format: 1,
+        duration_seconds: 1.0,
+        default_binding: None,
+        channels: vec![
+            channel(AnimationProperty::Active, vec![0.0]),
+            channel(AnimationProperty::Translation, vec![1.0, 0.0, 0.0]),
+        ],
+    };
+    let timeline = AnimationTimeline {
+        format: 1,
+        fps: 24,
+        duration_seconds: 1.0,
+        tracks: vec![AnimationTrack {
+            name: None,
+            binding: "G".into(),
+            placements: vec![AnimationPlacement {
+                id: uuid::Uuid::new_v4(),
+                clip: clip_id,
+                start_seconds: 0.0,
+                source_start_seconds: 0.0,
+                duration_seconds: 1.0,
+                hold: false,
+            }],
+        }],
+    };
+    let view = document.scene_view(Some(scene_id)).unwrap();
+    let prepared = PreparedAnimation::prepare(&view, &timeline, &BTreeMap::from([(clip_id, clip)]));
+    // Only the translation is refused.
+    let codes = prepared
+        .diagnostics()
+        .iter()
+        .map(|d| (d.code.as_str(), d.property))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [(
+            "animation_target_invalid",
+            Some(AnimationProperty::Translation)
+        )]
+    );
+    let frame = prepared.sample_export(0.5);
+    assert_eq!(frame.active.get(&group_id), Some(&false));
+    assert!(frame.targets.is_empty());
+}
