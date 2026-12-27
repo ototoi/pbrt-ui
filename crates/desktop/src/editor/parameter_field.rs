@@ -1003,7 +1003,8 @@ impl Render for ParameterField {
                         menu
                     })
             });
-        // An imagemap's filename picks one of the project's image assets; a
+        // A file row (an imagemap's filename, a material's normal map or measured
+        // table) picks one of the project's assets; a
         // texture input connects one directly (core reuses or creates the
         // imagemap of the row's lineage).
         let file_images = parameter_rows::image_choices(&self.target, &self.row, &self.items);
@@ -1022,7 +1023,11 @@ impl Render for ParameterField {
             Button::new(SharedString::from(format!("{}-image", self.form)))
                 .icon(gpui_kit::assets::IconName::Image)
                 .xsmall()
-                .tooltip("Choose an image")
+                .tooltip(if self.row.file {
+                    "Choose a file"
+                } else {
+                    "Choose an image"
+                })
                 .dropdown_menu(move |menu, _, _| {
                     let mut menu = menu.scrollable(true).max_h(px(360.));
                     for (name, id) in &images {

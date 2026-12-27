@@ -1399,7 +1399,7 @@ impl Workspace {
                             );
                         } else {
                             this.set_status(
-                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
+                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ, SPD or BSDF file".into(),
                                 cx,
                             );
                         }
@@ -2518,7 +2518,7 @@ fn is_resource_import_path(path: &Path) -> bool {
         .unwrap_or("");
     matches!(
         extension.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "ply" | "spd"
+        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "ply" | "spd" | "bsdf"
     ) || (extension.eq_ignore_ascii_case("gz")
         && path
             .file_stem()
@@ -2625,9 +2625,10 @@ mod resource_import_path_tests {
         assert!(!is_resource_import_path(Path::new("model.ply.gzip")));
     }
 
-    /// Spectrum Data arrives through the same import-resource route.
+    /// Spectrum Data and measured BSDFs arrive through the same import-resource route.
     #[test]
-    fn accepts_spd_files_for_spectrum_data() {
+    fn accepts_spd_and_measured_bsdf_files() {
+        assert!(is_resource_import_path(Path::new("satin.bsdf")));
         assert!(is_resource_import_path(Path::new("Au.k.spd")));
         assert!(is_resource_import_path(Path::new("luminaire.SPD")));
         assert!(!is_resource_import_path(Path::new("spectra.spdx")));
