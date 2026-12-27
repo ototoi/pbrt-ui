@@ -41,7 +41,9 @@ use lobe::material_lobe;
 
 pub(crate) const MAX_LIGHTS: usize = 64;
 pub(crate) const SHADOW_SIZE: u32 = shadow::SHADOW_SIZE;
-pub(crate) const MAX_APPEARANCES: usize = 128;
+/// shortcut: a material past this keeps the default grey, without a note. Size
+/// the buffer from the scene if one ever has more; pbrt-v4-scenes stop at 257.
+pub(crate) const MAX_APPEARANCES: usize = 4096;
 pub(crate) const MAX_TEXTURES: usize = 1024;
 pub(crate) const TEXTURE_SIZE: u32 = 1024;
 /// Images longer than this on their longest edge are
@@ -3605,6 +3607,24 @@ mod tests {
         let surface = emitter_surface(&manifest, &lit, 0);
         let s = 1. + steps as f64 * 0.01;
         assert_close(surface, [0.2 * 7. / (PI * 4. * s * s); 3]);
+    }
+
+    #[test]
+    fn a_scene_with_hundreds_of_materials_keeps_each_one() {
+        let source = (0..300)
+            .map(|i| {
+                format!(
+                    "Material \"diffuse\" \"rgb reflectance\" [{} 0 0]\nShape \"sphere\"\n",
+                    i as f32 / 300.
+                )
+            })
+            .collect::<String>();
+        let (_, lit) = evaluated(&format!("WorldBegin\n{source}"));
+        assert_eq!(lit.appearance_of.len(), 300);
+        for (draw, appearance) in lit.appearance_of.iter().enumerate() {
+            let red = lit.appearances[*appearance as usize].diffuse[0];
+            assert!((red - draw as f32 / 300.).abs() < 1e-4, "{draw}: {red}");
+        }
     }
 
     #[test]
