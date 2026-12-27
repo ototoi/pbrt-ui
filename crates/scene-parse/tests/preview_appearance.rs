@@ -368,3 +368,35 @@ fn shadowalpha_is_reported_and_not_applied() {
         [0.5]
     );
 }
+
+#[test]
+fn an_unreadable_imagemap_says_why() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("scene.pbrt");
+    std::fs::write(directory.path().join("big.png"), [0; 64]).unwrap();
+    for (file, reason) in [
+        ("gone.png", "file is missing"),
+        ("big.png", "exceeds the 10 byte"),
+    ] {
+        std::fs::write(
+            &path,
+            format!("WorldBegin\nTexture \"t\" \"spectrum\" \"imagemap\" \"string filename\" \"{file}\"\nShape \"sphere\"\n"),
+        )
+        .unwrap();
+        let scene = scene_parse::parse_scene(
+            path.clone(),
+            scene_parse::ParseOptions {
+                max_asset_bytes: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let warning = scene
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "texture_failed")
+            .unwrap();
+        assert!(warning.message.contains(file), "{}", warning.message);
+        assert!(warning.message.contains(reason), "{}", warning.message);
+    }
+}
