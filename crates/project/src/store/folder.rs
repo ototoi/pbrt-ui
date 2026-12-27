@@ -2193,10 +2193,32 @@ fn rename_case(root: &Path, old: &Path, new: &Path) -> Result<()> {
     for (old, new) in old.components().zip(new.components()) {
         if old != new {
             fs::rename(parent.join(old), parent.join(new))?;
+            // Windows can report success and keep the old spelling.
+            if !lists(&parent, new.as_os_str())? {
+                rename_through_temporary(&parent.join(old), &parent.join(new))?;
+            }
         }
         parent.push(new);
     }
     Ok(())
+}
+
+/// Whether `directory` holds `name` in exactly this spelling.
+fn lists(directory: &Path, name: &std::ffi::OsStr) -> std::io::Result<bool> {
+    for entry in fs::read_dir(directory)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn rename_through_temporary(from: &Path, to: &Path) -> std::io::Result<()> {
+    let temporary = sibling_name(from, "case");
+    fs::rename(from, &temporary)?;
+    fs::rename(&temporary, to).inspect_err(|_| {
+        let _ = fs::rename(&temporary, from);
+    })
 }
 
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
@@ -2871,6 +2893,20 @@ mod tests {
             fs::read(temp.path().join("Assets/wood/Oak.png")).unwrap(),
             b"oak"
         );
+        // Reading ignores case on some disks; the listing does not.
+        let names = |folder: &str| -> Vec<_> {
+            fs::read_dir(temp.path().join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(names("Assets"), ["wood"]);
+        assert_eq!(names("Assets/wood"), ["Oak.png"]);
+
+        let folder = temp.path().join("Assets");
+        rename_through_temporary(&folder.join("wood"), &folder.join("WOOD")).unwrap();
+        assert_eq!(names("Assets"), ["WOOD"]);
+        assert_eq!(names("Assets/WOOD"), ["Oak.png"]);
     }
 
     #[test]

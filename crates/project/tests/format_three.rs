@@ -511,8 +511,8 @@ fn saving_a_move_that_only_changes_case_keeps_the_file() {
         session.apply(&session.revision(), &[edit]).unwrap();
         let receipt = store.save(&session.snapshot()).unwrap();
         session.mark_saved(&receipt).unwrap();
-        assert!(!session.is_dirty(), "{folder}/{file}");
         assert_eq!(names(&format!("Assets/{folder}")), [file]);
+        assert!(!session.is_dirty(), "{folder}/{file}");
         assert_eq!(
             fs::read(path.join("Assets").join(folder).join(file)).unwrap(),
             b"image bytes"
