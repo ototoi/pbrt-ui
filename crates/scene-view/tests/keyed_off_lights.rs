@@ -31,7 +31,7 @@ fn keyed_off_lights_leave_the_lit_view_dark_until_they_return() {
         let on = scene.manifest.lights.clone();
         let mut off = on.clone();
         off[0].world_from_light = OFF;
-        let mut render = |renderer: &mut PreviewRenderer| {
+        let render = |renderer: &mut PreviewRenderer| {
             let frame = renderer
                 .render(camera, 33, 33, PreviewMode::Lit, 0.)
                 .unwrap();
