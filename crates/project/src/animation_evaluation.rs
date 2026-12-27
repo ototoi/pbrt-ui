@@ -119,6 +119,9 @@ struct PreparedTarget {
     base_local: Mat4,
     base_trs: Option<LocalTrs>,
     invalid_rotation_scale: bool,
+    /// False when the transform cannot be replaced: only sources that move
+    /// nothing (active, morph weights, expressions) are here then.
+    movable: bool,
     sources: Vec<PreparedSource>,
 }
 
@@ -462,7 +465,16 @@ impl PreparedAnimation {
                             channel: channel.clone(),
                             morph_shapes,
                         };
-                        if let Some(existing) = targets.iter_mut().find(|t| t.node == target) {
+                        let moves = !matches!(
+                            channel.property,
+                            AnimationProperty::Active
+                                | AnimationProperty::MorphWeights
+                                | AnimationProperty::Expression
+                        );
+                        if let Some(existing) = targets
+                            .iter_mut()
+                            .find(|t| t.node == target && (t.movable || !moves))
+                        {
                             existing.sources.push(source);
                             continue;
                         }
@@ -478,6 +490,19 @@ impl PreparedAnimation {
                                 target_data.sources.push(source);
                                 targets.push(target_data);
                             }
+                            Err(_) if !moves => targets.push(PreparedTarget {
+                                node: target,
+                                binding: track.binding.clone(),
+                                target_path: channel.target_path.clone(),
+                                scope: target,
+                                run_start: 0,
+                                transform_ids: Vec::new(),
+                                base_local: Mat4::identity(),
+                                base_trs: None,
+                                invalid_rotation_scale: false,
+                                movable: false,
+                                sources: vec![source],
+                            }),
                             Err(message) => diagnostics.push(context(diag(
                                 "animation_target_invalid",
                                 message,
@@ -791,6 +816,7 @@ impl PreparedAnimation {
         let targets = self
             .targets
             .iter()
+            .filter(|target| target.movable)
             .filter(|target| {
                 replacements.contains_key(&target.node)
                     || target
@@ -1889,6 +1915,7 @@ fn prepare_target(
         base_local: local,
         base_trs,
         invalid_rotation_scale,
+        movable: true,
         sources: Vec::new(),
     })
 }
