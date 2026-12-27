@@ -201,10 +201,11 @@ impl Display {
                             let mut ids = BTreeSet::from([id]);
                             ids.extend(descendants);
                             if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,&ids)) {
-                                self.camera = ViewerCamera::frame_up(Some(&bounds),self.size[0] as f64 / self.size[1].max(1) as f64, self.scene_up()); self.camera.mirror = self.scene_mirror();
-                                self.dirty = true;
-                                self.arm_ipr_submit();
-                                Ok(())
+                                self.camera.move_to_frame(&bounds, self.size[0] as f64 / self.size[1].max(1) as f64).map(|()| {
+                                    self.apply_preview_clipping();
+                                    self.dirty = true;
+                                    self.arm_ipr_submit();
+                                })
                             } else { Err("The selection has no preview geometry".into()) }
                         }
                         Err(error) => Err(error),
