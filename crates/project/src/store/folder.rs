@@ -1279,7 +1279,8 @@ impl FolderStore {
         writes: &BTreeMap<PathBuf, Vec<u8>>,
         deletes: &mut std::collections::BTreeSet<PathBuf>,
     ) -> Result<()> {
-        let folded = |path: &Path| path.to_string_lossy().to_lowercase();
+        // Scanned paths use `\` on Windows and saved ones `/`: compare one form.
+        let folded = |path: &Path| project_path(path).to_lowercase();
         let targets: BTreeMap<_, _> = writes.keys().map(|path| (folded(path), path)).collect();
         for old in deletes.clone() {
             let Some(&new) = targets.get(&folded(&old)) else {
@@ -2871,6 +2872,15 @@ mod tests {
             fs::read(temp.path().join("Assets/wood/Oak.png")).unwrap(),
             b"oak"
         );
+        // Reading ignores case on some disks; the listing does not.
+        let names = |folder: &str| -> Vec<_> {
+            fs::read_dir(temp.path().join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(names("Assets"), ["wood"]);
+        assert_eq!(names("Assets/wood"), ["Oak.png"]);
     }
 
     #[test]
