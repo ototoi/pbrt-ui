@@ -300,6 +300,20 @@ pub(crate) struct SequenceCamera {
     pub fov_degrees: f64,
 }
 
+fn float_parameter(parameters: &[project::Parameter], name: &str, default: f64) -> f64 {
+    let values = parameters
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| &p.values);
+    match values {
+        Some(project::ParameterValues::Floats(values)) => match values.first() {
+            Some(project::FloatValue::Finite(value)) => *value,
+            _ => default,
+        },
+        _ => default,
+    }
+}
+
 /// Deformed PLY export product for one skinned shape: one file for the
 /// whole mesh, or one file per UV handedness group.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -820,6 +834,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if !has_film {
             sink.begin("Film", false)?;
             sink.positional(&Token::Quoted("rgb".into()))?;
+            if let Some(time) = self.replaced_shutter_time() {
+                let iso = project::Parameter::floats("iso", [100.0 * time]);
+                self.parameters(sink, &[iso], "srgb")?;
+            }
             sink.film_filename()?;
             sink.end_directive()?;
         }
@@ -831,6 +849,20 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             self.shared_shapes(sink)?;
         }
         self.children(sink, scene.world)
+    }
+
+    /// How long the camera's own shutter stays open when a sequence replaces it
+    /// with one that opens for a time of 1. The exposure depends on this time, so
+    /// the film has to make up for it.
+    fn replaced_shutter_time(&self) -> Option<f64> {
+        self.sequence?.camera.as_ref()?;
+        let camera = self.view.node(self.view.scene.render_camera?)?;
+        let NodeKind::Entity { parameters, .. } = &camera.data else {
+            return None;
+        };
+        let time = float_parameter(parameters, "shutterclose", 1.0)
+            - float_parameter(parameters, "shutteropen", 0.0);
+        (time > 0.0 && time != 1.0).then_some(time)
     }
 
     /// What makes two shapes the same instanced object, or `None` when the
@@ -1801,11 +1833,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 )?;
                 sink.positional(&Token::Quoted(implementation.clone()))?;
                 if *configuration == ConfigurationKind::Film {
-                    let params = parameters
+                    let mut params = parameters
                         .iter()
                         .filter(|p| p.name != "filename")
                         .cloned()
                         .collect::<Vec<_>>();
+                    if let Some(time) = self.replaced_shutter_time() {
+                        let iso = float_parameter(&params, "iso", 100.0);
+                        params.retain(|p| p.name != "iso");
+                        params.push(project::Parameter::floats("iso", [iso * time]));
+                    }
                     self.parameters(sink, &params, &self.evaluated.nodes[&id].color_space)?;
                     sink.film_filename()?;
                 } else {

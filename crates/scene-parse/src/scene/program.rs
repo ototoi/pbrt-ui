@@ -233,7 +233,13 @@ pub(super) fn analyze(
     }
     if let Some(record) = camera.as_mut() {
         record.film_resolution = film_resolution;
-        record.film_exposure = film_exposure;
+        // The film collects light for as long as the shutter stays open.
+        let shutter_time = record.shutter[1] - record.shutter[0];
+        record.film_exposure = if shutter_time == 1. || !(shutter_time > 0.) {
+            film_exposure
+        } else {
+            Some(film_exposure.unwrap_or(1.) * shutter_time)
+        };
         // Navigation orbits about `up`. The parsed up is the camera's own
         // (tilted with the view); a world axis that gives the same zero-roll
         // pose is what the scene declared (LookAt's `0 0 1`), so use it.
