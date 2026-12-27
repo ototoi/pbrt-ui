@@ -3097,6 +3097,48 @@ fn frame_selection_without_a_selection_frames_everything() {
     );
 }
 
+/// F moves to the selection without turning the view or changing its fov.
+#[test]
+fn frame_selection_keeps_the_view_direction_and_fov() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _updates) = bare_display(host.handle());
+    let roots = expanded_children(&display.core, &reference, None);
+    let world = roots.as_array().unwrap().last().unwrap()["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    display.last_project = json!({"context": {"project": reference}});
+    display.selected_project_node = Some(world.clone());
+    display.project_pick_nodes = BTreeMap::from([(1, world)]);
+    let bounds = protocol::Bounds {
+        min: [-1.; 3],
+        max: [1.; 3],
+    };
+    display.project_object_bounds = BTreeMap::from([(7, bounds.clone())]);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(bounds),
+        supported_times: vec![0.],
+        draws: vec![
+            serde_json::from_value(json!({
+                "mesh_id": 7, "shape_index": 0, "source": null, "shape_type": "sphere",
+                "pick_id": 1, "reverse_orientation": false,
+                "world_from_object": [[1.,0.,0.,5., 0.,1.,0.,0., 0.,0.,1.,0., 0.,0.,0.,1.]]
+            }))
+            .unwrap(),
+        ],
+        ..Default::default()
+    });
+    display.camera.eye = [3., 0., 0.];
+    display.camera.target = [0.; 3];
+    display.camera.fov_y_degrees = 20.;
+    display.handle_commands([Command::FrameSelection]);
+    assert_eq!(display.camera.target, [5., 0., 0.]);
+    assert_eq!(display.camera.eye[1..], [0., 0.]);
+    assert!(display.camera.eye[0] > 5., "{:?}", display.camera.eye);
+    assert_eq!(display.camera.fov_y_degrees, 20.);
+    assert!(display.dirty);
+}
+
 /// The preview draws at the Scene viewport's pixels; renders, IPR and the
 /// shared view keep its aspect at a 1280-pixel long side.
 #[test]
