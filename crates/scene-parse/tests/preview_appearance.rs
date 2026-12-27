@@ -44,6 +44,14 @@ fn film_exposure_follows_scale_and_iso() {
     );
     assert_eq!(exposure("Film \"rgb\" \"float iso\" -5"), Some(0.));
     assert_eq!(exposure(""), None);
+
+    let shutter = |film: &str, close: f64| {
+        parse(&format!("{film}\nCamera \"perspective\" \"float shutterclose\" {close}\nWorldBegin\nShape \"sphere\"\n"))
+            .manifest.camera.unwrap().film_exposure
+    };
+    assert_eq!(shutter("", 0.5), Some(0.5));
+    assert_eq!(shutter("Film \"rgb\" \"float iso\" 200", 0.5), Some(1.));
+    assert_eq!(shutter("", 1.), None);
 }
 
 #[test]

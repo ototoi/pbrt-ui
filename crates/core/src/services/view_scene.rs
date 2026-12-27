@@ -9,6 +9,18 @@ pub(super) fn write_view_scene(
     let document = read_document(Path::new(root)).map_err(fail)?;
     let camera = &view.camera;
     let aspect = view.size[0] as f64 / view.size[1] as f64;
+    // The scene is drawn as it is when its motion starts, so the shutter closes at
+    // that time. How long it was open sets the exposure, as in the scene's camera.
+    let shutter_time = document
+        .directives
+        .iter()
+        .rfind(|directive| directive.name == "Camera")
+        .map(|directive| {
+            let params = directive.params();
+            params.float("shutterclose", 1.) - params.float("shutteropen", 0.)
+        })
+        .filter(|time| *time > 0.)
+        .unwrap_or(1.);
     let camera_directive = format!(
         "Identity\n{}LookAt {} {} {} {} {} {} {} {} {}\nMediumInterface \"\" \"\"\nCamera \"perspective\" \"float fov\" [{}] \"float screenwindow\" [{} {} -1 1] \"float lensradius\" [0] \"float shutteropen\" [{}] \"float shutterclose\" [{}]\n",
         // A right-handed scene's mirror, as its own cameras carry it.
@@ -25,7 +37,7 @@ pub(super) fn write_view_scene(
         camera.fov_y_degrees,
         -aspect,
         aspect,
-        0.0,
+        -shutter_time,
         0.0,
     );
     let mut output = String::new();
@@ -159,5 +171,27 @@ mod tests {
         assert!(!written(&view).contains("Scale -1 1 1"));
         view.camera.mirror = true;
         assert!(written(&view).contains("Identity\nScale -1 1 1\nLookAt "));
+    }
+
+    /// pbrt-r4 refuses a shutter that does not open, and exposes by its time.
+    #[test]
+    fn views_keep_the_exposure_of_the_scene_camera_without_motion() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("scene.pbrt");
+        let view = protocol::view::initial_view(None);
+        for (camera, open) in [
+            ("", "-1"),
+            ("Camera \"perspective\"\n", "-1"),
+            (
+                "Camera \"perspective\" \"float shutteropen\" 0.5 \"float shutterclose\" 0.75\n",
+                "-0.25",
+            ),
+        ] {
+            fs::write(&root, format!("{camera}WorldBegin\n")).unwrap();
+            let path = write_view_scene(root.to_str().unwrap(), &view, temp.path()).unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            let shutter = format!("\"float shutteropen\" [{open}] \"float shutterclose\" [0]");
+            assert!(text.contains(&shutter), "{text}");
+        }
     }
 }

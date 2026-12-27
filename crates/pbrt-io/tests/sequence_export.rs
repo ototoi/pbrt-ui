@@ -490,6 +490,53 @@ fn camera_uses_start_and_end_poses_start_fov_and_unit_shutter() {
     assert!(text.contains("\"float shutterclose\" [ 1 ]"), "{text}");
 }
 
+/// The exposure depends on how long the shutter stays open, so frames keep the
+/// brightness of a still image although they use a shutter of their own.
+#[test]
+fn film_makes_up_for_the_replaced_shutter() {
+    let mut fixture = fixture(false, true, false);
+    let text = |fixture: &Fixture| {
+        let temp = tempfile::tempdir().unwrap();
+        write_frame(fixture, temp.path(), 0, 0.0, Some(0.5))
+    };
+    assert!(!text(&fixture).contains("\"float iso\""));
+
+    let mut document = fixture.snapshot.document().clone();
+    let scene_id = document.default_scene.unwrap();
+    let mut scene = document.scenes[&scene_id].as_ref().clone();
+    let camera = scene.nodes.get_mut(&fixture.camera.unwrap()).unwrap();
+    let NodeKind::Entity { parameters, .. } = &mut camera.data else {
+        unreachable!()
+    };
+    parameters.push(Parameter::floats("shutterclose", [0.25]));
+    let film = Node::new(
+        "Film",
+        NodeKind::Configuration {
+            configuration: ConfigurationKind::Film,
+            implementation: "rgb".into(),
+            parameters: vec![Parameter::floats("iso", [200.0])],
+        },
+    );
+    let mut replace = |scene: &SceneDocument| {
+        document
+            .scenes
+            .insert(scene_id, std::sync::Arc::new(scene.clone()));
+        fixture.snapshot = ProjectSession::new(document.clone()).unwrap().snapshot();
+        text(&fixture)
+    };
+    let without_film = replace(&scene);
+    assert!(
+        without_film.contains("\"float iso\" [ 25 ]"),
+        "{without_film}"
+    );
+
+    scene.options.push(film.id);
+    scene.nodes.insert(film.id, film);
+    let with_film = replace(&scene);
+    assert!(with_film.contains("\"float iso\" [ 50 ]"), "{with_film}");
+    assert_eq!(with_film.matches("\"float iso\"").count(), 1);
+}
+
 #[test]
 fn gpu_frames_have_no_animated_transform() {
     let fixture = fixture(false, true, false);
