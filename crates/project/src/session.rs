@@ -101,6 +101,18 @@ impl ProjectSnapshot {
         })
     }
 
+    /// Same revision, scene and retained bytes with another document: what an
+    /// export leaves out. Not for saving.
+    pub fn with_document(&self, document: ProjectDocument) -> ProjectSnapshot {
+        ProjectSnapshot {
+            document: Arc::new(document),
+            revision: self.revision.clone(),
+            scene: self.scene,
+            payloads: self.payloads.clone(),
+            references: Default::default(),
+        }
+    }
+
     /// Resolve by identity, preferring the bytes retained by this snapshot.
     pub fn asset_path(&self, store: &ProjectStore, asset: AssetId) -> Result<std::path::PathBuf> {
         if !self.document.assets.contains_key(&asset) {
