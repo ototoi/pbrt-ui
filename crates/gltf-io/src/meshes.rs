@@ -52,8 +52,8 @@ pub(crate) fn primitive_mesh_with_basis_and_names(
     };
     if primitive.get(&gltf::Semantic::Colors(0)).is_some() {
         warn.push(warning(
-            "gltf_vertex_color_skipped",
-            "Vertex colors are not supported.",
+            "gltf_vertex_color_unused",
+            "Vertex colors are kept with the mesh but not drawn or rendered.",
         ));
     }
     if primitive.get(&gltf::Semantic::TexCoords(1)).is_some() {
@@ -125,6 +125,28 @@ pub(crate) fn primitive_mesh_with_basis_and_names(
     {
         return invalid(warn);
     }
+    // Unreadable colors are dropped: nothing draws them.
+    let colors = primitive
+        .get(&gltf::Semantic::Colors(0))
+        .and_then(|accessor| {
+            let values = read_accessor(buffers, &accessor)?;
+            match accessor.dimensions() {
+                gltf::accessor::Dimensions::Vec3 => Some(
+                    values
+                        .chunks_exact(3)
+                        .map(|c| [c[0], c[1], c[2], 1.])
+                        .collect(),
+                ),
+                gltf::accessor::Dimensions::Vec4 => Some(
+                    values
+                        .chunks_exact(4)
+                        .map(|c| [c[0], c[1], c[2], c[3]])
+                        .collect(),
+                ),
+                _ => None,
+            }
+        })
+        .filter(|colors: &Vec<[f32; 4]>| colors.len() == count);
     let (joints, weights) = read_skin_attributes(primitive, buffers, count, warn);
     let mut morph_targets = Vec::new();
     for (index, target) in primitive.morph_targets().enumerate() {
@@ -178,6 +200,7 @@ pub(crate) fn primitive_mesh_with_basis_and_names(
         normals,
         tangents: None,
         uvs,
+        colors,
         face_indices: None,
         joints,
         weights,

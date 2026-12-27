@@ -8,6 +8,7 @@ fn full() -> Mesh {
         normals: Some(vec![[0., 0., 1.]; 4]),
         tangents: Some(vec![[1., 0., 0.]; 4]),
         uvs: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
+        colors: None,
         face_indices: Some(vec![7, -1]),
         joints: Some(vec![[0, 1, 2, 3], [3, 2, 1, 0], [0, 0, 0, 0], [7, 5, 3, 1]]),
         weights: Some(vec![
