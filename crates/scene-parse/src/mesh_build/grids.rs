@@ -1,5 +1,18 @@
 use super::*;
 
+/// Whether the fourth corner completes a parallelogram: the patch is then
+/// linear in (u, v), and two triangles draw it exactly.
+fn is_linear<const N: usize>(corners: &[[f64; N]]) -> bool {
+    let scale = corners
+        .iter()
+        .flatten()
+        .fold(0., |m: f64, v| m.max(v.abs()));
+    (0..N).all(|axis| {
+        let twist = corners[0][axis] - corners[1][axis] - corners[2][axis] + corners[3][axis];
+        twist.abs() <= scale * 1e-6
+    })
+}
+
 /// Tessellates bilinear quad patches to a bounded regular grid for viewport use.
 /// Four control points are ordered as p00, p10, p01, p11.
 pub fn bilinear_mesh(d: &Directive) -> Result<crate::tessellate::Tessellated, SceneParseError> {
@@ -94,20 +107,26 @@ pub fn bilinear_mesh(d: &Directive) -> Result<crate::tessellate::Tessellated, Sc
         });
         let base = u32::try_from(points.len())
             .map_err(|_| invalid("bilinearmesh preview exceeds index range"))?;
-        for v in 0..=SUBDIVISIONS {
-            for u in 0..=SUBDIVISIONS {
+        // A flat quad light must stay within Lit's emitter triangle budget.
+        let flat = is_linear(&corners)
+            && corner_uvs.as_ref().is_none_or(|uvs| {
+                is_linear(&uvs.iter().map(|uv| uv.map(f64::from)).collect::<Vec<_>>())
+            });
+        let subdivisions = if flat { 1 } else { SUBDIVISIONS };
+        for v in 0..=subdivisions {
+            for u in 0..=subdivisions {
                 let (u, v) = (
-                    u as f64 / SUBDIVISIONS as f64,
-                    v as f64 / SUBDIVISIONS as f64,
+                    u as f64 / subdivisions as f64,
+                    v as f64 / subdivisions as f64,
                 );
                 let (point, uv) = interpolate(&corners, corner_uvs.as_deref(), u, v);
                 points.push(point);
                 uvs.push(uv);
             }
         }
-        let side = (SUBDIVISIONS + 1) as u32;
-        for y in 0..SUBDIVISIONS as u32 {
-            for x in 0..SUBDIVISIONS as u32 {
+        let side = (subdivisions + 1) as u32;
+        for y in 0..subdivisions as u32 {
+            for x in 0..subdivisions as u32 {
                 let a = base + y * side + x;
                 let b = a + 1;
                 let c = a + side + 1;
@@ -189,6 +208,23 @@ mod tests {
     fn bilinear_quad() -> &'static str {
         "Shape \"bilinearmesh\" \"point3 P\" \
 [-1 -1 0  1 -1 1  1 1 0  -1 1 -1] \"integer indices\" [0 1 2 3]"
+    }
+
+    #[test]
+    fn a_flat_bilinear_patch_takes_two_triangles() {
+        let quad = |last: &str, uv: &str| {
+            let source = format!(
+                "Shape \"bilinearmesh\" \"point3 P\" [-1 0 -1  1 0 -1  -1 0 1  {last}] {uv}"
+            );
+            bilinear_mesh(&test_directive(&source)).unwrap()
+        };
+        let (points, indices, uvs) = quad("1 0 1", "");
+        assert_eq!((points.len(), indices.len()), (4, 6));
+        assert_eq!(uvs, [[0., 0.], [1., 0.], [0., 1.], [1., 1.]]);
+        // A lifted corner bends the patch, and uneven uvs bend the texture.
+        assert_eq!(quad("1 1 1", "").1.len(), 8 * 8 * 6);
+        let uv = "\"point2 uv\" [0 0  1 0  0 1  0.5 0.5]";
+        assert_eq!(quad("1 0 1", uv).1.len(), 8 * 8 * 6);
     }
 
     /// Without "uv", r4 uses the patch's own (u, v) as the texcoords
