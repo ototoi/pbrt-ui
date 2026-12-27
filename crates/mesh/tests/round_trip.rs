@@ -87,8 +87,9 @@ end_header
 
 #[test]
 fn ply_mesh_ply_round_trip() {
-    // PLY has no skin or morph columns, so those attributes stay in `.mesh`.
+    // Skin, morphs and colors are not written to PLY; they stay in `.mesh`.
     let without_skin = Mesh {
+        colors: None,
         joints: None,
         weights: None,
         morph_targets: Vec::new(),
