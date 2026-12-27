@@ -125,13 +125,14 @@ pub(super) fn execute(
                     "renderer output is not an EXR image",
                 ));
             }
-            if ipr {
-                // Progressive results are ephemeral frames, not artifacts.
-                return Ok(json!({"ipr":true}));
-            }
-            let result = artifact(&output, "image/x-exr", metadata)?;
-            let id = result.artifact_id;
-            artifacts.push(result);
+            let id = if ipr {
+                None
+            } else {
+                let result = artifact(&output, "image/x-exr", metadata)?;
+                let id = result.artifact_id;
+                artifacts.push(result);
+                Some(id)
+            };
             if let Some(converter) = &work.config.capture {
                 let preview = directory.join("render.png");
                 let mut command = Command::new(converter);
@@ -144,9 +145,9 @@ pub(super) fn execute(
                         )
                     },
                 )?;
-                artifacts.push(artifact(&preview,"image/png",json!({"kind":"render_preview","tone_map":"reinhard_srgb","camera_source":if view.is_some(){"view"}else{"scene"}}))?);
+                artifacts.push(artifact(&preview,"image/png",json!({"kind":if ipr {"ipr_frame"} else {"render_preview"},"tone_map":"reinhard_srgb","camera_source":if view.is_some(){"view"}else{"scene"}}))?);
             }
-            Ok(json!({"artifact_id":id}))
+            Ok(id.map_or_else(|| json!({"ipr":true}), |id| json!({"artifact_id":id})))
         }
         _ => unreachable!("render dispatch"),
     }
