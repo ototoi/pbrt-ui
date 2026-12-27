@@ -14,7 +14,6 @@ fn full() -> Mesh {
         tangents: None,
         uvs: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
         colors: Some(vec![[1.0, 0.5, 0.25, 1.0]; 4]),
-        colors: None,
         face_indices: Some(vec![3, 4]),
         joints: Some(vec![[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5], [3, 4, 5, 6]]),
         weights: Some(vec![
