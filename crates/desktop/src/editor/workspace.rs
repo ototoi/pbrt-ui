@@ -1823,7 +1823,7 @@ impl Workspace {
         } else {
             "Choose Save, Don't Save or Cancel."
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title(format!("Save changes to “{title}”?"))
                 .description(description)
@@ -1875,7 +1875,7 @@ impl Workspace {
 
     fn about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("pbrt-ui")
                 .description(about_description(&endpoint))
@@ -1883,7 +1883,7 @@ impl Workspace {
     }
 
     fn shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Keyboard Shortcuts")
                 .description(shortcuts_description())
@@ -1892,7 +1892,7 @@ impl Workspace {
 
     fn endpoint_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Control Endpoint")
                 .description(endpoint.clone())
