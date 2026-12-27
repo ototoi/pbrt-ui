@@ -99,6 +99,7 @@ pub fn text(
     window.open_dialog(cx, move |dialog, window, cx| {
         if !focused.replace(true) {
             state.update(cx, |state, cx| state.focus(window, cx));
+            super::timeline::select_all_when_drawn(window);
         }
         let ok_state = state.clone();
         let ok = on_ok.clone();
