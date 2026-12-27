@@ -2498,18 +2498,7 @@ impl ProjectSession {
                         .into_values()
                         .map(|mut node| {
                             node.id = remap[&node.id];
-                            remap_skin_joints(&mut node, &remap);
-                            if let NodeKind::Scope {
-                                children,
-                                parent_camera,
-                                ..
-                            } = &mut node.data
-                            {
-                                *children = children.iter().map(|id| remap[id]).collect();
-                                // an attached group's parent camera is a
-                                // node id and remaps like any other link.
-                                *parent_camera = parent_camera.map(|id| remap[&id]);
-                            }
+                            remap_links(&mut node, &remap);
                             (node.id, node)
                         })
                         .collect();
@@ -6385,9 +6374,20 @@ fn object_unit_at(
     Ok(object)
 }
 
-/// Remap the node ids a Skin points at through `ids`, leaving references
-/// outside the copied or moved set alone.
-fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
+/// Points every link of a copied node at the copies in `ids`. A link to a node
+/// that was not copied stays.
+fn remap_links(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
+    if let NodeKind::Scope {
+        children,
+        owned_object,
+        parent_camera,
+        ..
+    } = &mut node.data
+    {
+        for id in children.iter_mut().chain(owned_object).chain(parent_camera) {
+            *id = ids.get(id).copied().unwrap_or(*id);
+        }
+    }
     if let Some(skin) = &mut node.skin {
         for joint in &mut skin.joints {
             if let Some(mapped) = ids.get(joint) {
@@ -6462,17 +6462,7 @@ fn copy_subtree_with_map_at(
                 .get(id)
                 .ok_or_else(|| invalid("missing copied node id"))?;
             copy.edition = Revision::initial();
-            if let NodeKind::Scope { children, .. } = &mut copy.data {
-                *children = children.iter().map(|child| fresh[child]).collect();
-            }
-            if let NodeKind::Scope {
-                owned_object: Some(owner),
-                ..
-            } = &mut copy.data
-            {
-                *owner = fresh[owner];
-            }
-            remap_skin_joints(&mut copy, fresh);
+            remap_links(&mut copy, fresh);
             Ok(copy)
         })
         .collect()
@@ -6510,17 +6500,7 @@ fn copy_scene_subtree(
             let mut copy = node_value(document, scene, *id)?.clone();
             copy.id = fresh[id];
             copy.edition = Revision::initial();
-            if let NodeKind::Scope { children, .. } = &mut copy.data {
-                *children = children.iter().map(|child| fresh[child]).collect();
-            }
-            if let NodeKind::Scope {
-                owned_object: Some(owner),
-                ..
-            } = &mut copy.data
-            {
-                *owner = fresh[owner];
-            }
-            remap_skin_joints(&mut copy, &fresh);
+            remap_links(&mut copy, &fresh);
             Ok(copy)
         })
         .collect()

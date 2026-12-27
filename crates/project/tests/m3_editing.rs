@@ -490,6 +490,37 @@ fn create_and_duplicate_scene_issue_fresh_node_ids_and_undo() {
 }
 
 #[test]
+fn a_scene_with_created_objects_can_be_duplicated() {
+    let document = ProjectDocument::new("Scenes");
+    let original = document.default_scene.unwrap();
+    let world = scene(&document).world;
+    let mut session = ProjectSession::new(document).unwrap();
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::CreatePreset {
+                preset: presets::SHAPE_SPHERE.id,
+                parent: world,
+                after: None,
+                definition: None,
+                node_id: None,
+                view: None,
+            }],
+        )
+        .unwrap();
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::DuplicateScene {
+                scene: original,
+                location: "Scenes/Copy.scene".into(),
+            }],
+        )
+        .unwrap();
+    session.document().validate().unwrap();
+}
+
+#[test]
 fn referenced_resources_cannot_be_deleted() {
     let (mut document, _, _) = native_scene();
     let material_id = material(&mut document);
