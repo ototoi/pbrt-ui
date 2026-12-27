@@ -68,7 +68,7 @@ fn matching_name_and_type_is_kept_silently_and_the_rest_is_reported() {
         floats("reflectance", "rgb", &[0.2, 0.3, 0.4]),
         floats("roughness", "float", &[0.1]),
         // Same name, a type the new row does not accept.
-        floats("eta", "point3", &[1., 2., 3.]),
+        floats("uroughness", "point3", &[1., 2., 3.]),
         floats("mystery", "float", &[1.]),
     ];
     let plan = change(
@@ -79,7 +79,7 @@ fn matching_name_and_type_is_kept_silently_and_the_rest_is_reported() {
         "conductor",
     );
     assert_eq!(plan.implementation, "conductor");
-    assert_eq!(plan.kept_unknown, ["eta", "mystery"]);
+    assert_eq!(plan.kept_unknown, ["uroughness", "mystery"]);
     assert!(plan.breaks_reference.is_empty());
 }
 
@@ -119,6 +119,30 @@ fn conductor_spectrum_eta_texture_is_dropped_when_changing_to_hair() {
     .unwrap();
     assert_eq!(plan.breaks_reference, ["eta"]);
     assert!(plan.kept_unknown.is_empty());
+}
+
+/// pbrt refuses a metal with both a reflectance and eta/k. The coat's scalar
+/// eta says nothing about the metal, so the colour stays.
+#[test]
+fn metals_keep_the_reflectance_and_drop_eta_and_k() {
+    let coat = [
+        floats("reflectance", "rgb", &[0.8, 0.2, 0.1]),
+        floats("eta", "float", &[1.5]),
+        floats("roughness", "float", &[0.1]),
+    ];
+    for directive in ["Material", "MakeNamedMaterial"] {
+        let plan = change(directive, "coateddiffuse", None, &coat, "conductor");
+        assert_eq!(plan.breaks_reference, ["eta"]);
+    }
+    let metal = [
+        floats("conductor.k", "rgb", &[3., 3., 3.]),
+        floats("reflectance", "rgb", &[0.8, 0.2, 0.1]),
+    ];
+    let plan = change("Material", "diffuse", None, &metal, "coatedconductor");
+    assert_eq!(plan.breaks_reference, ["conductor.k"]);
+    // Without a reflectance the metal reads its eta.
+    let plan = change("Material", "dielectric", None, &coat[1..], "conductor");
+    assert!(plan.breaks_reference.is_empty(), "{plan:?}");
 }
 
 #[test]

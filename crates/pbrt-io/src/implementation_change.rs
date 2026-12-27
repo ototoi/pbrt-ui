@@ -5,7 +5,7 @@
 //! know (`kept_unknown`, kept with a warning) and which
 //! the new implementation could no longer export (`breaks_reference`:
 //! resource references, managed files and strings outside the dependency
-//! whitelist). Callers reject a change with a non-empty `breaks_reference`
+//! whitelist, and a metal's eta/k beside a reflectance). Callers reject a change with a non-empty `breaks_reference`
 //! — the user removes those parameters first — so the apply-time export
 //! check never meets them.
 use crate::parameter_schema::{self, ParameterSpec};
@@ -113,7 +113,9 @@ pub fn implementation_change(
             }
             continue;
         }
-        if crate::schema::parameter(directive, &implementation, p).is_err() {
+        if crate::schema::parameter(directive, &implementation, p).is_err()
+            || conflicts_with_reflectance(directive, &implementation, p, parameters)
+        {
             breaks_reference.push(p.name.clone());
         } else if directive == "MakeNamedMaterial"
             && project::gltf_material::is_gltf_like(&current)
@@ -137,6 +139,24 @@ pub fn implementation_change(
         kept_unknown,
         breaks_reference,
     }))
+}
+
+/// Whether `p` is the metal's `eta` or `k` beside a `reflectance`: pbrt accepts
+/// only one of the two forms, and the reflectance is the colour being kept.
+fn conflicts_with_reflectance(
+    directive: &str,
+    implementation: &str,
+    p: &Parameter,
+    parameters: &[Parameter],
+) -> bool {
+    let metal = match implementation {
+        "conductor" => ["eta", "k"],
+        "coatedconductor" => ["conductor.eta", "conductor.k"],
+        _ => return false,
+    };
+    matches!(directive, "Material" | "MakeNamedMaterial")
+        && metal.contains(&p.name.as_str())
+        && parameters.iter().any(|p| p.name == "reflectance")
 }
 
 fn row<'a>(rows: &'a [ParameterSpec], name: &str) -> Option<&'a ParameterSpec> {
