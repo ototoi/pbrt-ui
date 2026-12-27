@@ -132,22 +132,21 @@ pub(super) fn analyze(
         let bytes = if stored_sha.is_some() {
             None
         } else {
-            read_referenced_asset(&filename, record.source.as_ref(), root_dir, options).ok()
+            match read_referenced_asset(&filename, record.source.as_ref(), root_dir, options) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    let warning = Diagnostic::warning(
+                        "texture_failed",
+                        format!("imagemap could not be read: {error}"),
+                    );
+                    diagnostics.push(match record.source.as_ref() {
+                        Some(source) => warning.at(&source.path, source.line),
+                        None => warning,
+                    });
+                    continue;
+                }
+            }
         };
-        if bytes.is_none() && stored_sha.is_none() {
-            diagnostics.push(match record.source.clone() {
-                Some(source) => Diagnostic::warning(
-                    "texture_failed",
-                    format!("imagemap {filename} could not be read within the budget"),
-                )
-                .at(&source.path, source.line),
-                None => Diagnostic::warning(
-                    "texture_failed",
-                    format!("imagemap {filename} could not be read within the budget"),
-                ),
-            });
-            continue;
-        }
         let name = format!("texture/{}/{}", record.value_type, record.name);
         let sha256 = asset_sha
             .cloned()
