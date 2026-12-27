@@ -772,6 +772,38 @@ fn targets_without_a_transform_run_are_injected_and_times_are_normalized() {
     };
     children.push(shape_id);
     scene.nodes.insert(shape_id, shape);
+    // A lamp that stays put beside it does not take its motion blur away.
+    let lamp_parts = [
+        (EntityKind::AreaLight, "diffuse"),
+        (EntityKind::Shape, "disk"),
+    ]
+    .map(|(entity, implementation)| {
+        Node::new(
+            implementation,
+            NodeKind::Entity {
+                entity,
+                implementation: implementation.into(),
+                parameters: Vec::new(),
+                pose: None,
+            },
+        )
+    });
+    let lamp = Node::new(
+        "Lamp",
+        NodeKind::Scope {
+            scope: ScopeKind::Attribute,
+            children: lamp_parts.iter().map(|node| node.id).collect(),
+            owned_object: None,
+            parent_camera: None,
+        },
+    );
+    let NodeKind::Scope { children, .. } = &mut scene.nodes.get_mut(&world).unwrap().data else {
+        unreachable!()
+    };
+    children.push(lamp.id);
+    for node in lamp_parts.into_iter().chain([lamp]) {
+        scene.nodes.insert(node.id, node);
+    }
     document.scenes.insert(scene_id, std::sync::Arc::new(scene));
 
     let mut session = ProjectSession::new(document).unwrap();
