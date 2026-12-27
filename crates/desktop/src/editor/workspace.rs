@@ -2036,6 +2036,13 @@ impl Render for Workspace {
             .relative()
             .key_context("EditorWorkspace")
             .track_focus(&self.focus)
+            // gpui drops a drag that `can_drop` refuses without redrawing, which
+            // leaves the drag label on screen.
+            .capture_any_mouse_up(|_, window, cx| {
+                if cx.has_active_drag() {
+                    window.refresh();
+                }
+            })
             .on_action(
                 cx.listener(|this, _: &OpenProject, window, cx| {
                     this.open_project_picker(window, cx)
