@@ -971,7 +971,14 @@ impl Display {
                         Follow::SelectResourceInEditor { ask, .. } => Some(*ask),
                         _ => None,
                     };
-                    let result = match request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits})) {
+                    let apply = |edits: &[Value]| request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits}));
+                    let applied = apply(&edits).or_else(|error| {
+                        match super::core_client::renumber_taken_names(&self.core, &project, &edits) {
+                            Some(edits) => apply(&edits),
+                            None => Err(error),
+                        }
+                    });
+                    let result = match applied {
                         Ok(result) => {
                             for warning in result["warnings"].as_array().into_iter().flatten() {
                                 let _ = self.tx.send(Update::Log(format!("Warning: {}", warning.as_str().unwrap_or_default())));
