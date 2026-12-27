@@ -93,7 +93,7 @@ pub fn info(mut reader: impl Read + Seek) -> Result<MeshInfo, MeshError> {
             b"FIDX" => info.face_indices = true,
             b"JOIN" => info.joints = true,
             b"WGHT" => info.weights = true,
-            b"MRPH" => {}
+            b"MRPH" | b"COL0" => {}
             _ if flags & REQUIRED != 0 => return Err(MeshError::UnknownRequiredChunk(kind)),
             _ => {}
         }

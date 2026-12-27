@@ -7,9 +7,9 @@ use std::io::Write;
 pub(crate) const MAGIC: &[u8; 8] = b"PUIMESH\0";
 pub(crate) const VERSION: u32 = 3;
 pub(crate) const REQUIRED: u32 = 1;
-pub(crate) const KNOWN: [[u8; 4]; 10] = [
+pub(crate) const KNOWN: [[u8; 4]; 11] = [
     *b"VERT", *b"TRIS", *b"QUAD", *b"NORM", *b"TANG", *b"UV00", *b"FIDX", *b"JOIN", *b"WGHT",
-    *b"MRPH",
+    *b"MRPH", *b"COL0",
 ];
 
 /// Validates `mesh`, then writes it.
@@ -78,14 +78,18 @@ pub fn encode_unchecked(mesh: &Mesh, mut out: impl Write) -> Result<(), MeshErro
         }
         chunks.push((*b"MRPH", data));
     }
+    if let Some(colors) = &mesh.colors {
+        chunks.push((*b"COL0", flat(colors.iter().flatten(), f32::to_le_bytes)));
+    }
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&(chunks.len() as u32).to_le_bytes())?;
     for (kind, data) in chunks {
         out.write_all(&kind)?;
-        // Every version-3 reader knows every version-3 chunk, so marking
-        // them all required costs nothing.
-        out.write_all(&REQUIRED.to_le_bytes())?;
+        // COL0 came after version 3's first readers, which may skip it: nothing
+        // draws the colours. Every version-3 reader knows the other chunks.
+        let flags = if kind == *b"COL0" { 0 } else { REQUIRED };
+        out.write_all(&flags.to_le_bytes())?;
         out.write_all(&(data.len() as u64).to_le_bytes())?;
         out.write_all(&data)?;
     }
@@ -266,6 +270,7 @@ pub fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
             }
             b"JOIN" => mesh.joints = Some(values(kind, data, u16::from_le_bytes)?),
             b"WGHT" => mesh.weights = Some(values(kind, data, f32::from_le_bytes)?),
+            b"COL0" => mesh.colors = Some(values(kind, data, f32::from_le_bytes)?),
             b"MRPH" => morph_data = Some(data),
             _ if flags & REQUIRED != 0 => return Err(MeshError::UnknownRequiredChunk(kind)),
             _ => {}

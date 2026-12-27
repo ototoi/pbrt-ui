@@ -13,6 +13,8 @@ fn full() -> Mesh {
         normals: Some(vec![[0., 0., 1.]; 4]),
         tangents: None,
         uvs: Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]),
+        colors: Some(vec![[1.0, 0.5, 0.25, 1.0]; 4]),
+        colors: None,
         face_indices: Some(vec![3, 4]),
         joints: Some(vec![[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5], [3, 4, 5, 6]]),
         weights: Some(vec![
@@ -143,4 +145,17 @@ fn skin_attributes_stay_in_the_mesh_only() {
     let text = header(&ply(&mesh));
     assert!(!text.contains("joint"), "{text}");
     assert!(!text.contains("weight"), "{text}");
+}
+
+/// Builds from before vertex colours skip the chunk instead of refusing the file.
+#[test]
+fn the_color_chunk_is_optional() {
+    let mut bytes = Vec::new();
+    encode(&full(), &mut bytes).unwrap();
+    let at = bytes.windows(4).position(|kind| kind == b"COL0").unwrap();
+    assert_eq!(bytes[at + 4..at + 8], [0; 4]);
+    assert_eq!(decode(&bytes).unwrap(), full());
+    // The same file as such a build sees it: an unknown optional chunk.
+    bytes[at..at + 4].copy_from_slice(b"ZZZZ");
+    assert_eq!(decode(&bytes).unwrap().colors, None);
 }

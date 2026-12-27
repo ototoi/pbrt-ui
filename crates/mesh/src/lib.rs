@@ -42,6 +42,9 @@ pub struct Mesh {
     /// pbrt's `S`.
     pub tangents: Option<Vec<[f32; 3]>>,
     pub uvs: Option<Vec<[f32; 2]>>,
+    /// Linear RGBA (glTF's `COLOR_0`), kept as data: pbrt has no vertex
+    /// colours, so the derived PLY and the preview leave them out.
+    pub colors: Option<Vec<[f32; 4]>>,
     /// One per face: the triangles, then the quads.
     pub face_indices: Option<Vec<i32>>,
     /// Skin joint indices, four per vertex, into the Skin component's
@@ -80,6 +83,7 @@ impl Mesh {
             ("normals", self.normals.as_ref().map(Vec::len)),
             ("tangents", self.tangents.as_ref().map(Vec::len)),
             ("uvs", self.uvs.as_ref().map(Vec::len)),
+            ("colors", self.colors.as_ref().map(Vec::len)),
             ("joints", self.joints.as_ref().map(Vec::len)),
             ("weights", self.weights.as_ref().map(Vec::len)),
         ];
