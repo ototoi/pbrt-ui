@@ -184,7 +184,13 @@ fn sequence_overrides(
 ) -> crate::emit::SequenceOverrides {
     let mut overrides = crate::emit::SequenceOverrides::default();
     for target in &poses.start.targets {
-        let area_light = scope_has_area_light(view, evaluated, target.scope);
+        // An isolated transform moves the target alone, not its siblings.
+        let moved = if target.isolate_local {
+            target.node
+        } else {
+            target.scope
+        };
+        let area_light = scope_has_area_light(view, evaluated, moved);
         let end = if area_light {
             // PBRT v4 area lights take the frame-start pose only, and
             // must not be wrapped in ActiveTransform selectors.
