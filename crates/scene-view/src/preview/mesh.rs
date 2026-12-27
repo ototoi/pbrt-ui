@@ -1,5 +1,4 @@
 //! Object-space GPU mesh cache entries and checked source conversion.
-use super::{cross, norm, sub};
 use protocol::geometry::{
     DrawRecord, MeshRecord, check_blob_header, read_f32x2_array, read_f32x3_array, read_indices,
 };
@@ -115,7 +114,8 @@ impl Mesh {
         }
         let generated;
         let normals = if data.normals.is_empty() {
-            generated = generated_normals(&data.positions, &self.triangle_indices);
+            // No normals: flat triangles, as in `read`.
+            generated = vec![[0f32; 3]; data.positions.len()];
             &generated
         } else {
             &data.normals
@@ -171,26 +171,6 @@ fn extent_center(positions: &[[f32; 3]]) -> ([f64; 3], [f64; 3]) {
         if low <= high { (low + high) * 0.5 } else { 0. }
     });
     (extent, center)
-}
-
-fn generated_normals(positions: &[[f32; 3]], triangles: &[u32]) -> Vec<[f32; 3]> {
-    let mut normals = vec![[0f64; 3]; positions.len()];
-    for tri in triangles.as_chunks::<3>().0.iter() {
-        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-        let n = cross(
-            sub(positions[b].map(f64::from), positions[a].map(f64::from)),
-            sub(positions[c].map(f64::from), positions[a].map(f64::from)),
-        );
-        for index in [a, b, c] {
-            for axis in 0..3 {
-                normals[index][axis] += n[axis];
-            }
-        }
-    }
-    normals
-        .into_iter()
-        .map(|n| norm(n).unwrap_or([0., 0., 1.]).map(|x| x as f32))
-        .collect()
 }
 
 pub(super) fn validate_draws(
@@ -291,23 +271,8 @@ impl PreparedMesh {
             }
             normals
         } else {
-            let mut normals = vec![[0f64; 3]; positions.len()];
-            for tri in triangles.as_chunks::<3>().0.iter() {
-                let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-                let n = cross(
-                    sub(positions[b].map(f64::from), positions[a].map(f64::from)),
-                    sub(positions[c].map(f64::from), positions[a].map(f64::from)),
-                );
-                for index in [a, b, c] {
-                    for axis in 0..3 {
-                        normals[index][axis] += n[axis];
-                    }
-                }
-            }
-            normals
-                .into_iter()
-                .map(|n| norm(n).unwrap_or([0., 0., 1.]).map(|x| x as f32))
-                .collect()
+            // Zero normals: the shader shades each triangle flat.
+            vec![[0f32; 3]; positions.len()]
         };
         if positions
             .iter()
@@ -478,6 +443,7 @@ impl PreparedMesh {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{cross, sub};
     use super::*;
     use protocol::geometry::{
         ArrayRef, append_aligned_array, blob_header, indices_bytes, positions_bytes,

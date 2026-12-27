@@ -27,7 +27,7 @@ AttributeEnd
 # Solid where u < 0.5 (x < -0.7), a hole elsewhere.
 Shape "trianglemesh" "point3 P" [-1.1 0.3 1 -0.3 0.3 1 -0.3 1.1 1 -1.1 1.1 1] "texcoord2 uv" [0 0 1 0 1 1 0 1] "integer indices" [0 1 2 0 2 3] "texture alpha" "a"
 # A roof with a ridge along y: two 45° faces sharing the ridge vertices.
-Shape "trianglemesh" "point3 P" [1 -0.3 0 1.5 -0.3 0.5 2 -0.3 0 1 0.3 0 1.5 0.3 0.5 2 0.3 0] "integer indices" [0 1 4 0 4 3 1 2 5 1 5 4]
+Shape "trianglemesh" "point3 P" [1 -0.3 0 1.5 -0.3 0.5 2 -0.3 0 1 0.3 0 1.5 0.3 0.5 2 0.3 0] "normal3 N" [-1 0 1 0 0 1 1 0 1 -1 0 1 0 0 1 1 0 1] "integer indices" [0 1 4 0 4 3 1 2 5 1 5 4]
 # A mix with a transmitting leaf, tilted: it stays out of PreZ.
 AttributeBegin
 MakeNamedMaterial "clear" "string type" "dielectric"
@@ -141,13 +141,29 @@ fn prez_writes_opaque_depth_and_eye_facing_normals() {
         let n = sub(hit, center).map(|v| v / 0.6);
         assert_normal(normal[index], n, 0.05, "sphere");
     }
-    // Smooth, not facet, normals: near the roof's ridge the normal leans far
+    // Declared normals are smooth, not facet, normals: near the roof's ridge the normal leans far
     // less than the 45° left face (x = -0.707).
     let near_ridge = normal[pixel([1.4, 0., 0.4])];
     assert!(
         near_ridge[0] < 0. && near_ridge[0] > -0.5,
         "roof normal near the ridge {near_ridge:?}"
     );
+    // Without them the face itself counts.
+    let path = directory.path().join("flat.pbrt");
+    let normals = "\"normal3 N\" [-1 0 1 0 0 1 1 0 1 -1 0 1 0 0 1 1 0 1]";
+    assert!(SCENE.contains(normals));
+    std::fs::write(&path, SCENE.replace(normals, "")).unwrap();
+    let scene = scene_parse::parse_scene(path, scene_parse::ParseOptions::default()).unwrap();
+    renderer
+        .upload_scene(&scene.manifest, &scene.blobs)
+        .unwrap();
+    renderer
+        .render(camera, SIZE, SIZE, PreviewMode::Lit, 0.)
+        .unwrap();
+    let (_, normal) = renderer.read_prez().unwrap();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let face = normal[pixel([1.4, 0., 0.4])];
+    assert_normal(face, [-half, 0., half], 0.01, "flat roof");
 }
 
 /// Coincident opaque surfaces: the first draw wins color, pick and normals,

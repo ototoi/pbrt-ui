@@ -235,10 +235,10 @@ pub(super) fn analyze(
         record.film_resolution = film_resolution;
         // The film collects light for as long as the shutter stays open.
         let shutter_time = record.shutter[1] - record.shutter[0];
-        record.film_exposure = if shutter_time == 1. || !(shutter_time > 0.) {
-            film_exposure
-        } else {
+        record.film_exposure = if shutter_time > 0. && shutter_time != 1. {
             Some(film_exposure.unwrap_or(1.) * shutter_time)
+        } else {
+            film_exposure
         };
         // Navigation orbits about `up`. The parsed up is the camera's own
         // (tilted with the view); a world axis that gives the same zero-roll
