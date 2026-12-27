@@ -1274,14 +1274,20 @@ pub fn connectable(target: &Value, row: &Row) -> bool {
 /// The image assets a texture's file row may take (name, id), sorted by
 /// name. Only texture resources choose here; other file rows keep links.
 pub fn image_choices(target: &Value, row: &Row, items: &Value) -> Vec<(String, String)> {
-    let texture = target["kind"] == "resource"
-        && target["id"]
-            .as_str()
-            .is_some_and(|id| items[id]["resource_kind"] == "texture");
-    if !row.file || !texture {
-        return Vec::new();
+    let kind = target["id"]
+        .as_str()
+        .filter(|_| target["kind"] == "resource")
+        .and_then(|id| items[id]["resource_kind"].as_str());
+    match (row.file, kind, row.name.as_str()) {
+        (true, Some("texture"), _) | (true, Some("material"), "normalmap") => image_assets(items),
+        // The only other file a material reads: measured's table.
+        (true, Some("material"), "filename") => assets(items, |item| {
+            item["name"]
+                .as_str()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".bsdf"))
+        }),
+        _ => Vec::new(),
     }
-    image_assets(items)
 }
 
 /// The image assets a texture input may connect directly (name, id):
@@ -1300,16 +1306,19 @@ pub fn connect_image_edit(target: &Value, row: &Row, asset: &str) -> Value {
 
 /// The project's image assets (name, id), sorted by name.
 fn image_assets(items: &Value) -> Vec<(String, String)> {
+    assets(items, |item| {
+        item["media_type"]
+            .as_str()
+            .is_some_and(|media| media.starts_with("image/"))
+    })
+}
+
+fn assets(items: &Value, wanted: impl Fn(&Value) -> bool) -> Vec<(String, String)> {
     let mut choices = items
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(_, item)| {
-            item["kind"] == "asset"
-                && item["media_type"]
-                    .as_str()
-                    .is_some_and(|media| media.starts_with("image/"))
-        })
+        .filter(|(_, item)| item["kind"] == "asset" && wanted(item))
         .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
         .collect::<Vec<_>>();
     choices.sort();
@@ -1625,6 +1634,34 @@ mod tests {
                    "value":{"name":"filename","value_type":"string","color_space":null,
                             "values":{"kind":"assets","value":["b"]}}})
         );
+    }
+
+    #[test]
+    fn materials_pick_a_normal_map_and_a_measured_table() {
+        let items = json!({
+            "a": {"kind":"asset","media_type":"image/png","name":"bumps.png"},
+            "b": {"kind":"asset","media_type":"application/octet-stream","name":"satin.BSDF"},
+            "c": {"kind":"asset","media_type":"application/octet-stream","name":"other.bin"},
+            "mat": {"kind":"resource","resource_kind":"material","name":"Mat"},
+            "medium": {"kind":"resource","resource_kind":"medium","name":"Smoke"}
+        });
+        let row = |name: &str| {
+            let mut file = spec(name, json!(["string"]), Value::Null, "constant");
+            file["role"] = json!("file");
+            rows(&json!({"parameters":[],"schema":[file]})).remove(0)
+        };
+        let choices = |id: &str, name: &str| {
+            image_choices(&json!({"kind":"resource","id":id}), &row(name), &items)
+        };
+        assert_eq!(
+            choices("mat", "normalmap"),
+            [("bumps.png".to_owned(), "a".to_owned())]
+        );
+        assert_eq!(
+            choices("mat", "filename"),
+            [("satin.BSDF".to_owned(), "b".to_owned())]
+        );
+        assert!(choices("medium", "filename").is_empty());
     }
 
     #[test]

@@ -54,10 +54,11 @@ pub(crate) fn resource_in(
         "hdr" => "image/vnd.radiance",
         "exr" => "image/x-exr",
         "ply" => "application/x-ply",
+        "bsdf" => "application/octet-stream",
         "gz" if is_gzip_ply(source) => "application/x-ply",
         _ => {
             return Err(ProjectError::Invalid(
-                "unsupported resource format; choose PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD"
+                "unsupported resource format; choose PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ, SPD or BSDF"
                     .into(),
             ));
         }
@@ -70,6 +71,13 @@ pub(crate) fn resource_in(
     }
     if before.len() > MAX_ASSET {
         return Err(ProjectError::ResourceLimit("asset exceeds 4 GiB".into()));
+    }
+    if extension == "bsdf" {
+        // A measured BSDF is pbrt's tensor file.
+        let mut magic = [0; 12];
+        if File::open(source)?.read_exact(&mut magic).is_err() || &magic != b"tensor_file\0" {
+            return Err(ProjectError::Invalid("not a measured BSDF file".into()));
+        }
     }
     let mut input = File::open(source)?;
     let mut hash = Sha256::new();
@@ -151,10 +159,10 @@ pub(crate) fn resource_in(
     };
     let mut document = ProjectDocument::new_blank("Resource import");
     // A provisional folder only: placement binds the caller's folder.
-    let folder = if media == mesh::MEDIA_TYPE {
-        "Meshes"
-    } else {
-        "Images"
+    let folder = match media {
+        mesh::MEDIA_TYPE => "Meshes",
+        "application/octet-stream" => "Other",
+        _ => "Images",
     };
     document.folders.insert(folder.into());
     let asset = Asset {
@@ -494,6 +502,22 @@ mod tests {
         let decoded =
             mesh::decode(&std::fs::read(batch.payload(asset.id).unwrap().path()).unwrap()).unwrap();
         assert_eq!(decoded, mesh::from_ply("toy.ply", tiny_ply()).unwrap().mesh);
+    }
+
+    #[test]
+    fn standalone_bsdf_becomes_a_file_asset() {
+        let root = directory();
+        let source = root.join("satin.bsdf");
+        std::fs::write(&source, b"tensor_file\0\x01\0").unwrap();
+        let batch = resource(&source, || false).unwrap();
+        let document = batch.document();
+        assert_eq!(document.resources.len(), 0);
+        let asset = document.assets.values().next().unwrap();
+        assert_eq!(asset.media_type, "application/octet-stream");
+        assert_eq!(asset.location, "Other/satin.bsdf");
+        validate_batch(&batch, || false).unwrap();
+        std::fs::write(&source, b"something else").unwrap();
+        assert!(resource(&source, || false).is_err());
     }
 
     #[test]
