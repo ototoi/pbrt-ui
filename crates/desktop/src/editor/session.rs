@@ -2001,7 +2001,7 @@ impl Session {
                                         // the update channel. Drop the previous activation's
                                         // placement targets until its replacement arrives.
                                         clear_project_tree_on_activation_change(
-                                            &mut this.project_tree,
+                                            Arc::make_mut(&mut this.project_tree),
                                             true,
                                         );
                                         // A where-used reveal must outlive the activation
@@ -2243,7 +2243,7 @@ impl Session {
                                         );
                                     }
                                     this.tree_scope = scope;
-                                    this.project_tree = tree;
+                                    this.project_tree = Arc::new(tree);
                                 }
                                 Update::ProjectSearch {
                                     query,
@@ -2327,7 +2327,7 @@ impl Session {
                                     // branch stale again after this page; the request is
                                     // answered either way.
                                     this.children_arrived.push(parent.clone());
-                                    let mut tree = this.project_tree.clone();
+                                    let mut tree = (*this.project_tree).clone();
                                     if crate::project_preview::merge_project_children(
                                         &mut tree,
                                         &parent,
@@ -2337,7 +2337,7 @@ impl Session {
                                     )
                                     .is_some()
                                     {
-                                        this.project_tree = tree;
+                                        this.project_tree = Arc::new(tree);
                                     }
                                 }
                                 Update::ProjectContents {
@@ -3129,7 +3129,7 @@ impl Session {
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
             animation_seek_target: None,
-            project_tree: serde_json::json!({"nodes":[]}),
+            project_tree: Arc::new(serde_json::json!({"nodes":[]})),
             bone_segments: Vec::new(),
             tree_scope: String::new(),
             project_search_query: String::new(),

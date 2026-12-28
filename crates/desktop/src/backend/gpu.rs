@@ -44,6 +44,12 @@ pub(super) enum GpuRequest {
         draws: Vec<DrawRecord>,
         adopt: Option<String>,
     },
+    /// New placements of the dragged draws alone, by index: a drag sends one
+    /// per pointer move.
+    MoveDraws {
+        key: String,
+        moved: Vec<(usize, Vec<[f64; 16]>)>,
+    },
     UpdatePlacements {
         key: String,
         adopt: String,
@@ -233,6 +239,14 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                             let _ = results.send(GpuResult::PlacementFailed { message });
                         }
                     }
+                }
+            }
+            GpuRequest::MoveDraws { key, moved } => {
+                if installed_key.as_deref() == Some(key.as_str())
+                    && let Some(renderer) = renderer.as_mut()
+                    && let Err(message) = renderer.move_draws(moved)
+                {
+                    let _ = results.send(GpuResult::PlacementFailed { message });
                 }
             }
             GpuRequest::UpdatePlacements {
