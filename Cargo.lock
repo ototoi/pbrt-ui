@@ -4321,6 +4321,8 @@ dependencies = [
  "cli",
  "protocol",
  "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

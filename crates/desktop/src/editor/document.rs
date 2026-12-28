@@ -134,7 +134,13 @@ pub fn is_pbrt_scene_path(path: &std::path::Path) -> bool {
 /// Console lines for the diagnostics an import response reports. `project.open`
 /// reports `null`; `project.import` carries the report.
 pub fn import_diagnostic_lines(report: &serde_json::Value) -> Vec<String> {
-    code_message_lines(&report["diagnostics"])
+    let mut lines = code_message_lines(&report["diagnostics"]);
+    let total = report["diagnostics_total"].as_u64().unwrap_or(0) as usize;
+    if total > lines.len() {
+        let more = total - lines.len();
+        lines.push(format!("{more} more import diagnostics are not listed"));
+    }
+    lines
 }
 
 /// What an export left out (its result's `warnings`), as Console lines.
@@ -160,6 +166,9 @@ fn code_message_lines(list: &serde_json::Value) -> Vec<String> {
 /// Warnings in an import report. The status bar counts these; errors keep the
 /// document from opening and arrive as a failed job instead.
 pub fn import_warning_count(report: &serde_json::Value) -> usize {
+    if let Some(total) = report["warnings_total"].as_u64() {
+        return total as usize;
+    }
     report["diagnostics"]
         .as_array()
         .into_iter()
@@ -396,6 +405,20 @@ mod tests {
         ]});
         assert_eq!(import_warning_count(&info_only), 0);
         assert_eq!(import_warning_count(&serde_json::Value::Null), 0);
+    }
+
+    #[test]
+    fn import_reports_say_how_many_diagnostics_are_not_listed() {
+        let report = serde_json::json!({
+            "diagnostics": [{"severity": "warning", "code": "a", "message": "x"}],
+            "diagnostics_total": 3,
+            "warnings_total": 2,
+        });
+        assert_eq!(
+            import_diagnostic_lines(&report),
+            vec!["a: x", "2 more import diagnostics are not listed"]
+        );
+        assert_eq!(import_warning_count(&report), 2);
     }
 
     /// additions put diagnostics at the top of the job result; project
