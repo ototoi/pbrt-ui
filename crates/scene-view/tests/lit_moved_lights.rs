@@ -200,4 +200,27 @@ fn a_moved_area_light_shape_relights_through_update_draws() {
         before_bright,
         after.rgba[before_index * 4]
     );
+
+    // A drag sends only what it moves, and must draw the same picture.
+    renderer.update_draws(&scene.manifest.draws).unwrap();
+    renderer
+        .move_draws(vec![(0, draws[0].world_from_object.clone())])
+        .unwrap();
+    let mut only_emitter = scene.manifest.draws.clone();
+    only_emitter[0] = draws[0].clone();
+    let dragged = renderer
+        .render(camera, 96, 96, PreviewMode::Lit, 0.)
+        .unwrap();
+    renderer.update_draws(&scene.manifest.draws).unwrap();
+    renderer.update_draws(&only_emitter).unwrap();
+    let whole = renderer
+        .render(camera, 96, 96, PreviewMode::Lit, 0.)
+        .unwrap();
+    assert!(dragged.rgba == whole.rgba, "a drag draws like an update");
+    assert!(renderer.move_draws(vec![(9, vec![delta])]).is_err());
+    assert!(
+        renderer
+            .move_draws(vec![(0, vec![[f64::NAN; 16]])])
+            .is_err()
+    );
 }

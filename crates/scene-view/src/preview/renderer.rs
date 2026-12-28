@@ -3304,6 +3304,38 @@ impl PreviewRenderer {
         self.update_placements(draws, None)
     }
 
+    /// Place some of the uploaded draws, each named by its index, without
+    /// copying or comparing the others.
+    pub fn move_draws(&mut self, moved: Vec<(usize, Vec<[f64; 16]>)>) -> Result<(), String> {
+        let scene = self.scene.as_mut().ok_or("no preview scene uploaded")?;
+        let mut placed = Vec::with_capacity(moved.len());
+        for (index, world_from_object) in moved {
+            let mut draw = scene
+                .draws
+                .get(index)
+                .ok_or("moved draw is not in the preview scene")?
+                .clone();
+            draw.world_from_object = world_from_object;
+            validate_draws(
+                std::slice::from_ref(&draw),
+                &BTreeSet::from([draw.mesh_id]),
+                scene.times.len(),
+            )?;
+            placed.push((index, draw));
+        }
+        // Only an emitter's placement changes the lighting of a draw.
+        let relight = placed.iter().any(|(_, draw)| draw.area_light.is_some());
+        for (index, draw) in placed {
+            scene.manifest.draws[index] = draw.clone();
+            scene.draws[index] = draw;
+        }
+        if relight {
+            lit::rebind(&scene.draws, &mut scene.lit);
+        }
+        scene.shadow_dirty = true;
+        Ok(())
+    }
+
     /// Apply placements to the resident meshes and analytic light slots.
     pub fn update_placements(
         &mut self,

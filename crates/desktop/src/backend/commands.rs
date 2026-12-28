@@ -1509,31 +1509,34 @@ impl Display {
     /// worker; a request keyed to a superseded scene is dropped there
     /// This ensures a drag never lands on freshly installed geometry.
     pub(super) fn apply_gizmo_delta(&mut self) -> Result<(), String> {
-        let Some(draws) = self
-            .project_geometry
-            .as_ref()
-            .map(|geometry| geometry.draws.clone())
+        let (Some(geometry), Some(key)) = (&self.project_geometry, &self.project_preview_key)
         else {
             return Ok(());
         };
-        let mut draws = draws;
-        if let Some(delta) = self.gizmo_delta {
-            for draw in draws
-                .iter_mut()
-                .filter(|draw| self.highlight.contains(&draw.pick_id))
-            {
-                for matrix in &mut draw.world_from_object {
-                    *matrix = multiply(&delta, matrix);
-                }
-            }
-        }
-        if let Some(key) = self.project_preview_key.clone() {
-            let _ = self.gpu.requests.send(gpu::GpuRequest::UpdateDraws {
+        let key = key.clone();
+        let request = if let Some(delta) = self.gizmo_delta {
+            let moved = geometry
+                .draws
+                .iter()
+                .enumerate()
+                .filter(|(_, draw)| self.highlight.contains(&draw.pick_id))
+                .map(|(index, draw)| {
+                    let placed = draw.world_from_object.iter();
+                    (
+                        index,
+                        placed.map(|matrix| multiply(&delta, matrix)).collect(),
+                    )
+                })
+                .collect();
+            gpu::GpuRequest::MoveDraws { key, moved }
+        } else {
+            gpu::GpuRequest::UpdateDraws {
                 key,
-                draws,
+                draws: geometry.draws.clone(),
                 adopt: None,
-            });
-        }
+            }
+        };
+        let _ = self.gpu.requests.send(request);
         self.dirty = true;
         Ok(())
     }
