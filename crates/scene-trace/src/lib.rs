@@ -1,6 +1,8 @@
 //! A path tracer on GPU ray queries, matching pbrt's own materials. It shares
 //! only the `protocol` scene package with `scene-view`.
 mod accel;
+#[cfg(test)]
+mod bsdf_tests;
 mod camera;
 mod device;
 mod lights;
@@ -17,6 +19,7 @@ use spectra::Spectrum;
 use std::collections::BTreeMap;
 
 const PRIMARY_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("primary.wgsl"));
+const BSDF_WGSL: &str = include_str!("bsdf.wgsl");
 const TRACE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("trace.wgsl"));
 
 /// What a frame shows.
