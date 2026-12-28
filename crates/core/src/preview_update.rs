@@ -39,6 +39,33 @@ pub struct PreparedCapture {
     pub(crate) skinning: Arc<PreparedSkinning>,
 }
 
+/// Nodes whose shape vertices a skin, a morph weight or a VRM expression
+/// can move: the preview keeps their meshes unshared and deforms them.
+pub(crate) fn movable_nodes(
+    document: &project::ProjectDocument,
+) -> std::collections::BTreeSet<project::NodeId> {
+    // Only shapes a skin, a weight or an expression can move are read.
+    let bound = document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values())
+        .filter_map(|node| node.vrm.as_ref())
+        .flat_map(|vrm| vrm.expressions.values())
+        .flat_map(|expression| expression.binds.iter().map(|bind| bind.node))
+        .collect::<std::collections::BTreeSet<_>>();
+    document
+        .scenes
+        .values()
+        .flat_map(|scene| scene.nodes.values())
+        .chain(document.definition_nodes.values())
+        .filter(|node| {
+            node.skin.is_some() || node.morph_weights.is_some() || bound.contains(&node.id)
+        })
+        .map(|node| node.id)
+        .collect()
+}
+
 /// Read the `.mesh` assets behind every active skinned shape and the base
 /// world matrices its joints resolve in. Mesh ids come from the same stable
 /// shape-node mapping the preview uses.
@@ -55,22 +82,9 @@ pub(crate) fn prepare_skinning(
         .chain(document.definition_nodes.values())
         .filter_map(|node| node.vrm.clone().map(|vrm| (node.id, vrm)))
         .collect::<Vec<_>>();
-    // Only shapes a skin, a weight or an expression can move are read.
-    let bound = vrms
-        .iter()
-        .flat_map(|(_, vrm)| vrm.expressions.values())
-        .flat_map(|expression| expression.binds.iter().map(|bind| bind.node))
-        .collect::<std::collections::BTreeSet<_>>();
-    let movable = |node: &project::Node| {
-        node.skin.is_some() || node.morph_weights.is_some() || bound.contains(&node.id)
-    };
-    if !document
-        .scenes
-        .values()
-        .flat_map(|scene| scene.nodes.values())
-        .chain(document.definition_nodes.values())
-        .any(|node| movable(node))
-    {
+    let movable_nodes = movable_nodes(document);
+    let movable = |node: &project::Node| movable_nodes.contains(&node.id);
+    if movable_nodes.is_empty() {
         return BTreeMap::new();
     }
     let mut skins = BTreeMap::new();

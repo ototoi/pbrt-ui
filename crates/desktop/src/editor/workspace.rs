@@ -56,6 +56,14 @@ impl Workspace {
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, Some(window), cx);
         gpui_kit::component::Theme::global_mut(cx).font_family = "DejaVu Sans".into();
         let session = cx.new(|cx| Session::new(backend, window, cx));
+        cx.subscribe_in(
+            &session,
+            window,
+            |this, _, created: &super::session::NameCreatedItem, window, cx| {
+                this.rename_item(created.0.clone(), window, cx)
+            },
+        )
+        .detach();
         cx.observe_in(&session, window, |this, session, window, cx| {
             let (revision, scope, title, settled, unsaved, recent, refused, timeline) = {
                 let session = session.read(cx);
@@ -1391,7 +1399,7 @@ impl Workspace {
                             );
                         } else {
                             this.set_status(
-                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ or SPD file".into(),
+                                "Choose a glTF, GLB, VRM, PNG, JPEG, TGA, HDR, EXR, PLY, PLY.GZ, SPD or BSDF file".into(),
                                 cx,
                             );
                         }
@@ -1815,7 +1823,7 @@ impl Workspace {
         } else {
             "Choose Save, Don't Save or Cancel."
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title(format!("Save changes to “{title}”?"))
                 .description(description)
@@ -1867,7 +1875,7 @@ impl Workspace {
 
     fn about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("pbrt-ui")
                 .description(about_description(&endpoint))
@@ -1875,7 +1883,7 @@ impl Workspace {
     }
 
     fn shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Keyboard Shortcuts")
                 .description(shortcuts_description())
@@ -1884,7 +1892,7 @@ impl Workspace {
 
     fn endpoint_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Control Endpoint")
                 .description(endpoint.clone())
@@ -2028,6 +2036,13 @@ impl Render for Workspace {
             .relative()
             .key_context("EditorWorkspace")
             .track_focus(&self.focus)
+            // gpui drops a drag that `can_drop` refuses without redrawing, which
+            // leaves the drag label on screen.
+            .capture_any_mouse_up(|_, window, cx| {
+                if cx.has_active_drag() {
+                    window.refresh();
+                }
+            })
             .on_action(
                 cx.listener(|this, _: &OpenProject, window, cx| {
                     this.open_project_picker(window, cx)
@@ -2510,7 +2525,7 @@ fn is_resource_import_path(path: &Path) -> bool {
         .unwrap_or("");
     matches!(
         extension.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "ply" | "spd"
+        "png" | "jpg" | "jpeg" | "tga" | "hdr" | "exr" | "ply" | "spd" | "bsdf"
     ) || (extension.eq_ignore_ascii_case("gz")
         && path
             .file_stem()
@@ -2530,22 +2545,29 @@ fn about_description(endpoint: &str) -> String {
 fn shortcuts_description() -> String {
     [
         "Transport (Scene or Timeline focus)",
-        "  Space       Play / pause",
-        "  Left        Previous frame",
-        "  Right       Next frame",
-        "  Home        First frame",
-        "  End         Last frame",
+        "  Space — Play / pause",
+        "  Left — Previous frame",
+        "  Right — Next frame",
+        "  Home — First frame",
+        "  End — Last frame",
         "",
         "Scene",
-        "  F           Focus selected",
-        "  Shift+F     Frame all",
-        "  W / E / R   Move / rotate / scale",
-        "  Q           No tool",
-        "  X           Local / world space",
-        "  Z           Pivot center / selection",
+        "  F — Focus selected",
+        "  Shift+F — Frame all",
+        "  W / E / R — Move / rotate / scale",
+        "  Q — No tool",
+        "  X — Local / world space",
+        "  Z — Pivot center / selection",
+        "",
+        "Hierarchy",
+        "  F2 — Rename",
+        "  Delete — Delete the selected node",
+        "  Esc — Clear the selection",
         "",
         "Timeline",
-        "  Delete      Remove the selected clip or key",
+        "  Delete — Remove the selected clip or key",
+        "",
+        "The menus show the other shortcuts.",
     ]
     .join("\n")
 }
@@ -2617,9 +2639,10 @@ mod resource_import_path_tests {
         assert!(!is_resource_import_path(Path::new("model.ply.gzip")));
     }
 
-    /// Spectrum Data arrives through the same import-resource route.
+    /// Spectrum Data and measured BSDFs arrive through the same import-resource route.
     #[test]
-    fn accepts_spd_files_for_spectrum_data() {
+    fn accepts_spd_and_measured_bsdf_files() {
+        assert!(is_resource_import_path(Path::new("satin.bsdf")));
         assert!(is_resource_import_path(Path::new("Au.k.spd")));
         assert!(is_resource_import_path(Path::new("luminaire.SPD")));
         assert!(!is_resource_import_path(Path::new("spectra.spdx")));

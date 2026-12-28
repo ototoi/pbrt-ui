@@ -601,90 +601,99 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         "ctrl"
     };
+    // Bound once at startup; gpui keeps keystroke text as &'static str.
     cx.bind_keys([
         KeyBinding::new(
-            &format!("{modifier}-o"),
+            format!("{modifier}-o").leak(),
             OpenProject,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
             // The Group preset keeps Mod+Shift+N, so New Project
             // takes the alt form.
-            &format!("{modifier}-alt-n"),
+            format!("{modifier}-alt-n").leak(),
             NewProject,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-shift-o"),
+            format!("{modifier}-shift-o").leak(),
             OpenPbrtScene,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-r"),
+            format!("{modifier}-r").leak(),
             ReloadSource,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-s"),
+            format!("{modifier}-s").leak(),
             SaveProject,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-shift-s"),
+            format!("{modifier}-shift-s").leak(),
             SaveProjectAs,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-e"),
+            format!("{modifier}-e").leak(),
             ExportPbrt,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-w"),
+            format!("{modifier}-w").leak(),
             CloseDocument,
             Some("EditorWorkspace"),
         ),
-        KeyBinding::new(&format!("{modifier}-q"), QuitApp, Some("EditorWorkspace")),
-        KeyBinding::new(&format!("{modifier}-z"), UndoEdit, Some("EditorWorkspace")),
         KeyBinding::new(
-            &redo_shortcuts(modifier)[0],
+            format!("{modifier}-q").leak(),
+            QuitApp,
+            Some("EditorWorkspace"),
+        ),
+        KeyBinding::new(
+            format!("{modifier}-z").leak(),
+            UndoEdit,
+            Some("EditorWorkspace"),
+        ),
+        KeyBinding::new(
+            redo_shortcuts(modifier)[0].clone().leak(),
             RedoEdit,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &redo_shortcuts(modifier)[1],
+            redo_shortcuts(modifier)[1].clone().leak(),
             RedoEdit,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-enter"),
+            format!("{modifier}-enter").leak(),
             RenderSceneCamera,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-shift-enter"),
+            format!("{modifier}-shift-enter").leak(),
             RenderCurrentView,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-shift-f"),
+            format!("{modifier}-shift-f").leak(),
             AlignCameraToView,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-."),
+            format!("{modifier}-.").leak(),
             CancelRender,
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-shift-n"),
+            format!("{modifier}-shift-n").leak(),
             CreatePreset {
                 preset: EMPTY_GROUP_PRESET,
             },
             Some("EditorWorkspace"),
         ),
         KeyBinding::new(
-            &format!("{modifier}-d"),
+            format!("{modifier}-d").leak(),
             DuplicateNode,
             Some("EditorWorkspace"),
         ),

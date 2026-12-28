@@ -89,6 +89,9 @@ pub(crate) enum Work {
         destination: String,
         /// Single-frame timeline pose; `None` keeps the static export path.
         frame: Option<pbrt_io::FramePoses>,
+        /// For a render: leave out resources the scene does not reach. An
+        /// Export keeps them, so the written scene carries the whole project.
+        used_only: bool,
     },
     SequenceExport {
         store_id: Uuid,
@@ -684,6 +687,7 @@ impl CoreState {
                 snapshot,
                 destination,
                 frame: None,
+                used_only: true,
             },
             Pending::Ipr {
                 config: config.clone(),

@@ -10,6 +10,7 @@ pub mod coordinate;
 mod durability;
 mod evaluator;
 mod history;
+pub mod image_header;
 mod import_batch;
 pub use cache_dir::cache_directory;
 pub use import_batch::{ImportStaging, PreparedImport};

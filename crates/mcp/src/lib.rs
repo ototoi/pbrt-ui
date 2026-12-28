@@ -67,6 +67,7 @@ const METHODS: &[&str] = &[
     "workspace.reset_layout",
     "animation.state",
     "animation.camera",
+    "animation.node_world",
     "animation.select_timeline",
     "animation.seek",
     "animation.play",
@@ -83,6 +84,7 @@ fn is_read_only(method: &str) -> bool {
         || name == "spectrum_color"
         || method == "animation.state"
         || method == "animation.camera"
+        || method == "animation.node_world"
         || matches!(name, "get" | "read" | "pick")
 }
 /// Per-tool guidance so a client can choose tools without reading the schema first.
@@ -249,6 +251,9 @@ fn describe(method: &str) -> String {
         }
         "animation.camera" => {
             "Returns one camera node's current camera-to-world matrix and fov in degrees at the session playhead, with the pose generation and time. Static when no timeline is selected. Read-only."
+        }
+        "animation.node_world" => {
+            "Returns one scene node's row-major world matrix at the session playhead, and whether a track moves the node's own transform (animated) rather than only an ancestor's. Static when no timeline is selected. Read-only."
         }
         "animation.select_timeline" => {
             "Selects a .timeline asset on the active scene, or clears selection with timeline=null. Selection resets time to 0 and rejects legacy AnimatedTransform scenes. Session-only; no project revision, Undo/Redo, dirty, geometry, or preview rebuild changes."

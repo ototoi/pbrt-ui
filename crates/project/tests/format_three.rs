@@ -469,3 +469,60 @@ fn setting_the_existing_texture_value_type_is_a_no_op() {
     assert_eq!(session.revision(), revision);
     assert!(!session.can_undo());
 }
+
+/// On Windows and macOS both names are one file, which Save must not delete.
+#[test]
+fn saving_a_move_that_only_changes_case_keeps_the_file() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("case");
+    let (document, asset, _) = image_document();
+    let mut store =
+        FolderStore::create_v4(&path, document.id, &document.title, Revision::initial()).unwrap();
+    store
+        .import_asset(&document.assets[&asset], &b"image bytes"[..], || false)
+        .unwrap();
+    let mut session = ProjectSession::new(document).unwrap();
+    store.save(&session.snapshot()).unwrap();
+    let names = |folder: &str| -> Vec<String> {
+        fs::read_dir(path.join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".meta"))
+            .collect()
+    };
+    for (edit, folder, file) in [
+        (
+            Edit::MoveItem {
+                item: ItemId::Asset(asset),
+                location: "Images/Wood.png".into(),
+            },
+            "Images",
+            "Wood.png",
+        ),
+        (
+            Edit::MoveFolder {
+                from: "Images".into(),
+                to: "IMAGES".into(),
+            },
+            "IMAGES",
+            "Wood.png",
+        ),
+    ] {
+        session.apply(&session.revision(), &[edit]).unwrap();
+        let receipt = store.save(&session.snapshot()).unwrap();
+        session.mark_saved(&receipt).unwrap();
+        assert_eq!(names(&format!("Assets/{folder}")), [file]);
+        assert!(!session.is_dirty(), "{folder}/{file}");
+        assert_eq!(
+            fs::read(path.join("Assets").join(folder).join(file)).unwrap(),
+            b"image bytes"
+        );
+        assert!(names("Assets").contains(&folder.to_owned()));
+    }
+    drop(store);
+    let (_, session) = ProjectStore::open(&path).unwrap();
+    assert_eq!(
+        session.document().assets[&asset].location,
+        "IMAGES/Wood.png"
+    );
+}

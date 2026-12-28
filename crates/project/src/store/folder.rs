@@ -1272,14 +1272,51 @@ impl FolderStore {
         })
     }
 
+    /// A move that only changes case names the same file on Windows and macOS:
+    /// deleting the old name would delete the new one. Rename it in place.
+    fn rename_case_changes(
+        &mut self,
+        writes: &BTreeMap<PathBuf, Vec<u8>>,
+        deletes: &mut std::collections::BTreeSet<PathBuf>,
+    ) -> Result<()> {
+        // Scanned paths use `\` on Windows and saved ones `/`: compare one form.
+        let folded = |path: &Path| project_path(path).to_lowercase();
+        let targets: BTreeMap<_, _> = writes.keys().map(|path| (folded(path), path)).collect();
+        for old in deletes.clone() {
+            let Some(&new) = targets.get(&folded(&old)) else {
+                continue;
+            };
+            validate_project_relative(&old)?;
+            validate_project_relative(new)?;
+            validate_existing_parent_chain(&self.directory, &old)?;
+            let (from, to) = (self.directory.join(&old), self.directory.join(new));
+            let same = matches!(
+                (from.canonicalize(), to.canonicalize()),
+                (Ok(from), Ok(to)) if from == to
+            );
+            // An outside change is left for the checks that refuse it.
+            if !same || file_stamp(&from)? != self.baseline.get(&old).copied() {
+                continue;
+            }
+            rename_case(&self.directory, &old, new)?;
+            deletes.remove(&old);
+            self.baseline.remove(&old);
+            if let Some(stamp) = file_stamp(&to)? {
+                self.baseline.insert(new.clone(), stamp);
+            }
+        }
+        Ok(())
+    }
+
     fn commit_plan(
         &mut self,
         writes: BTreeMap<PathBuf, Vec<u8>>,
-        deletes: std::collections::BTreeSet<PathBuf>,
+        mut deletes: std::collections::BTreeSet<PathBuf>,
         directories: std::collections::BTreeSet<PathBuf>,
         asset_folders: std::collections::BTreeSet<String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<()> {
+        self.rename_case_changes(&writes, &mut deletes)?;
         let mut created_dirs = Vec::new();
         for directory in directories {
             validate_project_relative(&directory)?;
@@ -2151,6 +2188,18 @@ fn cleanup_created_dirs(created: &[PathBuf]) {
     }
 }
 
+/// Gives `old` the spelling of `new`, folder by folder; they differ in case only.
+fn rename_case(root: &Path, old: &Path, new: &Path) -> Result<()> {
+    let mut parent = root.to_path_buf();
+    for (old, new) in old.components().zip(new.components()) {
+        if old != new {
+            fs::rename(parent.join(old), parent.join(new))?;
+        }
+        parent.push(new);
+    }
+    Ok(())
+}
+
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
@@ -2807,6 +2856,32 @@ fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn rename_case_follows_folders_and_files() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("Assets/Wood")).unwrap();
+        fs::write(temp.path().join("Assets/Wood/oak.png"), b"oak").unwrap();
+        rename_case(
+            temp.path(),
+            Path::new("Assets/Wood/oak.png"),
+            Path::new("Assets/wood/Oak.png"),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(temp.path().join("Assets/wood/Oak.png")).unwrap(),
+            b"oak"
+        );
+        // Reading ignores case on some disks; the listing does not.
+        let names = |folder: &str| -> Vec<_> {
+            fs::read_dir(temp.path().join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(names("Assets"), ["wood"]);
+        assert_eq!(names("Assets/wood"), ["Oak.png"]);
+    }
 
     #[test]
     fn rename_noreplace_moves_files_and_directories_but_never_overwrites() {

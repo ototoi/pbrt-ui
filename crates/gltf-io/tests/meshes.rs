@@ -149,3 +149,28 @@ fn gltf_uvs_are_flipped_to_pbrt_orientation() {
     .unwrap();
     assert_eq!(got.uvs.unwrap(), vec![[0.25, 1.], [0.5, 0.25], [0., 0.]]);
 }
+
+#[test]
+fn vertex_colors_are_kept_as_linear_rgba() {
+    let mut bytes = f32_positions(3);
+    let offset = bytes.len();
+    bytes.extend([255, 0, 51, 0, 0, 255, 0, 0, 0, 0, 255, 0]);
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{},"uri":"data:application/octet-stream;base64,{}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":{offset},"byteLength":12,"byteStride":4}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}},{{"bufferView":1,"componentType":5121,"normalized":true,"count":3,"type":"VEC3"}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"COLOR_0":1}}}}]}}]}}"#,
+        bytes.len(),
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    );
+    let doc = gltf::Gltf::from_slice(json.as_bytes()).unwrap().document;
+    let mut warnings = vec![];
+    let got = primitive_mesh(
+        &doc.meshes().next().unwrap().primitives().next().unwrap(),
+        &Buffers(BTreeMap::from([(0, bytes)])),
+        &mut warnings,
+    )
+    .unwrap();
+    assert_eq!(
+        got.colors.unwrap(),
+        [[1., 0., 0.2, 1.], [0., 1., 0., 1.], [0., 0., 1., 1.]]
+    );
+    assert_eq!(warnings[0].code, "gltf_vertex_color_unused");
+}

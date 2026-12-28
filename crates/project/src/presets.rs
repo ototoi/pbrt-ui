@@ -385,7 +385,8 @@ pub(crate) fn make_body_with_cube_at(
             };
             align_rotation([0., 1., 0.], direction)
         }
-        "shape.disk" | "shape.cylinder" => {
+        // pbrt maps the environment image's pole to +Z.
+        "shape.disk" | "shape.cylinder" | "light.infinite" => {
             align_rotation([0., 0., 1.], coordinate_system.up_vector())
         }
         _ => None,

@@ -604,7 +604,7 @@ impl EditorPanel {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 // The toolbar toggle is the persistent state; Ctrl
                 // temporarily inverts it for this drag.
-                let snap = effective_snap(this.snap_enabled, window.modifiers().secondary());
+                let snap = effective_snap(this.snap_enabled, window.modifiers().secondary(cx));
                 if let Some(drag) = this.navigation_drag {
                     if let Some(last) = this.last_mouse.replace(event.position) {
                         let dx = f64::from(f32::from(event.position.x - last.x));
@@ -633,7 +633,7 @@ impl EditorPanel {
                     this.last_mouse = None;
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 // A drag in progress keeps its press-time mapping; the
                 // light cone drag is dropped by the same stale check.
                 if this.gizmo_drag.is_some() || this.light_drag.is_some() {
@@ -696,6 +696,7 @@ impl EditorPanel {
             Some(Ok(view)) => self.gizmo_paint_list(view),
             _ => Vec::new(),
         };
+        let animated = matches!(&gizmo, Some(Ok(view)) if view.target.animated);
         let gizmo_reason = match gizmo {
             Some(Err(reason)) => Some(reason),
             _ => None,
@@ -849,6 +850,7 @@ impl EditorPanel {
                         } else {
                             match gizmo_reason {
                                 Some(reason) => format!("No gizmo: {reason}"),
+                                None if animated => super::gizmo::ANIMATED_BY_TIMELINE.to_owned(),
                                 None => {
                                 let verb = match self.gizmo_tool {
                                     Tool::None => "W/E/R move/rotate/scale · click to select",

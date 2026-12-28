@@ -131,6 +131,10 @@ fn builtin_preset_ids_are_fixed() {
 /// Creates `preset` in a scene with the given up axis and returns the
 /// world matrix the evaluation gives the created shape.
 fn oriented_world(preset: presets::BuiltinPreset, up: Axis) -> math::Mat4 {
+    oriented_entity_world(preset, up, EntityKind::Shape)
+}
+
+fn oriented_entity_world(preset: presets::BuiltinPreset, up: Axis, kind: EntityKind) -> math::Mat4 {
     let mut document = ProjectDocument::new("Oriented");
     scene_mut(&mut document).coordinate_system = CoordinateSystem::new(up, Handedness::Left);
     let world = scene(&document).world;
@@ -142,13 +146,10 @@ fn oriented_world(preset: presets::BuiltinPreset, up: Axis) -> math::Mat4 {
         .find(|id| {
             matches!(
                 &scene(session.document()).nodes[id].data,
-                NodeKind::Entity {
-                    entity: EntityKind::Shape,
-                    ..
-                }
+                NodeKind::Entity { entity, .. } if *entity == kind
             )
         })
-        .expect("the preset creates a shape");
+        .expect("the preset creates the entity");
     let evaluated = evaluate(&session.snapshot().scene_view().unwrap()).unwrap();
     evaluated.nodes[shape].transform
 }
@@ -197,6 +198,19 @@ fn disks_and_cylinders_stand_upright_in_every_scene() {
                 preset.name
             );
         }
+    }
+}
+
+#[test]
+fn the_environment_pole_follows_the_scene_up_axis() {
+    for up in Axis::ALL {
+        let up_vector = up.vector();
+        let world = oriented_entity_world(presets::LIGHT_INFINITE, up, EntityKind::Light);
+        let pole = world.transform_point([0., 0., 1.]);
+        assert!(
+            (0..3).all(|i| (pole[i] - up_vector[i]).abs() < 1e-9),
+            "with {up:?} the pole is at {pole:?}"
+        );
     }
 }
 

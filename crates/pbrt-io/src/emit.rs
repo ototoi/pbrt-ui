@@ -300,6 +300,20 @@ pub(crate) struct SequenceCamera {
     pub fov_degrees: f64,
 }
 
+fn float_parameter(parameters: &[project::Parameter], name: &str, default: f64) -> f64 {
+    let values = parameters
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| &p.values);
+    match values {
+        Some(project::ParameterValues::Floats(values)) => match values.first() {
+            Some(project::FloatValue::Finite(value)) => *value,
+            _ => default,
+        },
+        _ => default,
+    }
+}
+
 /// Deformed PLY export product for one skinned shape: one file for the
 /// whole mesh, or one file per UV handedness group.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +366,11 @@ pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     /// Deformed PLY paths for skinned shapes, keyed by shape node. These are
     /// export products, not project assets.
     pub deformed_meshes: &'a BTreeMap<NodeId, DeformedMesh>,
+    /// Shapes written as an ObjectInstance of a shared definition, keyed by
+    /// node; filled by `whole_scene` for text export.
+    pub shared: std::cell::OnceCell<BTreeMap<NodeId, String>>,
+    /// Set while a shared definition writes its shape in place.
+    pub defining: std::cell::Cell<bool>,
 }
 
 /// Derive export names from labels separately for each export.
@@ -815,6 +834,10 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         if !has_film {
             sink.begin("Film", false)?;
             sink.positional(&Token::Quoted("rgb".into()))?;
+            if let Some(time) = self.replaced_shutter_time() {
+                let iso = project::Parameter::floats("iso", [100.0 * time]);
+                self.parameters(sink, &[iso], "srgb")?;
+            }
             sink.film_filename()?;
             sink.end_directive()?;
         }
@@ -822,7 +845,134 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         sink.begin("WorldBegin", false)?;
         sink.end_directive()?;
         self.resources(sink)?;
+        if !self.preview {
+            self.shared_shapes(sink)?;
+        }
         self.children(sink, scene.world)
+    }
+
+    /// How long the camera's own shutter stays open when a sequence replaces it
+    /// with one that opens for a time of 1. The exposure depends on this time, so
+    /// the film has to make up for it.
+    fn replaced_shutter_time(&self) -> Option<f64> {
+        self.sequence?.camera.as_ref()?;
+        let camera = self.view.node(self.view.scene.render_camera?)?;
+        let NodeKind::Entity { parameters, .. } = &camera.data else {
+            return None;
+        };
+        let time = float_parameter(parameters, "shutterclose", 1.0)
+            - float_parameter(parameters, "shutteropen", 0.0);
+        (time > 0.0 && time != 1.0).then_some(time)
+    }
+
+    /// What makes two shapes the same instanced object, or `None` when the
+    /// shape must be written in place: only plain PLY meshes without lights,
+    /// media or per-frame changes are shared.
+    fn shape_key(&self, id: NodeId) -> Option<String> {
+        let node = self.view.node(id)?;
+        let NodeKind::Entity {
+            entity: EntityKind::Shape,
+            implementation,
+            parameters,
+            ..
+        } = &node.data
+        else {
+            return None;
+        };
+        if implementation != "plymesh"
+            || self.view.document.definition_nodes.contains_key(&id)
+            || self.deformed_meshes.contains_key(&id)
+            || !self.is_active(id)
+            || self.sequence.is_some_and(|sequence| {
+                sequence.injections.contains_key(&id)
+                    || sequence.scoped_injections.contains_key(&id)
+                    || sequence.transforms.contains_key(&id)
+                    || sequence.skip_transforms.contains(&id)
+            })
+        {
+            return None;
+        }
+        let state = self.evaluated.nodes.get(&id)?;
+        if state.area_light.is_some()
+            || state.inside_medium.is_some()
+            || state.outside_medium.is_some()
+            || state.color_space != "srgb"
+        {
+            return None;
+        }
+        let material = match state.material {
+            MaterialBinding::Default => None,
+            MaterialBinding::Resource(resource) => Some(resource),
+            MaterialBinding::None => return None,
+        };
+        // glTF emission is written as a light, which an instance cannot hold.
+        if let Some(resource) = material.and_then(|resource| self.view.resource(resource))
+            && project::gltf_material::is_gltf_like(&resource.implementation)
+            && crate::gltf_export::emissive(resource).is_some()
+        {
+            return None;
+        }
+        let mirrored = determinant(&state.transform) < 0.;
+        Some(format!(
+            "{material:?}|{}|{mirrored}|{parameters:?}",
+            state.reverse_orientation
+        ))
+    }
+
+    /// Write each shape used more than once as one ObjectBegin block, so
+    /// the renderer keeps one copy of the mesh for all its placements.
+    fn shared_shapes(&self, sink: &mut dyn Emission) -> Result<(), Error> {
+        let mut groups = BTreeMap::<String, Vec<NodeId>>::new();
+        for id in self.evaluated.nodes.keys() {
+            check(self.cancelled)?;
+            if let Some(key) = self.shape_key(*id) {
+                groups.entry(key).or_default().push(*id);
+            }
+        }
+        let taken = self
+            .names
+            .values()
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut shared = BTreeMap::new();
+        let mut next = 0;
+        for ids in groups.values().filter(|ids| ids.len() > 1) {
+            let name = loop {
+                next += 1;
+                let candidate = format!("shared-shape-{next}");
+                if !taken.contains(&candidate) {
+                    break candidate;
+                }
+            };
+            let state = &self.evaluated.nodes[&ids[0]];
+            sink.begin("AttributeBegin", false)?;
+            sink.end_directive()?;
+            sink.begin("ObjectBegin", false)?;
+            sink.positional(&Token::Quoted(name.clone()))?;
+            sink.end_directive()?;
+            if let MaterialBinding::Resource(material) = state.material {
+                sink.begin("NamedMaterial", false)?;
+                sink.positional(&Token::Quoted(self.resource_name(material)))?;
+                sink.end_directive()?;
+            }
+            if state.reverse_orientation {
+                sink.begin("ReverseOrientation", false)?;
+                sink.end_directive()?;
+            }
+            self.defining.set(true);
+            let written = self.node(sink, ids[0]);
+            self.defining.set(false);
+            written?;
+            sink.begin("ObjectEnd", false)?;
+            sink.end_directive()?;
+            sink.begin("AttributeEnd", false)?;
+            sink.end_directive()?;
+            for id in ids {
+                shared.insert(*id, name.clone());
+            }
+        }
+        let _ = self.shared.set(shared);
+        Ok(())
     }
 
     fn resources(&self, sink: &mut dyn Emission) -> Result<(), Error> {
@@ -1237,6 +1387,13 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
             && !self.is_active(*owner)
         {
             return Ok(());
+        }
+        if !self.defining.get()
+            && let Some(name) = self.shared.get().and_then(|shared| shared.get(&id))
+        {
+            sink.begin("ObjectInstance", false)?;
+            sink.positional(&Token::Quoted(name.clone()))?;
+            return sink.end_directive();
         }
         let isolated = !matches!(source.data, NodeKind::Scope { .. })
             && self
@@ -1676,11 +1833,16 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 )?;
                 sink.positional(&Token::Quoted(implementation.clone()))?;
                 if *configuration == ConfigurationKind::Film {
-                    let params = parameters
+                    let mut params = parameters
                         .iter()
                         .filter(|p| p.name != "filename")
                         .cloned()
                         .collect::<Vec<_>>();
+                    if let Some(time) = self.replaced_shutter_time() {
+                        let iso = float_parameter(&params, "iso", 100.0);
+                        params.retain(|p| p.name != "iso");
+                        params.push(project::Parameter::floats("iso", [iso * time]));
+                    }
                     self.parameters(sink, &params, &self.evaluated.nodes[&id].color_space)?;
                     sink.film_filename()?;
                 } else {
@@ -2128,6 +2290,8 @@ mod tests {
                 sequence: None,
                 asset_paths: None,
                 deformed_meshes: &BTreeMap::new(),
+                shared: Default::default(),
+                defining: Default::default(),
             };
             let mut sink = ProgramSink::new();
             emitter.whole_scene(&mut sink)?;

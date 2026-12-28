@@ -70,7 +70,7 @@ pub fn cylinder(radius: f64, z_min: f64, z_max: f64, phi_max: f64, segments: u32
     for i in 0..n {
         let a = i;
         let b = n + 1 + i;
-        ix.extend([a, b, a + 1, a + 1, b, b + 1]);
+        ix.extend([a, a + 1, b, a + 1, b + 1, b]);
     }
     (p, ix, uv)
 }
@@ -90,7 +90,7 @@ pub fn cone(radius: f64, height: f64, phi_max: f64, segments: u32) -> Tessellate
     for i in 0..n {
         let a = i;
         let b = n + 1 + i;
-        ix.extend([a, b, a + 1, a + 1, b, b + 1]);
+        ix.extend([a, a + 1, b, a + 1, b + 1, b]);
     }
     (p, ix, uv)
 }
@@ -147,8 +147,17 @@ mod tests {
     }
 
     #[test]
-    fn sphere_triangles_face_outward() {
-        let (points, indices, _) = sphere(1., -1., 1., 360., 16);
+    fn quadric_triangles_face_outward() {
+        for (points, indices, _) in [
+            sphere(1., -1., 1., 360., 16),
+            cylinder(1., -1., 1., 360., 16),
+            cone(1., 1., 360., 16),
+        ] {
+            faces_outward(&points, &indices);
+        }
+    }
+
+    fn faces_outward(points: &[[f64; 3]], indices: &[u32]) {
         let mut checked = 0;
         for triangle in indices.as_chunks::<3>().0.iter() {
             let a = points[triangle[0] as usize];

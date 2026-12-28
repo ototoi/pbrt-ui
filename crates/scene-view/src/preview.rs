@@ -58,6 +58,7 @@ mod shader_tests {
         );
         validates(super::lit::pipeline::SHADOW_WGSL, "shadow pass WGSL");
         validates(include_str!("preview/lit/output.wgsl"), "output WGSL");
+        validates(include_str!("preview/fxaa.wgsl"), "FXAA WGSL");
         validates(
             include_str!("preview/lit/environment_prefilter.wgsl"),
             "environment prefilter WGSL",
@@ -130,6 +131,18 @@ impl ViewerCamera {
             far: self.far,
             mirror: self.mirror,
         }
+    }
+
+    /// Move so `bounds` fills the view, keeping the direction, up and fov.
+    pub fn move_to_frame(&mut self, bounds: &Bounds, aspect: f64) -> Result<(), String> {
+        let back = norm(sub(self.eye, self.target)).ok_or("camera eye and target coincide")?;
+        let half_height = (self.fov_y_degrees.to_radians() / 2.).tan();
+        let half_angle = half_height.min(aspect * half_height).atan();
+        // The same margin as the default framing.
+        let distance = bounds.half_diagonal().max(1e-3) * 1.1 / half_angle.sin();
+        self.target = bounds.center();
+        self.eye = std::array::from_fn(|i| self.target[i] + back[i] * distance);
+        Ok(())
     }
 
     pub fn orbit(&mut self, yaw_radians: f64, pitch_radians: f64) -> Result<(), String> {
@@ -396,6 +409,31 @@ pub fn render_preview_at_time_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_to_frame_keeps_the_view_and_shows_the_whole_bounds() {
+        let bounds = Bounds {
+            min: [9., 4., -3.],
+            max: [11., 6., -1.],
+        };
+        for aspect in [16. / 9., 0.5] {
+            let mut camera = ViewerCamera::frame(None, aspect);
+            camera.orbit(0.7, -0.2).unwrap();
+            camera.fov_y_degrees = 20.;
+            let before = camera.clone();
+            camera.move_to_frame(&bounds, aspect).unwrap();
+            assert_eq!(camera.target, [10., 5., -2.]);
+            assert_eq!((camera.up, camera.fov_y_degrees), (before.up, 20.));
+            let back = sub(camera.eye, camera.target);
+            let direction = norm(back).unwrap();
+            let expected = norm(sub(before.eye, before.target)).unwrap();
+            assert!(dot(direction, expected) > 1. - 1e-12);
+            // The bounding sphere fits the narrower of the two half angles.
+            let tangent = 10f64.to_radians().tan() * aspect.min(1.);
+            let visible = dot(back, back).sqrt() * tangent.atan().sin();
+            assert!((visible / bounds.half_diagonal() - 1.1).abs() < 1e-9);
+        }
+    }
 
     /// A mirrored (right-handed) view shows the world flipped, so
     /// pan and orbit turn the other way in world space and the scene still

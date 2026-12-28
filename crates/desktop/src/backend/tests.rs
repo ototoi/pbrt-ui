@@ -2160,6 +2160,33 @@ fn a_created_resource_arrives_with_the_revision_that_holds_it() {
 }
 
 #[test]
+fn a_renamed_resource_is_inspected_at_its_new_path() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let applied = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":reference,"edits":[{"kind":"create_resource","resource_kind":"material",
+            "implementation":"diffuse","label":"Fresh","folder":"Materials"}]}),
+    )
+    .unwrap();
+    let project = &applied["project"];
+    let id = applied["created"][0]["id"].as_str().unwrap();
+    let before = project_items(&core, project).unwrap()[id].clone();
+    let edits = crate::editor::contents_tree::rename_edits(&before, "Gold", &[]);
+    let applied = request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":project,"edits":edits}),
+    )
+    .unwrap();
+    // The Inspector's refresh asks again with the entry it already shows.
+    let details = project_item_details(&core, &applied["project"], &before).unwrap();
+    assert_eq!(details["item"]["location"], "Materials/Gold.material");
+    assert_eq!(details["resource"]["label"], "Gold");
+}
+
+#[test]
 fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
     let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\n");
     let core = host.handle();
@@ -2204,6 +2231,80 @@ fn a_timeline_drop_creates_and_selects_the_timeline_in_one_apply() {
     )
     .unwrap();
     assert_eq!(asset["media_type"], json!(project::TIMELINE_MEDIA_TYPE));
+}
+
+/// The editor numbers a new name around the files it has listed. In a folder
+/// of several pages it cannot see them all, so the backend numbers it again.
+#[test]
+fn a_new_name_is_numbered_around_files_the_editor_has_not_listed() {
+    let (_temp, host, mut reference) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let mut edits = (0..260)
+        .map(|n| json!({"kind":"create_folder","path":format!("A{n:03}")}))
+        .collect::<Vec<_>>();
+    edits
+        .extend(["New Folder", "New Folder (1)"].map(|p| json!({"kind":"create_folder","path":p})));
+    edits.push(json!({"kind":"create_folder","path":"Shots"}));
+    edits.extend(
+        ["Shots/Timeline.timeline", "Shots/v1.2.timeline"]
+            .map(|l| json!({"kind":"create_animation_timeline","location":l})),
+    );
+    for edits in edits.chunks(64) {
+        reference = request(
+            &core,
+            Method::ProjectApply,
+            json!({"project":reference,"edits":edits}),
+        )
+        .unwrap()["project"]
+            .clone();
+    }
+    let renumbered = |edits: Value| {
+        super::core_client::renumber_taken_names(&core, &reference, edits.as_array().unwrap())
+    };
+    assert_eq!(
+        renumbered(json!([
+            {"kind":"create_folder","path":"New Folder (1)"},
+            {"kind":"create_animation_timeline","location":"Shots/timeline.timeline"},
+            {"kind":"create_animation_timeline","location":"Shots/v1.2.timeline"},
+        ])),
+        Some(vec![
+            json!({"kind":"create_folder","path":"New Folder (2)"}),
+            json!({"kind":"create_animation_timeline","location":"Shots/timeline (1).timeline"}),
+            json!({"kind":"create_animation_timeline","location":"Shots/v1.2 (1).timeline"}),
+        ])
+    );
+    let moved = json!({"kind":"move_item","item":{},"location":"Shots/Timeline.timeline"});
+    // A place the user chose stays refused; a rename takes a number.
+    assert_eq!(renumbered(json!([moved])), None);
+    assert!(renumbered(json!([{"kind":"rename_resource"}, moved])).is_some());
+
+    // And the apply itself goes through with the new name.
+    let backend = Backend::start(core.clone(), None);
+    backend
+        .commands
+        .send(Command::Apply {
+            project: reference.clone(),
+            edits: vec![json!({"kind":"create_folder","path":"New Folder"})],
+            follow: Follow::Nothing,
+            form: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let current =
+            request(&core, Method::ProjectGetState, json!({})).unwrap()["context"]["project"]
+                .clone();
+        let found = request(
+            &core,
+            Method::ProjectListContents,
+            json!({"project":current,"folder":"New Folder (2)"}),
+        );
+        if found.is_ok() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{found:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The node editor's background create asks for the same
@@ -3068,6 +3169,48 @@ fn frame_selection_without_a_selection_frames_everything() {
         updates.try_recv().is_err(),
         "framing without a selection is not an error"
     );
+}
+
+/// F moves to the selection without turning the view or changing its fov.
+#[test]
+fn frame_selection_keeps_the_view_direction_and_fov() {
+    let (_temp, host, reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _updates) = bare_display(host.handle());
+    let roots = expanded_children(&display.core, &reference, None);
+    let world = roots.as_array().unwrap().last().unwrap()["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    display.last_project = json!({"context": {"project": reference}});
+    display.selected_project_node = Some(world.clone());
+    display.project_pick_nodes = BTreeMap::from([(1, world)]);
+    let bounds = protocol::Bounds {
+        min: [-1.; 3],
+        max: [1.; 3],
+    };
+    display.project_object_bounds = BTreeMap::from([(7, bounds.clone())]);
+    display.project_geometry = Some(protocol::geometry::GeometryManifest {
+        bounds: Some(bounds),
+        supported_times: vec![0.],
+        draws: vec![
+            serde_json::from_value(json!({
+                "mesh_id": 7, "shape_index": 0, "source": null, "shape_type": "sphere",
+                "pick_id": 1, "reverse_orientation": false,
+                "world_from_object": [[1.,0.,0.,5., 0.,1.,0.,0., 0.,0.,1.,0., 0.,0.,0.,1.]]
+            }))
+            .unwrap(),
+        ],
+        ..Default::default()
+    });
+    display.camera.eye = [3., 0., 0.];
+    display.camera.target = [0.; 3];
+    display.camera.fov_y_degrees = 20.;
+    display.handle_commands([Command::FrameSelection]);
+    assert_eq!(display.camera.target, [5., 0., 0.]);
+    assert_eq!(display.camera.eye[1..], [0., 0.]);
+    assert!(display.camera.eye[0] > 5., "{:?}", display.camera.eye);
+    assert_eq!(display.camera.fov_y_degrees, 20.);
+    assert!(display.dirty);
 }
 
 /// The preview draws at the Scene viewport's pixels; renders, IPR and the

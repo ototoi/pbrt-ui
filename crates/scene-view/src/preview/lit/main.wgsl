@@ -7,13 +7,8 @@ struct Fragment {
 struct GltfExtra { emission: vec3<f32>, occlusion: f32, coverage: f32, normal: vec4<f32> };
 var<private> gltf_extra: GltfExtra;
 
-fn emitted(appearance: Lobe, i: Out) -> vec3<f32> {
-    let two_sided = appearance.texture.y > 0.5;
-    let facing = dot(normalize(i.normal), -normalize(i.world)) > 0.0;
-    if two_sided || facing {
-        return appearance.diffuse;
-    }
-    return vec3<f32>(0.0);
+fn emits(appearance: Lobe, i: Out) -> bool {
+    return appearance.texture.y > 0.5 || dot(normalize(i.normal), -normalize(i.world)) > 0.0;
 }
 
 // Fraction of a light's energy that crosses a smooth coat on its way in:
@@ -334,7 +329,7 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     if base.kind == KIND_EMISSIVE && view.mode.w != 1u {
-        return vec4<f32>(emitted(base, i), 1.0);
+        return vec4<f32>(base.diffuse, 1.0);
     }
     let lobe = resolved_lobe(base, point);
     if view.mode.w == 1u {
@@ -378,6 +373,11 @@ fn shade_material(root: u32, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> 
         lobe.diffuse = DEFAULT_ALBEDO;
         if nodes[depth] < view.mode.z {
             lobe = appearances[nodes[depth]];
+        }
+        if lobe.kind == KIND_EMISSIVE && !emits(lobe, i) {
+            nodes[depth] = lobe.programs_b.w;
+            depth += 1u;
+            continue;
         }
         if lobe.kind != KIND_MIX {
             total += weight * shade_leaf(lobe, i, point, ao);
@@ -424,7 +424,8 @@ fn texture_point(i: Out) -> TexturePoint {
     return point;
 }
 
-@fragment fn fs_lit(i: Out) -> Fragment {
+@fragment fn fs_lit(in: Out, @builtin(front_facing) front: bool) -> Fragment {
+    let i = faceted(in, front);
     let point = texture_point(i);
     var out: Fragment;
     let ao = textureLoad(ao_map, vec2<i32>(i.clip.xy), 0).x;
@@ -436,7 +437,8 @@ fn texture_point(i: Out) -> TexturePoint {
 // Glass: its reflection, premultiplied, with alpha = 1 − transmission so
 // the blend lets the transmitted share of what is behind through (no
 // refraction).
-@fragment fn fs_lit_transparent(i: Out) -> Fragment {
+@fragment fn fs_lit_transparent(in: Out, @builtin(front_facing) front: bool) -> Fragment {
+    let i = faceted(in, front);
     let point = texture_point(i);
     var out: Fragment;
     // Glass and transmitting mixes are outside PreZ: no AO.
@@ -468,11 +470,13 @@ fn prez_facet(i: Out) -> vec3<f32> {
     return cross(dpdx(i.world), dpdy(i.world));
 }
 
-@fragment fn fs_prez(i: Out) -> @location(0) vec4<f32> {
+@fragment fn fs_prez(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let i = faceted(in, front);
     return prez_normal(i, prez_facet(i));
 }
 
-@fragment fn fs_prez_alpha(i: Out) -> @location(0) vec4<f32> {
+@fragment fn fs_prez_alpha(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let i = faceted(in, front);
     let facet = prez_facet(i);
     if program_value(i.alpha, texture_point(i)).x < 0.5 {
         discard;
@@ -514,7 +518,8 @@ fn prez_facet(i: Out) -> vec3<f32> {
     return out;
 }
 
-@fragment fn fs_outline(i: Out) -> Fragment {
+@fragment fn fs_outline(in: Out, @builtin(front_facing) front: bool) -> Fragment {
+    let i = faceted(in, front);
     // The hull's near side would cover the model: keep the far side only.
     if dot(i.normal * i.mesh_side, -i.world) > 0.0 {
         discard;

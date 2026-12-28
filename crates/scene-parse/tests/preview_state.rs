@@ -100,7 +100,7 @@ fn bilinearmesh_without_indices_uses_sequential_quad_control_points() {
 
     let preview = parse_scene(&path, ParseOptions::default()).unwrap();
     assert_eq!(preview.manifest.draws.len(), 1);
-    assert_eq!(preview.manifest.meshes[0].indices.count, 8 * 8 * 6);
+    assert_eq!(preview.manifest.meshes[0].indices.count, 6);
     assert!(preview.diagnostics.is_empty());
 }
 
@@ -152,10 +152,10 @@ fn preview_geometry_budget_keeps_partial_scene_and_reports_skipped_shape() {
 }
 
 #[test]
-fn default_preview_geometry_budget_is_256_mib() {
+fn default_preview_geometry_budget_matches_the_512_mib_upload_limit() {
     assert_eq!(
         ParseOptions::default().max_geometry_bytes,
-        256 * 1024 * 1024
+        512 * 1024 * 1024
     );
 }
 
@@ -189,6 +189,39 @@ fn ply_asset_budget_reports_failure_without_loading_oversized_data() {
             .message
             .contains("preview asset budget")
     );
+}
+
+#[test]
+fn an_oversized_light_map_names_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scene.pbrt");
+    fs::write(dir.path().join("sky.exr"), [0u8; 64]).unwrap();
+    fs::write(
+        &path,
+        "WorldBegin\nLightSource \"infinite\" \"string filename\" [ \"sky.exr\" ]\n",
+    )
+    .unwrap();
+
+    let preview = parse_scene(
+        &path,
+        ParseOptions {
+            max_asset_bytes: 8,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    let diagnostic = &preview.diagnostics[0];
+    assert_eq!(diagnostic.code, "light_image_failed");
+    assert!(
+        diagnostic.message.contains("preview budget"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn a_4k_float_sky_fits_the_default_asset_budget() {
+    assert!(ParseOptions::default().max_asset_bytes >= 4096 * 4096 * 4 * 4);
 }
 
 #[test]

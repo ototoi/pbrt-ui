@@ -201,10 +201,11 @@ impl Display {
                             let mut ids = BTreeSet::from([id]);
                             ids.extend(descendants);
                             if let Some(bounds) = self.project_geometry.as_ref().and_then(|geometry| crate::project_preview::selected_bounds(geometry,&self.project_pick_nodes,&self.project_object_bounds,&ids)) {
-                                self.camera = ViewerCamera::frame_up(Some(&bounds),self.size[0] as f64 / self.size[1].max(1) as f64, self.scene_up()); self.camera.mirror = self.scene_mirror();
-                                self.dirty = true;
-                                self.arm_ipr_submit();
-                                Ok(())
+                                self.camera.move_to_frame(&bounds, self.size[0] as f64 / self.size[1].max(1) as f64).map(|()| {
+                                    self.apply_preview_clipping();
+                                    self.dirty = true;
+                                    self.arm_ipr_submit();
+                                })
                             } else { Err("The selection has no preview geometry".into()) }
                         }
                         Err(error) => Err(error),
@@ -395,6 +396,21 @@ impl Display {
                         project,
                         timeline,
                         payload,
+                    });
+                    Ok(())
+                }
+                Command::NodeWorld { project, node_id } => {
+                    let world = request(
+                        &self.core,
+                        Method::AnimationNodeWorld,
+                        json!({"project":project,"node":node_id}),
+                    )
+                    .ok()
+                    .and_then(|value| serde_json::from_value(value).ok());
+                    let _ = self.tx.send(Update::NodeWorld {
+                        project,
+                        node_id,
+                        world,
                     });
                     Ok(())
                 }
@@ -956,7 +972,14 @@ impl Display {
                         Follow::SelectResourceInEditor { ask, .. } => Some(*ask),
                         _ => None,
                     };
-                    let result = match request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits})) {
+                    let apply = |edits: &[Value]| request_error(&self.core, Method::ProjectApply, json!({"project":project,"edits":edits}));
+                    let applied = apply(&edits).or_else(|error| {
+                        match super::core_client::renumber_taken_names(&self.core, &project, &edits) {
+                            Some(edits) => apply(&edits),
+                            None => Err(error),
+                        }
+                    });
+                    let result = match applied {
                         Ok(result) => {
                             for warning in result["warnings"].as_array().into_iter().flatten() {
                                 let _ = self.tx.send(Update::Log(format!("Warning: {}", warning.as_str().unwrap_or_default())));
@@ -1486,31 +1509,34 @@ impl Display {
     /// worker; a request keyed to a superseded scene is dropped there
     /// This ensures a drag never lands on freshly installed geometry.
     pub(super) fn apply_gizmo_delta(&mut self) -> Result<(), String> {
-        let Some(draws) = self
-            .project_geometry
-            .as_ref()
-            .map(|geometry| geometry.draws.clone())
+        let (Some(geometry), Some(key)) = (&self.project_geometry, &self.project_preview_key)
         else {
             return Ok(());
         };
-        let mut draws = draws;
-        if let Some(delta) = self.gizmo_delta {
-            for draw in draws
-                .iter_mut()
-                .filter(|draw| self.highlight.contains(&draw.pick_id))
-            {
-                for matrix in &mut draw.world_from_object {
-                    *matrix = multiply(&delta, matrix);
-                }
-            }
-        }
-        if let Some(key) = self.project_preview_key.clone() {
-            let _ = self.gpu.requests.send(gpu::GpuRequest::UpdateDraws {
+        let key = key.clone();
+        let request = if let Some(delta) = self.gizmo_delta {
+            let moved = geometry
+                .draws
+                .iter()
+                .enumerate()
+                .filter(|(_, draw)| self.highlight.contains(&draw.pick_id))
+                .map(|(index, draw)| {
+                    let placed = draw.world_from_object.iter();
+                    (
+                        index,
+                        placed.map(|matrix| multiply(&delta, matrix)).collect(),
+                    )
+                })
+                .collect();
+            gpu::GpuRequest::MoveDraws { key, moved }
+        } else {
+            gpu::GpuRequest::UpdateDraws {
                 key,
-                draws,
+                draws: geometry.draws.clone(),
                 adopt: None,
-            });
-        }
+            }
+        };
+        let _ = self.gpu.requests.send(request);
         self.dirty = true;
         Ok(())
     }

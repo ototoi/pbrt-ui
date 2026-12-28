@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 
@@ -350,6 +351,8 @@ pub struct Hierarchy {
     tree: Entity<TreeState>,
     search: Entity<InputState>,
     project_key: String,
+    /// The tree the items were built from.
+    shown_tree: Arc<serde_json::Value>,
     project_selected: Option<String>,
     rename: Option<HierarchyRename>,
     items: HashMap<String, TreeItem>,
@@ -670,6 +673,7 @@ impl Hierarchy {
             tree,
             search,
             project_key: String::new(),
+            shown_tree: Default::default(),
             project_selected: None,
             rename: None,
             items: HashMap::new(),
@@ -996,16 +1000,11 @@ impl Hierarchy {
         let session = self.session.read(cx);
         if let Some(reference) = &session.project.context.project {
             let project_tree = session.project_tree.clone();
-            let key = format!(
-                "{}:{}:{project_tree}",
-                reference.project_id,
-                reference.activation.as_str()
-            );
             // Expansion memory is per project activation; other projects'
             // node ids must not leak into this one.
             let scope = format!("{}:{}", reference.project_id, reference.activation.as_str());
             if self.project_scope != scope {
-                self.project_scope = scope;
+                self.project_scope = scope.clone();
                 self.expansion.retain(|id| !id.starts_with("p:"));
                 self.pending_reveal = None;
                 self.reveal_requests.clear();
@@ -1068,10 +1067,14 @@ impl Hierarchy {
             // is the row's scene tree.
             self.fire_where_used_reveal(&project_tree, cx);
             let forced = std::mem::take(&mut self.force_rebuild);
-            let changed = self.project_key != key || forced;
+            let changed = self.project_key != scope
+                || !(Arc::ptr_eq(&self.shown_tree, &project_tree)
+                    || self.shown_tree == project_tree)
+                || forced;
             if changed {
                 self.rename = None;
-                self.project_key = key;
+                self.project_key = scope;
+                self.shown_tree = project_tree.clone();
                 let mut items = HashMap::new();
                 let mut icons = HashMap::new();
                 let roots = project_tree["nodes"]
@@ -1115,6 +1118,7 @@ impl Hierarchy {
         if !self.project_key.is_empty() {
             self.rename = None;
             self.project_key.clear();
+            self.shown_tree = Default::default();
             self.project_selected = None;
             self.items.clear();
             self.tree
@@ -1254,6 +1258,7 @@ impl Render for Hierarchy {
             .child({
                 let icons = self.icons.clone();
                 let menu_icons = self.icons.clone();
+                let menu_tree = self.tree.clone();
                 let session = self.session.clone();
                 let menu_session = self.session.clone();
                 let row_press = self.row_press.clone();
@@ -1537,7 +1542,7 @@ impl Render for Hierarchy {
                                 return menu;
                             }
                             let item_id = item.id.to_string();
-                            let state = cx.entity();
+                            let state = menu_tree.clone();
                             let selected_item = item.clone();
                             cx.defer(move |cx| {
                                 state.update(cx, |state, cx| {

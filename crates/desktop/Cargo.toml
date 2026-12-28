@@ -30,7 +30,7 @@ uuid = { workspace = true }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Pin the facade and pre-release UI dependencies to compatible versions.
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "e949d3e5d42c749f02add3c12c3615744cad3938" }
+gpui-kit = "=1.0.0"
 
 [dev-dependencies]
 tempfile = "3"

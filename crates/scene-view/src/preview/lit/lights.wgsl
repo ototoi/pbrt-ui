@@ -103,6 +103,15 @@ fn triangle_irradiance(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, n: vec3<f32>) -
     return abs(sum) * 0.5;
 }
 
+// Whether a light triangle, relative to p, lights p. Points in its own plane,
+// such as the light's surface, get nothing: rounding would pick their side.
+fn triangle_lights(two_sided: bool, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> bool {
+    let normal = cross(b - a, c - a);
+    let height = dot(normal, -a);
+    let in_plane = 1e-5 * length(normal) * (length(p) + length(a));
+    return select(height, abs(height), two_sided) > in_plane;
+}
+
 // Diffuse area light made of triangles (a mesh, or a disk's fan). pbrt emits
 // on the side of each triangle's right-hand normal (b - a) x (c - a) unless
 // the light is two-sided, so the side test is per triangle.
@@ -114,9 +123,7 @@ fn polygon_light(light: Light, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         let a = emitter_vertices[first + t].xyz - p;
         let b = emitter_vertices[first + t + 1u].xyz - p;
         let c = emitter_vertices[first + t + 2u].xyz - p;
-        // dot(normal, p - vertex) with vertices already relative to p.
-        let facing = dot(cross(b - a, c - a), -a);
-        if !two_sided && facing <= 0.0 {
+        if !triangle_lights(two_sided, a, b, c, p) {
             continue;
         }
         irradiance += triangle_irradiance(a, b, c, n);

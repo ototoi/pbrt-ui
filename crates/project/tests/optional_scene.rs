@@ -105,3 +105,36 @@ fn undo_of_a_newly_opened_scene_does_not_pick_a_replacement() {
     assert!(session.document().scenes.contains_key(&scene));
     assert_eq!(session.active_scene(), None);
 }
+
+#[test]
+fn renaming_a_scene_changes_its_label_and_can_be_undone() {
+    let mut session = ProjectSession::new(ProjectDocument::new("Initial")).unwrap();
+    let change = session
+        .apply(
+            &session.revision(),
+            &[Edit::CreateScene {
+                location: "Scenes/Day.scene".into(),
+            }],
+        )
+        .unwrap();
+    let ItemId::Scene(scene) = change.created_items[0] else {
+        panic!("expected scene");
+    };
+    let before = session.document().scenes[&scene].label.clone();
+    session
+        .apply(
+            &session.revision(),
+            &[Edit::RenameScene {
+                scene,
+                label: "Night".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(session.document().scenes[&scene].label, "Night");
+    assert_eq!(
+        session.document().scenes[&scene].location,
+        "Scenes/Day.scene"
+    );
+    session.undo(&session.revision()).unwrap();
+    assert_eq!(session.document().scenes[&scene].label, before);
+}

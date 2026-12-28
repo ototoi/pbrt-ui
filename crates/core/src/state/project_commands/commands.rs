@@ -441,6 +441,7 @@ impl CoreState {
                     snapshot,
                     destination: p.destination.clone(),
                     frame,
+                    used_only: false,
                 };
                 Ok(self.project_job(
                     "project.export",
@@ -650,6 +651,7 @@ impl CoreState {
                     snapshot,
                     destination,
                     frame,
+                    used_only: true,
                 };
                 let job_path = active
                     .path
@@ -995,6 +997,13 @@ impl CoreState {
                     self.animation_camera(&p.project, project::NodeId(p.node))?
                 ))
             }
+            Method::AnimationNodeWorld => {
+                let p: protocol::commands::AnimationCameraParams = params(request)?;
+                Ok(json!(self.animation_node_world(
+                    &p.project,
+                    project::NodeId(p.node)
+                )?))
+            }
             Method::AnimationSelectTimeline => {
                 let p: protocol::commands::AnimationSelectTimelineParams = params(request)?;
                 Ok(json!(self.animation_select_timeline(
@@ -1112,9 +1121,7 @@ impl CoreState {
                     })
                     .unwrap_or_default();
                 let active_scene = active.session.active_scene();
-                let mut validation_session =
-                    project::ProjectSession::from_saved_snapshot(active.session.snapshot())
-                        .map_err(crate::project_io::project_error)?;
+                let mut validation_session = active.session.trial_copy();
                 if p.edits.iter().any(|edit| {
                     matches!(
                         edit,

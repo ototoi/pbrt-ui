@@ -403,7 +403,10 @@ fn project_view_render_validates_guards_preserves_tokens_and_cancels_the_process
                 text.contains("\"integer xresolution\" [32] \"integer yresolution\" [24]"),
                 "{text}"
             );
-            assert!(text.contains("\"float shutteropen\" [0]"), "{text}");
+            assert!(
+                text.contains("\"float shutteropen\" [-1] \"float shutterclose\" [0]"),
+                "{text}"
+            );
         }
     }
 }

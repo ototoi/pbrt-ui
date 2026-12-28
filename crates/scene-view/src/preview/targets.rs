@@ -15,6 +15,9 @@ pub(super) struct Targets {
     ao: wgpu::Texture,
     _ao_raw: wgpu::Texture,
     _hdr: wgpu::Texture,
+    _scene: wgpu::Texture,
+    /// The frame before FXAA; the FXAA pass writes `color_view` from it.
+    pub(super) scene_view: wgpu::TextureView,
     pub(super) color_view: wgpu::TextureView,
     pub(super) pick_view: wgpu::TextureView,
     pub(super) depth_view: wgpu::TextureView,
@@ -53,12 +56,18 @@ impl Targets {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let copy = wgpu::TextureUsages::COPY_SRC;
         // The AO pass samples depth and normals; tests copy them out.
         let sampled = copy | wgpu::TextureUsages::TEXTURE_BINDING;
         let color = texture("preview-color", wgpu::TextureFormat::Rgba8UnormSrgb, copy);
+        let scene = texture(
+            "preview-scene",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let pick = texture("preview-pick", wgpu::TextureFormat::R32Uint, copy);
         let depth = texture("preview-depth", wgpu::TextureFormat::Depth32Float, sampled);
         let normal = texture("preview-normal", NORMAL_FORMAT, sampled);
@@ -77,6 +86,7 @@ impl Targets {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let read = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -97,6 +107,8 @@ impl Targets {
             ao_view: ao.create_view(&Default::default()),
             ao_raw_view: ao_raw.create_view(&Default::default()),
             hdr_view: hdr.create_view(&Default::default()),
+            scene_view: scene.create_view(&Default::default()),
+            _scene: scene,
             color,
             pick,
             depth,
@@ -107,6 +119,15 @@ impl Targets {
             color_read: read("color-readback"),
             pick_read: read("pick-readback"),
         })
+    }
+
+    /// Where the frame is drawn: the scene target when FXAA follows.
+    pub(super) fn pre_aa(&self, fxaa: bool) -> &wgpu::TextureView {
+        if fxaa {
+            &self.scene_view
+        } else {
+            &self.color_view
+        }
     }
 
     pub(super) fn copy(&self, encoder: &mut wgpu::CommandEncoder) {

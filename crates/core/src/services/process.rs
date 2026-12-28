@@ -41,11 +41,23 @@ pub(super) fn run_process(
     }
 }
 
+/// `[ERROR] message`, `ERROR message`, or pbrt-r4's (env_logger)
+/// `[2026-01-01T00:00:00Z ERROR] message`.
+fn is_error_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("ERROR")
+        || line.contains("[ERROR]")
+        || line
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            .is_some_and(|(header, _)| header.split_whitespace().any(|word| word == "ERROR"))
+}
+
 fn last_error_line(log: &Path) -> Option<String> {
     fs::read_to_string(log)
         .ok()?
         .lines()
-        .filter(|line| line.contains("[ERROR]") || line.trim_start().starts_with("ERROR"))
+        .filter(|line| is_error_line(line))
         .map(str::trim)
         .next_back()
         .map(str::to_owned)
@@ -62,6 +74,23 @@ mod tests {
         assert_eq!(
             last_error_line(&log).as_deref(),
             Some("[ERROR] final reason")
+        );
+    }
+
+    #[test]
+    fn extracts_the_error_line_pbrt_r4_writes_with_a_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("render.log");
+        std::fs::write(
+            &log,
+            "[2026-12-23T21:02:20Z INFO ] loading\n\
+             [2026-12-23T21:02:20Z ERROR] This file is not supported: a.png\n\
+             [2026-12-23T21:02:20Z WARN ] texture \"ERROR\" skipped\n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_error_line(&log).as_deref(),
+            Some("[2026-12-23T21:02:20Z ERROR] This file is not supported: a.png")
         );
     }
 }

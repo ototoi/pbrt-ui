@@ -1,6 +1,6 @@
 //! Small modal dialogs: a text field, the New Project fields, or a
 //! yes/no confirmation.
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
@@ -17,6 +17,29 @@ type OnSequenceStart = Rc<dyn Fn(SequenceStart, &mut Window, &mut App)>;
 type OnPreviewClipping =
     Rc<dyn Fn(crate::preview_clipping::PreviewClipping, &mut Window, &mut App)>;
 
+/// Opens a dialog once the menu that asked for it has closed: closing, the
+/// menu gives the focus back, and Escape would miss a dialog opened before.
+fn open(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) {
+    window.defer(cx, move |window, cx| {
+        window.open_dialog(cx, build);
+    });
+}
+
+/// `open` for an alert.
+pub fn open_alert(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
+) {
+    window.defer(cx, move |window, cx| {
+        window.open_alert_dialog(cx, build);
+    });
+}
+
 pub fn gltf_import(
     window: &mut Window,
     cx: &mut App,
@@ -24,7 +47,7 @@ pub fn gltf_import(
 ) {
     let checked = Rc::new(std::cell::Cell::new(true));
     let on_ok: OnGltfImport = Rc::new(on_ok);
-    window.open_dialog(cx, move |dialog, _, _| {
+    open(window, cx, move |dialog, _, _| {
         let state = checked.clone();
         let ok_state = checked.clone();
         let ok = on_ok.clone();
@@ -93,8 +116,14 @@ pub fn text(
             )
             .detach();
     }
-    window.open_dialog(cx, move |dialog, window, cx| {
-        state.update(cx, |state, cx| state.focus(window, cx));
+    // Built again on every frame, also while closing: focus only the first
+    // time, or the closed prompt takes the focus back from the workspace.
+    let focused = std::cell::Cell::new(false);
+    open(window, cx, move |dialog, window, cx| {
+        if !focused.replace(true) {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            super::timeline::select_all_when_drawn(window);
+        }
         let ok_state = state.clone();
         let ok = on_ok.clone();
         dialog
@@ -138,7 +167,7 @@ pub fn preview_clipping(
     let near = cx.new(|cx| InputState::new(window, cx).default_value(near.to_string()));
     let far = cx.new(|cx| InputState::new(window, cx).default_value(far.to_string()));
     let on_ok: OnPreviewClipping = Rc::new(on_ok);
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    open(window, cx, move |dialog, _window, _cx| {
         let auto_checked = automatic.clone();
         let auto_toggle = automatic.clone();
         let near_state = near.clone();
@@ -233,7 +262,7 @@ pub fn confirm(
     let title = title.into();
     let description = description.into();
     let on_confirm: OnConfirm = Rc::new(on_confirm);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    open_alert(window, cx, move |alert, _, _| {
         let on_confirm = on_confirm.clone();
         alert
             .title(title.clone())
@@ -296,7 +325,7 @@ pub fn new_project(
     // The builder runs on every render: focus Folder only the first time,
     // or a click into Title is pulled straight back.
     let focused = std::cell::Cell::new(false);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    open(window, cx, move |dialog, window, cx| {
         if !focused.replace(true) {
             folder.update(cx, |state, cx| state.focus(window, cx));
         }
@@ -534,7 +563,7 @@ pub(crate) fn sequence_render(
             })
             .detach();
     }
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open(window, cx, move |dialog, _, cx| {
         let output_picker = output.clone();
         let output_ok = output.clone();
         let start_ok = start.clone();

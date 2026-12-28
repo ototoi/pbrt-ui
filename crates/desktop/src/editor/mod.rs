@@ -146,7 +146,8 @@ struct Session {
     gizmo_reset: bool,
     preview_mode: PreviewMode,
     project: ProjectState,
-    project_tree: serde_json::Value,
+    /// Shared, so that panels can hold it without copying a large scene.
+    project_tree: Arc<serde_json::Value>,
     /// Bone gizmo lines for the current preview pose (world space).
     bone_segments: Vec<protocol::preview_update::BoneSegment>,
     /// project_id / activation that `project_tree` was loaded for.
@@ -190,6 +191,13 @@ struct Session {
     pub(super) animation_clips: std::collections::BTreeMap<String, project::AnimationClip>,
     /// Viewport-only camera follow state (never saved or sent on the wire).
     pub(super) follow_camera: Option<project::NodeId>,
+    /// The selected node's world at the playhead (`node id`, the project
+    /// it was asked against, the answer), which the gizmo draws at.
+    pub(super) node_world: Option<(
+        String,
+        serde_json::Value,
+        protocol::commands::AnimationNodeWorld,
+    )>,
     /// Debounce for the follow-mode wheel/pinch commit.
     pub(super) follow_wheel: session::FollowWheelCommit,
     pub(super) follow_camera_label: Option<String>,
@@ -483,13 +491,17 @@ pub(crate) fn run(
                 ..Default::default()
             };
             let menu_bar = AppMenuBar::new(cx);
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 let menu_bar = menu_bar.clone();
                 let endpoint = endpoint.clone();
                 cx.new(|cx| Workspace::new(backend, config, endpoint, menu_bar, window, cx))
+            });
+            // Activate once the window exists, as before open_window became async.
+            cx.spawn(async move |cx| {
+                opened.await.expect("failed to open editor window");
+                cx.update(|cx| cx.activate(true));
             })
-            .expect("failed to open editor window");
-            cx.activate(true);
+            .detach();
         });
 }
 

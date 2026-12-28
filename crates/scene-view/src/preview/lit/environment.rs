@@ -154,7 +154,7 @@ pub(crate) fn from_manifest(
         |input| {
             let bytes = blobs
                 .get(&blob_name(input.index))
-                .ok_or_else(|| "its file was not found".to_string())?;
+                .ok_or_else(|| "its file was not read".to_string())?;
             EnvironmentSource::decode(bytes)
         },
     )

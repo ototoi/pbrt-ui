@@ -167,6 +167,23 @@ pub fn prepare(
             raw_material.and_then(|value| value.pointer("/extensions/VRMC_materials_mtoon"));
         let mut parameters =
             materials::material_parameters(&material, &image_assets, &mut diagnostics)?;
+        if let Some(normal) = material.normal_texture()
+            && let Some(image) = normal.texture().source()
+            && let Some((data, _)) = images.0.get(&image.index())
+            && project::image_header::is_grayscale(data)
+        {
+            // pbrt stops at a normal map without R, G and B. Such an image is a
+            // height map put in the wrong slot; it holds no directions.
+            use project::gltf_material::{NORMAL_MAP, NORMAL_SCALE};
+            parameters.retain(|parameter| {
+                parameter.name != NORMAL_SCALE && !parameter.name.starts_with(NORMAL_MAP)
+            });
+            diagnostics.push(project::ImportDiagnostic::warning(
+                "gltf_normal_map_skipped",
+                format!("Material {label:?}: its normal map is a grayscale image."),
+                None,
+            ));
+        }
         if let Some(mtoon) = mtoon {
             parameters.retain(|parameter| {
                 !matches!(

@@ -1731,7 +1731,7 @@ impl Render for NodeEditor {
                     cx.notify();
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 let zoom = (this.zoom * (1. + delta / 400.)).clamp(0.25, 2.);
                 // Keep the point under the cursor where it is.

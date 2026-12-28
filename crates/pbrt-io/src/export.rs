@@ -147,6 +147,8 @@ impl<'a> SequenceExport<'a> {
                 sequence: Some(&overrides),
                 asset_paths: Some(&self.source_paths),
                 deformed_meshes: &deformed_meshes,
+                shared: Default::default(),
+                defining: Default::default(),
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -182,7 +184,13 @@ fn sequence_overrides(
 ) -> crate::emit::SequenceOverrides {
     let mut overrides = crate::emit::SequenceOverrides::default();
     for target in &poses.start.targets {
-        let area_light = scope_has_area_light(view, evaluated, target.scope);
+        // An isolated transform moves the target alone, not its siblings.
+        let moved = if target.isolate_local {
+            target.node
+        } else {
+            target.scope
+        };
+        let area_light = scope_has_area_light(view, evaluated, moved);
         let end = if area_light {
             // PBRT v4 area lights take the frame-start pose only, and
             // must not be wrapped in ActiveTransform selectors.
@@ -628,6 +636,8 @@ pub fn export_project_as(
                 sequence: overrides.as_ref(),
                 asset_paths: None,
                 deformed_meshes: &deformed_meshes,
+                shared: Default::default(),
+                defining: Default::default(),
             };
             let mut sink = TextSink::new(file, &mut node_sources);
             emitter.whole_scene(&mut sink)?;
@@ -1383,6 +1393,8 @@ pub fn program_from_project(
         sequence: None,
         asset_paths: None,
         deformed_meshes: &BTreeMap::new(),
+        shared: Default::default(),
+        defining: Default::default(),
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();
@@ -1398,6 +1410,71 @@ pub struct ExportWarning {
     pub code: &'static str,
     pub resource: ResourceId,
     pub message: String,
+}
+
+/// Drops the normal maps whose image is grayscale: pbrt stops at one without
+/// R, G and B, and it holds no directions anyway.
+pub fn without_gray_normal_maps(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+) -> Result<(ProjectSnapshot, Vec<ExportWarning>)> {
+    // JPEG metadata may come before the frame header.
+    const HEADER: u64 = 1024 * 1024;
+    let mut gray = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut document = None;
+    for resource in snapshot.document().resources.values() {
+        if resource.kind != ResourceKind::Material {
+            continue;
+        }
+        for parameter in &resource.parameters {
+            let ParameterValues::Assets(ids) = &parameter.values else {
+                continue;
+            };
+            let (true, Some(id)) = (
+                ["normalmap", project::gltf_material::NORMAL_MAP]
+                    .contains(&parameter.name.as_str()),
+                ids.first(),
+            ) else {
+                continue;
+            };
+            if !gray.contains_key(id) {
+                // A missing file is reported by the export itself.
+                let is_gray = match snapshot.asset_path(store, *id) {
+                    Ok(path) => {
+                        let mut header = Vec::new();
+                        File::open(path)?.take(HEADER).read_to_end(&mut header)?;
+                        project::image_header::is_grayscale(&header)
+                    }
+                    Err(_) => false,
+                };
+                gray.insert(*id, is_gray);
+            }
+            if !gray[id] {
+                continue;
+            }
+            document
+                .get_or_insert_with(|| snapshot.document().clone())
+                .resources
+                .get_mut(&resource.id)
+                .expect("the resource of this document")
+                .parameters
+                .retain(|kept| kept.name != parameter.name);
+            warnings.push(ExportWarning {
+                code: "gray_normal_map_skipped",
+                resource: resource.id,
+                message: format!(
+                    "material \"{}\": its normal map is a grayscale image and was left out",
+                    resource.label
+                ),
+            });
+        }
+    }
+    let snapshot = match document {
+        Some(document) => snapshot.with_document(document),
+        None => snapshot.clone(),
+    };
+    Ok((snapshot, warnings))
 }
 
 /// The warnings exporting `snapshot`'s active scene raises: today, the

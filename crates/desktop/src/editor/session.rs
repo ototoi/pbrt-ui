@@ -11,6 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Contents ▸ New made this entry: ask for its name. It carries the entry, as
+/// a scene node's Inspector refresh may clear the Contents selection first.
+pub(super) struct NameCreatedItem(pub(super) serde_json::Value);
+impl EventEmitter<NameCreatedItem> for Session {}
+
 pub(super) fn same_preview_owner(
     old_project: Option<&protocol::project::ProjectRef>,
     old_scene: Option<protocol::SceneId>,
@@ -1617,6 +1622,35 @@ impl Session {
         );
     }
 
+    /// Ask for the selected node's world at the playhead while a timeline
+    /// is selected; without one the gizmo keeps the Inspector's world.
+    fn query_node_world_at(&mut self, project: serde_json::Value, cx: &mut Context<Self>) {
+        let timeline = self
+            .animation_state
+            .as_ref()
+            .is_some_and(|state| state.timeline.is_some());
+        match self.selected_project_node.clone() {
+            Some(node_id) if timeline && project.is_object() => {
+                self.send(Command::NodeWorld { project, node_id }, cx)
+            }
+            _ => self.node_world = None,
+        }
+    }
+
+    /// The selected node's world at the playhead, if the last answer is
+    /// for `node_id` and `project`. During playback it may be one pose
+    /// behind; falling back to the authored world instead would flicker.
+    pub(crate) fn posed_world(
+        &self,
+        node_id: &str,
+    ) -> Option<&protocol::commands::AnimationNodeWorld> {
+        self.animation_state.as_ref()?.timeline?;
+        // Kept across a revision until the new pose arrives, like the one
+        // frame of lag playback already has.
+        let (node, _, world) = self.node_world.as_ref()?;
+        (node == node_id).then_some(world)
+    }
+
     /// One node key edit against the selected timeline.
     pub(super) fn key_operation(
         &mut self,
@@ -1967,7 +2001,7 @@ impl Session {
                                         // the update channel. Drop the previous activation's
                                         // placement targets until its replacement arrives.
                                         clear_project_tree_on_activation_change(
-                                            &mut this.project_tree,
+                                            Arc::make_mut(&mut this.project_tree),
                                             true,
                                         );
                                         // A where-used reveal must outlive the activation
@@ -2209,7 +2243,7 @@ impl Session {
                                         );
                                     }
                                     this.tree_scope = scope;
-                                    this.project_tree = tree;
+                                    this.project_tree = Arc::new(tree);
                                 }
                                 Update::ProjectSearch {
                                     query,
@@ -2293,7 +2327,7 @@ impl Session {
                                     // branch stale again after this page; the request is
                                     // answered either way.
                                     this.children_arrived.push(parent.clone());
-                                    let mut tree = this.project_tree.clone();
+                                    let mut tree = (*this.project_tree).clone();
                                     if crate::project_preview::merge_project_children(
                                         &mut tree,
                                         &parent,
@@ -2303,7 +2337,7 @@ impl Session {
                                     )
                                     .is_some()
                                     {
-                                        this.project_tree = tree;
+                                        this.project_tree = Arc::new(tree);
                                     }
                                 }
                                 Update::ProjectContents {
@@ -2369,6 +2403,7 @@ impl Session {
                                         // the hand-off reads the id from the entry.
                                         let created_id =
                                             entry["id"].as_str().map(str::to_owned);
+                                        let created = entry.clone();
                                         this.select_contents(entry, project, cx);
                                         if let Some(ask) = ask {
                                             window.dispatch_action(
@@ -2385,10 +2420,7 @@ impl Session {
                                                 });
                                             }
                                         } else {
-                                            window.dispatch_action(
-                                                Box::new(super::menu::ContentsRename),
-                                                cx,
-                                            );
+                                            cx.emit(NameCreatedItem(created));
                                         }
                                     }
                                 }
@@ -2429,6 +2461,8 @@ impl Session {
                                     this.selected_project_node =
                                         inspector["node"]["node_id"].as_str().map(str::to_owned);
                                     this.project_inspector = inspector;
+                                    let project = this.project_value();
+                                    this.query_node_world_at(project, cx);
                                 }
                                 Update::ProjectDeselected => {
                                     // An Inspector answer queued before the
@@ -2493,6 +2527,10 @@ impl Session {
                                                 previous.as_ref(),
                                                 &parsed,
                                             );
+                                            let pose_changed = previous.as_ref().is_none_or(|old| {
+                                                old.pose_generation != parsed.pose_generation
+                                                    || old.project.revision != parsed.project.revision
+                                            });
                                             for line in new_animation_diagnostic_lines(
                                                 previous.as_ref(),
                                                 &parsed,
@@ -2536,6 +2574,9 @@ impl Session {
                                             if follow_changed {
                                                 let project = state["project"].clone();
                                                 this.query_follow_camera_at(project, cx);
+                                            }
+                                            if pose_changed {
+                                                this.query_node_world_at(state["project"].clone(), cx);
                                             }
                                         }
                                         if seek {
@@ -2604,6 +2645,13 @@ impl Session {
                                             serde_json::from_value(project["revision"].clone())
                                                 .ok();
                                     }
+                                }
+                                Update::NodeWorld {
+                                    project,
+                                    node_id,
+                                    world,
+                                } => {
+                                    this.node_world = world.map(|world| (node_id, project, world));
                                 }
                                 Update::FollowCameraLost { node } => {
                                     if this
@@ -3075,12 +3123,13 @@ impl Session {
             animation_timeline_revision: None,
             animation_clips: Default::default(),
             follow_camera: None,
+            node_world: None,
             follow_wheel: FollowWheelCommit::default(),
             follow_camera_label: None,
             animation_scrub_pending: None,
             animation_scrub_in_flight: false,
             animation_seek_target: None,
-            project_tree: serde_json::json!({"nodes":[]}),
+            project_tree: Arc::new(serde_json::json!({"nodes":[]})),
             bone_segments: Vec::new(),
             tree_scope: String::new(),
             project_search_query: String::new(),

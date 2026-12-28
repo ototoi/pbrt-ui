@@ -132,22 +132,21 @@ pub(super) fn analyze(
         let bytes = if stored_sha.is_some() {
             None
         } else {
-            read_referenced_asset(&filename, record.source.as_ref(), root_dir, options).ok()
+            match read_referenced_asset(&filename, record.source.as_ref(), root_dir, options) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    let warning = Diagnostic::warning(
+                        "texture_failed",
+                        format!("imagemap could not be read: {error}"),
+                    );
+                    diagnostics.push(match record.source.as_ref() {
+                        Some(source) => warning.at(&source.path, source.line),
+                        None => warning,
+                    });
+                    continue;
+                }
+            }
         };
-        if bytes.is_none() && stored_sha.is_none() {
-            diagnostics.push(match record.source.clone() {
-                Some(source) => Diagnostic::warning(
-                    "texture_failed",
-                    format!("imagemap {filename} could not be read within the budget"),
-                )
-                .at(&source.path, source.line),
-                None => Diagnostic::warning(
-                    "texture_failed",
-                    format!("imagemap {filename} could not be read within the budget"),
-                ),
-            });
-            continue;
-        }
         let name = format!("texture/{}/{}", record.value_type, record.name);
         let sha256 = asset_sha
             .cloned()
@@ -219,10 +218,10 @@ pub(super) fn analyze(
                     blobs.insert(name, bytes);
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 let warning = Diagnostic::warning(
                     "light_image_failed",
-                    format!("{kind} light map {filename} could not be read within the budget"),
+                    format!("{kind} light map {filename} could not be read: {error}"),
                 );
                 diagnostics.push(match &record.source {
                     Some(source) => warning.at(&source.path, source.line),
@@ -233,7 +232,13 @@ pub(super) fn analyze(
     }
     if let Some(record) = camera.as_mut() {
         record.film_resolution = film_resolution;
-        record.film_exposure = film_exposure;
+        // The film collects light for as long as the shutter stays open.
+        let shutter_time = record.shutter[1] - record.shutter[0];
+        record.film_exposure = if shutter_time > 0. && shutter_time != 1. {
+            Some(film_exposure.unwrap_or(1.) * shutter_time)
+        } else {
+            film_exposure
+        };
         // Navigation orbits about `up`. The parsed up is the camera's own
         // (tilted with the view); a world axis that gives the same zero-roll
         // pose is what the scene declared (LookAt's `0 0 1`), so use it.

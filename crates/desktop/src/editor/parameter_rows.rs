@@ -326,11 +326,22 @@ fn spec_value_types(spec: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A spectrum-capable row: the table knows it and its value types hold
-/// `spectrum`, so spectral values of any shape may sit in it.
+/// glTF colours shown on one line with their texture map: the map row
+/// sits beside the colour box and drops its own label.
+pub const COLOUR_MAPS: &[(&str, &str)] = &[
+    ("base_color", "base_color_map"),
+    ("emissive", "emissive_map"),
+];
+
+/// A colour row: the table knows it and its value types hold `spectrum`
+/// (spectral values of any shape) or `rgb` (a glTF colour, RGB tab only).
 fn spectrum_sources(row: &Row) -> Option<&[String]> {
-    (row.known && row.value_types.iter().any(|kind| kind == "spectrum"))
-        .then_some(row.value_types.as_slice())
+    (row.known
+        && row
+            .value_types
+            .iter()
+            .any(|kind| kind == "spectrum" || kind == "rgb"))
+    .then_some(row.value_types.as_slice())
 }
 
 /// How a row shows its spectrum-ish value (see `SpectrumView`).
@@ -1131,15 +1142,7 @@ pub fn placement_menu(
 /// — the Connect menu's spectrum section, beside the texture lineage's
 /// own list.
 pub fn spectrum_data_choices(items: &Value) -> Vec<(String, String)> {
-    let mut choices = items
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, item)| item["resource_kind"] == "spectrum_data")
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
-        .collect::<Vec<_>>();
-    choices.sort();
-    choices
+    choices(items, |_, item| item["resource_kind"] == "spectrum_data")
 }
 
 /// The Connect menu's sections for `row`, the edits each
@@ -1213,19 +1216,11 @@ pub fn connect_choices(row: &Row, items: &Value, target_id: &str) -> Vec<(String
     let Some(lineage) = &row.texture else {
         return Vec::new();
     };
-    let mut choices = items
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(id, item)| {
-            id.as_str() != target_id
-                && item["resource_kind"] == "texture"
-                && item["texture_value_type"] == lineage.as_str()
-        })
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
-        .collect::<Vec<_>>();
-    choices.sort();
-    choices
+    choices(items, |id, item| {
+        id != target_id
+            && item["resource_kind"] == "texture"
+            && item["texture_value_type"] == lineage.as_str()
+    })
 }
 
 /// `connect_texture` to an existing texture.
@@ -1263,14 +1258,20 @@ pub fn connectable(target: &Value, row: &Row) -> bool {
 /// The image assets a texture's file row may take (name, id), sorted by
 /// name. Only texture resources choose here; other file rows keep links.
 pub fn image_choices(target: &Value, row: &Row, items: &Value) -> Vec<(String, String)> {
-    let texture = target["kind"] == "resource"
-        && target["id"]
-            .as_str()
-            .is_some_and(|id| items[id]["resource_kind"] == "texture");
-    if !row.file || !texture {
-        return Vec::new();
+    let kind = target["id"]
+        .as_str()
+        .filter(|_| target["kind"] == "resource")
+        .and_then(|id| items[id]["resource_kind"].as_str());
+    match (row.file, kind, row.name.as_str()) {
+        (true, Some("texture"), _) | (true, Some("material"), "normalmap") => image_assets(items),
+        // The only other file a material reads: measured's table.
+        (true, Some("material"), "filename") => assets(items, |item| {
+            item["name"]
+                .as_str()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".bsdf"))
+        }),
+        _ => Vec::new(),
     }
-    image_assets(items)
 }
 
 /// The image assets a texture input may connect directly (name, id):
@@ -1289,19 +1290,49 @@ pub fn connect_image_edit(target: &Value, row: &Row, asset: &str) -> Value {
 
 /// The project's image assets (name, id), sorted by name.
 fn image_assets(items: &Value) -> Vec<(String, String)> {
-    let mut choices = items
+    assets(items, |item| {
+        item["media_type"]
+            .as_str()
+            .is_some_and(|media| media.starts_with("image/"))
+    })
+}
+
+fn assets(items: &Value, wanted: impl Fn(&Value) -> bool) -> Vec<(String, String)> {
+    choices(items, |_, item| item["kind"] == "asset" && wanted(item))
+}
+
+/// The wanted project items (name, id), sorted by name. Items that share a
+/// name also show their folder.
+pub(super) fn choices(
+    items: &Value,
+    wanted: impl Fn(&str, &Value) -> bool,
+) -> Vec<(String, String)> {
+    let name_of = |id: &str, item: &Value| item["name"].as_str().unwrap_or(id).to_owned();
+    let wanted = items
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(_, item)| {
-            item["kind"] == "asset"
-                && item["media_type"]
-                    .as_str()
-                    .is_some_and(|media| media.starts_with("image/"))
-        })
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
+        .filter(|(id, item)| wanted(id, item))
         .collect::<Vec<_>>();
-    choices.sort();
+    let mut uses = std::collections::BTreeMap::<String, usize>::new();
+    for (id, item) in &wanted {
+        *uses.entry(name_of(id, item)).or_default() += 1;
+    }
+    let mut choices = wanted
+        .into_iter()
+        .map(|(id, item)| {
+            let name = name_of(id, item);
+            let folder =
+                super::contents_tree::parent(item["location"].as_str().unwrap_or_default());
+            let label = if uses[&name] > 1 && !folder.is_empty() {
+                format!("{name} ({folder})")
+            } else {
+                name
+            };
+            (label, id.clone())
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by_cached_key(|(label, id)| (label.to_lowercase(), id.clone()));
     choices
 }
 
@@ -1614,6 +1645,57 @@ mod tests {
                    "value":{"name":"filename","value_type":"string","color_space":null,
                             "values":{"kind":"assets","value":["b"]}}})
         );
+    }
+
+    #[test]
+    fn choices_that_share_a_name_show_their_folder() {
+        let items = json!({
+            "1": {"name":"Image.jpg","location":"Fox/Textures/Image.jpg"},
+            "2": {"name":"Image.jpg","location":"Duck/Textures/Image.jpg"},
+            "3": {"name":"Image.jpg","location":"Image.jpg"},
+            "4": {"name":"wood.png","location":"Duck/Textures/wood.png"}
+        });
+        let labels = choices(&items, |_, _| true)
+            .into_iter()
+            .map(|(label, id)| format!("{id} {label}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "3 Image.jpg",
+                "2 Image.jpg (Duck/Textures)",
+                "1 Image.jpg (Fox/Textures)",
+                "4 wood.png",
+            ]
+        );
+    }
+
+    #[test]
+    fn materials_pick_a_normal_map_and_a_measured_table() {
+        let items = json!({
+            "a": {"kind":"asset","media_type":"image/png","name":"bumps.png"},
+            "b": {"kind":"asset","media_type":"application/octet-stream","name":"satin.BSDF"},
+            "c": {"kind":"asset","media_type":"application/octet-stream","name":"other.bin"},
+            "mat": {"kind":"resource","resource_kind":"material","name":"Mat"},
+            "medium": {"kind":"resource","resource_kind":"medium","name":"Smoke"}
+        });
+        let row = |name: &str| {
+            let mut file = spec(name, json!(["string"]), Value::Null, "constant");
+            file["role"] = json!("file");
+            rows(&json!({"parameters":[],"schema":[file]})).remove(0)
+        };
+        let choices = |id: &str, name: &str| {
+            image_choices(&json!({"kind":"resource","id":id}), &row(name), &items)
+        };
+        assert_eq!(
+            choices("mat", "normalmap"),
+            [("bumps.png".to_owned(), "a".to_owned())]
+        );
+        assert_eq!(
+            choices("mat", "filename"),
+            [("satin.BSDF".to_owned(), "b".to_owned())]
+        );
+        assert!(choices("medium", "filename").is_empty());
     }
 
     #[test]
@@ -2610,7 +2692,8 @@ mod tests {
         tex1["texture"] = json!({"kind":"spectrum_albedo"});
         let page = json!({"parameters":[], "schema":[
             reflectance, eta, light, tex1,
-            spec("roughness",json!(["float"]),json!({"value_type":"float","values":[0.0]}),"constant")]});
+            spec("roughness",json!(["float"]),json!({"value_type":"float","values":[0.0]}),"constant"),
+            spec("base_color",json!(["rgb"]),json!({"value_type":"rgb","values":[1.0,1.0,1.0]}),"constant")]});
         let rows = rows(&page);
         // The schema's value types and the raw texture kind ride the row.
         assert_eq!(rows[0].value_types, ["spectrum", "rgb"]);
@@ -2629,6 +2712,15 @@ mod tests {
         assert_eq!(spectrum_view(&rows[3]), SpectrumView::Colour);
         // Not spectrum-capable: the typed field stays.
         assert_eq!(spectrum_view(&rows[4]), SpectrumView::Typed);
+        // An rgb-only row (a glTF colour) takes the colour box, RGB tab only.
+        assert_eq!(spectrum_view(&rows[5]), SpectrumView::Colour);
+        assert_eq!(
+            spectrum_tabs(&rows[5]),
+            SpectrumTabs {
+                rgb: true,
+                ..SpectrumTabs::default()
+            }
+        );
         // A number on a spectrum-capable slot (dielectric `float eta`,
         // declared or as the default) keeps its number field.
         let dielectric_eta = spec(

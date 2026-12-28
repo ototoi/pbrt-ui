@@ -184,8 +184,10 @@ pub(crate) fn input_sha256(plan: &SequencePlan, components: &SequenceInputCompon
         "policy": plan.policy(),
         // Bumped when frames render differently (4.6.0: GPU motion blur; 4.6.1: nested GPU motion;
         // 4.6.3: glTF emission as emissive/add materials; then one-color emission as area lights;
-        // 4.6.4: mirrored motion, a right-handed scene's moving camera).
-        "export_version": 6,
+        // 4.6.4: mirrored motion, a right-handed scene's moving camera; 4.7.0: many GPU fixes and
+        // exposure by the shutter time; then motion blur beside an area light and Active keys on
+        // groups whose transform cannot be animated).
+        "export_version": 8,
     });
     format!(
         "{:x}",

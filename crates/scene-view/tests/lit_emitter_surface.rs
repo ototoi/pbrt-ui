@@ -109,3 +109,24 @@ fn scaled_blackbody_emitter_surface_renders_like_its_dim_rgb_equivalent() {
         );
     }
 }
+
+/// A one-sided emitter seen from behind is a plain surface of its material.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn the_back_of_an_emitter_shows_its_material() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let scene = |material: &str| {
+        SCENE
+            .replace("{LIGHT}", "\"rgb L\" [5 5 5]")
+            .replace("[0 2 1 0 3 2]", "[0 1 2 0 2 3]")
+            .replace(
+                "AttributeBegin\n",
+                &format!(
+                    "LightSource \"infinite\" \"rgb L\" [1 1 1]\nAttributeBegin\n{material}\n"
+                ),
+            )
+    };
+    near_rgb(center(&render(&scene(""))), srgb(0.5), 3);
+    let grey = "Material \"diffuse\" \"rgb reflectance\" [0.2 0.2 0.2]";
+    near_rgb(center(&render(&scene(grey))), srgb(0.2), 3);
+}

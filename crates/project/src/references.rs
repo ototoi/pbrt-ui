@@ -2,7 +2,7 @@ use crate::{
     ItemId, Node, NodeId, NodeKind, Parameter, ParameterValues, ProjectDocument, ResourceId,
     SceneId, StateOperation,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The route through which a reference occurs, such as a parameter's
 /// name, or the binding's side.
@@ -176,6 +176,33 @@ impl ReferenceIndex {
     /// ObjectDefinition scope (the "definition_node" reference's owner).
     pub fn definition_owner(&self, node: NodeId) -> Option<ResourceId> {
         self.definition_owners.get(&node).copied()
+    }
+
+    /// Every resource `scene` reaches: from its nodes, then through other
+    /// reached resources and the nodes inside reached object definitions.
+    pub(crate) fn used_resources(&self, scene: SceneId) -> BTreeSet<ResourceId> {
+        let mut pending = Vec::new();
+        let mut reached_from = BTreeMap::<ResourceId, Vec<ResourceId>>::new();
+        for (item, locations) in &self.references {
+            let ItemId::Resource(id) = item else { continue };
+            for at in locations {
+                if at.scene == Some(scene) {
+                    pending.push(*id);
+                } else if let Some(owner) = at
+                    .resource
+                    .or_else(|| at.node.and_then(|node| self.definition_owner(node)))
+                {
+                    reached_from.entry(owner).or_default().push(*id);
+                }
+            }
+        }
+        let mut used = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if used.insert(id) {
+                pending.extend(reached_from.get(&id).into_iter().flatten());
+            }
+        }
+        used
     }
 
     fn add_node(&mut self, scene: SceneId, node: &Node) {

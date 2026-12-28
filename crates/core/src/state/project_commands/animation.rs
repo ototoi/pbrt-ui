@@ -85,6 +85,69 @@ impl CoreState {
         project: &dto::ProjectRef,
         node: project::NodeId,
     ) -> Result<protocol::commands::AnimationCamera, ErrorPayload> {
+        let (frame, _) = self.playhead_frame(project, node, |node| {
+            matches!(
+                node.data,
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    ..
+                }
+            )
+            .then_some(())
+            .ok_or_else(|| invalid("node is not a camera in the active scene"))
+        })?;
+        let camera_to_world = frame
+            .camera_to_world
+            .get(&node)
+            .copied()
+            .ok_or_else(|| invalid("camera pose is unavailable"))?;
+        let fov_degrees = frame
+            .fov_degrees
+            .get(&node)
+            .copied()
+            .ok_or_else(|| invalid("camera fov is unavailable"))?;
+        let session = &self.projects.animation;
+        Ok(protocol::commands::AnimationCamera {
+            camera_to_world: camera_to_world.0,
+            fov_degrees,
+            mirror: protocol::view::mirrors(&camera_to_world.0),
+            time_seconds: session.time_seconds,
+            pose_generation: session.pose_generation,
+        })
+    }
+
+    /// One node's world matrix at the session playhead, for the gizmo.
+    pub(crate) fn animation_node_world(
+        &self,
+        project: &dto::ProjectRef,
+        node: project::NodeId,
+    ) -> Result<protocol::commands::AnimationNodeWorld, ErrorPayload> {
+        let (frame, animated) = self.playhead_frame(project, node, |_| Ok(()))?;
+        // A camera's pose lives in its camera-to-world, not the node world.
+        let world = frame
+            .camera_to_world
+            .get(&node)
+            .or_else(|| frame.world_from_node.get(&node))
+            .copied()
+            .ok_or_else(|| invalid("node has no world transform"))?;
+        let session = &self.projects.animation;
+        Ok(protocol::commands::AnimationNodeWorld {
+            world: world.0,
+            animated,
+            time_seconds: session.time_seconds,
+            pose_generation: session.pose_generation,
+        })
+    }
+
+    /// The active scene's pose at the playhead (the static base pose when no
+    /// timeline is selected), after `check` accepts `node`; and whether a
+    /// track moves `node`'s own transform.
+    fn playhead_frame(
+        &self,
+        project: &dto::ProjectRef,
+        node: project::NodeId,
+        check: impl Fn(&project::Node) -> Result<(), ErrorPayload>,
+    ) -> Result<(project::FramePose, bool), ErrorPayload> {
         self.projects.check(project)?;
         let active = self
             .projects
@@ -103,53 +166,33 @@ impl CoreState {
         let view = snapshot
             .scene_view()
             .map_err(crate::project_io::project_error)?;
-        let is_camera = view.scene.nodes.get(&node).is_some_and(|node| {
-            matches!(
-                node.data,
-                project::NodeKind::Entity {
-                    entity: project::EntityKind::Camera,
-                    ..
-                }
-            )
-        });
-        if !is_camera {
-            return Err(invalid("node is not a camera in the active scene"));
-        }
+        check(
+            view.scene
+                .nodes
+                .get(&node)
+                .ok_or_else(|| invalid("node is not in the active scene"))?,
+        )?;
         let session = &self.projects.animation;
-        let frame = if session.timeline.is_some() && session.scene == Some(scene_id) {
+        if session.timeline.is_some() && session.scene == Some(scene_id) {
             let prepared = session.prepared.as_ref().ok_or_else(|| {
                 invalid("the selected animation timeline is not prepared")
                     .with_details(json!({"reason":"timeline_not_prepared"}))
             })?;
-            prepared.sample(session.time_seconds)
-        } else {
-            let timeline = project::AnimationTimeline {
-                format: 1,
-                fps: 24,
-                duration_seconds: 0.0,
-                tracks: Vec::new(),
-            };
-            project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new())
-                .base_frame()
-                .clone()
+            return Ok((
+                prepared.sample(session.time_seconds),
+                prepared.transform_animated(node),
+            ));
+        }
+        let timeline = project::AnimationTimeline {
+            format: 1,
+            fps: 24,
+            duration_seconds: 0.0,
+            tracks: Vec::new(),
         };
-        let camera_to_world = frame
-            .camera_to_world
-            .get(&node)
-            .copied()
-            .ok_or_else(|| invalid("camera pose is unavailable"))?;
-        let fov_degrees = frame
-            .fov_degrees
-            .get(&node)
-            .copied()
-            .ok_or_else(|| invalid("camera fov is unavailable"))?;
-        Ok(protocol::commands::AnimationCamera {
-            camera_to_world: camera_to_world.0,
-            fov_degrees,
-            mirror: protocol::view::mirrors(&camera_to_world.0),
-            time_seconds: session.time_seconds,
-            pose_generation: session.pose_generation,
-        })
+        let frame = project::PreparedAnimation::prepare(&view, &timeline, &BTreeMap::new())
+            .base_frame()
+            .clone();
+        Ok((frame, false))
     }
 
     /// Frame times are stored as `frame / fps`, which can multiply back to

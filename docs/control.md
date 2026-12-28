@@ -150,6 +150,7 @@ saved file.
   **`animation advance FRAME`**: move the playhead. The viewport, captures and Render Scene /
   Render View all use the pose at the playhead.
 - **`animation camera NODE`** returns a camera's matrix and fov at the playhead.
+- **`animation node-world NODE`** returns a node's world matrix at the playhead, and `animated` when a track moves its own transform. The Scene gizmo draws there and does not drag an animated node.
 - **`animation render-sequence TIMELINE DIR [--format exr|png] [--frames A:B]`**
   (`animation.render_sequence`) renders a frame range into an absolute folder as one job, with
   the current renderer setting (pbrt-r4 with motion blur, or Lit). The end frame is exclusive.

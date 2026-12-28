@@ -29,7 +29,8 @@ The screenshots show the Contemporary Bathroom scene from
 - **Image sequences.** Render a frame range to EXR or PNG with pbrt-r4 (CPU or GPU, with motion
   blur), or quickly with the Lit renderer.
 - **Undo and redo** cover every edit, import, move, rename and delete.
-- **Export** the project back to a `.pbrt` scene, in a folder with every file it needs.
+- **Export** the project back to a `.pbrt` scene, in a folder with every file it needs. A mesh
+  that is placed many times is written once and instanced.
 - **Automation.** A command-line tool (`pbrt-ui-ctl`) and an MCP server (`pbrt-ui-mcp`) control
   the running app, so scripts and AI agents can edit and render too.
 
@@ -130,8 +131,9 @@ A project is a folder:
 - `Library/` holds caches and temporary files that pbrt-ui can rebuild.
 
 A project can hold several scenes. Open another with File > Open Scene, and close one without
-losing your edits with File > Close Scene. Images, PLY meshes and SPD spectra are imported with
-Import Resource… in the Contents panel.
+losing your edits with File > Close Scene. Images, PLY meshes, SPD spectra and measured `.bsdf`
+files are imported with Import Resource… in the Contents panel. Rename… in Contents changes an
+item's label and its file together.
 
 ![Contents showing the scene's materials as preview spheres](docs/screenshots/contents.png)
 
@@ -174,6 +176,9 @@ In a project you can change values and connections in the graph. In a Viewer it 
 
 ![The Material Editor showing a floor material with an image texture for color and a scaled image for bump](docs/screenshots/material-editor.png)
 
+The Inspector edits the same values as a list. Normal maps and measured `.bsdf` files are picked
+there from the project's assets.
+
 The Window menu also opens these editors:
 
 - **Texture Editor** for textures;
@@ -211,7 +216,7 @@ In the Scene viewport:
 | Pan on macOS / Linux / Windows | Option+Command+left drag / Alt+Ctrl+left drag |
 | Pinch zoom | Trackpad pinch |
 | Select | Click an object |
-| Frame selection / Frame all | F / Shift+F |
+| Frame selection (keeps the view direction) / Frame all | F / Shift+F |
 | Move / Rotate / Scale / No tool | W / E / R / Q |
 | Switch local and world gizmo | X |
 | Cancel a drag | Esc |
@@ -225,7 +230,8 @@ and Render widens the Render panel. Every preset keeps the panels in the same pl
 `pbrt-ui-ctl reset-layout --preset animation` does the same from outside. The layout is saved in `layout.json` in the config folder:
 
 - `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux;
-- `~/Library/Application Support/pbrt-ui` on macOS.
+- `~/Library/Application Support/pbrt-ui` on macOS;
+- `%APPDATA%\pbrt-ui` on Windows.
 
 ## Rendering
 
@@ -244,6 +250,10 @@ The Render panel shows intermediate images while the renderer works. Parts it ha
 yet show a grey checker. The panel shows the result tone-mapped. The full-range EXR is kept, and
 you can export it. Editing the scene marks the shown result as out of date.
 
+A render takes only the materials and textures the scene uses, so an unfinished one elsewhere in
+the project does not stop it. If a render fails, the Render panel and the Console show the
+renderer's own error.
+
 ## Automation
 
 When pbrt-ui starts, it prints the path of its control socket. `pbrt-ui-ctl` and `pbrt-ui-mcp`
@@ -261,15 +271,18 @@ the control socket works.
 
 ## Limitations
 
-- **Preview.** The preview is approximate and does not reproduce every material. Alpha and
-  displacement are not shown. The final image always comes from the renderer.
+- **Preview.** The preview is approximate and does not reproduce every material. Lit shows alpha as
+  a hard cutout, and displacement is not shown. The final image always comes from the renderer.
 - **Shapes shown in the preview:**
   - triangle meshes, PLY files and Loop subdivision surfaces;
   - bilinear patches, curves, NURBS and height fields;
   - spheres, cylinders, disks, cones, paraboloids and hyperboloids;
   - object instances.
-- **Size limits.** Each source file, PLY file and preview package is limited to 128 MiB.
-  Very large scenes may preview only in part or not at all.
+- **Size limits.** A PBRT source file is limited to 128 MiB, and a mesh or image shown in the
+  preview to 512 MiB. Past 512 MiB of geometry, meshes are shown as boxes or left out. Past 1 GiB
+  of images, Lit shows them at a lower resolution.
+- **Vertex colors.** glTF vertex colors are kept in the project, but not drawn or rendered: PBRT has
+  no vertex colors.
 - **VRM.** Only VRM 1.0 is supported, not VRM 0.x. Spring bones and constraints move only after
   they are baked; bake again after changing the motion.
 - **Parameters.** The Inspector shows the parameters a scene declares. It does not fill in every

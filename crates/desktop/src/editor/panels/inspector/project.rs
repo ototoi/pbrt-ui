@@ -339,11 +339,12 @@ impl EditorPanel {
                 )
             })
             .collect::<Vec<_>>();
-        if read_only || forms.is_empty() {
+        let rows = if read_only || forms.is_empty() {
             parameter_field::read_only_rows(kind, target_id, page, keep)
         } else {
             forms
-        }
+        };
+        pair_colour_maps(rows)
     }
 
     /// The typed fields built for one target whose names `keep` accepts,
@@ -2582,4 +2583,31 @@ fn owned_animator(node: &serde_json::Value) -> Option<&serde_json::Value> {
         .as_array()?
         .iter()
         .find(|component| component["kind"] == "animator" && component["node_id"].is_string())
+}
+
+/// A glTF colour and its texture map share one line: the map's row moves
+/// up beside its colour box and takes the rest of the line.
+fn pair_colour_maps(mut rows: Vec<(String, AnyElement)>) -> Vec<(String, AnyElement)> {
+    for (colour, map) in [
+        ("base_color", "base_color_map"),
+        ("emissive", "emissive_map"),
+    ] {
+        let (Some(c), Some(m)) = (
+            rows.iter().position(|(name, _)| name == colour),
+            rows.iter().position(|(name, _)| name == map),
+        ) else {
+            continue;
+        };
+        let (_, map_row) = rows.remove(m);
+        let c = if m < c { c - 1 } else { c };
+        let (name, colour_row) = rows.remove(c);
+        let line = div()
+            .flex()
+            .gap_2()
+            .child(div().flex_none().child(colour_row))
+            .child(div().flex_1().min_w_0().child(map_row))
+            .into_any_element();
+        rows.insert(c, (name, line));
+    }
+    rows
 }

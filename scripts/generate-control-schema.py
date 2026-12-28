@@ -76,6 +76,7 @@ def generate():
     parameter_schemas.update({
         'animation.state': obj({'project': project_ref}, ['project']),
         'animation.camera': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
+        'animation.node_world': obj({'project': project_ref, 'node': identifier}, ['project', 'node']),
         'animation.select_timeline': obj({'project': project_ref, 'timeline': nullable(identifier)}, ['project', 'timeline']),
         'animation.seek': obj({'project': project_ref, 'time_seconds': {'type': 'number'}}, ['project', 'time_seconds']),
         'animation.play': obj({'project': project_ref, 'loop': {'type': 'boolean', 'default': False}}, ['project']),
@@ -126,6 +127,7 @@ def generate():
              'implementation':nullable({'type':'string','minLength':1,'maxLength':128})},
             ['kind','scene','configuration']),
         obj({'kind':{'const':'set_render_camera'},'scene':identifier,'camera':nullable(identifier)},['kind','scene','camera']),
+        obj({'kind':{'const':'rename_scene'},'scene':identifier,'label':{'type':'string','maxLength':1024}},['kind','scene','label']),
         obj({'kind':{'const':'set_scene_coordinate_system'},'scene':identifier,'up':{'enum':['+X','-X','+Y','-Y','+Z','-Z']},'handedness':{'enum':['left','right']}},['kind','scene','up','handedness']),
         obj({'kind':{'const':'create_scene'},'location':text},['kind','location']),
         obj({'kind':{'const':'duplicate_scene'},'scene':identifier,'location':text},['kind','scene','location']),

@@ -20,6 +20,11 @@ owned object; the editor does not infer ownership from child count or labels.
 Saving writes the latest body versions, so older application versions that only
 understand scene/2 and resource/1 cannot reopen the saved files.
 
+## Meshes
+
+A `.mesh` file may hold vertex colors in an optional `COL0` chunk. Older builds skip the chunk, so
+the file still opens there.
+
 ## Images and textures
 
 An image is an Asset: the original file plus an `asset` sidecar with its

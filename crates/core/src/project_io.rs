@@ -481,10 +481,18 @@ fn execute(
             snapshot,
             destination,
             frame,
+            used_only,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
+            let snapshot = if used_only {
+                snapshot.with_used_resources().map_err(project_error)?
+            } else {
+                snapshot
+            };
+            let (snapshot, mut warnings) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
             let path = pbrt_io::export_project(
                 &snapshot,
                 store,
@@ -493,9 +501,10 @@ fn execute(
                 cancelled,
             )
             .map_err(interchange_error)?;
+            warnings.extend(pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?);
             Ok(IoOutput::Exported {
                 path: path.to_string_lossy().into_owned(),
-                warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
+                warnings,
             })
         }
         Work::SequenceExport {
@@ -507,6 +516,9 @@ fn execute(
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
             let control = task.control.clone();
+            let snapshot = snapshot.with_used_resources().map_err(project_error)?;
+            let (snapshot, _) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
             let sequence =
                 pbrt_io::SequenceExport::prepare(&snapshot, store, &plan.job_dir, move || {
                     control.is_cancelled()
@@ -534,6 +546,7 @@ fn execute(
             let options = scene_parse::ParseOptions {
                 asset_sha256,
                 stored_blobs,
+                unshared: unshared_entities(snapshot.document()),
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
@@ -679,6 +692,7 @@ fn execute(
                 scene_parse::ParseOptions {
                     asset_sha256,
                     stored_blobs,
+                    unshared: unshared_entities(snapshot.document()),
                     ..Default::default()
                 },
                 cache,
@@ -750,6 +764,10 @@ fn execute(
                 preview_timing::record("prune", prune, job_id);
             }
             preview_timing::record("total", total, job_id);
+            // The preview draws the map; a render will leave it out.
+            let (_, mut warnings) =
+                pbrt_io::without_gray_normal_maps(&snapshot, store).map_err(interchange_error)?;
+            warnings.extend(pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?);
             Ok(IoOutput::Previewed {
                 path: destination.to_string_lossy().into_owned(),
                 draws: preview.manifest.draws.len(),
@@ -757,7 +775,7 @@ fn execute(
                 // the manifest's own unsupported list in the one number the
                 // wire already carries.
                 unsupported: preview.manifest.unsupported.len() + preview.warning_count(),
-                warnings: pbrt_io::export_warnings(&snapshot).map_err(interchange_error)?,
+                warnings,
             })
         }
     }
@@ -881,6 +899,15 @@ fn interchange_error(error: pbrt_io::Error) -> ErrorPayload {
     }
 }
 
+/// Entity ids of the nodes whose preview meshes deform (see
+/// [`crate::preview_update::movable_nodes`]); their shapes keep their own mesh.
+fn unshared_entities(document: &project::ProjectDocument) -> std::collections::BTreeSet<String> {
+    crate::preview_update::movable_nodes(document)
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod preview_store_tests {
     use super::prune_preview_store;
@@ -911,5 +938,63 @@ mod preview_store_tests {
         );
         assert!(store.join(".hidden").is_file());
         assert_eq!(fs::read(bundle.join("blob")).unwrap(), b"live");
+    }
+}
+
+#[cfg(test)]
+mod unshared_entity_tests {
+    use super::unshared_entities;
+    use project::{MorphBind, Vrm, VrmExpression};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn morphed_and_expression_bound_nodes_keep_their_own_mesh() {
+        let mut document = project::ProjectDocument::new("Unshared");
+        let scene_id = document.default_scene.unwrap();
+        let mut scene = (*document.scenes[&scene_id]).clone();
+        let world = scene.world;
+        // Plain copies of World's node stand in for shapes; only the map is read.
+        let node = |label: &str| {
+            let mut node = scene.nodes[&world].clone();
+            node.id = project::NodeId::new();
+            node.label = label.into();
+            node.vrm = None;
+            node
+        };
+        let (morphed, bound) = (node("morphed"), node("bound"));
+        let ids = (morphed.id, bound.id);
+        for node in [morphed, bound, node("plain")] {
+            scene.nodes.insert(node.id, node);
+        }
+        let (morphed, bound) = ids;
+        scene.nodes.get_mut(&morphed).unwrap().morph_weights = Some(vec![0.0]);
+        scene.nodes.get_mut(&world).unwrap().vrm = Some(Vrm {
+            spec_version: "1.0".into(),
+            humanoid: BTreeMap::new(),
+            meta: Default::default(),
+            expressions: BTreeMap::from([(
+                "blink".into(),
+                VrmExpression {
+                    binds: vec![MorphBind {
+                        node: bound,
+                        index: 0,
+                        weight: 1.0,
+                    }],
+                    is_binary: false,
+                    override_blink: "none".into(),
+                    override_look_at: "none".into(),
+                    override_mouth: "none".into(),
+                },
+            )]),
+            expression_weights: BTreeMap::new(),
+            spring_bone: None,
+            node_constraints: Vec::new(),
+        });
+        document.scenes.insert(scene_id, Arc::new(scene));
+        // The parser matches these against the entity ids of shape origins.
+        assert_eq!(
+            unshared_entities(&document),
+            [morphed.to_string(), bound.to_string()].into()
+        );
     }
 }

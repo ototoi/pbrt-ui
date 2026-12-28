@@ -286,6 +286,17 @@ pub struct AnimationCamera {
     pub pose_generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationNodeWorld {
+    /// Row-major world matrix at the session playhead.
+    pub world: [f64; 16],
+    /// A track moves this node's own transform (not only an ancestor's).
+    pub animated: bool,
+    pub time_seconds: f64,
+    pub pose_generation: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationSeekParams {

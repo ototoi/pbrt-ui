@@ -15,6 +15,9 @@ use scene_view::preview::light_gizmo as light_wireframe;
 
 /// Handle length in screen pixels.
 const LENGTH: f64 = 90.;
+/// Why a keyed node's gizmo does not drag.
+pub(super) const ANIMATED_BY_TIMELINE: &str =
+    "Animated by the timeline · edit its keys in the Timeline";
 /// The light wire-frame uses one warm yellow colour,
 /// thinner than the gizmo's handles. A dragged or hovered spot handle
 /// takes the lighter `LIGHT_HIGHLIGHT`, like the gizmo's hover.
@@ -130,6 +133,9 @@ impl EditorPanel {
             Ok(target) => target,
             Err(reason) => return Some(Err(reason)),
         };
+        if let Some(posed) = session.posed_world(&target.node_id) {
+            target.posed(project::math::Mat4(posed.world), posed.animated);
+        }
         if let Some(reason) = target.tool_error(self.gizmo_tool) {
             return Some(Err(reason.into()));
         }
@@ -201,6 +207,11 @@ impl EditorPanel {
             return false;
         };
         let xy = Self::image_point(view.origin, view.scale, position);
+        // A keyed node's handles do not drag (the timeline would put it
+        // back on the next frame), so the press selects as usual.
+        if view.target.animated {
+            return false;
+        }
         let Some(handle) = view.gizmo.hit(&view.projector, xy) else {
             return false;
         };
@@ -281,7 +292,7 @@ impl EditorPanel {
             return;
         }
         let hover = match self.gizmo_view(cx) {
-            Some(Ok(view)) => view
+            Some(Ok(view)) if !view.target.animated => view
                 .gizmo
                 .hit(
                     &view.projector,
@@ -443,10 +454,11 @@ impl EditorPanel {
                 } else {
                     base
                 };
-                let alpha = if matches!(handle, Handle::Plane(_)) {
-                    0x99
-                } else {
-                    0xff
+                let alpha = match (view.target.animated, handle) {
+                    // A keyed node's gizmo only shows where it is.
+                    (true, _) => 0x66,
+                    (false, Handle::Plane(_)) => 0x99,
+                    (false, _) => 0xff,
                 };
                 let color: Hsla = rgba((color << 8) | alpha).into();
                 match shape {
@@ -503,7 +515,12 @@ impl EditorPanel {
         if !details["node"]["node_id"].is_string() {
             return None;
         }
-        let light = crate::editor::light_gizmo::light(details)?;
+        let mut light = crate::editor::light_gizmo::light(details)?;
+        if let Some(posed) = session.posed_world(&light.target.node_id) {
+            light
+                .target
+                .posed(project::math::Mat4(posed.world), posed.animated);
+        }
         // The Inspector refreshes after an edit; drawing the stale values
         // would lag the scene the preview shows.
         if light.target.project != session.project_value() {

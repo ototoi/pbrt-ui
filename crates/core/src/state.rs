@@ -303,6 +303,7 @@ impl CoreState {
             | Method::ProjectRedo
             | Method::AnimationState
             | Method::AnimationCamera
+            | Method::AnimationNodeWorld
             | Method::AnimationSelectTimeline
             | Method::AnimationSeek
             | Method::AnimationPlay

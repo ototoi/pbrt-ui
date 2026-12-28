@@ -105,6 +105,7 @@ pub fn render_offscreen_triangle(width: u32, height: u32) -> Result<OffscreenFra
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::downlevel_defaults(),
         experimental_features: Default::default(),
+        default_queue: Default::default(),
         memory_hints: wgpu::MemoryHints::default(),
         trace: Default::default(),
     }))
@@ -124,6 +125,7 @@ pub fn render_offscreen_triangle(width: u32, height: u32) -> Result<OffscreenFra
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
