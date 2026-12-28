@@ -1,38 +1,11 @@
-enable wgpu_ray_query;
-
 // One ray through each pixel center: the first surface's normal or albedo,
 // and the shape to pick there.
 
-struct Params {
-    forward: vec4<f32>,
-    right: vec4<f32>,
-    up: vec4<f32>,
-    size: vec2<u32>,
-    kind: u32,
-    interfaces: u32,
-}
-struct Vertex {
-    position: array<f32, 3>,
-    normal: array<f32, 3>,
-    uv: array<f32, 2>,
-}
-struct Draw {
-    normal: array<vec4<f32>, 3>,
-    albedo: vec4<f32>,
-    first_index: u32,
-    first_vertex: u32,
-    pick_id: u32,
-    pad: u32,
-}
 struct Pixel {
     color: u32,
     pick: u32,
 }
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var scene: acceleration_structure;
-@group(0) @binding(2) var<storage, read> vertices: array<Vertex>;
-@group(0) @binding(3) var<storage, read> indices: array<u32>;
-@group(0) @binding(4) var<storage, read> draws: array<Draw>;
+@group(0) @binding(0) var<uniform> params: View;
 @group(0) @binding(5) var<storage, read_write> pixels: array<Pixel>;
 
 const KIND_NORMAL = 0u;
@@ -47,40 +20,14 @@ fn nearest(direction: vec3<f32>, mask: u32) -> RayIntersection {
     return rayQueryGetCommittedIntersection(&query);
 }
 
-fn unpack(v: array<f32, 3>) -> vec3<f32> {
-    return vec3(v[0], v[1], v[2]);
-}
-
-fn to_world(draw: u32, normal: vec3<f32>) -> vec3<f32> {
-    let n = draws[draw].normal;
-    let world = vec3(dot(n[0].xyz, normal), dot(n[1].xyz, normal), dot(n[2].xyz, normal));
-    // Zero stays zero: the mesh has no normal there.
-    if dot(world, world) <= 1e-20 { return vec3(0.0); }
-    return normalize(world);
-}
-
 // The mesh's own side, as scene-view shows it; not turned towards the eye.
 fn shading_normal(hit: RayIntersection) -> vec3<f32> {
     let draw = hit.instance_custom_data;
-    let first = draws[draw].first_index + 3u * hit.primitive_index;
-    let base = draws[draw].first_vertex;
-    let a = vertices[base + indices[first]];
-    let b = vertices[base + indices[first + 1u]];
-    let c = vertices[base + indices[first + 2u]];
-    let w = vec3(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
-    let smooth_normal = w.x * to_world(draw, unpack(a.normal))
-        + w.y * to_world(draw, unpack(b.normal))
-        + w.z * to_world(draw, unpack(c.normal));
-    if dot(smooth_normal, smooth_normal) >= 1e-6 { return normalize(smooth_normal); }
-    // Without normals pbrt shades the triangle flat. Scale the edges first, so
-    // small triangles do not underflow.
-    let p = unpack(a.position);
-    let e1 = unpack(b.position) - p;
-    let e2 = unpack(c.position) - p;
-    let s1 = max(abs(e1.x), max(abs(e1.y), abs(e1.z)));
-    let s2 = max(abs(e2.x), max(abs(e2.y), abs(e2.z)));
-    if s1 == 0.0 || s2 == 0.0 { return vec3(0.0, 0.0, 1.0); }
-    return to_world(draw, cross(e1 / s1, e2 / s2));
+    let v = corners(draw, hit.primitive_index);
+    let smooth_one = smooth_normal(draw, v, barycentric_weights(hit.barycentrics));
+    // Without normals pbrt shades the triangle flat.
+    if any(smooth_one != vec3(0.0)) { return smooth_one; }
+    return flat_normal(draw, v);
 }
 
 fn srgb(linear: vec3<f32>) -> vec3<f32> {

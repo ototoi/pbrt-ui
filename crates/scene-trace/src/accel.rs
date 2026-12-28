@@ -9,6 +9,8 @@ use wgpu::{
 pub(crate) const MASK_SURFACE: u8 = 1;
 /// Shapes without a visible surface: rays that shade pass them, picking does not.
 pub(crate) const MASK_INTERFACE: u8 = 2;
+/// Interface shapes that are also lights: paths see them and pass on.
+pub(crate) const MASK_GLOWING_INTERFACE: u8 = 4;
 /// Triangles per submit, so building a large scene does not hold the GPU in
 /// one long command and compaction frees memory as it goes.
 const BATCH_TRIANGLES: u32 = 1 << 20;
@@ -119,13 +121,29 @@ fn build_batch(
     Ok(compacted)
 }
 
-/// Place the draws relative to `eye`, which keeps f32 precision near the
-/// camera however far from the origin the scene is.
+/// Three rows of world from object for every draw, relative to `eye`, which
+/// keeps f32 precision near the camera however far from the origin the scene
+/// is.
+pub(crate) fn placements(draws: &[Draw], eye: [f64; 3]) -> Vec<[f32; 12]> {
+    let place = |draw: &Draw| {
+        std::array::from_fn(|at| {
+            let value = draw.world_from_object[at];
+            if at % 4 == 3 {
+                (value - eye[at / 4]) as f32
+            } else {
+                value as f32
+            }
+        })
+    };
+    draws.iter().map(place).collect()
+}
+
+/// One instance per draw; `placements` has their transforms.
 pub(crate) fn build_tlas(
     gpu: &Gpu,
     blases: &[Option<wgpu::Blas>],
     draws: &[Draw],
-    eye: [f64; 3],
+    placements: &[[f32; 12]],
 ) -> wgpu::Tlas {
     let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
         label: Some("scene-trace-draws"),
@@ -133,24 +151,16 @@ pub(crate) fn build_tlas(
         flags: Flags::PREFER_FAST_TRACE,
         update_mode: Mode::Build,
     });
-    for (index, draw) in draws.iter().enumerate() {
-        let transform: [f32; 12] = std::array::from_fn(|at| {
-            let value = draw.world_from_object[at];
-            if at % 4 == 3 {
-                (value - eye[at / 4]) as f32
-            } else {
-                value as f32
-            }
-        });
+    for (index, (draw, &transform)) in draws.iter().zip(placements).enumerate() {
         // Beyond f32 (3e38) the shape is beyond any ray as well; no scene
         // reaches this, so there is no note.
         if transform.iter().any(|v| !v.is_finite()) {
             continue;
         }
-        let mask = if draw.interface {
-            MASK_INTERFACE
-        } else {
-            MASK_SURFACE
+        let mask = match (draw.interface, draw.emission) {
+            (false, _) => MASK_SURFACE,
+            (true, None) => MASK_INTERFACE,
+            (true, Some(_)) => MASK_INTERFACE | MASK_GLOWING_INTERFACE,
         };
         tlas[index] = blases[draw.mesh].as_ref().map(|blas| {
             wgpu::TlasInstance::new(

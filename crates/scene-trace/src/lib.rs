@@ -12,16 +12,38 @@ use device::Gpu;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
 use scene::{Capacity, Draw, Vertex};
+use settings::{Filter, Settings};
+use spectra::Spectrum;
 use std::collections::BTreeMap;
 
-const PRIMARY_WGSL: &str = include_str!("primary.wgsl");
+const PRIMARY_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("primary.wgsl"));
+const TRACE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("trace.wgsl"));
 
-/// What a frame shows of the first surface behind each pixel.
+/// What a frame shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameKind {
-    /// `normal * 0.5 + 0.5`, like the viewport's Normal mode.
+    /// `normal * 0.5 + 0.5` of the first surface, like the viewport's Normal
+    /// mode.
     Normal,
+    /// The first surface's reflectance.
     Albedo,
+    /// The paths accumulated so far, without a denoiser.
+    Raw,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// Samples per pixel accumulated so far.
+    pub samples: u32,
+}
+
+/// Linear sRGB from the top left, as the film records it: exposed, but not
+/// clipped.
+#[derive(Debug)]
+pub struct Radiance {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<f32>,
 }
 
 /// An sRGB image from the top left, with the shape to pick at each pixel
@@ -34,7 +56,7 @@ pub struct Frame {
     pub pick_ids: Vec<u32>,
 }
 
-/// `Draw` in primary.wgsl.
+/// `Draw` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuDraw {
@@ -43,7 +65,42 @@ struct GpuDraw {
     first_index: u32,
     first_vertex: u32,
     pick_id: u32,
-    pad: u32,
+    flags: u32,
+    reflectance: Spectrum,
+    radiance: Spectrum,
+    area_pdf: f32,
+    side: f32,
+    pad: [u32; 2],
+}
+
+/// `Params` in trace.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TraceParams {
+    view: camera::Params,
+    sample: u32,
+    max_depth: u32,
+    lights: u32,
+    filter_kind: u32,
+    filter_radius: [f32; 2],
+    filter_steps: [u32; 2],
+    imaging_ratio: f32,
+    max_component: f32,
+    pad: [u32; 2],
+}
+
+/// The draws as seen from one eye.
+struct Placed {
+    eye: [f64; 3],
+    tlas: wgpu::Tlas,
+    placements: wgpu::Buffer,
+}
+
+/// The image being accumulated.
+struct Accumulation {
+    pixels: wgpu::Buffer,
+    /// 0 means `pixels` holds nothing of this view yet.
+    samples: u32,
 }
 
 struct Scene {
@@ -53,16 +110,22 @@ struct Scene {
     blases: Vec<Option<wgpu::Blas>>,
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
-    /// The placements, and the eye they are relative to.
-    tlas: Option<([f64; 3], wgpu::Tlas)>,
+    settings: Settings,
+    light_triangles: wgpu::Buffer,
+    lights: u32,
+    curves: wgpu::Buffer,
+    filter_cdf: wgpu::Buffer,
+    placed: Option<Placed>,
 }
 
 pub struct TraceRenderer {
     gpu: Gpu,
     primary: wgpu::ComputePipeline,
+    trace: wgpu::ComputePipeline,
     scene: Option<Scene>,
     /// The eye, and the rays from it.
     view: Option<([f64; 3], camera::Params)>,
+    accumulation: Option<Accumulation>,
 }
 
 impl TraceRenderer {
@@ -73,29 +136,15 @@ impl TraceRenderer {
 
     pub fn new() -> Result<Self, String> {
         let gpu = Gpu::new()?;
-        let primary = gpu.checked(|| {
-            let module = gpu
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("scene-trace-primary"),
-                    source: wgpu::ShaderSource::Wgsl(PRIMARY_WGSL.into()),
-                });
-            Ok(gpu
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("scene-trace-primary"),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                }))
-        })?;
+        let primary = pipeline(&gpu, "scene-trace-primary", PRIMARY_WGSL)?;
+        let trace = pipeline(&gpu, "scene-trace-paths", TRACE_WGSL)?;
         Ok(Self {
             gpu,
             primary,
+            trace,
             scene: None,
             view: None,
+            accumulation: None,
         })
     }
 
@@ -106,20 +155,36 @@ impl TraceRenderer {
         blobs: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), String> {
         let gpu = &self.gpu;
-        let prepared = scene::prepare(manifest, blobs, &capacity(&gpu.device.limits()))?;
+        let mut prepared = scene::prepare(manifest, blobs, &capacity(&gpu.device.limits()))?;
+        let settings = settings::settings(manifest, &mut prepared.notes);
+        let filter_cdf = match &settings.filter {
+            Filter::Gaussian { cdf, .. } => cdf.concat(),
+            _ => Vec::new(),
+        };
         let gpu_draws: Vec<_> = prepared
             .draws
             .iter()
             .map(|draw| {
                 let mesh = prepared.meshes[draw.mesh];
                 let [r, g, b] = draw.albedo;
+                let emission = draw.emission.as_ref();
+                let flag = |bit: u32, set: bool| if set { bit } else { 0 };
                 GpuDraw {
                     normal: draw.normal,
                     albedo: [r, g, b, 1.],
                     first_index: mesh.first_index,
                     first_vertex: mesh.first_vertex,
                     pick_id: draw.pick_id,
-                    pad: 0,
+                    // `FLAG_*` in trace.wgsl.
+                    flags: flag(1, emission.is_some())
+                        | flag(2, emission.is_some_and(|e| e.two_sided))
+                        | flag(4, emission.is_some_and(|e| e.per_triangle))
+                        | flag(8, draw.interface),
+                    reflectance: draw.reflectance,
+                    radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
+                    area_pdf: emission.map_or(0., |e| e.area_pdf),
+                    side: emission.map_or(1., |e| e.side),
+                    pad: [0; 2],
                 }
             })
             .collect();
@@ -132,25 +197,146 @@ impl TraceRenderer {
                 vertices,
                 indices,
                 gpu_draws: storage(gpu, "draws", &gpu_draws, wgpu::BufferUsages::STORAGE)?,
+                light_triangles: storage(
+                    gpu,
+                    "lights",
+                    &prepared.light_triangles,
+                    wgpu::BufferUsages::STORAGE,
+                )?,
+                lights: prepared.light_triangles.len() as u32,
+                curves: storage(
+                    gpu,
+                    "curves",
+                    prepared.curves.samples.as_flattened(),
+                    wgpu::BufferUsages::STORAGE,
+                )?,
+                filter_cdf: storage(gpu, "filter", &filter_cdf, wgpu::BufferUsages::STORAGE)?,
                 blases,
                 draws: prepared.draws,
                 notes: prepared.notes,
-                tlas: None,
+                settings,
+                placed: None,
             })
         })?;
         self.scene = Some(scene);
+        self.restart();
         Ok(())
     }
 
-    /// Look from `camera`; its near and far are not used. On an error the
-    /// previous view stays.
+    /// Look from `camera`; its near and far are not used. A different view
+    /// restarts the accumulation. On an error the previous view stays.
     pub fn set_view(
         &mut self,
         camera: &protocol::view::Camera,
         size: [u32; 2],
     ) -> Result<(), String> {
-        self.view = Some((camera.eye, camera::params(camera, size)?));
+        let view = Some((camera.eye, camera::params(camera, size)?));
+        if self.view != view {
+            self.view = view;
+            self.restart();
+        }
         Ok(())
+    }
+
+    fn restart(&mut self) {
+        if let Some(accumulation) = &mut self.accumulation {
+            accumulation.samples = 0;
+        }
+    }
+
+    /// Add one sample to every pixel.
+    pub fn step(&mut self) -> Result<Progress, String> {
+        let gpu = &self.gpu;
+        let scene = self.scene.as_mut().ok_or("no scene uploaded")?;
+        let (eye, view) = self.view.ok_or("no view set")?;
+        place(gpu, scene, eye)?;
+        let placed = scene.placed.as_ref().expect("placed above");
+        let size = u64::from(view.size[0]) * u64::from(view.size[1]) * 16;
+        let accumulation = match self.accumulation.take() {
+            Some(old) if old.pixels.size() == size => old,
+            _ => Accumulation {
+                pixels: gpu.checked(|| Ok(output(gpu, "scene-trace-accumulation", size)))?,
+                samples: 0,
+            },
+        };
+        let accumulation = self.accumulation.insert(accumulation);
+        let settings = &scene.settings;
+        let (filter_kind, filter_radius, filter_steps) = match &settings.filter {
+            Filter::Box { radius } => (0, *radius, [0; 2]),
+            Filter::Triangle { radius } => (1, *radius, [0; 2]),
+            Filter::Gaussian { radius, cdf } => {
+                (2, *radius, [0, 1].map(|axis| cdf[axis].len() as u32 - 1))
+            }
+        };
+        let params = TraceParams {
+            view,
+            sample: accumulation.samples,
+            max_depth: settings.max_depth,
+            lights: scene.lights,
+            filter_kind,
+            filter_radius,
+            filter_steps,
+            imaging_ratio: settings.imaging_ratio,
+            max_component: settings.max_component,
+            pad: [0; 2],
+        };
+        gpu.checked(|| {
+            let uniform = gpu.buffer(
+                "scene-trace-params",
+                bytemuck::bytes_of(&params),
+                wgpu::BufferUsages::UNIFORM,
+            )?;
+            let encoder = dispatch(
+                gpu,
+                &self.trace,
+                view.size,
+                &[
+                    uniform.as_entire_binding(),
+                    placed.tlas.as_binding(),
+                    scene.vertices.as_entire_binding(),
+                    scene.indices.as_entire_binding(),
+                    scene.gpu_draws.as_entire_binding(),
+                    placed.placements.as_entire_binding(),
+                    scene.light_triangles.as_entire_binding(),
+                    scene.curves.as_entire_binding(),
+                    scene.filter_cdf.as_entire_binding(),
+                    accumulation.pixels.as_entire_binding(),
+                ],
+            );
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait()
+        })?;
+        accumulation.samples += 1;
+        Ok(Progress {
+            samples: accumulation.samples,
+        })
+    }
+
+    /// The mean of the samples so far.
+    pub fn radiance(&mut self) -> Result<Radiance, String> {
+        let nothing = "nothing has been accumulated";
+        let accumulation = self.accumulation.as_ref().filter(|a| a.samples > 0);
+        let accumulation = accumulation.ok_or(nothing)?;
+        let scene = self.scene.as_ref().ok_or(nothing)?;
+        let (_, view) = self.view.ok_or(nothing)?;
+        let gpu = &self.gpu;
+        let bytes = gpu.checked(|| {
+            let encoder = gpu.device.create_command_encoder(&Default::default());
+            gpu.read(encoder, &accumulation.pixels)
+        })?;
+        let scale = f64::from(scene.settings.film_scale);
+        let mut rgb = Vec::with_capacity(bytes.len() / 16 * 3);
+        for pixel in bytes.as_chunks::<16>().0 {
+            let value = |i: usize| {
+                f64::from(f32::from_le_bytes(std::array::from_fn(|b| {
+                    pixel[4 * i + b]
+                })))
+            };
+            let mean = std::array::from_fn(|i| value(i) / value(3) * scale);
+            rgb.extend(spectra::srgb_from_xyz(mean).map(|v| v as f32));
+        }
+        let [width, height] = view.size;
+        Ok(Radiance { width, height, rgb })
     }
 
     /// Shapes and materials the image leaves out or approximates.
@@ -159,19 +345,24 @@ impl TraceRenderer {
     }
 
     pub fn frame(&mut self, kind: FrameKind) -> Result<Frame, String> {
+        if kind == FrameKind::Raw {
+            let radiance = self.radiance()?;
+            // The shapes to pick are the same in every kind.
+            let mut frame = self.frame(FrameKind::Normal)?;
+            let shown = frame.rgba.as_chunks_mut::<4>().0;
+            for (shown, linear) in shown.iter_mut().zip(radiance.rgb.as_chunks::<3>().0) {
+                let [r, g, b] = linear.map(srgb_byte);
+                *shown = [r, g, b, 255];
+            }
+            return Ok(frame);
+        }
         let gpu = &self.gpu;
         let scene = self.scene.as_mut().ok_or("no scene uploaded")?;
         let (eye, mut params) = self.view.ok_or("no view set")?;
-        params.kind = match kind {
-            FrameKind::Normal => 0,
-            FrameKind::Albedo => 1,
-        };
+        params.kind = (kind == FrameKind::Albedo).into();
         params.interfaces = scene.draws.iter().any(|draw| draw.interface).into();
-        let tlas = match scene.tlas.take() {
-            Some((from, tlas)) if from == eye => tlas,
-            _ => gpu.checked(|| Ok(accel::build_tlas(gpu, &scene.blases, &scene.draws, eye)))?,
-        };
-        let (_, tlas) = scene.tlas.insert((eye, tlas));
+        place(gpu, scene, eye)?;
+        let placed = scene.placed.as_ref().expect("placed above");
         let [width, height] = params.size;
         let bytes = gpu.checked(|| {
             let uniform = gpu.buffer(
@@ -179,36 +370,21 @@ impl TraceRenderer {
                 bytemuck::bytes_of(&params),
                 wgpu::BufferUsages::UNIFORM,
             )?;
-            let pixels = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scene-trace-pixels"),
-                size: u64::from(width) * u64::from(height) * 8,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            let resources = [
-                uniform.as_entire_binding(),
-                tlas.as_binding(),
-                scene.vertices.as_entire_binding(),
-                scene.indices.as_entire_binding(),
-                scene.gpu_draws.as_entire_binding(),
-                pixels.as_entire_binding(),
-            ];
-            let entries: Vec<_> = (0..)
-                .zip(resources)
-                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-                .collect();
-            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene-trace-primary"),
-                layout: &self.primary.get_bind_group_layout(0),
-                entries: &entries,
-            });
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.primary);
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-            }
+            let size = u64::from(width) * u64::from(height) * 8;
+            let pixels = output(gpu, "scene-trace-pixels", size);
+            let encoder = dispatch(
+                gpu,
+                &self.primary,
+                params.size,
+                &[
+                    uniform.as_entire_binding(),
+                    placed.tlas.as_binding(),
+                    scene.vertices.as_entire_binding(),
+                    scene.indices.as_entire_binding(),
+                    scene.gpu_draws.as_entire_binding(),
+                    pixels.as_entire_binding(),
+                ],
+            );
             gpu.read(encoder, &pixels)
         })?;
         let mut frame = Frame {
@@ -223,6 +399,98 @@ impl TraceRenderer {
         }
         Ok(frame)
     }
+}
+
+fn srgb_byte(linear: f32) -> u8 {
+    let v = linear.clamp(0., 1.);
+    let encoded = if v <= 0.0031308 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1. / 2.4) - 0.055
+    };
+    (encoded * 255.).round() as u8
+}
+
+fn pipeline(gpu: &Gpu, label: &str, source: &str) -> Result<wgpu::ComputePipeline, String> {
+    gpu.checked(|| {
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        Ok(gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            }))
+    })
+}
+
+/// Make sure `scene.placed` is for `eye`.
+fn place(gpu: &Gpu, scene: &mut Scene, eye: [f64; 3]) -> Result<(), String> {
+    if scene
+        .placed
+        .as_ref()
+        .is_some_and(|placed| placed.eye == eye)
+    {
+        return Ok(());
+    }
+    // Free the old one before making the new.
+    scene.placed = None;
+    let placements = accel::placements(&scene.draws, eye);
+    scene.placed = Some(gpu.checked(|| {
+        Ok(Placed {
+            eye,
+            tlas: accel::build_tlas(gpu, &scene.blases, &scene.draws, &placements),
+            placements: storage(gpu, "placements", &placements, wgpu::BufferUsages::STORAGE)?,
+        })
+    })?);
+    Ok(())
+}
+
+/// Run `pipeline` once per pixel, with `resources` bound in order.
+fn dispatch(
+    gpu: &Gpu,
+    pipeline: &wgpu::ComputePipeline,
+    [width, height]: [u32; 2],
+    resources: &[wgpu::BindingResource],
+) -> wgpu::CommandEncoder {
+    let entries: Vec<_> = (0..)
+        .zip(resources)
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("scene-trace"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+    encoder
+}
+
+/// A buffer for a shader to fill and `Gpu::read` to read.
+fn output(gpu: &Gpu, label: &str, size: u64) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
 }
 
 /// A storage buffer; one zeroed element when there is nothing to hold, since
@@ -257,29 +525,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn primary_wgsl_validates_and_matches_the_rust_layout() {
-        let module = naga::front::wgsl::Frontend::new()
-            .parse(PRIMARY_WGSL)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(PRIMARY_WGSL)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
-        let size = |name: &str| {
-            let (_, ty) = module
-                .types
-                .iter()
-                .find(|(_, ty)| ty.name.as_deref() == Some(name))
-                .unwrap();
-            match ty.inner {
-                naga::TypeInner::Struct { span, .. } => span as usize,
-                _ => panic!("{name} is not a struct"),
-            }
+    fn shaders_validate_and_match_the_rust_layout() {
+        let sizes = |source: &str| {
+            let module = naga::front::wgsl::Frontend::new()
+                .parse(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            let structs = module.types.iter().filter_map(|(_, ty)| match ty.inner {
+                naga::TypeInner::Struct { span, .. } => Some((ty.name.clone()?, span as usize)),
+                _ => None,
+            });
+            structs.collect::<BTreeMap<_, _>>()
         };
-        assert_eq!(size("Params"), std::mem::size_of::<camera::Params>());
-        assert_eq!(size("Draw"), std::mem::size_of::<GpuDraw>());
-        assert_eq!(size("Vertex"), std::mem::size_of::<scene::Vertex>());
+        for source in [PRIMARY_WGSL, TRACE_WGSL] {
+            let sizes = sizes(source);
+            assert_eq!(sizes["View"], std::mem::size_of::<camera::Params>());
+            assert_eq!(sizes["Draw"], std::mem::size_of::<GpuDraw>());
+            assert_eq!(sizes["Vertex"], std::mem::size_of::<Vertex>());
+            assert_eq!(sizes["Spectrum"], std::mem::size_of::<Spectrum>());
+        }
+        let sizes = sizes(TRACE_WGSL);
+        assert_eq!(sizes["Params"], std::mem::size_of::<TraceParams>());
+        let light = std::mem::size_of::<lights::LightTriangle>();
+        assert_eq!(sizes["LightTriangle"], light);
+        assert!(TRACE_WGSL.contains(&format!("CURVE_SAMPLES = {};", spectra::SAMPLES)));
     }
 }
