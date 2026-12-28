@@ -5,6 +5,7 @@ mod camera;
 mod device;
 mod lights;
 mod scene;
+mod settings;
 mod spectra;
 
 use device::Gpu;
