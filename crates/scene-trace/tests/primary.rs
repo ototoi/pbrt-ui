@@ -216,3 +216,97 @@ fn invalid_views_are_refused() {
             .is_err()
     );
 }
+
+/// Scenes to compare with the viewport: the shared fixtures, and every kind
+/// of placement with and without normals.
+fn comparison_scenes() -> Vec<(&'static str, scene_parse::PreviewGeometry)> {
+    let fixture = |name: &str| {
+        let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        scene_parse::parse_scene(path, scene_parse::ParseOptions::default()).unwrap()
+    };
+    let with_normals = QUAD.replace(
+        "\"integer indices\"",
+        "\"normal3 N\" [0 0 1  0.5 0 1  0 0.5 1  0 0 1] \"integer indices\"",
+    );
+    let mut placements = String::new();
+    for (row, placement) in [
+        "Scale -1 1 1",
+        "Scale 1 1 -1",
+        "ReverseOrientation\nRotate 20 0 1 0",
+        "Rotate 30 1 1 0\nScale 1 2 0.5",
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (column, quad) in [QUAD, &with_normals].iter().enumerate() {
+            placements += &format!(
+                "AttributeBegin\nTranslate {} {} 0\nScale 0.4 0.4 0.4\n{placement}\n{quad}AttributeEnd\n",
+                column as f64 * 1.5 - 0.75,
+                row as f64 - 1.5,
+            );
+        }
+    }
+    placements += &format!(
+        "AttributeBegin\nMaterial \"interface\"\nTranslate 0.75 0 1\nScale 0.3 0.3 1\n{QUAD}AttributeEnd\n"
+    );
+    vec![
+        ("editor-preview", fixture("editor-preview.pbrt")),
+        ("instances-preview", fixture("instances-preview.pbrt")),
+        ("placements", load(&placements)),
+    ]
+}
+
+/// scene-view rasterises the same pixel centers, so apart from edges both
+/// agree. Never widen the limits to make this pass.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn normals_and_picks_match_the_viewport() {
+    let [width, height] = [320, 240];
+    let total = (width * height) as usize;
+    let mut viewport = scene_view::PreviewRenderer::new().unwrap();
+    viewport.set_fxaa(false);
+    let mut tracer = TraceRenderer::new().unwrap();
+    for (name, scene) in comparison_scenes() {
+        viewport
+            .upload_scene(&scene.manifest, &scene.blobs)
+            .unwrap();
+        tracer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+        for mirror in [false, true] {
+            let mut camera = if scene.manifest.camera.is_some() {
+                scene_view::ViewerCamera::from_manifest(&scene.manifest, 4. / 3.)
+            } else {
+                scene_view::ViewerCamera::from_protocol(camera_at([0.5, 0.3, 6.], [0.; 3]))
+            };
+            camera.mirror ^= mirror;
+            let theirs = viewport
+                .render(camera, width, height, scene_view::PreviewMode::Normal, 0.)
+                .unwrap();
+            tracer
+                .set_view(&camera.to_protocol(), [width, height])
+                .unwrap();
+            let ours = tracer.frame(FrameKind::Normal).unwrap();
+            let covered = ours.pick_ids.iter().filter(|pick| **pick != 0).count();
+            let picks = (0..total)
+                .filter(|at| ours.pick_ids[*at] != theirs.pick_ids[*at])
+                .count();
+            // Where both picked the same shape. Behind an interface that can
+            // be the background, which the two color differently.
+            let color = |rgba: &[u8], at: usize| [rgba[at * 4], rgba[at * 4 + 1], rgba[at * 4 + 2]];
+            let backgrounds = (color(&ours.rgba, 0), color(&theirs.rgba, 0));
+            assert_eq!((ours.pick_ids[0], theirs.pick_ids[0]), (0, 0), "{name}");
+            let normals = (0..total)
+                .filter(|at| {
+                    let (a, b) = (color(&ours.rgba, *at), color(&theirs.rgba, *at));
+                    ours.pick_ids[*at] != 0
+                        && ours.pick_ids[*at] == theirs.pick_ids[*at]
+                        && (a, b) != backgrounds
+                        && a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 2)
+                })
+                .count();
+            println!("{name} mirror {mirror}: covered {covered}, picks {picks}, normals {normals}");
+            assert!(covered > total / 20, "{name}: only {covered} pixels hit");
+            assert!(picks * 200 <= total, "{name}: {picks} picks differ");
+            assert!(normals * 100 <= total, "{name}: {normals} normals differ");
+        }
+    }
+}

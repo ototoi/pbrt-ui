@@ -18,6 +18,7 @@ This repository is one Cargo workspace (`Cargo.toml`):
 | `crates/core/` | The host state machine and runtime (`pbrt-ui-host`): previews, jobs and the socket server |
 | `crates/scene-parse/` | PBRT parsing, the preview manifest, tone mapping and HDR decoding |
 | `crates/scene-view/` | The wgpu viewport and Lit preview (`pbrt-ui-capture`). The WGSL shaders are in `src/preview/` |
+| `crates/scene-trace/` | The ray query path tracer behind the planned Path Trace view; not used by the app yet |
 | `crates/desktop/` | The GPUI desktop app (`pbrt-ui`). `src/editor/` holds the panels, `src/backend/` the display thread and the core bridge |
 | `crates/cli/`, `crates/mcp/` | `pbrt-ui-ctl` and `pbrt-ui-mcp` |
 | `tools/xtask/` | `cargo xtask dist` (packaging) |
@@ -57,6 +58,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p scene-view -- --ignored --test-threads=1     # GPU tests, run serially
+cargo test -p scene-trace --test primary -- --ignored --test-threads=1   # needs Vulkan ray query
 python3 scripts/generate-control-schema.py --check         # after protocol changes
 ```
 
