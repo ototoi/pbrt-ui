@@ -5,7 +5,7 @@ use crate::spectra::{Curves, Spectrum};
 use protocol::geometry::{MaterialRecord, PreviewParameter};
 use std::collections::BTreeMap;
 
-/// `KIND_*` in bsdf.wgsl and common.wgsl.
+/// `KIND_*` in bsdf.wgsl and trace.wgsl.
 pub(crate) const DIFFUSE: u32 = 0;
 pub(crate) const CONDUCTOR: u32 = 1;
 pub(crate) const DIELECTRIC: u32 = 2;
@@ -19,7 +19,7 @@ pub(crate) const REFLECTANCE: u32 = 2;
 /// trace.wgsl.
 const MAX_MIXES: u32 = 16;
 
-/// `Material` in common.wgsl.
+/// `Material` in trace.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Material {

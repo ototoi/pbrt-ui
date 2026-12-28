@@ -11,6 +11,10 @@ pub(crate) struct Settings {
     /// The limit on a sample's largest sensor component; 0 means none.
     pub max_component: f32,
     pub film_scale: f32,
+    /// `path` lets interface shapes cast shadows; `volpath` does not.
+    pub interfaces_block: bool,
+    /// Surfaces met after a rough one are roughened.
+    pub regularize: bool,
 }
 
 /// Every kind is sampled in proportion to its value, so samples weigh the same.
@@ -37,17 +41,12 @@ pub(crate) fn settings(manifest: &GeometryManifest, notes: &mut Vec<TraceNote>) 
         })
     };
     let mut max_depth = 5;
-    if let Some(integrator) = &manifest.integrator {
+    let integrator = manifest.integrator.as_ref();
+    if let Some(integrator) = integrator {
         max_depth = integrator.max_depth;
         let kind = integrator.kind.as_str();
         if !matches!(kind, "path" | "volpath") {
             note(format!("integrator \"{kind}\" is shown as volpath"));
-        }
-        if integrator.regularize {
-            note("regularize is not traced yet".into());
-        }
-        if kind == "path" && manifest.draws.iter().any(|draw| draw.interface) {
-            note("interface shapes cast shadows with \"path\", which is not traced yet".into());
         }
     }
     let filter = match &manifest.filter {
@@ -96,6 +95,8 @@ pub(crate) fn settings(manifest: &GeometryManifest, notes: &mut Vec<TraceNote>) 
             .and_then(|film| film.max_component_value)
             .map_or(0., |limit| limit.max(f64::from(f32::MIN_POSITIVE)) as f32),
         film_scale: film.map_or(1., |film| film.scale as f32),
+        interfaces_block: integrator.is_some_and(|i| i.kind == "path"),
+        regularize: integrator.is_some_and(|i| i.regularize),
     }
 }
 
@@ -181,6 +182,8 @@ mod tests {
                 imaging_ratio: 2.,
                 max_component: 4.,
                 film_scale: 3.,
+                interfaces_block: false,
+                regularize: false,
             }
         );
         assert!(notes.is_empty());
@@ -207,19 +210,31 @@ mod tests {
         for (options, world) in [
             ("PixelFilter \"mitchell\"", ""),
             ("Integrator \"bdpt\"", ""),
-            ("Integrator \"volpath\" \"bool regularize\" true", ""),
             ("Film \"rgb\" \"string sensor\" \"canon_eos_100d\"", ""),
             ("Film \"rgb\" \"float whitebalance\" 5000", ""),
             ("Camera \"perspective\" \"float lensradius\" 0.1", ""),
             ("Camera \"orthographic\"", ""),
             ("", "ColorSpace \"aces2065-1\""),
-            (
-                "Integrator \"path\"",
-                "Material \"interface\"\nShape \"sphere\"",
-            ),
         ] {
             let (_, notes) = read(&format!("{options}\nWorldBegin\n{world}\n"));
             assert_eq!(notes.len(), 1, "{options} {world}: {notes:?}");
+        }
+    }
+
+    #[test]
+    fn regularize_and_path_are_read() {
+        for (integrator, path, regularize) in [
+            ("", false, false),
+            ("Integrator \"volpath\"", false, false),
+            ("Integrator \"path\"", true, false),
+            ("Integrator \"path\" \"bool regularize\" true", true, true),
+        ] {
+            let (settings, notes) = read(&format!(
+                "{integrator}\nWorldBegin\nMaterial \"interface\"\nShape \"sphere\"\n"
+            ));
+            assert_eq!(settings.interfaces_block, path, "{integrator}");
+            assert_eq!(settings.regularize, regularize, "{integrator}");
+            assert!(notes.is_empty(), "{notes:?}");
         }
     }
 

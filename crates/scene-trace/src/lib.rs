@@ -20,8 +20,13 @@ use spectra::Spectrum;
 use std::collections::BTreeMap;
 
 const PRIMARY_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("primary.wgsl"));
+#[cfg(test)]
 const BSDF_WGSL: &str = include_str!("bsdf.wgsl");
-const TRACE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("trace.wgsl"));
+const TRACE_WGSL: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("bsdf.wgsl"),
+    include_str!("trace.wgsl")
+);
 
 /// What a frame shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,11 +75,11 @@ struct GpuDraw {
     first_vertex: u32,
     pick_id: u32,
     flags: u32,
-    reflectance: Spectrum,
     radiance: Spectrum,
     area_pdf: f32,
     side: f32,
-    pad: [u32; 2],
+    material: u32,
+    pad: u32,
 }
 
 /// `Params` in trace.wgsl.
@@ -90,7 +95,8 @@ struct TraceParams {
     filter_steps: [u32; 2],
     imaging_ratio: f32,
     max_component: f32,
-    pad: [u32; 2],
+    flags: u32,
+    pad: u32,
 }
 
 /// The draws as seen from one eye.
@@ -111,6 +117,7 @@ struct Scene {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     gpu_draws: wgpu::Buffer,
+    materials: wgpu::Buffer,
     blases: Vec<Option<wgpu::Blas>>,
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
@@ -183,12 +190,13 @@ impl TraceRenderer {
                     flags: flag(1, emission.is_some())
                         | flag(2, emission.is_some_and(|e| e.two_sided))
                         | flag(4, emission.is_some_and(|e| e.per_triangle))
-                        | flag(8, draw.interface),
-                    reflectance: draw.reflectance,
+                        | flag(8, draw.interface)
+                        | flag(16, mesh.has_uv),
                     radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
                     area_pdf: emission.map_or(0., |e| e.area_pdf),
-                    side: emission.map_or(1., |e| e.side),
-                    pad: [0; 2],
+                    side: draw.side,
+                    material: draw.material,
+                    pad: 0,
                 }
             })
             .collect();
@@ -201,6 +209,12 @@ impl TraceRenderer {
                 vertices,
                 indices,
                 gpu_draws: storage(gpu, "draws", &gpu_draws, wgpu::BufferUsages::STORAGE)?,
+                materials: storage(
+                    gpu,
+                    "materials",
+                    &prepared.materials,
+                    wgpu::BufferUsages::STORAGE,
+                )?,
                 light_triangles: storage(
                     gpu,
                     "lights",
@@ -282,7 +296,9 @@ impl TraceRenderer {
             filter_steps,
             imaging_ratio: settings.imaging_ratio,
             max_component: settings.max_component,
-            pad: [0; 2],
+            // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
+            flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
+            pad: 0,
         };
         gpu.checked(|| {
             let uniform = gpu.buffer(
@@ -305,6 +321,7 @@ impl TraceRenderer {
                     scene.curves.as_entire_binding(),
                     scene.filter_cdf.as_entire_binding(),
                     accumulation.pixels.as_entire_binding(),
+                    scene.materials.as_entire_binding(),
                 ],
             );
             gpu.queue.submit([encoder.finish()]);
@@ -555,6 +572,8 @@ mod tests {
         }
         let sizes = sizes(TRACE_WGSL);
         assert_eq!(sizes["Params"], std::mem::size_of::<TraceParams>());
+        let material = std::mem::size_of::<materials::Material>();
+        assert_eq!(sizes["Material"], material);
         let light = std::mem::size_of::<lights::LightTriangle>();
         assert_eq!(sizes["LightTriangle"], light);
         assert!(TRACE_WGSL.contains(&format!("CURVE_SAMPLES = {};", spectra::SAMPLES)));

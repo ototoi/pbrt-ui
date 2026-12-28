@@ -31,13 +31,13 @@ struct Draw {
     first_vertex: u32,
     pick_id: u32,
     flags: u32,
-    reflectance: Spectrum,
     radiance: Spectrum,
-    // How light sampling picks a point here, and the side that shines.
+    // How light sampling picks a point here.
     area_pdf: f32,
+    // 1 when the front is where `normal` points, else -1.
     side: f32,
+    material: u32,
     pad0: u32,
-    pad1: u32,
 }
 @group(0) @binding(1) var scene: acceleration_structure;
 @group(0) @binding(2) var<storage, read> vertices: array<Vertex>;

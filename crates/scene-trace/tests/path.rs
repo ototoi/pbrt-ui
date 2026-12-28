@@ -310,3 +310,155 @@ fn the_raw_frame_shows_the_radiance_in_srgb() {
         }
     }
 }
+
+/// `BOX` with every face outwards, which glass needs.
+const CUBE: &str = "Shape \"trianglemesh\" \"point3 P\" [-1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1  -1 -1 1  1 -1 1  1 1 1  -1 1 1] \
+\"integer indices\" [0 2 1 0 3 2  4 5 6 4 6 7  0 1 5 0 5 4  3 6 2 3 7 6  0 7 3 0 4 7  1 2 6 1 6 5]\n";
+const BLACK: &str = "Material \"diffuse\" \"rgb reflectance\" [0 0 0]\n";
+
+/// `shape` between two large lights, seen from the front. The expected values
+/// of the tests that use it were rendered with pbrt-r4 4.7.0.
+fn pane(material: &str, shape: &str) -> [f64; 3] {
+    let world = format!(
+        "AttributeBegin\n{BLACK}{GLOWING}Scale 50 50 1\nTranslate 0 0 9\n{QUAD}Translate 0 0 -18\n{QUAD}AttributeEnd\n{material}\n{shape}"
+    );
+    average(&depth(3), &world, &front(), 1024)
+}
+
+fn assert_color(actual: [f64; 3], expected: [f64; 3], what: &str) {
+    println!("{what}: {actual:?}, expected {expected:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!(
+            (a - e).abs() <= 0.01 * e,
+            "{what}: {actual:?} is not {expected:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn metals_match_pbrt() {
+    for (parameters, expected) in [
+        ("\"rgb reflectance\" [.5 .5 .5]", [0.5; 3]),
+        (
+            "\"rgb reflectance\" [.5 .5 .5] \"float roughness\" .3",
+            [0.3132; 3],
+        ),
+        (
+            "\"spectrum eta\" [300 .2 900 .2] \"spectrum k\" [300 3 900 3]",
+            [0.9234; 3],
+        ),
+        (
+            "\"rgb eta\" [1.65 .88 .52] \"rgb k\" [9.2 6.27 4.84]",
+            [0.9272, 0.9177, 0.9181],
+        ),
+        // Nothing is said about most wavelengths.
+        (
+            "\"spectrum eta\" [500 .2 600 .2] \"spectrum k\" [500 3 600 3]",
+            [0.5871, 0.9341, 0.4638],
+        ),
+    ] {
+        let material = format!("Material \"conductor\" {parameters}");
+        assert_color(pane(&material, QUAD), expected, parameters);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn glass_matches_pbrt() {
+    for (material, expected) in [
+        ("\"dielectric\"", 0.4667),
+        ("\"dielectric\" \"float eta\" 0", 0.4667),
+        ("\"dielectric\" \"float roughness\" .3", 0.4416),
+        ("\"thindielectric\"", 1.),
+    ] {
+        let actual = pane(&format!("Material {material}"), QUAD);
+        assert_color(actual, [expected; 3], material);
+    }
+}
+
+/// Light is denser inside the glass, so the wrong side shows at once.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn the_side_of_the_glass_matches_pbrt() {
+    let disk = "Shape \"disk\"";
+    let subdivided = QUAD.replace("trianglemesh", "loopsubdiv");
+    for (transform, shape, outside) in [
+        ("", QUAD, true),
+        ("ReverseOrientation", QUAD, false),
+        ("Scale -1 1 1", QUAD, true),
+        ("Scale 1 1 -1", QUAD, false),
+        ("", subdivided.as_str(), false),
+        ("", disk, true),
+        ("Scale -1 1 1", disk, false),
+    ] {
+        let expected = if outside { 0.4667 } else { 2.2 };
+        let material = format!("Material \"dielectric\"\n{transform}");
+        let actual = pane(&material, shape);
+        assert_color(actual, [expected; 3], &format!("{transform} {shape}"));
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_mix_adds_up() {
+    let mix = "MakeNamedMaterial \"a\" \"string type\" \"conductor\" \"rgb reflectance\" [.5 .5 .5]\n\
+MakeNamedMaterial \"b\" \"string type\" \"interface\"\n\
+Material \"mix\" \"string materials\" [\"a\" \"b\"] \"float amount\" .25";
+    assert_color(pane(mix, QUAD), [0.625; 3], "mix");
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_clear_glass_box_disappears_in_a_furnace() {
+    let inside = camera([0., 0., 0.9], [0., 0., 0.], 60.);
+    for glass in ["dielectric", "thindielectric"] {
+        let world = format!(
+            "{BLACK}AttributeBegin\n{GLOWING}{BOX}AttributeEnd\n\
+             Rotate 30 .2 1 .1\nScale .3 .3 .3\nMaterial \"{glass}\"\n{CUBE}"
+        );
+        let actual = average(&depth(100), &world, &inside, 1024);
+        assert_grey(actual, 1., 0.01, glass);
+    }
+}
+
+/// Following one wavelength instead of four must not count twice.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn two_dispersive_panes_keep_their_brightness() {
+    let picture = |eta: &str| {
+        let slab = |z: f64| {
+            format!("AttributeBegin\nTranslate 0 0 {z}\nScale 1 1 .1\n{CUBE}AttributeEnd\n")
+        };
+        let world = format!(
+            "AttributeBegin\n{BLACK}{GLOWING}{QUAD}AttributeEnd\nMaterial \"dielectric\" {eta}\n{}{}",
+            slab(1.),
+            slab(2.)
+        );
+        average(&depth(100), &world, &front(), 4096)
+    };
+    let plain = picture("\"float eta\" 1.78");
+    let dispersive = picture("\"spectrum eta\" \"glass-F11\"");
+    println!("{plain:?} {dispersive:?}");
+    for (a, b) in dispersive.iter().zip(plain) {
+        assert!((a / b - 1.).abs() < 0.02, "{dispersive:?} is not {plain:?}");
+    }
+}
+
+/// `path` lets an interface block the light samples, but not the paths.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn path_and_volpath_agree_behind_an_interface() {
+    let floor = camera([3., 0., 0.4], [0.; 3], 0.2);
+    let world = format!(
+        "AttributeBegin\nScale 20 20 1\n{QUAD}AttributeEnd\n\
+         AttributeBegin\nMaterial \"interface\"\nTranslate 0 0 .5\nScale 20 20 1\n{QUAD}AttributeEnd\n\
+         Translate 0 0 1\n{GLOWING}{QUAD}"
+    );
+    let expected = 0.5 * form_factor(1., 1.);
+    for integrator in ["volpath", "path"] {
+        let options = format!("Integrator \"{integrator}\" \"integer maxdepth\" 1");
+        let actual = average(&options, &world, &floor, 4096);
+        assert_grey(actual, expected, 0.02, integrator);
+    }
+}
