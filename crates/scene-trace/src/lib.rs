@@ -6,6 +6,7 @@ mod bsdf_tests;
 mod camera;
 mod device;
 mod lights;
+mod materials;
 mod scene;
 mod settings;
 mod spectra;

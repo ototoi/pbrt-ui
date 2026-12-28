@@ -164,7 +164,7 @@ pub(crate) fn finish(scene: &mut PreparedScene, weights: &[f64]) {
     }
 }
 
-fn is_true(parameter: &PreviewParameter) -> bool {
+pub(crate) fn is_true(parameter: &PreviewParameter) -> bool {
     parameter.floats.first().is_some_and(|v| *v != 0.)
         || parameter.texts.first().is_some_and(|v| v == "true")
 }
