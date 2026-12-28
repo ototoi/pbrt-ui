@@ -352,6 +352,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_pane_reads_index() {
+        for (name, eta) in [("thindielectric", 1.33), ("dielectric", 1.5)] {
+            let (_, glass, _) = plain(&format!("Material \"{name}\" \"float index\" 1.33"));
+            assert_eq!(glass.a, Spectrum::constant(eta), "{name}");
+        }
+    }
+
     const NAMED: &str = "MakeNamedMaterial \"a\" \"string type\" \"diffuse\"\n\
 MakeNamedMaterial \"b\" \"string type\" \"conductor\"\n\
 MakeNamedMaterial \"c\" \"string type\" \"interface\"\n\

@@ -49,23 +49,29 @@ fn blocks(rgb: &[f32], width: usize) -> Vec<[f64; 3]> {
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn the_picture_matches_r4() {
     let mut wrong = Vec::new();
-    for scene in [
-        "cornell-box-1",
-        "cornell-box-5",
-        "cornell-gaussian-5",
-        "power-1",
-        "spectra-1",
-        "clamp-5",
-        "placed-5",
-        "quadric-power-1",
-        "loopsubdiv-1",
-        "ground-1",
+    for (scene, samples) in [
+        ("cornell-box-1", 16_384),
+        ("cornell-box-5", 16_384),
+        ("cornell-gaussian-5", 16_384),
+        ("power-1", 16_384),
+        ("spectra-1", 16_384),
+        ("clamp-5", 16_384),
+        ("placed-5", 16_384),
+        ("quadric-power-1", 16_384),
+        ("loopsubdiv-1", 16_384),
+        ("ground-1", 16_384),
+        // Light focused by glass is noisier.
+        ("conductor-5", 65_536),
+        ("dielectric-8", 65_536),
+        ("dispersion-8", 65_536),
+        ("mix-5", 65_536),
+        ("path-regularize-5", 65_536),
     ] {
         let expected = image::open(reference(&format!("{scene}.exr")))
             .unwrap()
             .to_rgb32f();
         let size = expected.width();
-        let actual = accumulate(&mut renderer(scene, size), 16_384);
+        let actual = accumulate(&mut renderer(scene, size), samples);
         let actual = blocks(&actual, size as usize);
         let expected = blocks(&expected, size as usize);
         let bright = |block: &&[f64; 3]| block.iter().any(|v| *v > 0.01);
