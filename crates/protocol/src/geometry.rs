@@ -338,6 +338,38 @@ pub struct CameraRecord {
     /// Film scale multiplied by nonnegative ISO / 100; absent means 1.
     #[serde(default)]
     pub film_exposure: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lens_radius: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegratorRecord {
+    pub kind: String,
+    pub max_depth: u32,
+    pub regularize: bool,
+}
+
+/// A `PixelFilter`, with pbrt's defaults filled in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterRecord {
+    pub kind: String,
+    pub radius: [f64; 2],
+    pub sigma: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilmRecord {
+    pub sensor: String,
+    /// Color temperature; 0 means none.
+    pub white_balance: f64,
+    /// Nonnegative ISO / 100 multiplied by the shutter time.
+    pub imaging_ratio: f64,
+    pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_component_value: Option<f64>,
 }
 
 fn identity16() -> [f64; 16] {
@@ -411,6 +443,15 @@ pub struct GeometryManifest {
     /// Animation time this manifest was posed at (MToon UV animation reads it).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub animation_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrator: Option<IntegratorRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film: Option<FilmRecord>,
+    /// The `ColorSpace` names other than sRGB, in the order declared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_spaces: Vec<String>,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -433,6 +474,10 @@ impl GeometryManifest {
             lights: Vec::new(),
             textures: Vec::new(),
             animation_seconds: 0.0,
+            integrator: None,
+            filter: None,
+            film: None,
+            color_spaces: Vec::new(),
         }
     }
 
@@ -820,6 +865,7 @@ mod tests {
             shutter: [0.0, 1.0],
             film_resolution: Some([1000, 1400]),
             film_exposure: None,
+            lens_radius: 0.,
         };
         let json = serde_json::to_string(&camera).unwrap();
         assert_eq!(serde_json::from_str::<CameraRecord>(&json).unwrap(), camera);

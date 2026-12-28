@@ -288,6 +288,7 @@ mod tests {
                 shutter: [0., 1.],
                 film_resolution,
                 film_exposure: None,
+                lens_radius: 0.,
             }),
             ..GeometryManifest::new()
         }
