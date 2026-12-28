@@ -249,7 +249,12 @@ fn comparison_scenes() -> Vec<(&'static str, scene_parse::PreviewGeometry)> {
     placements += &format!(
         "AttributeBegin\nMaterial \"interface\"\nTranslate 0.75 0 1\nScale 0.3 0.3 1\n{QUAD}AttributeEnd\n"
     );
+    // In the same place the visible wall is picked, whichever comes first.
+    let coincident = format!(
+        "AttributeBegin\nMaterial \"interface\"\n{QUAD}AttributeEnd\n{QUAD}Translate 1.5 0 0\n{QUAD}Material \"interface\"\n{QUAD}"
+    );
     vec![
+        ("coincident interface", load(&coincident)),
         ("editor-preview", fixture("editor-preview.pbrt")),
         ("instances-preview", fixture("instances-preview.pbrt")),
         ("placements", load(&placements)),

@@ -10,7 +10,6 @@ use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
 use scene::{Capacity, Draw, Vertex};
 use std::collections::BTreeMap;
-use wgpu::util::DeviceExt;
 
 const PRIMARY_WGSL: &str = include_str!("primary.wgsl");
 
@@ -123,13 +122,13 @@ impl TraceRenderer {
             .collect();
         let scene = gpu.checked(|| {
             let geometry = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT;
-            let vertices = storage(gpu, "vertices", &prepared.vertices, geometry);
-            let indices = storage(gpu, "indices", &prepared.indices, geometry);
+            let vertices = storage(gpu, "vertices", &prepared.vertices, geometry)?;
+            let indices = storage(gpu, "indices", &prepared.indices, geometry)?;
             let blases = accel::build_blases(gpu, &vertices, &indices, &prepared.meshes)?;
             Ok(Scene {
                 vertices,
                 indices,
-                gpu_draws: storage(gpu, "draws", &gpu_draws, wgpu::BufferUsages::STORAGE),
+                gpu_draws: storage(gpu, "draws", &gpu_draws, wgpu::BufferUsages::STORAGE)?,
                 blases,
                 draws: prepared.draws,
                 notes: prepared.notes,
@@ -172,13 +171,11 @@ impl TraceRenderer {
         let (_, tlas) = scene.tlas.insert((eye, tlas));
         let [width, height] = params.size;
         let bytes = gpu.checked(|| {
-            let uniform = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("scene-trace-params"),
-                    contents: bytemuck::bytes_of(&params),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
+            let uniform = gpu.buffer(
+                "scene-trace-params",
+                bytemuck::bytes_of(&params),
+                wgpu::BufferUsages::UNIFORM,
+            )?;
             let pixels = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene-trace-pixels"),
                 size: u64::from(width) * u64::from(height) * 8,
@@ -232,15 +229,10 @@ fn storage<T: bytemuck::Pod>(
     label: &str,
     data: &[T],
     usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
+) -> Result<wgpu::Buffer, String> {
     let nothing = [T::zeroed()];
     let data = if data.is_empty() { &nothing } else { data };
-    gpu.device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytemuck::cast_slice(data),
-            usage,
-        })
+    gpu.buffer(label, bytemuck::cast_slice(data), usage)
 }
 
 fn capacity(limits: &wgpu::Limits) -> Capacity {

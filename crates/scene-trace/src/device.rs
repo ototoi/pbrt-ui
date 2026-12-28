@@ -10,7 +10,10 @@ pub(crate) struct Gpu {
 
 impl Gpu {
     pub(crate) fn new() -> Result<Self, String> {
-        let adapter = find_adapter()?;
+        Self::open(&find_adapter()?)
+    }
+
+    fn open(adapter: &wgpu::Adapter) -> Result<Self, String> {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("scene-trace"),
             required_features: FEATURES,
@@ -31,15 +34,43 @@ impl Gpu {
     pub(crate) fn checked<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let result = work();
+        let internal = pollster::block_on(internal.pop());
         let validation = pollster::block_on(validation.pop());
         let memory = pollster::block_on(memory.pop());
-        match memory.or(validation) {
+        match memory.or(validation).or(internal) {
             Some(error) => Err(format!("Path Trace GPU error: {error}")),
             None => result,
         }
     }
 
+    /// A buffer holding `contents`, whose length must be a nonzero multiple of 4.
+    /// The device survives running out of GPU memory for the buffer itself,
+    /// but wgpu gives it up when the memory for the upload runs out.
+    pub(crate) fn buffer(
+        &self,
+        label: &str,
+        contents: &[u8],
+        usage: wgpu::BufferUsages,
+    ) -> Result<wgpu::Buffer, String> {
+        // Not `create_buffer_init`: it panics when the allocation fails.
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: contents.len() as u64,
+            usage,
+            mapped_at_creation: true,
+        });
+        buffer
+            .get_mapped_range_mut(..)
+            .map_err(|error| format!("cannot fill the {label} buffer: {error}"))?
+            .copy_from_slice(contents);
+        buffer.unmap();
+        Ok(buffer)
+    }
+
+    /// shortcut: wgpu ends the process when the device is lost here; recover
+    /// from it once the desktop uses this crate.
     pub(crate) fn wait(&self) -> Result<(), String> {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -150,5 +181,34 @@ mod tests {
         // A software rasteriser is too slow to offer as a preview.
         assert_eq!(choose(&[(true, Cpu)]), None);
         assert_eq!(choose(&[]), None);
+    }
+
+    /// A budget threshold makes wgpu refuse the allocation without filling
+    /// the GPU. 400 MiB is over it where the CPU sees 256 MiB of GPU memory.
+    #[test]
+    #[ignore = "requires a Vulkan adapter with ray query"]
+    fn running_out_of_memory_is_an_error() {
+        let mut descriptor = wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        descriptor.memory_budget_thresholds.for_resource_creation = Some(50);
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+            .into_iter()
+            .find(|adapter| adapter.features().contains(FEATURES))
+            .unwrap();
+        let gpu = Gpu::open(&adapter).unwrap();
+        let contents = vec![0; 400 << 20];
+        let error = gpu
+            .checked(|| gpu.buffer("too big", &contents, wgpu::BufferUsages::STORAGE))
+            .unwrap_err();
+        assert!(error.to_lowercase().contains("memory"), "{error}");
+        // The upload is what fails here, so the device is lost; using it
+        // again is an error too, not a panic.
+        assert!(
+            gpu.checked(|| gpu.buffer("small", &[0; 4], wgpu::BufferUsages::STORAGE))
+                .is_err()
+        );
     }
 }

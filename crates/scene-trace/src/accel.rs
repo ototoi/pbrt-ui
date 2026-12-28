@@ -46,71 +46,75 @@ fn build_batch(
     indices: &wgpu::Buffer,
     meshes: &[MeshRange],
 ) -> Result<Vec<Option<wgpu::Blas>>, String> {
-    let built: Vec<_> = meshes
-        .iter()
-        .map(|mesh| {
-            (mesh.index_count > 0).then(|| {
-                let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                    vertex_format: wgpu::VertexFormat::Float32x3,
-                    vertex_count: mesh.vertex_count,
-                    index_format: Some(wgpu::IndexFormat::Uint32),
-                    index_count: Some(mesh.index_count),
-                    flags: GeometryFlags::OPAQUE,
-                };
-                let blas = gpu.device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
-                        label: Some("scene-trace-mesh"),
-                        flags: Flags::PREFER_FAST_TRACE | Flags::ALLOW_COMPACTION,
-                        update_mode: Mode::Build,
-                    },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles {
-                        descriptors: vec![size.clone()],
-                    },
-                );
-                (mesh, size, blas)
+    let compacted = {
+        let built: Vec<_> = meshes
+            .iter()
+            .map(|mesh| {
+                (mesh.index_count > 0).then(|| {
+                    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+                        vertex_format: wgpu::VertexFormat::Float32x3,
+                        vertex_count: mesh.vertex_count,
+                        index_format: Some(wgpu::IndexFormat::Uint32),
+                        index_count: Some(mesh.index_count),
+                        flags: GeometryFlags::OPAQUE,
+                    };
+                    let blas = gpu.device.create_blas(
+                        &wgpu::CreateBlasDescriptor {
+                            label: Some("scene-trace-mesh"),
+                            flags: Flags::PREFER_FAST_TRACE | Flags::ALLOW_COMPACTION,
+                            update_mode: Mode::Build,
+                        },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            descriptors: vec![size.clone()],
+                        },
+                    );
+                    (mesh, size, blas)
+                })
             })
-        })
-        .collect();
-    let entries: Vec<_> = built
-        .iter()
-        .flatten()
-        .map(|(mesh, size, blas)| wgpu::BlasBuildEntry {
-            blas,
-            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size,
-                vertex_buffer: vertices,
-                first_vertex: mesh.first_vertex,
-                vertex_stride: std::mem::size_of::<Vertex>() as u64,
-                index_buffer: Some(indices),
-                first_index: Some(mesh.first_index),
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            }]),
-        })
-        .collect();
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.build_acceleration_structures(entries.iter(), std::iter::empty());
-    gpu.queue.submit([encoder.finish()]);
-    for (_, _, blas) in built.iter().flatten() {
-        blas.prepare_compaction_async(|_| {});
-    }
-    gpu.wait()?;
-    let compacted = built
-        .iter()
-        .map(|built| {
-            built.as_ref().map(|(_, _, blas)| {
-                if blas.ready_for_compaction() {
-                    gpu.queue.compact_blas(blas)
-                } else {
-                    blas.clone()
-                }
+            .collect();
+        {
+            let entries: Vec<_> = built
+                .iter()
+                .flatten()
+                .map(|(mesh, size, blas)| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                        wgpu::BlasTriangleGeometry {
+                            size,
+                            vertex_buffer: vertices,
+                            first_vertex: mesh.first_vertex,
+                            vertex_stride: std::mem::size_of::<Vertex>() as u64,
+                            index_buffer: Some(indices),
+                            first_index: Some(mesh.first_index),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        },
+                    ]),
+                })
+                .collect();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.build_acceleration_structures(entries.iter(), std::iter::empty());
+            gpu.queue.submit([encoder.finish()]);
+        }
+        for (_, _, blas) in built.iter().flatten() {
+            blas.prepare_compaction_async(|_| {});
+        }
+        gpu.wait()?;
+        built
+            .iter()
+            .map(|built| {
+                built.as_ref().map(|(_, _, blas)| {
+                    if blas.ready_for_compaction() {
+                        gpu.queue.compact_blas(blas)
+                    } else {
+                        blas.clone()
+                    }
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
     // Finish the copies, so the uncompacted originals can be freed.
     gpu.queue.submit([]);
-    drop(entries);
-    drop(built);
     gpu.wait()?;
     Ok(compacted)
 }
@@ -138,7 +142,8 @@ pub(crate) fn build_tlas(
                 value as f32
             }
         });
-        // Beyond f32 the shape is beyond any ray as well.
+        // Beyond f32 (3e38) the shape is beyond any ray as well; no scene
+        // reaches this, so there is no note.
         if transform.iter().any(|v| !v.is_finite()) {
             continue;
         }

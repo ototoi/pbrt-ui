@@ -37,7 +37,7 @@ struct Pixel {
 
 const KIND_NORMAL = 0u;
 const MASK_SURFACE = 1u;
-const MASK_ALL = 3u;
+const MASK_INTERFACE = 2u;
 
 // The eye is the origin; every placement is relative to it.
 fn nearest(direction: vec3<f32>, mask: u32) -> RayIntersection {
@@ -106,8 +106,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if params.interfaces != 0u {
-        let front = nearest(direction, MASK_ALL);
-        if front.kind != RAY_QUERY_INTERSECTION_NONE {
+        // Only in front of the surface: in the same place, the visible one
+        // is picked.
+        let front = nearest(direction, MASK_INTERFACE);
+        if front.kind != RAY_QUERY_INTERSECTION_NONE
+            && (hit.kind == RAY_QUERY_INTERSECTION_NONE || front.t < hit.t) {
             pick = draws[front.instance_custom_data].pick_id;
         }
     }
