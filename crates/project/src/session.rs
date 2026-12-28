@@ -1068,6 +1068,10 @@ impl ProjectSession {
     pub fn document(&self) -> &ProjectDocument {
         &self.document
     }
+    /// The document's allocation: a changed document never keeps it.
+    pub fn shared_document(&self) -> &Arc<ProjectDocument> {
+        &self.document
+    }
     /// The document's reference index, built once per revision. The
     /// cache keys on the revision counter: reference-relevant fields only
     /// change through applies, which all bump it.

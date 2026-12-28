@@ -163,7 +163,7 @@ impl CoreState {
                 self.projects.check(&p.project)?;
                 self.check_limit(p.limit)?;
                 if p.view == dto::NodeView::SceneGraph {
-                    return list_scene_graph(&view, p);
+                    return list_scene_graph(active, &view, p);
                 }
                 let ids = if let Some(parent) = p.parent {
                     let node = view.node(NodeId(parent)).ok_or_else(|| {
@@ -423,17 +423,18 @@ impl CoreState {
                 };
                 // Components are derived by evaluating the scene; a scene the
                 // evaluator rejects still reports the node itself.
-                let (components, components_error) = match scene_graph::Components::new(view) {
-                    Ok(components) => (
-                        json!(
-                            components
-                                .with_asset_root(active.asset_root.as_deref())
-                                .detail(node.id)
+                let (components, components_error) =
+                    match scene_graph::Components::new(active, view) {
+                        Ok(components) => (
+                            json!(
+                                components
+                                    .with_asset_root(active.asset_root.as_deref())
+                                    .detail(node.id)
+                            ),
+                            Value::Null,
                         ),
-                        Value::Null,
-                    ),
-                    Err(error) => (Value::Null, json!(error.message)),
-                };
+                        Err(error) => (Value::Null, json!(error.message)),
+                    };
                 // Ancestors nearest first, as a directives search hit has
                 // them, so a viewport pick can reveal the node in a tree.
                 let path = if scene_graph::visible_object_kind(&view, node.id).is_some() {
@@ -816,6 +817,14 @@ fn homogeneous_sigma_t(resource: &project::Resource) -> Option<f64> {
 }
 
 fn scene_uses_medium(view: &project::SceneView, components: &scene_graph::Components<'_>) -> bool {
+    if !view
+        .document
+        .resources
+        .values()
+        .any(|resource| resource.kind == project::ResourceKind::Medium)
+    {
+        return false;
+    }
     let mut pending = scene_graph::scene_children(view);
     while let Some(id) = pending.pop() {
         let object = scene_graph::visible_object_kind(view, id).unwrap_or("");
@@ -835,11 +844,12 @@ fn scene_uses_medium(view: &project::SceneView, components: &scene_graph::Compon
 }
 
 fn list_scene_graph(
+    active: &ActiveProject,
     view: &project::SceneView,
     p: dto::ListProjectNodesParams,
 ) -> Result<Value, ErrorPayload> {
     let scene = view.scene;
-    let components = scene_graph::Components::new(*view)?;
+    let components = scene_graph::Components::new(active, *view)?;
     let ids = match p.parent {
         None => Vec::new(),
         Some(parent) if parent == scene.id.0 => scene_graph::scene_children(view),

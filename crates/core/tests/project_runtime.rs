@@ -8711,3 +8711,106 @@ fn material_edits_and_their_undo_redo_keep_the_base_and_meshes() {
     assert_ne!(resources.base, first.base);
     assert!(misses() > tessellated, "the new radius is tessellated");
 }
+
+/// Moving a node answers a frame on the installed base without exporting or
+/// parsing the scene again; the next edit of another kind still builds.
+#[test]
+fn moves_and_their_undo_reuse_the_installed_base() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir().unwrap();
+    let cache: Arc<std::sync::Mutex<scene_parse::GeometryCache>> = Default::default();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: None,
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: cache.clone(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    let source = temp.path().join("source.pbrt");
+    fs::write(
+        &source,
+        "WorldBegin\nAttributeBegin\nTranslate 1 2 3\nShape \"sphere\"\nAttributeEnd\nWorldEnd\n",
+    )
+    .unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let reference = || state(&core)["context"]["project"].clone();
+    let resolve = |request_id, applied| {
+        core.preview_update(PreviewUpdateRequest {
+            project: serde_json::from_value(reference()).unwrap(),
+            request_id,
+            applied,
+        })
+        .unwrap()
+    };
+    // Every parsed shape asks the cache, so its counters show a scene build.
+    let builds = || {
+        let stats = cache.lock().unwrap().stats();
+        stats.hits + stats.misses
+    };
+    let PreviewUpdate::InstallBase { ids, .. } = resolve(1, AppliedIds::default()) else {
+        panic!("expected the first base")
+    };
+    let built = builds();
+    let find = |query: &str| {
+        let hits = call(
+            &core,
+            Method::ProjectSearchNodes,
+            json!({"project":reference(),"query":query}),
+        );
+        hits["nodes"][0]["node_id"].clone()
+    };
+    let position = |update: PreviewUpdate| {
+        let PreviewUpdate::ApplyFrame { ids: now, frame } = update else {
+            panic!("a move needs only a frame")
+        };
+        assert_eq!(
+            (now.base, now.appearance_gen),
+            (ids.base, ids.appearance_gen)
+        );
+        let m = frame.draws[0].world_from_object[0];
+        // The mesh is stored around its first vertex; compare the bounds.
+        let center = frame.draws[0].bounds.as_ref().unwrap().center();
+        assert!(m.iter().all(|v| v.is_finite()));
+        center.map(|v| (v * 1e4).round() / 1e4)
+    };
+    call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":reference(),"edits":[{"kind":"set_transform","node_id":find("translate"),
+            "value":{"kind":"translate","value":[4.,5.,6.]}}]}),
+    );
+    assert_eq!(position(resolve(2, ids)), [4., 5., 6.]);
+    call(&core, Method::ProjectUndo, json!({"project":reference()}));
+    assert_eq!(position(resolve(3, ids)), [1., 2., 3.]);
+    call(&core, Method::ProjectRedo, json!({"project":reference()}));
+    assert_eq!(position(resolve(4, ids)), [4., 5., 6.]);
+    // A display that lost the base installs it with the moved draws.
+    let PreviewUpdate::InstallBase {
+        resources, frame, ..
+    } = resolve(5, AppliedIds::default())
+    else {
+        panic!("nothing is installed")
+    };
+    assert_eq!(resources.manifest.draws, frame.draws);
+    assert_eq!(builds(), built, "no scene was parsed for a move");
+
+    call(
+        &core,
+        Method::ProjectApply,
+        json!({"project":reference(),"edits":[{"kind":"set_node_active","node_id":find("shape"),
+            "active":false}]}),
+    );
+    let PreviewUpdate::InstallBase { frame, .. } = resolve(6, ids) else {
+        panic!("a hidden shape needs a new base")
+    };
+    assert!(frame.draws.is_empty());
+}

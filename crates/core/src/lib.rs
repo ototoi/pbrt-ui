@@ -23,6 +23,7 @@ pub(crate) const TEST_PROJECT: &str = if cfg!(windows) {
 };
 
 mod import_prepare;
+mod preview_retarget;
 mod preview_timing;
 
 /// Per-user settings directory.

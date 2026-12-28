@@ -1690,6 +1690,7 @@ impl CoreState {
             snapshot: snapshot.clone(),
             geometry_cache: Some(geometry_cache),
             stored_blobs: Default::default(),
+            base: None,
         };
         let path = active
             .path
