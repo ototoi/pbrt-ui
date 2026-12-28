@@ -1,5 +1,33 @@
 //! Project I/O completion and pinned render handoff.
 use super::*;
+
+/// Most diagnostics, and most bytes of them, that an import job's result
+/// lists. The result must fit in one response line, twice over for MCP.
+const LISTED_DIAGNOSTICS: usize = 1_000;
+const LISTED_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+
+/// Add the first diagnostics of an import to `result`, and how many there are.
+fn with_diagnostics(mut result: Value, diagnostics: &[project::ImportDiagnostic]) -> Value {
+    let mut bytes = 0;
+    let listed: Vec<Value> = diagnostics
+        .iter()
+        .take(LISTED_DIAGNOSTICS)
+        .map(|diagnostic| json!(diagnostic))
+        .take_while(|diagnostic| {
+            bytes += diagnostic.to_string().len();
+            bytes <= LISTED_DIAGNOSTIC_BYTES
+        })
+        .collect();
+    let warnings = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity != Some(project::ImportSeverity::Info))
+        .count();
+    result["diagnostics"] = json!(listed);
+    result["diagnostics_total"] = json!(diagnostics.len());
+    result["warnings_total"] = json!(warnings);
+    result
+}
+
 impl CoreState {
     pub(crate) fn project_io_finished(
         &mut self,
@@ -512,9 +540,8 @@ impl CoreState {
                         project::ItemId::Asset(id) => json!({"kind":"asset","id":id,"location":document.assets[id].location}),
                     }).collect::<Vec<_>>();
                     self.ipr_project_changed();
-                    Ok(
-                        json!({"project":self.projects.reference(),"revision":change.revision,"created":created,"diagnostics":diagnostics,"published":true}),
-                    )
+                    let result = json!({"project":self.projects.reference(),"revision":change.revision,"created":created,"published":true});
+                    Ok(with_diagnostics(result, &diagnostics))
                 }
 
                 (
@@ -576,7 +603,7 @@ impl CoreState {
                         mesh_bounds: Default::default(),
                     });
                     Ok(
-                        json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report}),
+                        json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report.map(|report| with_diagnostics(json!({}), &report.diagnostics))}),
                     )
                 }
                 (
