@@ -45,6 +45,11 @@ impl Spectrum {
         self.scale = (f64::from(self.scale) * factor) as f32;
         self
     }
+
+    /// Whether it is certainly the same at every wavelength.
+    pub(crate) fn is_constant(&self) -> bool {
+        self.curve == ONES && self.coefficients[..2] == [0.; 2]
+    }
 }
 
 /// The curves the scene's spectra refer to, each stored once.
@@ -89,6 +94,57 @@ impl Curves {
                 1.,
             )),
         }
+    }
+
+    /// A metal's `eta` or `k`: not negative, and without an upper limit.
+    pub(crate) fn unbounded(&mut self, parameter: &PreviewParameter) -> Result<Spectrum, String> {
+        check(parameter)?;
+        if parameter.value_type == "rgb" {
+            let rgb = rgb(parameter)?.map(|v| v.max(0.));
+            let scale = 2. * rgb.into_iter().fold(0., f64::max);
+            if scale == 0. {
+                return Ok(Spectrum::constant(0.));
+            }
+            return Ok(Spectrum {
+                coefficients: coefficients(rgb.map(|v| v / scale)),
+                scale: scale as f32,
+                curve: ONES,
+                pad: [0; 3],
+            });
+        }
+        match tabulated(parameter)? {
+            Tabulated::Constant(value) => Ok(Spectrum::constant(value.max(0.))),
+            Tabulated::Curve(curve) => Ok(Spectrum::curve(self.add(curve.map(|v| v.max(0.))), 1.)),
+        }
+    }
+
+    /// One of pbrt's curves, by a name known to exist.
+    pub(crate) fn named(&mut self, name: &str) -> Spectrum {
+        let samples = named_samples(name).and_then(curve);
+        Spectrum::curve(self.add(samples.expect("a built-in curve")), 1.)
+    }
+
+    /// A glass's `eta`; 1.5 without a usable one, as in pbrt.
+    pub(crate) fn index_of_refraction(
+        &mut self,
+        parameter: Option<&PreviewParameter>,
+    ) -> Result<Spectrum, String> {
+        let default = Spectrum::constant(1.5);
+        let Some(parameter) = parameter else {
+            return Ok(default);
+        };
+        let eta = self.unbounded(parameter)?;
+        let values: [f64; SAMPLES] = std::array::from_fn(|i| self.value(&eta, i));
+        if values.iter().all(|v| *v <= 0.) {
+            return Ok(default);
+        }
+        // Air where a curve says nothing, as pbrt's dielectric has it.
+        Ok(if values.iter().any(|v| *v <= 0.) {
+            let filled = values.map(|v| if v > 0. { v } else { 1. });
+            Spectrum::curve(self.add(filled), 1.)
+        } else {
+            eta
+        })
     }
 
     /// D65 with a luminance of 1: pbrt's light without an `L`.
@@ -147,11 +203,16 @@ impl Curves {
 
     /// The linear sRGB of a reflectance under D65.
     pub(crate) fn color(&self, reflectance: &Spectrum) -> [f32; 3] {
+        self.color_of(|i| self.value(reflectance, i))
+    }
+
+    /// The same, from the reflectance at 360 + i nm.
+    pub(crate) fn color_of(&self, reflectance: impl Fn(usize) -> f64) -> [f32; 3] {
         let light = &self.samples[D65 as usize];
         srgb_from_xyz(std::array::from_fn(|axis| {
             let matching = &self.samples[2 + axis];
             (0..SAMPLES)
-                .map(|i| self.value(reflectance, i) * f64::from(light[i] * matching[i]))
+                .map(|i| reflectance(i) * f64::from(light[i] * matching[i]))
                 .sum::<f64>()
                 / CIE_Y_INTEGRAL
         }))
@@ -159,7 +220,7 @@ impl Curves {
     }
 
     /// At 360 + `index` nm.
-    fn value(&self, spectrum: &Spectrum, index: usize) -> f64 {
+    pub(crate) fn value(&self, spectrum: &Spectrum, index: usize) -> f64 {
         let wavelength = 360. + index as f64;
         let [c0, c1, c2] = spectrum.coefficients.map(f64::from);
         let x = (c0 * wavelength + c1) * wavelength + c2;
@@ -216,6 +277,10 @@ enum Tabulated {
     Curve(Box<[f64; SAMPLES]>),
 }
 
+fn named_samples(name: &str) -> Option<&'static [f64]> {
+    spectrum::named_curve(name).or_else(|| spectrum::named_glass_curve(name))
+}
+
 fn tabulated(parameter: &PreviewParameter) -> Result<Tabulated, String> {
     let name = &parameter.name;
     match (parameter.value_type.as_str(), &parameter.texts[..]) {
@@ -226,7 +291,7 @@ fn tabulated(parameter: &PreviewParameter) -> Result<Tabulated, String> {
                 .map(|curve| Tabulated::Curve(Box::new(curve)))
                 .ok_or_else(|| format!("\"{name}\" is not pairs of rising wavelengths and values")),
         },
-        ("spectrum", [known]) => spectrum::named_curve(known)
+        ("spectrum", [known]) => named_samples(known)
             .and_then(curve)
             .map(|curve| Tabulated::Curve(Box::new(curve)))
             .ok_or_else(|| format!("spectrum \"{known}\" is not supported yet")),
@@ -484,6 +549,58 @@ mod tests {
         named.texts = vec!["no-such-curve".into()];
         let reason = Curves::new().illuminant(Some(&named)).unwrap_err();
         assert!(reason.contains("no-such-curve"), "{reason}");
+    }
+
+    #[test]
+    fn an_unbounded_rgb_keeps_its_scale() {
+        let mut curves = Curves::new();
+        let color = [1.65, 0.88, 0.52];
+        let spectrum = curves.unbounded(&parameter("rgb", &color)).unwrap();
+        assert!(spectrum.coefficients.iter().all(|c| c.is_finite()));
+        assert_close(rgb(&curves, &spectrum, true), color, 0.01);
+        let black = curves.unbounded(&parameter("rgb", &[0.; 3])).unwrap();
+        assert_eq!(curves.value(&black, 200), 0.);
+        // Not cut at 1, unlike a reflectance.
+        let k = curves.unbounded(&parameter("spectrum", &[300., 3., 900., 3.]));
+        assert!((curves.value(&k.unwrap(), 200) - 3.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_index_of_refraction_defaults_like_pbrt() {
+        let mut curves = Curves::new();
+        for unset in [
+            None,
+            Some(parameter("float", &[0.])),
+            Some(parameter("spectrum", &[0.])),
+        ] {
+            let eta = curves.index_of_refraction(unset.as_ref()).unwrap();
+            assert!(eta.is_constant());
+            assert!((curves.value(&eta, 200) - 1.5).abs() < 1e-6, "{unset:?}");
+        }
+        let water = curves.index_of_refraction(Some(&parameter("float", &[1.33])));
+        let water = water.unwrap();
+        assert!(water.is_constant());
+        assert!((curves.value(&water, 200) - 1.33).abs() < 1e-6);
+        // Air at the wavelengths the curve leaves out.
+        let some = parameter("spectrum", &[500., 1.5, 600., 1.6]);
+        let some = curves.index_of_refraction(Some(&some)).unwrap();
+        assert!(!some.is_constant());
+        for (nm, expected) in [(499, 1.), (550, 1.55), (601, 1.)] {
+            assert!(
+                (curves.value(&some, nm - 360) - expected).abs() < 1e-6,
+                "{nm}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_glass_name_disperses() {
+        let mut named = parameter("spectrum", &[]);
+        named.texts = vec!["glass-F11".into()];
+        let mut curves = Curves::new();
+        let eta = curves.index_of_refraction(Some(&named)).unwrap();
+        assert!(!eta.is_constant());
+        assert!(curves.value(&eta, 450 - 360) > curves.value(&eta, 650 - 360) + 0.01);
     }
 
     #[test]

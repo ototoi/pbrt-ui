@@ -84,7 +84,13 @@ pub enum Value<'a> {
 /// generated table knows the name (r4's `metal-*-{eta,k}`, read by
 /// `conductor_f0` wavelength by wavelength).
 pub fn named_curve(name: &str) -> Option<&'static [f64]> {
-    named_curves::curve(name)
+    named_curves::curve(named_curves::METAL_CURVES, name)
+}
+
+/// The same for pbrt's named glasses (`glass-*`). The Lit preview and the
+/// colour rows read those through [`named`] instead.
+pub fn named_glass_curve(name: &str) -> Option<&'static [f64]> {
+    named_curves::curve(named_curves::GLASS_CURVES, name)
 }
 
 /// A blackbody at `kelvin` as the linear RGB a swatch shows: Planck
@@ -532,6 +538,20 @@ pub fn chromaticity_of_rgb(rgb: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Lit preview tells metals from other names by `named_curve`.
+    #[test]
+    fn glass_curves_are_apart_from_the_metals() {
+        for name in ["BAF10", "BK7", "F10", "F11", "F5", "FK51A", "LASF9"] {
+            let name = format!("glass-{name}");
+            let curve = named_glass_curve(&name).unwrap();
+            assert!(curve.len() > 50 && curve.len().is_multiple_of(2), "{name}");
+            assert!(named_curve(&name).is_none(), "{name}");
+        }
+        let curve = named_glass_curve("glass-BK7").unwrap();
+        assert_eq!(curve[..3], [300.0, 1.552770264, 322.0]);
+        assert!(named_glass_curve("metal-Cu-eta").is_none());
+    }
 
     #[test]
     fn blackbody_is_luminance_normalized() {

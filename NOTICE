@@ -8,8 +8,8 @@ both licensed under the Apache License, Version 2.0.
 
 pbrt-v4 (https://github.com/mmp/pbrt-v4)
 Copyright (c) 1998-2020 Matt Pharr, Wenzel Jakob and Greg Humphreys.
-  - Measured spectral data: the named metal curves and the D65 illuminant in
-    crates/spectrum/src/named_curves.rs, and the gold eta/k spectra in
+  - Measured spectral data: the named metal and glass curves and the D65
+    illuminant in crates/spectrum/src/named_curves.rs, and the gold eta/k spectra in
     tests/fixtures/spectra/Au.eta.spd and Au.k.spd.
   - Perlin noise, FBm and turbulence in crates/scene-parse/src/texture_eval.
     The permutation table is Ken Perlin's "Improved Noise" reference table
