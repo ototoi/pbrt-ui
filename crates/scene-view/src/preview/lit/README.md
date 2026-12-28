@@ -99,7 +99,8 @@ intensity ("gonio.rs" builds them from the r4 formulas):
 
 `emitters.rs` turns area lights into polygon or sphere entries within
 `MAX_EMITTER_TRIANGLES`. A mesh that would exceed the budget becomes a
-sphere that radiates the same power.
+sphere that radiates the same power. The side that does not emit shows the
+shape's own material.
 
 Analytic shapes are defined in shape space. Mesh positions are stored
 relative to `MeshRecord::origin_f64`, so subtract that origin before you

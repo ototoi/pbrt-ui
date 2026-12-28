@@ -322,24 +322,10 @@ pub fn medium_choices(items: &Value) -> Vec<(String, Value)> {
 
 /// (id, name) of one resource kind, sorted by name.
 fn resources(items: &Value, kind: &str) -> Vec<(String, String)> {
-    let mut list = items
-        .as_object()
+    super::parameter_rows::choices(items, |_, entry| entry["resource_kind"] == kind)
         .into_iter()
-        .flatten()
-        .filter(|(_, entry)| entry["resource_kind"] == kind)
-        .map(|(id, entry)| {
-            (
-                id.clone(),
-                entry["name"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    list.sort_by(|a, b| {
-        a.1.to_lowercase()
-            .cmp(&b.1.to_lowercase())
-            .then(a.0.cmp(&b.0))
-    });
-    list
+        .map(|(name, id)| (id, name))
+        .collect()
 }
 
 /// Object definitions an instance may point at.

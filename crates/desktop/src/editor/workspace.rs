@@ -1823,7 +1823,7 @@ impl Workspace {
         } else {
             "Choose Save, Don't Save or Cancel."
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title(format!("Save changes to “{title}”?"))
                 .description(description)
@@ -1875,7 +1875,7 @@ impl Workspace {
 
     fn about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("pbrt-ui")
                 .description(about_description(&endpoint))
@@ -1883,7 +1883,7 @@ impl Workspace {
     }
 
     fn shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Keyboard Shortcuts")
                 .description(shortcuts_description())
@@ -1892,7 +1892,7 @@ impl Workspace {
 
     fn endpoint_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        prompt::open_alert(window, cx, move |alert, _, _| {
             alert
                 .title("Control Endpoint")
                 .description(endpoint.clone())
@@ -2545,22 +2545,29 @@ fn about_description(endpoint: &str) -> String {
 fn shortcuts_description() -> String {
     [
         "Transport (Scene or Timeline focus)",
-        "  Space       Play / pause",
-        "  Left        Previous frame",
-        "  Right       Next frame",
-        "  Home        First frame",
-        "  End         Last frame",
+        "  Space — Play / pause",
+        "  Left — Previous frame",
+        "  Right — Next frame",
+        "  Home — First frame",
+        "  End — Last frame",
         "",
         "Scene",
-        "  F           Focus selected",
-        "  Shift+F     Frame all",
-        "  W / E / R   Move / rotate / scale",
-        "  Q           No tool",
-        "  X           Local / world space",
-        "  Z           Pivot center / selection",
+        "  F — Focus selected",
+        "  Shift+F — Frame all",
+        "  W / E / R — Move / rotate / scale",
+        "  Q — No tool",
+        "  X — Local / world space",
+        "  Z — Pivot center / selection",
+        "",
+        "Hierarchy",
+        "  F2 — Rename",
+        "  Delete — Delete the selected node",
+        "  Esc — Clear the selection",
         "",
         "Timeline",
-        "  Delete      Remove the selected clip or key",
+        "  Delete — Remove the selected clip or key",
+        "",
+        "The menus show the other shortcuts.",
     ]
     .join("\n")
 }

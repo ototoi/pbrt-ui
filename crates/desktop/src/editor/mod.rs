@@ -146,7 +146,8 @@ struct Session {
     gizmo_reset: bool,
     preview_mode: PreviewMode,
     project: ProjectState,
-    project_tree: serde_json::Value,
+    /// Shared, so that panels can hold it without copying a large scene.
+    project_tree: Arc<serde_json::Value>,
     /// Bone gizmo lines for the current preview pose (world space).
     bone_segments: Vec<protocol::preview_update::BoneSegment>,
     /// project_id / activation that `project_tree` was loaded for.

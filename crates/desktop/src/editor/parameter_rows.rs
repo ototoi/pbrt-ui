@@ -1142,15 +1142,7 @@ pub fn placement_menu(
 /// — the Connect menu's spectrum section, beside the texture lineage's
 /// own list.
 pub fn spectrum_data_choices(items: &Value) -> Vec<(String, String)> {
-    let mut choices = items
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, item)| item["resource_kind"] == "spectrum_data")
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
-        .collect::<Vec<_>>();
-    choices.sort();
-    choices
+    choices(items, |_, item| item["resource_kind"] == "spectrum_data")
 }
 
 /// The Connect menu's sections for `row`, the edits each
@@ -1224,19 +1216,11 @@ pub fn connect_choices(row: &Row, items: &Value, target_id: &str) -> Vec<(String
     let Some(lineage) = &row.texture else {
         return Vec::new();
     };
-    let mut choices = items
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(id, item)| {
-            id.as_str() != target_id
-                && item["resource_kind"] == "texture"
-                && item["texture_value_type"] == lineage.as_str()
-        })
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
-        .collect::<Vec<_>>();
-    choices.sort();
-    choices
+    choices(items, |id, item| {
+        id != target_id
+            && item["resource_kind"] == "texture"
+            && item["texture_value_type"] == lineage.as_str()
+    })
 }
 
 /// `connect_texture` to an existing texture.
@@ -1314,14 +1298,41 @@ fn image_assets(items: &Value) -> Vec<(String, String)> {
 }
 
 fn assets(items: &Value, wanted: impl Fn(&Value) -> bool) -> Vec<(String, String)> {
-    let mut choices = items
+    choices(items, |_, item| item["kind"] == "asset" && wanted(item))
+}
+
+/// The wanted project items (name, id), sorted by name. Items that share a
+/// name also show their folder.
+pub(super) fn choices(
+    items: &Value,
+    wanted: impl Fn(&str, &Value) -> bool,
+) -> Vec<(String, String)> {
+    let name_of = |id: &str, item: &Value| item["name"].as_str().unwrap_or(id).to_owned();
+    let wanted = items
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(_, item)| item["kind"] == "asset" && wanted(item))
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
+        .filter(|(id, item)| wanted(id, item))
         .collect::<Vec<_>>();
-    choices.sort();
+    let mut uses = std::collections::BTreeMap::<String, usize>::new();
+    for (id, item) in &wanted {
+        *uses.entry(name_of(id, item)).or_default() += 1;
+    }
+    let mut choices = wanted
+        .into_iter()
+        .map(|(id, item)| {
+            let name = name_of(id, item);
+            let folder =
+                super::contents_tree::parent(item["location"].as_str().unwrap_or_default());
+            let label = if uses[&name] > 1 && !folder.is_empty() {
+                format!("{name} ({folder})")
+            } else {
+                name
+            };
+            (label, id.clone())
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by_cached_key(|(label, id)| (label.to_lowercase(), id.clone()));
     choices
 }
 
@@ -1633,6 +1644,29 @@ mod tests {
             json!({"kind":"set_parameter","target":target,"name":"filename","value_type":"string",
                    "value":{"name":"filename","value_type":"string","color_space":null,
                             "values":{"kind":"assets","value":["b"]}}})
+        );
+    }
+
+    #[test]
+    fn choices_that_share_a_name_show_their_folder() {
+        let items = json!({
+            "1": {"name":"Image.jpg","location":"Fox/Textures/Image.jpg"},
+            "2": {"name":"Image.jpg","location":"Duck/Textures/Image.jpg"},
+            "3": {"name":"Image.jpg","location":"Image.jpg"},
+            "4": {"name":"wood.png","location":"Duck/Textures/wood.png"}
+        });
+        let labels = choices(&items, |_, _| true)
+            .into_iter()
+            .map(|(label, id)| format!("{id} {label}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "3 Image.jpg",
+                "2 Image.jpg (Duck/Textures)",
+                "1 Image.jpg (Fox/Textures)",
+                "4 wood.png",
+            ]
         );
     }
 

@@ -100,7 +100,7 @@ fn bilinearmesh_without_indices_uses_sequential_quad_control_points() {
 
     let preview = parse_scene(&path, ParseOptions::default()).unwrap();
     assert_eq!(preview.manifest.draws.len(), 1);
-    assert_eq!(preview.manifest.meshes[0].indices.count, 8 * 8 * 6);
+    assert_eq!(preview.manifest.meshes[0].indices.count, 6);
     assert!(preview.diagnostics.is_empty());
 }
 

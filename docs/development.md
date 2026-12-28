@@ -154,10 +154,16 @@ cargo xtask dist --dev                                      # debug build into t
 | Paraboloids and hyperboloids | 64×32 tessellations |
 | Height fields | One million vertices |
 | NURBS | At most 64 dice per axis |
-| Source, PLY file or preview package | 128 MiB each |
+| PBRT source text | 128 MiB, includes expanded |
+| One mesh or image file | 512 MiB |
+| Preview geometry | 512 MiB. Shapes with the same mesh share it and count once |
+| Materials in Lit | 4096 |
+| Images in Lit | 1 GiB of GPU memory |
 
-- **Beyond the limits:** a source or asset over its limit fails with a resource-limit error.
-  Geometry beyond the package limit is left out, with a partial-preview diagnostic.
+- **Beyond the limits:** a source over its limit fails with a resource-limit error. An asset over
+  its limit is left out, and the diagnostic gives the reason. Geometry beyond its limit is left
+  out, with a partial-preview diagnostic; a mesh that does not fit on the GPU is drawn as its
+  bounding box. Images beyond their limit all shrink together until they fit.
 - **What is supported:** includes and imports expand with their source locations and the
   call-site graphics state. Gzip scenes and gzip PLY files are supported.
 - **Out of scope:**

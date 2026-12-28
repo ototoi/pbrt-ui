@@ -84,6 +84,12 @@ exported/
   - `"`, `\` and control characters become `_`.
   - Duplicate names within one kind get `_1`, `_2`, and so on.
   - The names are chosen per export and are not stored in the project.
+- **Repeated meshes.** A PLY mesh placed more than once with the same parameters and material is
+  written once, as `ObjectBegin "shared-shape-N"`, and each placement becomes an
+  `ObjectInstance`. Shapes that emit light, have a medium, are deformed or change per frame are
+  written in place.
+- **Grayscale normal maps.** PBRT stops at a normal map without R, G and B, so such a map is left
+  out with a warning. The project keeps the reference.
 - **Order.** Resources that name others, such as a mix material and its two materials, are
   written after them, because PBRT resolves names as it reads.
 - **Timeline frame.** `project.export` accepts an optional `timeline` asset id and
@@ -109,4 +115,9 @@ exported/
   with the name of the item, instead of writing a scene that cannot render.
 
 The same writer feeds the renderer. Render Scene and Render View export a snapshot into a
-private bundle in `Library/Jobs` and run pbrt-r4 there.
+private bundle in `Library/Jobs` and run pbrt-r4 there. Renders and sequences write only the
+resources the scene uses; an export carries the whole project.
+
+pbrt-r4 4.7.0 and later multiply the exposure by the time the shutter stays open, as pbrt-v4 does.
+Render View keeps the scene camera's shutter time, and a sequence with an animated camera corrects
+the film's `iso`, so their brightness matches Render Scene.

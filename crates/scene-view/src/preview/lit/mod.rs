@@ -41,7 +41,9 @@ use lobe::material_lobe;
 
 pub(crate) const MAX_LIGHTS: usize = 64;
 pub(crate) const SHADOW_SIZE: u32 = shadow::SHADOW_SIZE;
-pub(crate) const MAX_APPEARANCES: usize = 128;
+/// shortcut: a material past this keeps the default grey, without a note. Size
+/// the buffer from the scene if one ever has more; pbrt-v4-scenes stop at 257.
+pub(crate) const MAX_APPEARANCES: usize = 4096;
 pub(crate) const MAX_TEXTURES: usize = 1024;
 pub(crate) const TEXTURE_SIZE: u32 = 1024;
 /// Images longer than this on their longest edge are
@@ -107,7 +109,7 @@ pub(crate) struct LitScene {
     /// MAX_APPEARANCES) when a placement edit resolves a radiance the
     /// upload never saw, so a scaled powered emitter keeps glowing
     /// instead of dropping to its base material.
-    pub emitter_palette: BTreeMap<[u32; 3], u32>,
+    pub emitter_palette: BTreeMap<([u32; 3], u32), u32>,
     /// Appearance count before any emitter slot: `rebind` truncates back to
     /// it and rebuilds the palette, so a radiance that no draw uses any more
     /// frees its slot instead of eating the budget on every scale drag.
@@ -273,7 +275,7 @@ pub(crate) fn evaluate_with_lit_environment(
     }
     let frame = frame_emitters(&manifest.draws, &geometry_cache, 0);
     let emitter_base = appearances.len();
-    let mut palette = BTreeMap::<[u32; 3], u32>::new();
+    let mut palette = BTreeMap::<([u32; 3], u32), u32>::new();
     for (draw_index, draw) in manifest.draws.iter().enumerate() {
         let base = draw
             .material_id
@@ -289,13 +291,13 @@ pub(crate) fn evaluate_with_lit_environment(
                 .get(&draw_index)
                 .copied()
                 .unwrap_or_else(|| surface_radiance(area, None, &mut Vec::new()));
-            let key = radiance.map(|c| (c.clamp(0., 1e4) * 1e3) as u32);
+            let key = (radiance.map(|c| (c.clamp(0., 1e4) * 1e3) as u32), base);
             if let Some(slot) = palette.get(&key) {
                 *slot
             } else {
                 let slot = (manifest.materials.len() + palette.len()) as u32;
                 if (slot as usize) < MAX_APPEARANCES {
-                    appearances.push(emissive_lobe(radiance, area));
+                    appearances.push(emissive_lobe(radiance, area, base));
                 }
                 palette.insert(key, slot);
                 slot
@@ -477,7 +479,11 @@ fn bool_param(parameters: &[protocol::geometry::PreviewParameter], name: &str) -
 /// The KIND_EMISSIVE appearance one emitter surface shades with: the
 /// radiance itself (main.wgsl's `emitted` shows the `diffuse` face value
 /// as-is), with `twosided` packed in texture.y for the facing test.
-fn emissive_lobe(radiance: [f64; 3], area: &protocol::geometry::AreaLightRecord) -> GpuLobe {
+fn emissive_lobe(
+    radiance: [f64; 3],
+    area: &protocol::geometry::AreaLightRecord,
+    base: u32,
+) -> GpuLobe {
     GpuLobe {
         diffuse: radiance.map(|v| v as f32),
         kind: KIND_EMISSIVE,
@@ -488,6 +494,8 @@ fn emissive_lobe(radiance: [f64; 3], area: &protocol::geometry::AreaLightRecord)
             1.,
             1.,
         ],
+        // The side that does not emit shows the shape's own material.
+        programs_b: [0, 0, 0, base],
         ..Default::default()
     }
 }
@@ -1788,13 +1796,13 @@ fn rebind_with_frame(draws: &[DrawRecord], frame: FrameEmitters, lit: &mut LitSc
                 // edit changed since upload (a powered emitter under a
                 // scale drag) and drop the surface to its base material.
                 // A new radiance takes a fresh slot while one fits.
-                let key = radiance.map(|c| (c.clamp(0., 1e4) * 1e3) as u32);
+                let key = (radiance.map(|c| (c.clamp(0., 1e4) * 1e3) as u32), base);
                 let slot = match lit.emitter_palette.entry(key) {
                     Entry::Occupied(slot) => *slot.get(),
                     Entry::Vacant(vacant) => {
                         let slot = lit.appearances.len() as u32;
                         if (slot as usize) < MAX_APPEARANCES {
-                            lit.appearances.push(emissive_lobe(radiance, area));
+                            lit.appearances.push(emissive_lobe(radiance, area, base));
                         }
                         vacant.insert(slot);
                         slot
@@ -3607,6 +3615,24 @@ mod tests {
         let surface = emitter_surface(&manifest, &lit, 0);
         let s = 1. + steps as f64 * 0.01;
         assert_close(surface, [0.2 * 7. / (PI * 4. * s * s); 3]);
+    }
+
+    #[test]
+    fn a_scene_with_hundreds_of_materials_keeps_each_one() {
+        let source = (0..300)
+            .map(|i| {
+                format!(
+                    "Material \"diffuse\" \"rgb reflectance\" [{} 0 0]\nShape \"sphere\"\n",
+                    i as f32 / 300.
+                )
+            })
+            .collect::<String>();
+        let (_, lit) = evaluated(&format!("WorldBegin\n{source}"));
+        assert_eq!(lit.appearance_of.len(), 300);
+        for (draw, appearance) in lit.appearance_of.iter().enumerate() {
+            let red = lit.appearances[*appearance as usize].diffuse[0];
+            assert!((red - draw as f32 / 300.).abs() < 1e-4, "{draw}: {red}");
+        }
     }
 
     #[test]

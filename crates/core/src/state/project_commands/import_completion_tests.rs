@@ -987,3 +987,74 @@ fn pending_open(core: &mut CoreState) -> JobId {
     assert!(response.error.is_none(), "{:?}", response.error);
     serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap()
 }
+
+fn many_warnings() -> Vec<project::ImportDiagnostic> {
+    let mut diagnostics: Vec<_> = (0..24_000)
+        .map(|i| {
+            let message = format!("texture {i} is missing: {}", "long/path/".repeat(40));
+            project::ImportDiagnostic::warning("missing_asset", message, None)
+        })
+        .collect();
+    diagnostics[0].severity = Some(project::ImportSeverity::Info);
+    diagnostics
+}
+
+/// The job must stay readable through `job.get` and twice over in one MCP line.
+fn assert_short_report(job: &Job, report: &Value) {
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1_000);
+    assert_eq!(report["diagnostics_total"], 24_000);
+    assert_eq!(report["warnings_total"], 23_999);
+    let bytes = serde_json::to_vec(job).unwrap().len();
+    assert!(bytes < protocol::wire::MAX_LINE_BYTES / 4, "{bytes} bytes");
+}
+
+#[test]
+fn import_into_a_project_lists_the_first_diagnostics_and_counts_them_all() {
+    let mut core = CoreState::new(Limits::default());
+    open_editable(&mut core, true);
+    let source = scene_source("many.pbrt");
+    let job = start_import(&mut core, Method::ProjectImportScene, &source, None);
+    let (batch, _) = pbrt_io::prepare_scene(&source, &Default::default(), || false).unwrap();
+    core.project_io_finished(
+        job,
+        Ok(IoOutput::ImportPrepared {
+            batch,
+            diagnostics: many_warnings(),
+        }),
+    );
+    let job = core.job(job).unwrap();
+    assert_short_report(job, job.result.as_ref().unwrap_or(&Value::Null));
+}
+
+#[test]
+fn import_as_a_project_lists_the_first_diagnostics_and_counts_them_all() {
+    let mut core = CoreState::new(Limits::default());
+    let source = scene_source("many.pbrt");
+    let context = core.projects.context();
+    let response = core.handle(request(
+        Method::ProjectImport,
+        json!({"source_path":source,"expected_current":context}),
+    ));
+    let job = serde_json::from_value(response.result.unwrap()["job_id"].clone()).unwrap();
+    let document = project::ProjectDocument::new("Many");
+    core.project_io_finished(
+        job,
+        Ok(IoOutput::Loaded {
+            snapshot: project::ProjectSession::new(document).unwrap().snapshot(),
+            store_id: Uuid::new_v4(),
+            path: None,
+            source_path: Some(source.display().to_string()),
+            unregistered: vec![],
+            published: false,
+            report: Some(pbrt_io::ImportReport {
+                diagnostics: many_warnings(),
+            }),
+            mode: dto::ProjectMode::Viewer,
+            asset_root: None,
+            staging_owner: None,
+        }),
+    );
+    let job = core.job(job).unwrap();
+    assert_short_report(job, &job.result.as_ref().unwrap_or(&Value::Null)["report"]);
+}

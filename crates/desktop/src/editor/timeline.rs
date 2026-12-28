@@ -208,7 +208,7 @@ pub(super) fn key_times(clip: &project::AnimationClip) -> Vec<f64> {
 
 /// Typing replaces a field opened by a click. The field is drawn one frame
 /// after the click, so select its text the frame after that.
-fn select_all_when_drawn(window: &mut Window) {
+pub(super) fn select_all_when_drawn(window: &mut Window) {
     window.on_next_frame(|window, _| {
         window.on_next_frame(|window, cx| {
             window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
@@ -1236,6 +1236,8 @@ impl EditorPanel {
             .left_0()
             .top(px(scroll_y.max(0.0)))
             .bg(rgb(0x202228))
+            // Or a click also selects the clip scrolled under the ruler.
+            .block_mouse_except_scroll()
             .child(self.timeline_ruler(metrics, playhead_x, cx));
         let mut scroll_content = div()
             .relative()
@@ -1430,6 +1432,7 @@ impl EditorPanel {
                             div()
                                 .pl_1()
                                 .text_xs()
+                                .whitespace_nowrap()
                                 .text_color(rgb(0x8d93a1))
                                 .child(frame.to_string()),
                         ),

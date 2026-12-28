@@ -72,6 +72,10 @@ impl CoreState {
         };
         let cancelled = self.jobs[index].task.is_cancelled();
         for artifact in result.artifacts {
+            if self.jobs[index].job.kind == ipr::IPR_JOB_KIND {
+                self.ipr_frame_replaced(id, artifact);
+                continue;
+            }
             self.jobs[index].job.artifacts.push(artifact.artifact_id);
             self.artifacts.insert(artifact.artifact_id, artifact);
         }

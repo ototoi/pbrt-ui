@@ -515,8 +515,9 @@ pub(crate) struct Delta {
 /// full scene per edit. Render/save snapshots remain immutable during edits.
 pub struct ProjectSession {
     document: Arc<ProjectDocument>,
-    /// Cached at document changes so an idle dirty check stays O(1).
-    current_content: ContentId,
+    /// Hashed at the first dirty check after the document changes, because it
+    /// reads the whole project; then kept, so an idle dirty check stays O(1).
+    current_content: std::cell::OnceCell<ContentId>,
     active_scene: Option<SceneId>,
     revision: u64,
     saved_revision: Option<u64>,
@@ -619,6 +620,28 @@ impl ProjectSession {
         Self::from_document(document, 0, None)
     }
     /// Resume a snapshot verified by a project store; edit history starts empty.
+    /// A copy without history to try edits on. The document is already valid
+    /// and the copy is never saved, so neither is checked again.
+    pub fn trial_copy(&self) -> Self {
+        let snapshot = self.snapshot();
+        Self {
+            active_scene: snapshot.scene,
+            document: snapshot.document,
+            current_content: Default::default(),
+            revision: self.revision,
+            saved_revision: None,
+            saved_content: None,
+            payloads: None,
+            live_payloads: snapshot
+                .payloads
+                .into_iter()
+                .map(|lease| (lease.asset(), lease))
+                .collect(),
+            io_leases: Default::default(),
+            history: History::default(),
+            reference_cache: Default::default(),
+        }
+    }
     pub fn from_saved_snapshot(snapshot: ProjectSnapshot) -> Result<Self> {
         let revision = crate::validation::revision(&snapshot.revision)?;
         snapshot.document.validate()?;
@@ -631,7 +654,7 @@ impl ProjectSession {
         Ok(Self {
             active_scene: snapshot.scene,
             document: snapshot.document,
-            current_content,
+            current_content: current_content.into(),
             revision,
             saved_revision: Some(revision),
             saved_content: Some(saved_content),
@@ -663,7 +686,7 @@ impl ProjectSession {
         Ok(Self {
             active_scene: document.default_scene,
             document: Arc::new(document),
-            current_content,
+            current_content: current_content.into(),
             revision,
             saved_revision,
             saved_content,
@@ -966,16 +989,16 @@ impl ProjectSession {
             }
         }
         if !adopted.is_empty() {
-            let clean = self.saved_content.as_ref() == Some(&self.current_content);
+            let clean = self.saved_content.as_ref() == Some(self.current_content());
             let mut document = (*self.document).clone();
             for asset in adopted {
                 self.live_payloads.remove(&asset.id);
                 document.assets.insert(asset.id, asset);
             }
             self.document = Arc::new(document);
-            self.current_content = ContentId::of(&self.document);
+            self.current_content = Default::default();
             if clean {
-                self.saved_content = Some(self.current_content.clone());
+                self.saved_content = Some(self.current_content().clone());
             }
         }
         let mut snapshot = self.snapshot();
@@ -1092,6 +1115,10 @@ impl ProjectSession {
     pub fn saved_revision(&self) -> Option<Revision> {
         self.saved_revision.map(Revision::from_u64)
     }
+    fn current_content(&self) -> &ContentId {
+        self.current_content
+            .get_or_init(|| ContentId::of(&self.document))
+    }
     pub fn is_dirty(&self) -> bool {
         // dirty compares the current content with
         // the content the last accepted save published — not the revision,
@@ -1099,7 +1126,7 @@ impl ProjectSession {
         // are dirty.
         match &self.saved_content {
             None => true,
-            Some(saved) => &self.current_content != saved,
+            Some(saved) => self.current_content() != saved,
         }
     }
     pub fn can_undo(&self) -> bool {
@@ -1135,7 +1162,7 @@ impl ProjectSession {
             .filter(|id| document.scenes.contains_key(id));
         self.document = Arc::new(document);
         self.active_scene = active;
-        self.current_content = receipt.content_id().clone();
+        self.current_content = receipt.content_id().clone().into();
         self.reference_cache = Default::default();
         self.mark_saved(receipt)
     }
@@ -1158,7 +1185,7 @@ impl ProjectSession {
         );
         if accept {
             self.saved_content = Some(receipt.content_id().clone());
-            if self.current_content == *receipt.content_id() {
+            if self.current_content() == receipt.content_id() {
                 self.live_payloads.clear();
             }
         }
@@ -1229,9 +1256,9 @@ impl ProjectSession {
         }
         self.document = Arc::new(document);
         self.repair_active_scene();
-        self.current_content = ContentId::of(&self.document);
+        self.current_content = Default::default();
         self.reconcile_live_payloads(&[]);
-        if self.saved_content.as_ref() == Some(&self.current_content) {
+        if self.saved_content.as_ref() == Some(self.current_content()) {
             self.live_payloads.clear();
         }
         true
@@ -2498,18 +2525,7 @@ impl ProjectSession {
                         .into_values()
                         .map(|mut node| {
                             node.id = remap[&node.id];
-                            remap_skin_joints(&mut node, &remap);
-                            if let NodeKind::Scope {
-                                children,
-                                parent_camera,
-                                ..
-                            } = &mut node.data
-                            {
-                                *children = children.iter().map(|id| remap[id]).collect();
-                                // an attached group's parent camera is a
-                                // node id and remaps like any other link.
-                                *parent_camera = parent_camera.map(|id| remap[&id]);
-                            }
+                            remap_links(&mut node, &remap);
                             (node.id, node)
                         })
                         .collect();
@@ -5781,7 +5797,7 @@ impl ProjectSession {
         self.document = Arc::new(document);
         self.repair_active_scene();
         self.revision = next;
-        self.current_content = ContentId::of(&self.document);
+        self.current_content = Default::default();
         self.reconcile_live_payloads(&staged_payloads);
         self.history.record(HistoryEntry::new(
             OperationLabel::of_edits(edits),
@@ -5946,7 +5962,7 @@ impl ProjectSession {
         self.document = Arc::new(document);
         self.repair_active_scene();
         self.revision = next;
-        self.current_content = ContentId::of(&self.document);
+        self.current_content = Default::default();
         self.reconcile_live_payloads(&entry.payloads);
         Ok(result)
     }
@@ -5963,7 +5979,7 @@ impl ProjectSession {
         self.document = Arc::new(document);
         self.repair_active_scene();
         self.revision = next;
-        self.current_content = ContentId::of(&self.document);
+        self.current_content = Default::default();
         self.reconcile_live_payloads(&entry.payloads);
         Ok(result)
     }
@@ -6385,9 +6401,20 @@ fn object_unit_at(
     Ok(object)
 }
 
-/// Remap the node ids a Skin points at through `ids`, leaving references
-/// outside the copied or moved set alone.
-fn remap_skin_joints(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
+/// Points every link of a copied node at the copies in `ids`. A link to a node
+/// that was not copied stays.
+fn remap_links(node: &mut Node, ids: &BTreeMap<NodeId, NodeId>) {
+    if let NodeKind::Scope {
+        children,
+        owned_object,
+        parent_camera,
+        ..
+    } = &mut node.data
+    {
+        for id in children.iter_mut().chain(owned_object).chain(parent_camera) {
+            *id = ids.get(id).copied().unwrap_or(*id);
+        }
+    }
     if let Some(skin) = &mut node.skin {
         for joint in &mut skin.joints {
             if let Some(mapped) = ids.get(joint) {
@@ -6462,17 +6489,7 @@ fn copy_subtree_with_map_at(
                 .get(id)
                 .ok_or_else(|| invalid("missing copied node id"))?;
             copy.edition = Revision::initial();
-            if let NodeKind::Scope { children, .. } = &mut copy.data {
-                *children = children.iter().map(|child| fresh[child]).collect();
-            }
-            if let NodeKind::Scope {
-                owned_object: Some(owner),
-                ..
-            } = &mut copy.data
-            {
-                *owner = fresh[owner];
-            }
-            remap_skin_joints(&mut copy, fresh);
+            remap_links(&mut copy, fresh);
             Ok(copy)
         })
         .collect()
@@ -6510,17 +6527,7 @@ fn copy_scene_subtree(
             let mut copy = node_value(document, scene, *id)?.clone();
             copy.id = fresh[id];
             copy.edition = Revision::initial();
-            if let NodeKind::Scope { children, .. } = &mut copy.data {
-                *children = children.iter().map(|child| fresh[child]).collect();
-            }
-            if let NodeKind::Scope {
-                owned_object: Some(owner),
-                ..
-            } = &mut copy.data
-            {
-                *owner = fresh[owner];
-            }
-            remap_skin_joints(&mut copy, &fresh);
+            remap_links(&mut copy, &fresh);
             Ok(copy)
         })
         .collect()
