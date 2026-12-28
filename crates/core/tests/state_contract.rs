@@ -54,27 +54,28 @@ fn test_core_expired_events_require_resync_and_snapshot_cursor_resumes() {
     assert_eq!(future.error.unwrap().code, ErrorCode::InvalidCursor);
 }
 #[test]
-fn test_core_request_limit_preserves_existing_replays_and_allows_reads() {
+fn test_core_request_limit_forgets_the_oldest_request_and_keeps_accepting_changes() {
     let mut core = CoreState::new(Limits {
-        request_records: 1,
+        request_records: 2,
         ..Limits::default()
     });
-    let first = set_threads(&mut core, "first", 2);
-    assert!(first.error.is_none());
-    let busy = set_threads(&mut core, "next", 4);
-    assert_eq!(busy.error.unwrap().code, ErrorCode::Busy);
-    // The recorded request still replays its original answer.
-    let replay = core.handle(request(
-        "first",
-        Method::RenderSetSettings,
-        json!({"settings":{"samples_per_pixel":null,"threads":2,"max_depth":null},"expected_settings_revision":"0"}),
-    ));
-    assert_eq!(replay, first);
-    assert!(
-        core.handle(request("state", Method::AppGetState, json!({})))
-            .error
-            .is_none()
-    );
+    for (id, threads) in [("first", 2), ("second", 3), ("third", 4)] {
+        let response = set_threads(&mut core, id, threads);
+        assert!(response.error.is_none(), "{id}: {response:?}");
+    }
+    let settings = |core: &mut CoreState, id: &str, threads: u32, revision: &str| {
+        core.handle(request(
+            id,
+            Method::RenderSetSettings,
+            json!({"settings":{"samples_per_pixel":null,"threads":threads,"max_depth":null},"expected_settings_revision":revision}),
+        ))
+    };
+    // The newest two still replay their answers instead of running again.
+    assert!(settings(&mut core, "second", 3, "1").error.is_none());
+    assert!(settings(&mut core, "third", 4, "2").error.is_none());
+    // The oldest is forgotten; the revision check stops a late resend.
+    let forgotten = settings(&mut core, "first", 2, "0");
+    assert_eq!(forgotten.error.unwrap().code, ErrorCode::RevisionConflict);
 }
 #[test]
 fn test_core_rejects_unknown_params_and_invalid_revisions() {

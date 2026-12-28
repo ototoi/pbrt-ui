@@ -70,6 +70,8 @@ pub struct CoreState {
     jobs: Vec<JobRecord>,
     job_indices: HashMap<JobId, usize>,
     requests: HashMap<String, (Vec<u8>, Response)>,
+    /// The ids in `requests`, oldest first.
+    request_order: VecDeque<String>,
     events: VecDeque<Event>,
     sequence: u64,
     ipr: ipr::Ipr,
@@ -173,6 +175,7 @@ impl CoreState {
             jobs: Vec::new(),
             job_indices: HashMap::new(),
             requests: HashMap::new(),
+            request_order: VecDeque::new(),
             events: VecDeque::new(),
             sequence: 0,
             ipr: ipr::Ipr::default(),
@@ -230,14 +233,7 @@ impl CoreState {
                 )))
             };
         }
-        let record = changing(&request.method);
-        if record && self.requests.len() >= self.limits.request_records {
-            return Err(Box::new(Response::err(
-                request.request_id.clone(),
-                ErrorPayload::new(ErrorCode::Busy, "session request record limit reached"),
-            )));
-        }
-        Ok((operation, record))
+        Ok((operation, changing(&request.method)))
     }
     pub fn handle(&mut self, request: Request) -> Response {
         let (operation, record) = match self.validate_request(&request) {
@@ -249,6 +245,12 @@ impl CoreState {
             Err(error) => Response::err(&request.request_id, error),
         };
         if record {
+            if self.requests.len() >= self.limits.request_records
+                && let Some(oldest) = self.request_order.pop_front()
+            {
+                self.requests.remove(&oldest);
+            }
+            self.request_order.push_back(request.request_id.clone());
             self.requests
                 .insert(request.request_id, (operation, response.clone()));
         }
