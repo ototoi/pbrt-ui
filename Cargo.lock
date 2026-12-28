@@ -6313,6 +6313,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scene-trace"
+version = "0.5.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "pollster 0.4.0",
+ "protocol",
+ "scene-parse",
+ "scene-view",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "scene-view"
 version = "0.5.0"
 dependencies = [
