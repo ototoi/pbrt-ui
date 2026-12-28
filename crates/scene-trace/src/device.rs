@@ -1,4 +1,5 @@
 //! The Vulkan device with ray queries.
+use std::sync::OnceLock;
 
 const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
 
@@ -24,16 +25,75 @@ impl Gpu {
         .map_err(|error| format!("cannot open the Path Trace device: {error}"))?;
         Ok(Self { device, queue })
     }
+
+    /// Run `work`, turning any wgpu error it raises into `Err`; wgpu would
+    /// otherwise end the process.
+    pub(crate) fn checked<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = work();
+        let validation = pollster::block_on(validation.pop());
+        let memory = pollster::block_on(memory.pop());
+        match memory.or(validation) {
+            Some(error) => Err(format!("Path Trace GPU error: {error}")),
+            None => result,
+        }
+    }
+
+    pub(crate) fn wait(&self) -> Result<(), String> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map(|_| ())
+            .map_err(|error| format!("Path Trace GPU wait failed: {error}"))
+    }
+
+    /// Submit `encoder`, then return what it left in `buffer`.
+    pub(crate) fn read(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+    ) -> Result<Vec<u8>, String> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene-trace-readback"),
+            size: buffer.size(),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
+        self.queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.wait()?;
+        receiver
+            .recv()
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("cannot read the image back: {error}"))?;
+        let bytes = staging
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("cannot read the image back: {error}"))?
+            .to_vec();
+        Ok(bytes)
+    }
 }
 
 /// The adapter to trace on. This never opens a device: the Intel UHD 620
 /// Vulkan driver kills the process in `request_device`.
 pub(crate) fn find_adapter() -> Result<wgpu::Adapter, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        // shortcut: wgpu also has DX12 and Metal ray queries; enable each
-        // once it has been tested on real hardware.
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    // One instance for the whole process: the NVIDIA driver cannot be loaded
+    // again after about 12 rounds of unloading it with the last instance.
+    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+    let instance = INSTANCE.get_or_init(|| {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            // shortcut: wgpu also has DX12 and Metal ray queries; enable each
+            // once it has been tested on real hardware.
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
     });
     let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     let candidates: Vec<_> = adapters

@@ -1,4 +1,5 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
+use crate::camera::cross;
 use protocol::geometry::{
     DrawRecord, GeometryManifest, MaterialRecord, MeshRecord, check_blob_header, read_f32x2_array,
     read_f32x3_array, read_indices,
@@ -291,14 +292,6 @@ fn normal_rows(m: &[f64; 16], reverse_orientation: bool) -> Option<[[f32; 4]; 3]
             }
         })
     }))
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
