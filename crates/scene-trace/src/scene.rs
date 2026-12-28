@@ -83,6 +83,13 @@ pub(crate) fn prepare(
         let packed = pack_mesh(&mut scene, record, blobs, capacity)?;
         mesh_of.insert(record.mesh_id, packed);
     }
+    // Meshes whose own normals the parser replaces with an estimate.
+    let declared: BTreeSet<_> = manifest
+        .meshes
+        .iter()
+        .filter(|mesh| mesh.declares_normals)
+        .map(|mesh| mesh.mesh_id)
+        .collect();
     let mut picks = BTreeSet::new();
     // What each material looks like; it is noted once.
     let mut materials = BTreeMap::new();
@@ -123,6 +130,19 @@ pub(crate) fn prepare(
         let (albedo, reflectance) = match material(manifest, record)? {
             Some((id, material)) if !record.interface => {
                 *materials.entry(id).or_insert_with(|| {
+                    let bumpy = material.parameters.iter().any(|p| {
+                        (p.matches("normalmap") || p.matches("displacement"))
+                            && p.texts.iter().any(|name| !name.is_empty())
+                    });
+                    if bumpy {
+                        scene.notes.push(TraceNote {
+                            pick_id: None,
+                            message: format!(
+                                "the bumps of material \"{}\" are not traced yet",
+                                material.implementation
+                            ),
+                        });
+                    }
                     diffuse(material, &mut scene.curves).unwrap_or_else(|reason| {
                         scene.notes.push(TraceNote {
                             pick_id: None,
@@ -150,6 +170,15 @@ pub(crate) fn prepare(
         if let Some(light) = &record.area_light {
             let limit = capacity.light_triangles;
             lights::add(&mut scene, &mut light_weights, record, light, limit);
+            let emission = scene.draws.last().and_then(|draw| draw.emission);
+            if declared.contains(&record.mesh_id) && emission.is_some_and(|e| !e.two_sided) {
+                scene.notes.push(TraceNote {
+                    pick_id: Some(record.pick_id),
+                    message: "the area light may shine to the wrong side: \
+                              its declared normals are not used"
+                        .into(),
+                });
+            }
         }
     }
     lights::finish(&mut scene, &light_weights);
@@ -162,20 +191,7 @@ pub(crate) fn prepare(
             });
         }
     }
-    // The parser leaves the normals of a flat mesh zero, and otherwise
-    // estimates them instead of passing on the declared ones.
-    let estimated = manifest.draws.iter().any(|draw| {
-        let mesh = mesh_of.get(&draw.mesh_id).copied().flatten();
-        matches!(draw.shape_type.as_str(), "trianglemesh" | "plymesh")
-            && mesh.is_some_and(|mesh| {
-                let range = scene.meshes[mesh];
-                let first = range.first_vertex as usize;
-                scene.vertices[first..first + range.vertex_count as usize]
-                    .iter()
-                    .any(|vertex| vertex.normal != [0.; 3])
-            })
-    });
-    if estimated {
+    if !declared.is_empty() {
         scene.notes.push(TraceNote {
             pick_id: None,
             message: "declared vertex normals are estimated from the shape".into(),
@@ -416,6 +432,7 @@ pub(crate) mod tests {
             uv: None,
             origin_f64: [0.; 3],
             bounds: bounds.clone(),
+            declares_normals: false,
         });
         manifest.draws.push(DrawRecord {
             mesh_id: 40,

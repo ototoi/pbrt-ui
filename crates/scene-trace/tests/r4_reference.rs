@@ -57,6 +57,9 @@ fn the_picture_matches_r4() {
         "spectra-1",
         "clamp-5",
         "placed-5",
+        "quadric-power-1",
+        "loopsubdiv-1",
+        "ground-1",
     ] {
         let expected = image::open(reference(&format!("{scene}.exr")))
             .unwrap()

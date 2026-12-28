@@ -59,6 +59,7 @@ fn foreground_geometry_wins_depth_and_pick_independently_of_draw_order() {
             min: [-1., -1., 0.],
             max: [1., 1., 0.],
         },
+        declares_normals: false,
     });
     for (id, z) in [(1, 0.), (2, -2.)] {
         manifest.draws.push(DrawRecord {

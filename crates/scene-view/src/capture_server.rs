@@ -434,6 +434,7 @@ mod tests {
                 min: [0.; 3],
                 max: [0.; 3],
             },
+            declares_normals: false,
         });
         let before = vec![0u8; 8192];
         let mut after = before.clone();

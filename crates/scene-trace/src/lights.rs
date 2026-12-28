@@ -1,10 +1,14 @@
 //! Area lights: what each shape emits, and one table to choose a triangle
 //! from all of them.
 use crate::camera::cross;
-use crate::scene::{Draw, PreparedScene, TraceNote, columns, dot};
+use crate::scene::{PreparedScene, TraceNote, columns, dot};
 use crate::spectra::{Curves, Spectrum};
 use protocol::geometry::{AreaLightRecord, DrawRecord, PreviewParameter};
 use std::f64::consts::PI;
+
+const IDENTITY: [f64; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
 
 /// Triangles scene-parse makes of one `bilinearmesh` patch.
 const PATCH_TRIANGLES: u32 = 128;
@@ -83,13 +87,21 @@ pub(crate) fn add(
         note("the area light's power assumes a mesh of triangles or a single patch".into());
     }
     let areas: Vec<_> = (0..triangles)
-        .map(|primitive| world_area(scene, &draw, primitive))
+        .map(|primitive| triangle_area(scene, draw.mesh, &draw.world_from_object, primitive))
         .collect();
     let mut factor = number("scale").unwrap_or(1.).max(0.);
     if let Some(power) = power {
         factor *= power / (PI * faces);
         if !per_triangle {
-            factor /= areas.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+            // pbrt takes the area of a quadric before the transform.
+            let area: f64 = if quadric {
+                (0..triangles)
+                    .map(|primitive| triangle_area(scene, draw.mesh, &IDENTITY, primitive))
+                    .sum()
+            } else {
+                areas.iter().sum()
+            };
+            factor /= area.max(f64::MIN_POSITIVE);
         }
     }
     radiance = radiance.scaled(factor);
@@ -100,13 +112,18 @@ pub(crate) fn add(
         return;
     }
     // The normal's rows turn over under a mirror, which is right for pbrt's
-    // quadrics; its meshes keep shining to the side they were made on.
+    // quadrics; its meshes keep shining to the side they were made on. That
+    // is the back for `loopsubdiv`, whose computed normals point there.
     let [x, y, z] = columns(&draw.world_from_object);
     let mirrored = dot(x, cross(y, z)) < 0.;
     scene.draws[index].emission = Some(Emission {
         radiance,
         two_sided,
-        side: if mirrored && !quadric { -1. } else { 1. },
+        side: if (mirrored && !quadric) != (kind == "loopsubdiv") {
+            -1.
+        } else {
+            1.
+        },
         // `finish` divides by the sum of the weights.
         area_pdf: brightness as f32,
         per_triangle,
@@ -150,14 +167,14 @@ fn is_true(parameter: &PreviewParameter) -> bool {
         || parameter.texts.first().is_some_and(|v| v == "true")
 }
 
-fn world_area(scene: &PreparedScene, draw: &Draw, primitive: u32) -> f64 {
-    let mesh = scene.meshes[draw.mesh];
+fn triangle_area(scene: &PreparedScene, mesh: usize, transform: &[f64; 16], primitive: u32) -> f64 {
+    let mesh = scene.meshes[mesh];
     let first = (mesh.first_index + 3 * primitive) as usize;
     let [a, b, c] = std::array::from_fn(|corner| {
         let vertex = mesh.first_vertex + scene.indices[first + corner];
         scene.vertices[vertex as usize].position.map(f64::from)
     });
-    let [x, y, z] = columns(&draw.world_from_object);
+    let [x, y, z] = columns(transform);
     let edge = |to: [f64; 3]| -> [f64; 3] {
         let d: [f64; 3] = std::array::from_fn(|i| to[i] - a[i]);
         std::array::from_fn(|i| x[i] * d[0] + y[i] * d[1] + z[i] * d[2])
@@ -279,7 +296,12 @@ mod tests {
             for (chosen, triangle) in probabilities(&table).iter().zip(&scene.light_triangles) {
                 let draw = &scene.draws[triangle.draw as usize];
                 let emission = draw.emission.unwrap();
-                let area = world_area(&scene, draw, triangle.primitive);
+                let area = triangle_area(
+                    &scene,
+                    draw.mesh,
+                    &draw.world_from_object,
+                    triangle.primitive,
+                );
                 let density = f64::from(emission.area_pdf);
                 let density = if emission.per_triangle {
                     density / area
@@ -294,20 +316,24 @@ mod tests {
     }
 
     #[test]
-    fn power_uses_the_world_area_and_both_sides() {
-        let power = 8. * PI * PI;
-        let scene = prepared(&format!(
-            "Scale 2 2 1\n{}",
-            light(
-                &format!("\"float power\" {power} \"bool twosided\" true"),
-                "Shape \"disk\""
-            )
-        ));
-        let emission = only(&scene);
-        let luminance = scene.curves.luminance(&emission.radiance);
-        assert!((luminance - 1.).abs() < 5e-3, "{luminance}");
-        assert!(emission.two_sided && !emission.per_triangle);
-        assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+    fn power_divides_by_the_area_pbrt_uses_and_both_sides() {
+        let patch = "Shape \"bilinearmesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0 1 1 0]";
+        // pbrt takes a quadric's area before the transform, a patch's after.
+        for (shape, area) in [("Shape \"disk\"", PI), (patch, 4.)] {
+            let power = 2. * PI * area;
+            let scene = prepared(&format!(
+                "Scale 2 2 1\n{}",
+                light(
+                    &format!("\"float power\" {power} \"bool twosided\" true"),
+                    shape
+                )
+            ));
+            let emission = only(&scene);
+            let luminance = scene.curves.luminance(&emission.radiance);
+            assert!((luminance - 1.).abs() < 5e-3, "{shape}: {luminance}");
+            assert!(emission.two_sided && !emission.per_triangle);
+            assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+        }
     }
 
     #[test]
@@ -334,7 +360,10 @@ mod tests {
     #[test]
     fn a_mirrored_light_shines_where_pbrt_says() {
         let disk = "Shape \"disk\"";
-        // pbrt keeps a mesh's side under a mirror, but swaps a quadric's.
+        let subdivided = QUAD.replace("trianglemesh", "loopsubdiv");
+        let subdivided = subdivided.as_str();
+        // pbrt keeps a mesh's side under a mirror, but swaps a quadric's. The
+        // normals it gives a subdivided surface point to the back.
         for (transform, shape, expected) in [
             ("", QUAD, 1.),
             ("Scale -1 1 1", QUAD, 1.),
@@ -345,6 +374,9 @@ mod tests {
             ("Scale -1 1 1", disk, -1.),
             ("Scale 1 1 -1", disk, 1.),
             ("ReverseOrientation", disk, -1.),
+            ("", subdivided, -1.),
+            ("Scale -1 1 1", subdivided, -1.),
+            ("ReverseOrientation", subdivided, 1.),
         ] {
             let scene = prepared(&format!("{transform}\n{}", light("", shape)));
             assert_eq!(facing(&scene), expected, "{transform} {shape}");
@@ -391,15 +423,40 @@ mod tests {
     }
 
     #[test]
-    fn estimated_normals_are_noted_once() {
-        let normals = QUAD.replace("\n", " \"normal N\" [0 0 1 0 0 1 0 0 1 0 0 1]\n");
-        let scene = prepared(&format!("{normals}{normals}{QUAD}Shape \"sphere\""));
-        assert_eq!(scene.notes.len(), 1, "{:?}", scene.notes);
-        assert!(
-            prepared(&format!("{QUAD}Shape \"sphere\""))
-                .notes
-                .is_empty()
-        );
+    fn declared_normals_are_noted_once_and_on_every_one_sided_light() {
+        const N: &str = "\"normal N\" [0 0 1 0 0 1 0 0 1 0 0 1]";
+        let patch = "Shape \"bilinearmesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0 1 1 0]";
+        for plain in [QUAD.trim_end(), patch] {
+            let normals = format!("{plain} {N}\n");
+            let scene = prepared(&format!("{normals}{normals}{plain}\nShape \"sphere\""));
+            assert_eq!(scene.notes.len(), 1, "{:?}", scene.notes);
+            assert!(prepared(plain).notes.is_empty());
+
+            let scene = prepared(&light("", &normals));
+            assert_eq!(scene.notes.len(), 2, "{:?}", scene.notes);
+            assert_eq!(scene.notes[0].pick_id, Some(scene.draws[0].pick_id));
+            assert!(scene.notes[0].message.contains("side"));
+            let scene = prepared(&light("\"bool twosided\" true", &normals));
+            assert_eq!(scene.notes.len(), 1, "{:?}", scene.notes);
+            assert!(prepared(&light("", plain)).notes.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_materials_bumps_are_noted_once() {
+        for bumps in [
+            "\"string normalmap\" \"n.png\"",
+            "\"texture displacement\" \"bumps\"",
+        ] {
+            let texture = "Texture \"bumps\" \"float\" \"constant\" \"float value\" 1\n";
+            let scene = prepared(&format!(
+                "{texture}Material \"diffuse\" {bumps}\n{QUAD}{QUAD}"
+            ));
+            assert_eq!(scene.notes.len(), 1, "{bumps}: {:?}", scene.notes);
+            assert!(scene.notes[0].message.contains("bumps"));
+        }
+        let plain = format!("Material \"diffuse\" \"string normalmap\" \"\"\n{QUAD}");
+        assert!(prepared(&plain).notes.is_empty());
     }
 
     #[test]

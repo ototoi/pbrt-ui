@@ -119,6 +119,9 @@ pub struct MeshRecord {
     pub origin_f64: [f64; 3],
     /// World-space union of this mesh's placements at the first supported time.
     pub bounds: Bounds,
+    /// The shape declares vertex normals, which `normals` only estimates.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub declares_normals: bool,
 }
 
 /// One drawable instance of a mesh. `pick_id` 0 is background and never assigned.
