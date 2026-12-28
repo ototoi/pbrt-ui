@@ -232,13 +232,16 @@ fn serve(listener: UnixListener, core: CoreHandle, stop: Arc<AtomicBool>) {
                 };
                 let handle = core.clone();
                 let stopping = stop.clone();
-                let thread = thread::spawn(move || connection(owned, handle, stopping));
+                let Ok(thread) =
+                    thread::Builder::new().spawn(move || connection(owned, handle, stopping))
+                else {
+                    continue;
+                };
                 connections.push(Connection { stream, thread });
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10))
-            }
-            Err(_) => break,
+            // Nobody is waiting, or accept failed for now (such as no free
+            // file descriptor): try again either way.
+            Err(_) => thread::sleep(Duration::from_millis(10)),
         }
     }
     // Let connections finish writing an in-flight response (the `app.quit`

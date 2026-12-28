@@ -153,8 +153,11 @@ impl Display {
                         continue;
                     }
                     if job["kind"] == "ipr" {
-                        // Only the current preview job's frames display; stale previews are reaped core-side.
-                        if job["job_id"] != self.last_state["ipr"]["active_job_id"] {
+                        // The current preview job's frames display, and the last finished
+                        // image; stale previews are reaped core-side.
+                        if job["job_id"] != self.last_state["ipr"]["active_job_id"]
+                            && job["state"] != "succeeded"
+                        {
                             continue;
                         }
                         if let Some(id) = job["artifacts"].as_array().and_then(|ids| ids.last()) {

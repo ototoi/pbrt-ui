@@ -54,7 +54,8 @@ struct Lobe {
     texture: vec4<f32>,
     // Packed texture programs (0 = none): reflectance, spec u, spec v, coat u.
     programs_a: vec4<u32>,
-    // Coat v, mix amount, then a mix's two child lobes (indices).
+    // Coat v, mix amount, then a mix's two child lobes (indices). An emitter's
+    // w is the lobe of the side that does not emit.
     programs_b: vec4<u32>,
     // x: LOBE_* bits.
     flags: vec4<u32>,

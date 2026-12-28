@@ -151,7 +151,7 @@ fn animated_glass_sorts_at_the_start_pose() {
     assert_eq!(center(&frame).1, fixed_id);
 }
 
-/// Only the first MAX_APPEARANCES (128) lobes reach the GPU; glass beyond
+/// Only the first LIT_MAX_APPEARANCES lobes reach the GPU; glass beyond
 /// them keeps the opaque default shading instead of turning black
 /// (review #266).
 #[test]
@@ -159,9 +159,10 @@ fn animated_glass_sorts_at_the_start_pose() {
 fn glass_beyond_the_appearance_limit_is_not_black() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let mut source = HEADER.to_string();
-    for i in 0..128 {
+    let limit = scene_view::preview::LIT_MAX_APPEARANCES;
+    for i in 0..limit {
         // Distinct materials on tiny quads out of view.
-        let shade = i as f64 / 128.;
+        let shade = i as f64 / limit as f64;
         source += &format!(
             "AttributeBegin\nMaterial \"diffuse\" \"rgb reflectance\" [{shade} 0.5 0.5]\nTranslate 50 {i} 0\n{}AttributeEnd\n",
             quad(0., 0.01)

@@ -62,6 +62,9 @@ pbrt-ui-ctl --endpoint /path/control.sock quit --discard-unsaved
 Responses have both count and byte limits. Follow `next_offset` / `next_cursor` to page through
 them.
 
+A change sent again with the same `request_id` gets its first answer and does not run twice. The
+host remembers the last 100,000 changes; an older one runs as a new request.
+
 ### Projects
 
 - **`project new`** (`project.create`; also New Project… in the app and MCP `project_create`)
@@ -72,6 +75,9 @@ them.
   - The Create menu orients its presets to match.
 - **PBRT import:** a Z-up or right-handed PBRT import infers the coordinate system from the
   render camera. It reports the result in the import diagnostics and the Scene inspector.
+- **Import diagnostics:** the result of an import job lists at most the first 1,000
+  `diagnostics` (and at most 1 MiB of them). `diagnostics_total` and `warnings_total` count all
+  of them.
 - **Closing a scene:** `project close-scene` closes the scene and keeps your edits and the
   undo history. `project open-scene ID` opens it again.
   - Render, export and node queries need an open scene.
