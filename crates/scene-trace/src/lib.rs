@@ -1,6 +1,9 @@
 //! A path tracer on GPU ray queries, matching pbrt's own materials. It shares
 //! only the `protocol` scene package with `scene-view`.
 mod device;
+mod scene;
+
+pub use scene::TraceNote;
 
 pub struct TraceRenderer {
     gpu: device::Gpu,
