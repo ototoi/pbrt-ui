@@ -10,8 +10,8 @@ const IDENTITY: [f64; 16] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
 ];
 
-/// Triangles scene-parse makes of one `bilinearmesh` patch.
-const PATCH_TRIANGLES: u32 = 128;
+/// Vertices scene-parse makes of one `bilinearmesh` patch: flat, or bent.
+const PATCH_VERTICES: [u32; 2] = [4, 81];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Emission {
@@ -82,7 +82,9 @@ pub(crate) fn add(
     // pbrt makes a light of every triangle, and gives each one the power.
     let per_triangle = power.is_some() && !quadric && !is_curve && kind != "bilinearmesh";
     if power.is_some()
-        && (kind == "plymesh" || (kind == "bilinearmesh" && triangles > PATCH_TRIANGLES))
+        && (kind == "plymesh"
+            || (kind == "bilinearmesh"
+                && !PATCH_VERTICES.contains(&scene.meshes[draw.mesh].vertex_count)))
     {
         note("the area light's power assumes a mesh of triangles or a single patch".into());
     }
@@ -349,10 +351,14 @@ mod tests {
     fn power_shared_in_an_unknown_way_is_noted() {
         let patch = "\"point3 P\" [0 0 0 1 0 0 0 1 0 1 1 0";
         let one = format!("Shape \"bilinearmesh\" {patch}]");
+        let bent = one.replace("1 1 0]", "1 1 1]");
         let two = format!(
             "Shape \"bilinearmesh\" {patch} 2 0 0 2 1 0] \"integer indices\" [0 1 2 3 1 4 3 5]"
         );
-        assert!(prepared(&light("\"float power\" 1", &one)).notes.is_empty());
+        for single in [&one, &bent] {
+            let scene = prepared(&light("\"float power\" 1", single));
+            assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+        }
         assert_eq!(prepared(&light("\"float power\" 1", &two)).notes.len(), 1);
         assert!(prepared(&light("", &two)).notes.is_empty());
     }
