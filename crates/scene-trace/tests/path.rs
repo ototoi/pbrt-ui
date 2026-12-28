@@ -208,6 +208,30 @@ fn a_scene_far_from_the_origin_has_no_shadow_acne() {
     }
 }
 
+/// The ground has no extent along its normal, so only its other coordinates
+/// tell how far off a hit can be.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_large_flat_ground_does_not_shadow_itself() {
+    let light = "AttributeBegin\nAreaLightSource \"diffuse\"\nShape \"trianglemesh\" \
+\"point3 P\" [-.5 2 -.5  .5 2 -.5  .5 2 .5  -.5 2 .5] \"integer indices\" [0 1 2 0 2 3]\nAttributeEnd\n";
+    let picture = |half_side: f64| {
+        let h = half_side;
+        let world = format!(
+            "{light}Shape \"trianglemesh\" \"point3 P\" [-{h} 0 {h}  {h} 0 {h}  {h} 0 -{h}  -{h} 0 -{h}] \
+\"integer indices\" [0 1 2 0 2 3]\n"
+        );
+        // Far enough aside that light arrives at a slant.
+        let view = camera([0., 1., 4.], [0., 0., 2.6], 10.);
+        average(&depth(1), &world, &view, 1024)
+    };
+    let expected = picture(3.);
+    for half_side in [20., 1e3, 1e5] {
+        let actual = picture(half_side);
+        assert_grey(actual, expected[1], 0.02, &format!("ground {half_side}"));
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn changing_the_view_or_scene_restarts() {

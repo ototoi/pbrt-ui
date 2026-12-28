@@ -100,13 +100,14 @@ fn surface(draw: u32, primitive: u32, weights: vec3<f32>) -> Surface {
     let absolute = transpose(mat3x3(abs(rows[0].xyz), abs(rows[1].xyz), abs(rows[2].xyz)));
     let offset = vec3(rows[0].w, rows[1].w, rows[2].w);
     let object = weights.x * a + weights.y * b + weights.z * c;
-    let extent = max(abs(a), max(abs(b), abs(c)));
+    let extent = largest(max(abs(a), max(abs(b), abs(c))));
     var out: Surface;
     out.position = linear * object + offset;
     // The rounding of the point itself, and of the ray the GPU takes into
-    // object space to find it.
+    // object space to find it: that ray misses by the largest coordinate's
+    // rounding along every axis, also across a flat triangle.
     out.error = 6.0 * HALF_ULP * (absolute * abs(object) + abs(offset))
-        + 8.0 * HALF_ULP * (absolute * extent);
+        + 8.0 * HALF_ULP * (absolute * vec3(extent));
     out.area = 0.5 * length(cross(linear * (b - a), linear * (c - a)));
     out.geometric = flat_normal(draw, v);
     out.shading = smooth_normal(draw, v, weights);
