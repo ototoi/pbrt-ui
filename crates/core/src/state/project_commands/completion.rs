@@ -51,14 +51,21 @@ impl CoreState {
                     skins,
                     base_world,
                 }) => {
-                    let _ = reply.send(self.finish_preview_update(
+                    let started = std::time::Instant::now();
+                    let update = self.finish_preview_update(
                         &request,
                         preview,
                         previous_resources.as_deref(),
                         snapshot,
                         skins,
                         base_world,
-                    ));
+                    );
+                    crate::preview_timing::record_method("update_finish", started);
+                    let _ = reply.send(update);
+                }
+                Ok(IoOutput::PreviewRetargeted { base, manifest }) => {
+                    let _ = reply
+                        .send(self.finish_retargeted_preview(&request, base, *manifest, snapshot));
                 }
                 Ok(_) => {
                     let _ = reply.send(Err(
@@ -601,6 +608,7 @@ impl CoreState {
                         asset_root,
                         staging_owner,
                         mesh_bounds: Default::default(),
+                        evaluated: Default::default(),
                     });
                     Ok(
                         json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report.map(|report| with_diagnostics(json!({}), &report.diagnostics))}),

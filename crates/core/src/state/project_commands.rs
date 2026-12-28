@@ -10,6 +10,7 @@ mod instance_rest;
 mod material_preview;
 pub(crate) mod preview_task;
 mod preview_transforms;
+pub(crate) use preview_transforms::transform_only;
 mod queries;
 mod resource_graph;
 mod scene_graph;
@@ -119,6 +120,9 @@ pub(crate) enum Work {
         snapshot: ProjectSnapshot,
         geometry_cache: Option<std::sync::Arc<std::sync::Mutex<scene_parse::GeometryCache>>>,
         stored_blobs: std::collections::BTreeMap<String, u64>,
+        /// The last full build; a snapshot that only moves nodes answers
+        /// `IoOutput::PreviewRetargeted` from it.
+        base: Option<Arc<crate::preview_retarget::PreviewBase>>,
     },
 }
 pub(crate) enum AddImportKind {
@@ -155,6 +159,11 @@ pub(crate) enum IoOutput {
         preview: scene_parse::ResolvedPreview,
         skins: BTreeMap<u64, crate::preview_update::PreparedSkin>,
         base_world: BTreeMap<project::NodeId, project::math::Mat4>,
+    },
+    /// The base's manifest with the moved draws and lights.
+    PreviewRetargeted {
+        base: Arc<crate::preview_retarget::PreviewBase>,
+        manifest: Box<protocol::geometry::GeometryManifest>,
     },
     CaptureReady,
     ArrayPrepared {
@@ -217,6 +226,8 @@ pub(crate) struct ActiveProject {
     staging_owner: Option<Arc<project::Stage>>,
     /// Mesh bounds by content hash, so repeated drops decode a mesh once.
     mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
+    /// The active scene's evaluation for Hierarchy and Inspector queries.
+    evaluated: std::cell::RefCell<project_commands::scene_graph::EvaluatedCache>,
 }
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Pending {

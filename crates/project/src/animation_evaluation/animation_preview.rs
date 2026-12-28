@@ -228,7 +228,8 @@ pub fn apply_bounds_to_preview(
     manifest.bounds = draws_world_bounds(&manifest.draws);
 }
 
-fn placed_bounds(bounds: &protocol::Bounds, matrix: &[f64; 16]) -> protocol::Bounds {
+/// World bounds of object-space `bounds` placed by a row-major `matrix`.
+pub fn placed_bounds(bounds: &protocol::Bounds, matrix: &[f64; 16]) -> protocol::Bounds {
     let mut out = protocol::Bounds {
         min: [f64::INFINITY; 3],
         max: [f64::NEG_INFINITY; 3],
@@ -263,7 +264,8 @@ fn placed_bounds(bounds: &protocol::Bounds, matrix: &[f64; 16]) -> protocol::Bou
     out
 }
 
-fn draws_world_bounds(draws: &[protocol::geometry::DrawRecord]) -> Option<protocol::Bounds> {
+/// The union of every draw's world bounds.
+pub fn draws_world_bounds(draws: &[protocol::geometry::DrawRecord]) -> Option<protocol::Bounds> {
     let mut iter = draws.iter().filter_map(|d| d.bounds.clone());
     let first = iter.next()?;
     Some(iter.fold(first, |a, b| a.union(&b)))

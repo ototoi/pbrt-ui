@@ -81,7 +81,7 @@ impl ServiceConfig {
                     .map_err(fail)?,
             ),
             geometry_cache: Arc::new(std::sync::Mutex::new(scene_parse::GeometryCache::new(
-                256 * 1024 * 1024,
+                1024 * 1024 * 1024,
             ))),
             capture_daemon: Arc::new(std::sync::Mutex::new(None)),
             project_directories: Default::default(),

@@ -230,13 +230,34 @@ pub(super) fn parents(view: &SceneView) -> BTreeMap<NodeId, NodeId> {
     parents
 }
 
-fn evaluated(view: &SceneView) -> Result<EvaluatedScene, ErrorPayload> {
-    project::evaluate(view).map_err(|error| invalid(error.to_string()))
+/// The last evaluated scene. The document is held weakly, so an edit frees
+/// the old one and a reused address cannot match.
+pub(crate) type EvaluatedCache = Option<(
+    std::sync::Weak<project::ProjectDocument>,
+    project::SceneId,
+    Arc<EvaluatedScene>,
+)>;
+
+fn evaluated(
+    active: &ActiveProject,
+    view: &SceneView,
+) -> Result<Arc<EvaluatedScene>, ErrorPayload> {
+    let document = active.session.shared_document();
+    let mut cache = active.evaluated.borrow_mut();
+    if let Some((cached, scene, evaluated)) = &*cache
+        && *scene == view.scene.id
+        && std::ptr::eq(cached.as_ptr(), Arc::as_ptr(document))
+    {
+        return Ok(evaluated.clone());
+    }
+    let evaluated = Arc::new(project::evaluate(view).map_err(|error| invalid(error.to_string()))?);
+    *cache = Some((Arc::downgrade(document), view.scene.id, evaluated.clone()));
+    Ok(evaluated)
 }
 
 pub(super) struct Components<'a> {
     view: SceneView<'a>,
-    evaluated: EvaluatedScene,
+    evaluated: Arc<EvaluatedScene>,
     parents: BTreeMap<NodeId, NodeId>,
     /// Where `Assets/` lives on disk: plymesh statistics read the PLY
     /// header. None leaves them null.
@@ -244,9 +265,9 @@ pub(super) struct Components<'a> {
 }
 
 impl<'a> Components<'a> {
-    pub(super) fn new(view: SceneView<'a>) -> Result<Self, ErrorPayload> {
+    pub(super) fn new(active: &ActiveProject, view: SceneView<'a>) -> Result<Self, ErrorPayload> {
         Ok(Self {
-            evaluated: evaluated(&view)?,
+            evaluated: evaluated(active, &view)?,
             parents: parents(&view),
             view,
             asset_root: None,

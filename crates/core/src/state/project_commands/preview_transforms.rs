@@ -292,61 +292,116 @@ fn delta_pair(
 /// run under new node ids, take the fast path. Anything else that differs
 /// (parameters, resources, definition nodes, other nodes, …) is a full
 /// rebuild; a camera pose counts as a transform.
-pub(super) fn transform_only(
+pub(crate) fn transform_only(
     base: &project::ProjectDocument,
     current: &project::ProjectDocument,
 ) -> bool {
-    let mut probe = base.clone();
-    let mut current = current.clone();
-    for document in [&mut probe, &mut current] {
-        for scene in document.scenes.values_mut() {
-            let scene = std::sync::Arc::make_mut(scene);
-            scene.nodes.retain(|_, node| !is_transform(node));
-        }
+    // Compared in place: a large scene is slower to clone than to evaluate.
+    // The patterns name every field, so a new one has to be decided here.
+    let project::ProjectDocument {
+        id,
+        title,
+        default_scene,
+        scenes,
+        resources,
+        definition_nodes,
+        assets,
+        folders,
+        imports,
+    } = base;
+    *id == current.id
+        && *title == current.title
+        && *default_scene == current.default_scene
+        && *folders == current.folders
+        && *resources == current.resources
+        && *assets == current.assets
+        && *imports == current.imports
+        && scenes.len() == current.scenes.len()
+        && scenes
+            .iter()
+            .zip(&current.scenes)
+            .all(|((a_id, a), (b_id, b))| {
+                a_id == b_id && (std::sync::Arc::ptr_eq(a, b) || scene_transform_only(a, b))
+            })
+        && *definition_nodes == current.definition_nodes
+}
+
+fn scene_transform_only(base: &project::SceneDocument, current: &project::SceneDocument) -> bool {
+    let project::SceneDocument {
+        id,
+        label,
+        location,
+        options,
+        render_camera,
+        coordinate_system,
+        world,
+        nodes,
+    } = base;
+    // Everything but the transform nodes, in order.
+    fn kept<'a>(
+        scene: &'a project::SceneDocument,
+        ids: &'a [project::NodeId],
+    ) -> impl Iterator<Item = &'a project::NodeId> {
+        ids.iter()
+            .filter(|id| scene.nodes.get(id).is_some_and(|node| !is_transform(node)))
     }
-    for document in [&mut probe, &mut current] {
-        for scene in document.scenes.values_mut() {
-            let scene = std::sync::Arc::make_mut(scene);
-            let kept: std::collections::BTreeSet<_> = scene.nodes.keys().copied().collect();
-            scene.options.retain(|id| kept.contains(id));
-            for node in scene.nodes.values_mut() {
-                if let project::NodeKind::Scope { children, .. } = &mut node.data {
-                    children.retain(|id| kept.contains(id));
-                }
-            }
+    let same_node = |a: &project::Node, b: &project::Node| {
+        if a == b {
+            return true;
         }
-    }
-    for (scene_id, scene) in probe.scenes.iter_mut() {
-        let Some(current_scene) = current.scenes.get(scene_id) else {
-            continue;
-        };
-        let scene = std::sync::Arc::make_mut(scene);
-        for (node_id, node) in scene.nodes.iter_mut() {
-            if let Some(current_node) = current_scene.nodes.get(node_id) {
-                node.label = current_node.label.clone();
-                node.edition = current_node.edition.clone();
-                // a camera's pose is its transform (the camera gizmo's
-                // `set_local_matrix` rewrites it); dependents of the
-                // "camera" coordinate system surface as changed nodes below.
-                if let (
-                    project::NodeKind::Entity {
-                        entity: project::EntityKind::Camera,
-                        pose,
-                        ..
-                    },
-                    project::NodeKind::Entity {
-                        entity: project::EntityKind::Camera,
-                        pose: current_pose,
-                        ..
-                    },
-                ) = (&mut node.data, &current_node.data)
-                {
-                    *pose = *current_pose;
-                }
-            }
+        let mut a = a.clone();
+        a.label.clone_from(&b.label);
+        a.edition.clone_from(&b.edition);
+        // An authoring hint for the matrix the transform nodes hold.
+        a.base_trs.clone_from(&b.base_trs);
+        match (&mut a.data, &b.data) {
+            (
+                project::NodeKind::Scope { children, .. },
+                project::NodeKind::Scope {
+                    children: others, ..
+                },
+            ) if kept(base, children).eq(kept(current, others)) => children.clone_from(others),
+            // a camera's pose is its transform (the camera gizmo's
+            // `set_local_matrix` rewrites it); dependents of the
+            // "camera" coordinate system surface as changed nodes in the caller.
+            (
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    pose,
+                    ..
+                },
+                project::NodeKind::Entity {
+                    entity: project::EntityKind::Camera,
+                    pose: other,
+                    ..
+                },
+            ) => *pose = *other,
+            _ => {}
         }
-    }
-    probe == current
+        a == *b
+    };
+    *id == current.id
+        && *label == current.label
+        && *location == current.location
+        && *render_camera == current.render_camera
+        && *coordinate_system == current.coordinate_system
+        && *world == current.world
+        && kept(base, options).eq(kept(current, &current.options))
+        && nodes
+            .values()
+            .filter(|node| !is_transform(node))
+            .map(Some)
+            .chain(std::iter::repeat(None))
+            .zip(
+                current
+                    .nodes
+                    .values()
+                    .filter(|node| !is_transform(node))
+                    .map(Some)
+                    .chain(std::iter::repeat(None)),
+            )
+            .take_while(|(a, b)| a.is_some() || b.is_some())
+            .all(|(a, b)| a.zip(b).is_some_and(|(a, b)| same_node(a, b)))
 }
 
 fn is_transform(node: &project::Node) -> bool {
