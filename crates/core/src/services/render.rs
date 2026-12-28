@@ -102,6 +102,10 @@ pub(super) fn execute(
                     })
                 });
             let process = run_process(command, &work.task, &log);
+            if view.is_some() {
+                // A copy of the whole export, one per view.
+                let _ = fs::remove_file(&root);
+            }
             stopped.store(true, std::sync::atomic::Ordering::Release);
             if let Some(monitor) = monitor {
                 let _ = monitor.join();
