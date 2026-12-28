@@ -3,6 +3,7 @@
 mod accel;
 mod camera;
 mod device;
+mod lights;
 mod scene;
 mod spectra;
 
@@ -246,6 +247,7 @@ fn capacity(limits: &wgpu::Limits) -> Capacity {
         indices: elements(4),
         triangles_per_mesh: limits.max_blas_primitive_count.into(),
         draws: elements(std::mem::size_of::<GpuDraw>()).min(limits.max_tlas_instance_count.into()),
+        light_triangles: elements(std::mem::size_of::<lights::LightTriangle>()),
     }
 }
 

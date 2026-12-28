@@ -90,6 +90,11 @@ impl Curves {
         }
     }
 
+    /// D65 with a luminance of 1: pbrt's light without an `L`.
+    pub(crate) fn white() -> Spectrum {
+        Spectrum::curve(D65, 1. / CIE_Y_INTEGRAL)
+    }
+
     /// A light's `L`, or pbrt's default without one. As in pbrt, its luminance
     /// is 1 unless an RGB says otherwise.
     pub(crate) fn illuminant(
@@ -97,7 +102,7 @@ impl Curves {
         parameter: Option<&PreviewParameter>,
     ) -> Result<Spectrum, String> {
         let Some(parameter) = parameter else {
-            return Ok(Spectrum::curve(D65, 1. / CIE_Y_INTEGRAL));
+            return Ok(Self::white());
         };
         check(parameter)?;
         if parameter.value_type == "rgb" {
@@ -137,6 +142,19 @@ impl Curves {
         (0..SAMPLES)
             .map(|i| self.value(spectrum, i) * f64::from(self.samples[Y][i]))
             .sum()
+    }
+
+    /// The linear sRGB of a reflectance under D65.
+    pub(crate) fn color(&self, reflectance: &Spectrum) -> [f32; 3] {
+        let light = &self.samples[D65 as usize];
+        srgb_from_xyz(std::array::from_fn(|axis| {
+            let matching = &self.samples[2 + axis];
+            (0..SAMPLES)
+                .map(|i| self.value(reflectance, i) * f64::from(light[i] * matching[i]))
+                .sum::<f64>()
+                / CIE_Y_INTEGRAL
+        }))
+        .map(|v| v as f32)
     }
 
     /// At 360 + `index` nm.
