@@ -4,6 +4,7 @@ mod accel;
 mod camera;
 mod device;
 mod scene;
+mod spectra;
 
 use device::Gpu;
 use protocol::geometry::GeometryManifest;

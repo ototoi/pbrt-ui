@@ -8,6 +8,7 @@ description = "Ray query path tracer behind the planned Path Trace view."
 
 [dependencies]
 protocol = { workspace = true }
+spectrum = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
 pollster = { workspace = true }

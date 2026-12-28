@@ -6322,6 +6322,7 @@ dependencies = [
  "protocol",
  "scene-parse",
  "scene-view",
+ "spectrum",
  "tempfile",
  "wgpu",
 ]
