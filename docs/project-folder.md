@@ -98,8 +98,9 @@ Names made from labels, by imports and by New in Contents, follow `layout::sanit
   `texture`.
 - **Collisions:** the name becomes `name_1`, `name_2` and so on, ignoring case.
 
-When the user renames or moves an item onto a name that is already taken, the request is
-refused rather than renumbered.
+Rename… in Contents changes an item's label and its file together. If another file has the name,
+the file gets ` (1)`, ` (2)` and so on, and the label stays as typed. A move onto a name that is
+already taken is refused.
 
 ### `Imports/`
 
@@ -167,7 +168,7 @@ The desktop's own settings are in the config folder:
   supersample), kept by the desktop and by `pbrt-ui-host`.
 
 That folder is `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux, and
-`~/Library/Application Support/pbrt-ui` on macOS.
+`~/Library/Application Support/pbrt-ui` on macOS and `%APPDATA%\pbrt-ui` on Windows.
 
 ## Limits
 

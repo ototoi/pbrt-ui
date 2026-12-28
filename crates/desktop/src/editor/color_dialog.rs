@@ -180,20 +180,6 @@ fn number_edits(target: &Value, row: &Row, value: f64) -> Vec<Value> {
     )]
 }
 
-/// The project's SpectrumData resources as menu rows: (label, id),
-/// sorted by name — the order every Contents choice lists.
-fn spectrum_data_choices(items: &Value) -> Vec<(String, String)> {
-    let mut choices = items
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, item)| item["resource_kind"] == "spectrum_data")
-        .map(|(id, item)| (item["name"].as_str().unwrap_or(id).to_owned(), id.clone()))
-        .collect::<Vec<_>>();
-    choices.sort();
-    choices
-}
-
 /// The pickers' row height budget: about 200 px of list inside the
 /// dialog, the rest scrolls.
 const LIST_MAX_HEIGHT: Pixels = px(200.);
@@ -1212,7 +1198,7 @@ impl Render for ColourEdit {
                 // The project's SpectrumData resources, listed and
                 // searched inside the dialog because an outside menu dies
                 // with the popover before its click lands.
-                let choices = spectrum_data_choices(&self.items);
+                let choices = super::parameter_rows::spectrum_data_choices(&self.items);
                 if !choices.is_empty() {
                     let query = self.data_search.read(cx).value().to_string();
                     let shown = choices
@@ -1290,12 +1276,13 @@ impl Render for ColourEdit {
 
 #[cfg(test)]
 mod tests {
+    use crate::editor::parameter_rows::spectrum_data_choices;
     // Specific imports, not `use super::*`: the glob would chain through
     // gpui-kit's exports and shadow `#[test]` itself.
     use super::{
         KELVIN_RANGE, OpenDialogs, field_number, fraction_kelvin, illuminant_row, intensity_shown,
         kelvin_fraction, matches_search, merge_intensity, number_edits, number_shown, rgb_edits,
-        row_number, scale_number, spectrum_data_choices, split_intensity, value_text,
+        row_number, scale_number, split_intensity, value_text,
     };
     use serde_json::{Value, json};
 

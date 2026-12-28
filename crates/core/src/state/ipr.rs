@@ -242,23 +242,23 @@ impl CoreState {
         if self.ipr.active_job == Some(id) {
             self.ipr.active_job = None;
         }
-        if self.ipr.frame.is_some_and(|(job, _)| job == id) {
+        // The finished image stays until the next preview replaces it.
+        if self.ipr.frame.is_some_and(|(job, _)| job == id)
+            && self
+                .job(id)
+                .is_ok_and(|job| job.state != JobState::Succeeded)
+        {
             self.ipr_clear_frame();
         }
     }
 
-    /// Replace the single progressive frame of an IPR job. Superseded frame
+    /// Replace the single IPR frame, of this job or an earlier one. Superseded frame
     /// artifacts and their files are removed so previews never accumulate.
     pub(crate) fn ipr_frame_replaced(&mut self, id: JobId, artifact: Artifact) {
         let Some(&index) = self.job_indices.get(&id) else {
             return;
         };
-        if let Some((frame_job, previous)) = self.ipr.frame.take()
-            && frame_job == id
-            && let Some(superseded) = self.artifacts.remove(&previous)
-        {
-            let _ = std::fs::remove_file(&superseded.path);
-        }
+        self.ipr_clear_frame();
         self.ipr.frame = Some((id, artifact.artifact_id));
         self.jobs[index].job.artifacts = vec![artifact.artifact_id];
         self.artifacts.insert(artifact.artifact_id, artifact);

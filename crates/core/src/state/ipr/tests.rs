@@ -433,18 +433,20 @@ fn progressive_frames_replace_the_previous_frame_instead_of_accumulating() {
     assert_eq!(core.job(id).unwrap().artifacts, vec![second_id]);
     assert!(!directory.path().join("ipr-frame-00000.png").exists());
     assert!(directory.path().join("ipr-frame-00001.png").exists());
+    let finished = frame(2);
+    let finished_id = finished.artifact_id;
     core.service_finished(
         id,
         WorkResult {
             result: Ok(json!({"ipr":true})),
-            artifacts: vec![],
+            artifacts: vec![finished],
         },
     );
-    assert_eq!(core.ipr.frame, None);
     assert!(!directory.path().join("ipr-frame-00001.png").exists());
-    assert!(
-        core.job(id).unwrap().artifacts.is_empty(),
-        "a finished preview keeps no frame artifacts"
+    assert_eq!(
+        core.job(id).unwrap().artifacts,
+        vec![finished_id],
+        "a finished preview keeps only its finished image"
     );
     assert_eq!(
         core.handle(request(Method::AppGetState, json!({})))

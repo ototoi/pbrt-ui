@@ -657,18 +657,10 @@ pub fn rename_edits(entry: &Value, new_name: &str, taken: &[String]) -> Vec<Valu
     } else {
         json!({"kind":"rename_resource","resource_id":entry["id"],"label":label})
     }];
-    // The file keeps its case: on a case-insensitive disk the new spelling is
-    // the old file, and the next Save would refuse it as changed outside.
-    let same_file = |name: &str| name.to_lowercase() == file.to_lowercase();
-    if !same_file(&format!("{stem}{extension}")) {
-        let others: Vec<_> = taken
-            .iter()
-            .filter(|name| !same_file(name))
-            .cloned()
-            .collect();
-        let to = join(parent(location), &unique_name(&others, &stem, extension));
-        edits.extend(move_edit(entry, &to));
-    }
+    // Its own file is not in the way of a name that only changes case.
+    let others: Vec<_> = taken.iter().filter(|name| *name != file).cloned().collect();
+    let to = join(parent(location), &unique_name(&others, &stem, extension));
+    edits.extend(move_edit(entry, &to));
     edits
 }
 
@@ -1365,13 +1357,21 @@ mod tests {
             edits("Polka", &["7.texture", "polka.texture"]),
             both("Polka", "Materials/Polka (1).texture")
         );
-        // A name differing only in case is the same file on Windows and
-        // macOS, where moving to it would make the next Save refuse.
+        // A name that only changes case takes the file along.
         let glass = json!({"kind":"resource","id":"r","name":"glass","location":"Materials/glass.material"});
-        for listed in ["glass.material", "Glass.material"] {
+        for (listed, location) in [
+            (&["glass.material"][..], "Materials/Glass.material"),
+            (
+                &["glass.material", "Glass.material"],
+                "Materials/Glass (1).material",
+            ),
+        ] {
             assert_eq!(
-                rename_edits(&glass, "Glass", &taken(&[listed])),
-                vec![json!({"kind":"rename_resource","resource_id":"r","label":"Glass"})]
+                rename_edits(&glass, "Glass", &taken(listed)),
+                vec![
+                    json!({"kind":"rename_resource","resource_id":"r","label":"Glass"}),
+                    json!({"kind":"move_item","item":{"kind":"resource","id":"r"},"location":location}),
+                ]
             );
         }
         // Its own file is not in the way, so only the name changes.

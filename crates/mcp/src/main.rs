@@ -27,7 +27,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         if let Some(response) = bridge.handle(message) {
-            protocol::ndjson::write_message(&mut output, &response)?;
+            match protocol::ndjson::write_message(&mut output, &response) {
+                Err(protocol::ndjson::WireError::LineTooLong) => {
+                    let value = serde_json::json!({"jsonrpc":"2.0","id":response["id"],"error":{"code":-32603,"message":"the call ran, but its result is too large to return; ask for a smaller page"}});
+                    protocol::ndjson::write_message(&mut output, &value)?;
+                }
+                result => result?,
+            }
             output.flush()?;
         }
     }

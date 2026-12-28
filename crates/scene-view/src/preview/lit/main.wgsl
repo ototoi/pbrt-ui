@@ -7,13 +7,8 @@ struct Fragment {
 struct GltfExtra { emission: vec3<f32>, occlusion: f32, coverage: f32, normal: vec4<f32> };
 var<private> gltf_extra: GltfExtra;
 
-fn emitted(appearance: Lobe, i: Out) -> vec3<f32> {
-    let two_sided = appearance.texture.y > 0.5;
-    let facing = dot(normalize(i.normal), -normalize(i.world)) > 0.0;
-    if two_sided || facing {
-        return appearance.diffuse;
-    }
-    return vec3<f32>(0.0);
+fn emits(appearance: Lobe, i: Out) -> bool {
+    return appearance.texture.y > 0.5 || dot(normalize(i.normal), -normalize(i.world)) > 0.0;
 }
 
 // Fraction of a light's energy that crosses a smooth coat on its way in:
@@ -334,7 +329,7 @@ fn shade_leaf(base: Lobe, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     if base.kind == KIND_EMISSIVE && view.mode.w != 1u {
-        return vec4<f32>(emitted(base, i), 1.0);
+        return vec4<f32>(base.diffuse, 1.0);
     }
     let lobe = resolved_lobe(base, point);
     if view.mode.w == 1u {
@@ -378,6 +373,11 @@ fn shade_material(root: u32, i: Out, point: TexturePoint, ao: f32) -> vec4<f32> 
         lobe.diffuse = DEFAULT_ALBEDO;
         if nodes[depth] < view.mode.z {
             lobe = appearances[nodes[depth]];
+        }
+        if lobe.kind == KIND_EMISSIVE && !emits(lobe, i) {
+            nodes[depth] = lobe.programs_b.w;
+            depth += 1u;
+            continue;
         }
         if lobe.kind != KIND_MIX {
             total += weight * shade_leaf(lobe, i, point, ao);

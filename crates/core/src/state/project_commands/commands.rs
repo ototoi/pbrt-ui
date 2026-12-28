@@ -1121,9 +1121,7 @@ impl CoreState {
                     })
                     .unwrap_or_default();
                 let active_scene = active.session.active_scene();
-                let mut validation_session =
-                    project::ProjectSession::from_saved_snapshot(active.session.snapshot())
-                        .map_err(crate::project_io::project_error)?;
+                let mut validation_session = active.session.trial_copy();
                 if p.edits.iter().any(|edit| {
                     matches!(
                         edit,
