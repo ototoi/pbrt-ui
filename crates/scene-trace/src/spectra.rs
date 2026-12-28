@@ -62,9 +62,10 @@ impl Default for Curves {
 impl Curves {
     pub(crate) fn new() -> Self {
         let mut samples = vec![[1.; SAMPLES]];
+        let stored = CURVES.as_chunks::<{ 4 * SAMPLES }>().0;
         samples.extend(
-            CURVES
-                .chunks_exact(4 * SAMPLES)
+            stored
+                .iter()
                 .map(|curve| std::array::from_fn(|i| float(curve, i))),
         );
         Self { samples }
@@ -212,7 +213,7 @@ fn rgb(parameter: &PreviewParameter) -> Result<[f64; 3], String> {
 
 enum Tabulated {
     Constant(f64),
-    Curve([f64; SAMPLES]),
+    Curve(Box<[f64; SAMPLES]>),
 }
 
 fn tabulated(parameter: &PreviewParameter) -> Result<Tabulated, String> {
@@ -222,12 +223,12 @@ fn tabulated(parameter: &PreviewParameter) -> Result<Tabulated, String> {
         ("spectrum", []) => match parameter.floats[..] {
             [value] => Ok(Tabulated::Constant(value)),
             ref pairs => curve(pairs)
-                .map(Tabulated::Curve)
+                .map(|curve| Tabulated::Curve(Box::new(curve)))
                 .ok_or_else(|| format!("\"{name}\" is not pairs of rising wavelengths and values")),
         },
         ("spectrum", [known]) => spectrum::named_curve(known)
             .and_then(curve)
-            .map(Tabulated::Curve)
+            .map(|curve| Tabulated::Curve(Box::new(curve)))
             .ok_or_else(|| format!("spectrum \"{known}\" is not supported yet")),
         (kind, _) => Err(format!("\"{kind} {name}\" is not supported yet")),
     }

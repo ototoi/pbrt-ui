@@ -162,6 +162,25 @@ pub(crate) fn prepare(
             });
         }
     }
+    // The parser leaves the normals of a flat mesh zero, and otherwise
+    // estimates them instead of passing on the declared ones.
+    let estimated = manifest.draws.iter().any(|draw| {
+        let mesh = mesh_of.get(&draw.mesh_id).copied().flatten();
+        matches!(draw.shape_type.as_str(), "trianglemesh" | "plymesh")
+            && mesh.is_some_and(|mesh| {
+                let range = scene.meshes[mesh];
+                let first = range.first_vertex as usize;
+                scene.vertices[first..first + range.vertex_count as usize]
+                    .iter()
+                    .any(|vertex| vertex.normal != [0.; 3])
+            })
+    });
+    if estimated {
+        scene.notes.push(TraceNote {
+            pick_id: None,
+            message: "declared vertex normals are estimated from the shape".into(),
+        });
+    }
     let opaque = |alpha: &PreviewParameter| alpha.texts.is_empty() && alpha.floats == [1.];
     if manifest
         .draws

@@ -66,13 +66,14 @@ fn to_world(draw: u32, normal: vec3<f32>) -> vec3<f32> {
     return normalize(world);
 }
 
-// From the mesh's own normals, or zero when it has none.
+// From the mesh's own normals, or zero when it has none. Like pbrt, this
+// interpolates before it normalizes, which matters under uneven scales.
 fn smooth_normal(draw: u32, v: array<Vertex, 3>, weights: vec3<f32>) -> vec3<f32> {
-    let n = weights.x * to_world(draw, unpack(v[0].normal))
-        + weights.y * to_world(draw, unpack(v[1].normal))
-        + weights.z * to_world(draw, unpack(v[2].normal));
+    let n = weights.x * unpack(v[0].normal)
+        + weights.y * unpack(v[1].normal)
+        + weights.z * unpack(v[2].normal);
     if dot(n, n) < 1e-6 { return vec3(0.0); }
-    return normalize(n);
+    return to_world(draw, n);
 }
 
 fn flat_normal(draw: u32, v: array<Vertex, 3>) -> vec3<f32> {

@@ -1,4 +1,4 @@
-//! Manual: how long a real scene takes to load and to trace once.
+//! Manual: how long a real scene takes to load, and each sample to trace.
 //!
 //! `SCENE_TRACE_SCENE=/path/to/scene.pbrt cargo test --release -p scene-trace
 //! --test load_timing -- --ignored --nocapture`
@@ -45,5 +45,19 @@ fn a_scene_loads_and_traces() {
     let frame = timed("second frame", || {
         renderer.frame(FrameKind::Normal).unwrap()
     });
+    let mut steps: Vec<_> = (0..16)
+        .map(|_| {
+            let started = Instant::now();
+            renderer.step().unwrap();
+            started.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    steps.sort_by(f64::total_cmp);
+    println!(
+        "one sample per pixel: {:.1} ms, at most {:.1} ms",
+        steps[8], steps[15]
+    );
+    let radiance = timed("radiance", || renderer.radiance().unwrap());
+    assert!(radiance.rgb.iter().all(|v| v.is_finite()));
     assert!(frame.pick_ids.iter().any(|pick| *pick != 0));
 }

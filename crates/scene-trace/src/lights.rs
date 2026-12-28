@@ -212,6 +212,7 @@ mod tests {
             &Capacity {
                 vertices: 100_000,
                 indices: 100_000,
+                triangles_per_mesh: 100_000,
                 light_triangles: 100_000,
                 ..ROOM
             },
@@ -387,6 +388,18 @@ mod tests {
             assert_eq!(scene.notes.len(), 1, "{parameters}");
             assert_eq!(only(&scene).radiance, plain, "{parameters}");
         }
+    }
+
+    #[test]
+    fn estimated_normals_are_noted_once() {
+        let normals = QUAD.replace("\n", " \"normal N\" [0 0 1 0 0 1 0 0 1 0 0 1]\n");
+        let scene = prepared(&format!("{normals}{normals}{QUAD}Shape \"sphere\""));
+        assert_eq!(scene.notes.len(), 1, "{:?}", scene.notes);
+        assert!(
+            prepared(&format!("{QUAD}Shape \"sphere\""))
+                .notes
+                .is_empty()
+        );
     }
 
     #[test]
