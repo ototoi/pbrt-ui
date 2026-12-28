@@ -383,6 +383,9 @@ fn glass_matches_pbrt() {
 fn the_side_of_the_glass_matches_pbrt() {
     let disk = "Shape \"disk\"";
     let subdivided = QUAD.replace("trianglemesh", "loopsubdiv");
+    let instance = |inside: &str, outside: &str, shape: &str| {
+        format!("ObjectBegin \"o\"\n{inside}\n{shape}\nObjectEnd\n{outside}\nObjectInstance \"o\"")
+    };
     for (transform, shape, outside) in [
         ("", QUAD, true),
         ("ReverseOrientation", QUAD, false),
@@ -391,6 +394,15 @@ fn the_side_of_the_glass_matches_pbrt() {
         ("", subdivided.as_str(), false),
         ("", disk, true),
         ("Scale -1 1 1", disk, false),
+        ("", instance("", "", disk).as_str(), true),
+        ("", instance("", "Scale -1 1 1", disk).as_str(), true),
+        ("", instance("Scale -1 1 1", "", disk).as_str(), false),
+        (
+            "",
+            instance("Scale -1 1 1", "Scale -1 1 1", disk).as_str(),
+            false,
+        ),
+        ("", instance("", "Scale -1 1 1", QUAD).as_str(), true),
     ] {
         let expected = if outside { 0.4667 } else { 2.2 };
         let material = format!("Material \"dielectric\"\n{transform}");

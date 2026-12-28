@@ -127,6 +127,7 @@ pub(super) fn build(
                                 Some(InstanceSource {
                                     name: instance.name.clone(),
                                     source: instance.source.clone(),
+                                    mirrored: instance.start_transform.is_mirrored(),
                                 }),
                             )
                         },

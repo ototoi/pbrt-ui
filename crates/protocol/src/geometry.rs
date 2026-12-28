@@ -192,6 +192,10 @@ pub enum EmitterShape {
 pub struct InstanceSource {
     pub name: String,
     pub source: SourceLocation,
+    /// The use's own transform turns space over. `world_from_object` also has
+    /// the shape's, and pbrt's quadrics tell the two apart.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mirrored: bool,
 }
 
 /// One compact appearance parameter: the parser keeps shading-relevant values

@@ -4,8 +4,8 @@ use crate::lights::{self, Emission, LightTriangle};
 use crate::materials::{Material, Materials};
 use crate::spectra::Curves;
 use protocol::geometry::{
-    GeometryManifest, MeshRecord, PreviewParameter, check_blob_header, read_f32x2_array,
-    read_f32x3_array, read_indices,
+    DrawRecord, GeometryManifest, MeshRecord, PreviewParameter, check_blob_header,
+    read_f32x2_array, read_f32x3_array, read_indices,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +148,7 @@ pub(crate) fn prepare(
             normal,
             albedo: materials.albedos[material as usize],
             material,
-            side: side(&record.shape_type, &matrix),
+            side: side(record, &matrix),
             emission: None,
             pick_id: record.pick_id,
             interface: record.interface,
@@ -276,13 +276,20 @@ fn pack_mesh(
 
 /// 1 when pbrt's surface normal is on the side of `normal_rows`, else -1. It
 /// decides where a light shines and which side of a glass is the inside.
-fn side(kind: &str, matrix: &[f64; 16]) -> f32 {
-    // The rows turn over under a mirror, which is right for pbrt's quadrics;
-    // its meshes keep the side they were made on. That is the back for
-    // `loopsubdiv`, whose computed normals point there.
+fn side(record: &DrawRecord, matrix: &[f64; 16]) -> f32 {
+    // The rows turn over under a mirror, which is right for the own transform
+    // of pbrt's quadrics, not for that of an instance; its meshes keep the side
+    // they were made on. That is the back for `loopsubdiv`, whose computed
+    // normals point there.
     let [x, y, z] = columns(matrix);
     let mirrored = dot(x, cross(y, z)) < 0.;
-    if (mirrored && !lights::is_quadric(kind)) != (kind == "loopsubdiv") {
+    let kind = record.shape_type.as_str();
+    let turned = if lights::is_quadric(kind) {
+        record.instance_source.as_ref().is_some_and(|i| i.mirrored)
+    } else {
+        mirrored
+    };
+    if turned != (kind == "loopsubdiv") {
         -1.
     } else {
         1.
