@@ -1,8 +1,10 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
+use crate::lights::{self, Emission, LightTriangle};
+use crate::spectra::{Curves, Spectrum};
 use protocol::geometry::{
-    DrawRecord, GeometryManifest, MaterialRecord, MeshRecord, check_blob_header, read_f32x2_array,
-    read_f32x3_array, read_indices,
+    DrawRecord, GeometryManifest, MaterialRecord, MeshRecord, PreviewParameter, check_blob_header,
+    read_f32x2_array, read_f32x3_array, read_indices,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,8 +42,10 @@ pub(crate) struct Draw {
     pub world_from_object: [f64; 16],
     /// Rows of the normal transform; w is 0.
     pub normal: [[f32; 4]; 3],
-    /// Linear RGB.
+    /// Linear RGB, for `FrameKind::Albedo`.
     pub albedo: [f32; 3],
+    pub reflectance: Spectrum,
+    pub emission: Option<Emission>,
     pub pick_id: u32,
     pub interface: bool,
 }
@@ -53,6 +57,8 @@ pub(crate) struct PreparedScene {
     pub meshes: Vec<MeshRange>,
     pub draws: Vec<Draw>,
     pub notes: Vec<TraceNote>,
+    pub curves: Curves,
+    pub light_triangles: Vec<LightTriangle>,
 }
 
 /// What the device can hold.
@@ -62,6 +68,7 @@ pub(crate) struct Capacity {
     pub indices: u64,
     pub triangles_per_mesh: u64,
     pub draws: u64,
+    pub light_triangles: u64,
 }
 
 pub(crate) fn prepare(
@@ -76,8 +83,17 @@ pub(crate) fn prepare(
         let packed = pack_mesh(&mut scene, record, blobs, capacity)?;
         mesh_of.insert(record.mesh_id, packed);
     }
+    // Meshes whose own normals the parser replaces with an estimate.
+    let declared: BTreeSet<_> = manifest
+        .meshes
+        .iter()
+        .filter(|mesh| mesh.declares_normals)
+        .map(|mesh| mesh.mesh_id)
+        .collect();
     let mut picks = BTreeSet::new();
-    let mut noted_materials = BTreeSet::new();
+    // What each material looks like; it is noted once.
+    let mut materials = BTreeMap::new();
+    let mut light_weights = Vec::new();
     for record in &manifest.draws {
         let mesh = *mesh_of
             .get(&record.mesh_id)
@@ -111,30 +127,85 @@ pub(crate) fn prepare(
             leave_out("placement has no volume");
             continue;
         };
-        let albedo = match material(manifest, record)? {
+        let (albedo, reflectance) = match material(manifest, record)? {
             Some((id, material)) if !record.interface => {
-                constant_albedo(material).unwrap_or_else(|| {
-                    if noted_materials.insert(id) {
+                *materials.entry(id).or_insert_with(|| {
+                    let bumpy = material.parameters.iter().any(|p| {
+                        (p.matches("normalmap") || p.matches("displacement"))
+                            && p.texts.iter().any(|name| !name.is_empty())
+                    });
+                    if bumpy {
                         scene.notes.push(TraceNote {
                             pick_id: None,
                             message: format!(
-                                "material \"{}\" is shown as grey diffuse",
+                                "the bumps of material \"{}\" are not traced yet",
                                 material.implementation
                             ),
                         });
                     }
-                    DEFAULT_ALBEDO
+                    diffuse(material, &mut scene.curves).unwrap_or_else(|reason| {
+                        scene.notes.push(TraceNote {
+                            pick_id: None,
+                            message: format!(
+                                "material \"{}\" is shown as grey diffuse{reason}",
+                                material.implementation
+                            ),
+                        });
+                        grey()
+                    })
                 })
             }
-            _ => DEFAULT_ALBEDO,
+            _ => grey(),
         };
         scene.draws.push(Draw {
             mesh,
             world_from_object: matrix,
             normal,
             albedo,
+            reflectance,
+            emission: None,
             pick_id: record.pick_id,
             interface: record.interface,
+        });
+        if let Some(light) = &record.area_light {
+            let limit = capacity.light_triangles;
+            lights::add(&mut scene, &mut light_weights, record, light, limit);
+            let emission = scene.draws.last().and_then(|draw| draw.emission);
+            if declared.contains(&record.mesh_id) && emission.is_some_and(|e| !e.two_sided) {
+                scene.notes.push(TraceNote {
+                    pick_id: Some(record.pick_id),
+                    message: "the area light may shine to the wrong side: \
+                              its declared normals are not used"
+                        .into(),
+                });
+            }
+        }
+    }
+    lights::finish(&mut scene, &light_weights);
+    let mut kinds = BTreeSet::new();
+    for light in &manifest.lights {
+        if kinds.insert(&light.implementation) {
+            scene.notes.push(TraceNote {
+                pick_id: None,
+                message: format!("\"{}\" lights are not traced yet", light.implementation),
+            });
+        }
+    }
+    if !declared.is_empty() {
+        scene.notes.push(TraceNote {
+            pick_id: None,
+            message: "declared vertex normals are estimated from the shape".into(),
+        });
+    }
+    let opaque = |alpha: &PreviewParameter| alpha.texts.is_empty() && alpha.floats == [1.];
+    if manifest
+        .draws
+        .iter()
+        .any(|d| d.alpha.as_ref().is_some_and(|a| !opaque(a)))
+    {
+        scene.notes.push(TraceNote {
+            pick_id: None,
+            message: "alpha is not traced yet; shapes are opaque".into(),
         });
     }
     Ok(scene)
@@ -233,22 +304,37 @@ fn material<'a>(
         .transpose()
 }
 
-/// The reflectance of a `diffuse` with a plain RGB, or `None`.
-fn constant_albedo(material: &MaterialRecord) -> Option<[f32; 3]> {
+fn grey() -> ([f32; 3], Spectrum) {
+    let value = f64::from(DEFAULT_ALBEDO[0]);
+    (DEFAULT_ALBEDO, Spectrum::constant(value))
+}
+
+/// The color and reflectance of a `diffuse`, or why they are not known.
+fn diffuse(material: &MaterialRecord, curves: &mut Curves) -> Result<([f32; 3], Spectrum), String> {
     if material.implementation != "diffuse" {
-        return None;
+        return Err(String::new());
     }
-    let Some(reflectance) = material
+    let Some(parameter) = material
         .parameters
         .iter()
-        .find(|parameter| parameter.matches("reflectance"))
+        .find(|p| p.matches("reflectance"))
     else {
-        return Some(DEFAULT_ALBEDO);
+        return Ok(grey());
     };
-    match reflectance.floats[..] {
-        [r, g, b] if reflectance.value_type == "rgb" => Some([r as f32, g as f32, b as f32]),
-        _ => None,
-    }
+    let reflectance = curves
+        .reflectance(parameter)
+        .map_err(|reason| format!(": {reason}"))?;
+    let color = match parameter.floats[..] {
+        // As declared, like the viewport shows it.
+        [r, g, b] if parameter.value_type == "rgb" => [r, g, b].map(|v| v as f32),
+        _ => curves.color(&reflectance),
+    };
+    Ok((color, reflectance))
+}
+
+/// The linear part's columns.
+pub(crate) fn columns(m: &[f64; 16]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|c| std::array::from_fn(|r| m[r * 4 + c]))
 }
 
 /// The normal transform's rows, or `None` for a placement the GPU cannot
@@ -262,7 +348,7 @@ fn normal_rows(m: &[f64; 16], reverse_orientation: bool) -> Option<[[f32; 4]; 3]
             .fold(0f64, |largest, v| largest.max(v.abs()))
             .max(f64::MIN_POSITIVE)
     };
-    let columns: [[f64; 3]; 3] = std::array::from_fn(|c| std::array::from_fn(|r| m[r * 4 + c]));
+    let columns = columns(m);
     // Each column on its own scale, so a thin shape is not taken for a flat one.
     let unit = columns.map(|column| {
         let size = column.iter().fold(0f64, |size, v| size.max(v.abs()));
@@ -294,23 +380,24 @@ fn normal_rows(m: &[f64; 16], reverse_orientation: bool) -> Option<[[f32; 4]; 3]
     }))
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use protocol::geometry::{
         ArrayRef, Bounds, DrawRecord, INDEX_STRIDE, MaterialRecord, MeshRecord, POSITION_STRIDE,
         PreviewParameter, append_aligned_array, blob_header, indices_bytes, positions_bytes,
     };
 
-    const ROOM: Capacity = Capacity {
+    pub(crate) const ROOM: Capacity = Capacity {
         vertices: 1000,
         indices: 1000,
         triangles_per_mesh: 1000,
         draws: 1000,
+        light_triangles: 1000,
     };
     const IDENTITY: [f64; 16] = [
         1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
@@ -345,6 +432,7 @@ mod tests {
             uv: None,
             origin_f64: [0.; 3],
             bounds: bounds.clone(),
+            declares_normals: false,
         });
         manifest.draws.push(DrawRecord {
             mesh_id: 40,

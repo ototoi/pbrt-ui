@@ -14,12 +14,16 @@ Copyright (c) 1998-2020 Matt Pharr, Wenzel Jakob and Greg Humphreys.
   - Perlin noise, FBm and turbulence in crates/scene-parse/src/texture_eval.
     The permutation table is Ken Perlin's "Improved Noise" reference table
     (SIGGRAPH 2002).
+  - The RGB-to-spectrum method and its sRGB coefficient table, and the CIE 1931
+    and D65 curves, in crates/scene-trace/assets.
   - Parameter names and defaults of PBRT v4 scene objects.
 
 pbrt-r4 (https://github.com/ototoi/pbrt-r4)
 Copyright Toru Matsuoka.
   - The data above, as transcribed in pbrt-r4 (src/util/spectrum/named_arrays.rs
     and src/textures/noise.rs).
+  - The files in crates/scene-trace/assets, as pbrt-r4 builds them
+    (tools/trace-spectra.py).
   - The per-implementation parameter tables in
     crates/pbrt-io/src/parameter_schema.rs.
 

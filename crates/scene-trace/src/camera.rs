@@ -4,8 +4,9 @@ use protocol::view::{Camera, camera_is_valid};
 const MAX_SIDE: u32 = 16_384;
 const MAX_PIXELS: u64 = 12_000_000;
 
+/// `View` in common.wgsl.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Params {
     pub forward: [f32; 4],
     /// Scaled so `forward + x * right + y * up` reaches the image edges at ±1.

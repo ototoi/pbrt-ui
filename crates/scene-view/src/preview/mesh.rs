@@ -471,6 +471,7 @@ mod tests {
                 min: [-1., 2., 3.],
                 max: [4., 5., 6.],
             },
+            declares_normals: false,
         };
         (record, BTreeMap::from([("b".into(), blob)]))
     }

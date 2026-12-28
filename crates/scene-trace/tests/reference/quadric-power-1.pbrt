@@ -1,0 +1,31 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "quadric-power-1.exr"
+Sampler "zsobol" "integer pixelsamples" 4096
+Integrator "volpath" "integer maxdepth" 1
+PixelFilter "box"
+WorldBegin
+# pbrt divides the power by the areas before these transforms.
+AttributeBegin
+Translate -0.4 1.9 0
+Rotate 90 1 0 0
+Scale 2 3 1
+AreaLightSource "diffuse" "rgb L" [1 .8 .6] "float power" 2
+Shape "disk" "float radius" 0.1
+AttributeEnd
+AttributeBegin
+Translate 0.5 1.4 0.2
+Scale 2 2 2
+AreaLightSource "diffuse" "rgb L" [.5 .7 1] "float power" 1
+Shape "sphere" "float radius" 0.08
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 -1 0 1 1 0 1 1 0 -1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1]
+Material "diffuse" "rgb reflectance" [.63 .06 .05]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1]
+Material "diffuse" "rgb reflectance" [.14 .45 .09]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1]
+Material "diffuse" "rgb reflectance" [.2 .3 .8]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.5 0.6 -0.3 0.1 0.6 -0.3 0.1 0.6 0.3 -0.5 0.6 0.3]

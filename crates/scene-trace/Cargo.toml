@@ -8,6 +8,7 @@ description = "Ray query path tracer behind the planned Path Trace view."
 
 [dependencies]
 protocol = { workspace = true }
+spectrum = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
@@ -16,5 +17,6 @@ pollster = { workspace = true }
 scene-parse = { workspace = true }
 # Only to compare images: the library must not depend on scene-view.
 scene-view = { path = "../scene-view" }
+image = { workspace = true }
 naga = { version = "31", features = ["wgsl-in"] }
 tempfile = "3"

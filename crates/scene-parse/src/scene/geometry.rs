@@ -460,6 +460,12 @@ pub(super) fn build(
             record.bounds = record.bounds.union(&mesh_bounds.unwrap());
             continue;
         }
+        // A flat mesh has zero normals; the parser estimates all others.
+        let declares_normals = match kind.as_str() {
+            "trianglemesh" | "plymesh" => normals.iter().any(|normal| *normal != [0.; 3]),
+            "bilinearmesh" => !shape.d.params().floats("N").is_empty(),
+            _ => false,
+        };
         if let Some(key) = share_key {
             shared.insert(key, manifest.meshes.len());
         }
@@ -472,6 +478,7 @@ pub(super) fn build(
             indices: io,
             origin_f64: origin,
             bounds: mesh_bounds.unwrap(),
+            declares_normals,
         });
         manifest.blobs.insert(
             filename.clone(),

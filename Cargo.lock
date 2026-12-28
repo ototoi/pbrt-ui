@@ -6319,11 +6319,13 @@ name = "scene-trace"
 version = "0.6.0"
 dependencies = [
  "bytemuck",
+ "image 0.24.9",
  "naga",
  "pollster 0.4.0",
  "protocol",
  "scene-parse",
  "scene-view",
+ "spectrum",
  "tempfile",
  "wgpu",
 ]

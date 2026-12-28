@@ -44,6 +44,7 @@ fn triangle() -> (GeometryManifest, BTreeMap<String, Vec<u8>>) {
             min: [-1., -1., 0.],
             max: [1., 1., 0.],
         },
+        declares_normals: false,
     });
     manifest.draws.push(DrawRecord {
         mesh_id: 0,

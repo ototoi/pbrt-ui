@@ -546,7 +546,7 @@ mod tests {
             materials: Vec::new(),
             lights: Vec::new(),
             textures: Vec::new(),
-            animation_seconds: 0.0,
+            ..Default::default()
         }
     }
 
@@ -580,6 +580,7 @@ mod tests {
             shutter: [0., 1.],
             film_resolution,
             film_exposure: None,
+            lens_radius: 0.,
         }
     }
 

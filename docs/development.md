@@ -58,7 +58,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p scene-view -- --ignored --test-threads=1     # GPU tests, run serially
-cargo test -p scene-trace --test primary -- --ignored --test-threads=1   # needs Vulkan ray query
+cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1   # needs Vulkan ray query
 python3 scripts/generate-control-schema.py --check         # after protocol changes
 ```
 
@@ -91,6 +91,11 @@ Measure project import, preview, export and render timings with
 Pass `--renderer /path/to/pbrt-r4` to select the renderer, `--temp-dir /path/to/scratch` to choose where run folders are created, and use `--self-test` to check the harness.
 
 Measure glTF import and save on a selected disk with `python3 scripts/import-save-benchmark.py --endpoint /path/to/control.sock --project-dir /path/on/the/disk/project --gltf /path/to/model.glb`. Start `pbrt-ui-host --endpoint /path/to/control.sock` first; the project folder must be new or empty, and the script prints the three step timings as JSON. Pass `--ctl` to select a different `pbrt-ui-ctl` binary.
+
+`scene-trace` is compared with pictures that pbrt-r4 rendered. Their scenes, and
+how to render them again, are in `crates/scene-trace/tests/reference/`. The
+spectral data in `crates/scene-trace/assets/` is written by
+`tools/trace-spectra.py`.
 
 ## Packaging
 

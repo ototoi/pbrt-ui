@@ -9,6 +9,7 @@ use super::{GeometryCache, ParseOptions, PreviewGeometry};
 use crate::document::Document;
 use crate::error::{Diagnostic, SceneParseError};
 use crate::params::Directive;
+use protocol::geometry::FilmRecord;
 use sha2::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,10 @@ pub(super) fn analyze(
         textures,
         film_resolution,
         film_exposure,
+        integrator,
+        filter,
+        mut film,
+        color_spaces,
         named_materials,
     } = declarations::collect(document, entity_of)?;
     let geometry::GeometryOutput {
@@ -102,6 +107,9 @@ pub(super) fn analyze(
     )?;
     manifest.bounds = scene_bounds.clone();
     manifest.lights = lights;
+    manifest.integrator = integrator;
+    manifest.filter = filter;
+    manifest.color_spaces = color_spaces;
     add_mix_children(&mut manifest.materials, &named_materials);
     measured::complete_records(&mut manifest.materials, root_dir, options, &mut diagnostics);
     let mut texture_blobs = BTreeMap::new();
@@ -239,6 +247,16 @@ pub(super) fn analyze(
         } else {
             film_exposure
         };
+        if shutter_time > 0. && shutter_time != 1. {
+            film.get_or_insert(FilmRecord {
+                sensor: "cie1931".into(),
+                white_balance: 0.,
+                imaging_ratio: 1.,
+                scale: 1.,
+                max_component_value: None,
+            })
+            .imaging_ratio *= shutter_time;
+        }
         // Navigation orbits about `up`. The parsed up is the camera's own
         // (tilted with the view); a world axis that gives the same zero-roll
         // pose is what the scene declared (LookAt's `0 0 1`), so use it.
@@ -278,6 +296,7 @@ pub(super) fn analyze(
             }
         }
     }
+    manifest.film = film;
     manifest.camera = camera;
     let appearance_keys = appearance_keys(&manifest);
     let structure_key = resolved_key(

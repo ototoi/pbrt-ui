@@ -1,0 +1,111 @@
+//! GPU: accumulated pictures against pbrt-r4's (`tests/reference`), and how
+//! fast they converge.
+use scene_trace::TraceRenderer;
+use std::path::{Path, PathBuf};
+
+const BLOCK: usize = 8;
+
+fn reference(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/reference")
+        .join(name)
+}
+
+fn renderer(scene: &str, size: u32) -> TraceRenderer {
+    let path = reference(&format!("{scene}.pbrt"));
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let estimated = "declared vertex normals are estimated from the shape";
+    for note in renderer.notes() {
+        // placed-5 declares the very normals that are estimated.
+        assert_eq!(note.message, estimated);
+    }
+    let camera = protocol::view::manifest_camera(&scene.manifest).unwrap();
+    renderer.set_view(&camera, [size, size]).unwrap();
+    renderer
+}
+
+fn accumulate(renderer: &mut TraceRenderer, samples: u32) -> Vec<f32> {
+    while renderer.step().unwrap().samples < samples {}
+    renderer.radiance().unwrap().rgb
+}
+
+/// The mean of every 8x8 pixels and channel, row by row.
+fn blocks(rgb: &[f32], width: usize) -> Vec<[f64; 3]> {
+    let across = width / BLOCK;
+    let mut sums = vec![[0.; 3]; across * (rgb.len() / 3 / width / BLOCK)];
+    for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
+        let (x, y) = (index % width, index / width);
+        let sum = &mut sums[y / BLOCK * across + x / BLOCK];
+        for (sum, v) in sum.iter_mut().zip(pixel) {
+            *sum += f64::from(*v) / (BLOCK * BLOCK) as f64;
+        }
+    }
+    sums
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn the_picture_matches_r4() {
+    let mut wrong = Vec::new();
+    for scene in [
+        "cornell-box-1",
+        "cornell-box-5",
+        "cornell-gaussian-5",
+        "power-1",
+        "spectra-1",
+        "clamp-5",
+        "placed-5",
+        "quadric-power-1",
+        "loopsubdiv-1",
+        "ground-1",
+    ] {
+        let expected = image::open(reference(&format!("{scene}.exr")))
+            .unwrap()
+            .to_rgb32f();
+        let size = expected.width();
+        let actual = accumulate(&mut renderer(scene, size), 16_384);
+        let actual = blocks(&actual, size as usize);
+        let expected = blocks(&expected, size as usize);
+        let bright = |block: &&[f64; 3]| block.iter().any(|v| *v > 0.01);
+        assert!(
+            2 * expected.iter().filter(bright).count() > expected.len(),
+            "{scene} is too dark to compare"
+        );
+        let mut worst: f64 = 0.;
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            for channel in 0..3 {
+                let (a, e) = (actual[channel], expected[channel]);
+                let limit = (0.03 * e.abs()).max(0.001);
+                worst = worst.max((a - e).abs() / limit * 0.03);
+                if (a - e).abs() > limit {
+                    wrong.push(format!(
+                        "{scene} block {index} channel {channel}: {a} is not {e}"
+                    ));
+                }
+            }
+        }
+        println!("{scene}: at most {:.2}% off", worst * 100.);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn four_times_the_samples_halve_the_error() {
+    let mut renderer = renderer("cornell-box-5", 32);
+    let few = accumulate(&mut renderer, 256);
+    let more = accumulate(&mut renderer, 1024);
+    let truth = accumulate(&mut renderer, 65_536);
+    let error = |picture: &[f32]| {
+        let squares = picture
+            .iter()
+            .zip(&truth)
+            .map(|(a, b)| f64::from(a - b).powi(2));
+        (squares.sum::<f64>() / truth.len() as f64).sqrt()
+    };
+    let ratio = error(&few) / error(&more);
+    println!("256 to 1024 samples: the error falls {ratio:.2} times");
+    assert!((1.8..=2.2).contains(&ratio), "{ratio}");
+}

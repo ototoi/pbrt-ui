@@ -471,3 +471,77 @@ Shape \"sphere\"\n",
         );
     }
 }
+
+#[test]
+fn a_manifest_keeps_the_integrator_filter_and_film() {
+    let manifest = scene(
+        "Integrator \"path\" \"integer maxdepth\" 9\nPixelFilter \"box\"\nFilm \"rgb\" \"float iso\" 200 \"float scale\" 0.5 \"float maxcomponentvalue\" 4\nCamera \"perspective\" \"float lensradius\" 0.1 \"float shutterclose\" 0.5\nWorldBegin\nColorSpace \"aces2065-1\"\nColorSpace \"srgb\"\nColorSpace \"aces2065-1\"\n",
+    )
+    .manifest;
+    assert_eq!(
+        manifest.integrator,
+        Some(IntegratorRecord {
+            kind: "path".into(),
+            max_depth: 9,
+            regularize: false
+        })
+    );
+    assert_eq!(
+        manifest.filter,
+        Some(FilterRecord {
+            kind: "box".into(),
+            radius: [0.5; 2],
+            sigma: 0.5
+        })
+    );
+    let film = manifest.film.unwrap();
+    assert_eq!(
+        (film.imaging_ratio, film.scale, film.max_component_value),
+        (1., 0.5, Some(4.))
+    );
+    assert_eq!((film.sensor.as_str(), film.white_balance), ("cie1931", 0.));
+    let camera = manifest.camera.unwrap();
+    assert_eq!((camera.lens_radius, camera.film_exposure), (0.1, Some(0.5)));
+    assert_eq!(manifest.color_spaces, ["aces2065-1"]);
+}
+
+#[test]
+fn undeclared_render_options_stay_absent() {
+    let manifest = scene("WorldBegin\n").manifest;
+    assert_eq!(
+        (&manifest.integrator, &manifest.filter, &manifest.film),
+        (&None, &None, &None)
+    );
+    assert!(manifest.color_spaces.is_empty());
+    let json = serde_json::to_string(&manifest).unwrap();
+    for key in ["integrator", "filter", "film", "color_spaces"] {
+        assert!(!json.contains(&format!("\"{key}\"")), "{key}");
+    }
+}
+
+#[test]
+fn pixel_filter_radii_default_per_kind() {
+    for (kind, radius) in [
+        ("box", 0.5),
+        ("triangle", 2.),
+        ("gaussian", 1.5),
+        ("mitchell", 2.),
+        ("sinc", 4.),
+    ] {
+        let source = format!("PixelFilter \"{kind}\" \"float yradius\" 3\nWorldBegin\n");
+        let filter = scene(&source).manifest.filter.unwrap();
+        assert_eq!(filter.radius, [radius, 3.], "{kind}");
+    }
+}
+
+#[test]
+fn render_options_without_a_film_or_a_valid_depth_use_the_defaults() {
+    let manifest = scene(
+        "Integrator \"volpath\" \"integer maxdepth\" -1 \"bool regularize\" true\nCamera \"perspective\" \"float shutterclose\" 0.25\nWorldBegin\n",
+    )
+    .manifest;
+    let integrator = manifest.integrator.unwrap();
+    assert_eq!((integrator.max_depth, integrator.regularize), (5, true));
+    let film = manifest.film.unwrap();
+    assert_eq!((film.imaging_ratio, film.scale), (0.25, 1.));
+}
