@@ -36,7 +36,7 @@ pub(crate) struct Placements {
 impl Placements {
     fn of(snapshot: &ProjectSnapshot) -> Option<Self> {
         let view = snapshot.scene_view().ok()?;
-        let evaluated = project::evaluate(&view).ok()?;
+        let evaluated = snapshot.evaluated().ok()?;
         let mut placed = BTreeMap::new();
         let mut cameras = BTreeMap::new();
         for (id, node) in &view.scene.nodes {
