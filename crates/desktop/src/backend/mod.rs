@@ -465,11 +465,10 @@ pub enum Update {
     ProjectScenes(Value),
     /// `project.list_presets` for the current activation.
     ProjectPresets(Value),
-    /// A created object to select and reveal: (object, its wrapper group,
-    /// the parent it was added under).
+    /// A created object to select and reveal: the object and the parent it was
+    /// added under.
     Created {
         node: String,
-        wrapper: Option<String>,
         parent: String,
     },
     /// A node picked in the Scene viewport, to reveal in the Hierarchy:

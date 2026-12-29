@@ -6564,3 +6564,44 @@ fn reveal_first_created_selects_the_shallowest_created_node() {
         });
     assert_eq!(selected, Some(group_id));
 }
+
+/// In a large scene the Hierarchy still holds the revision from before the
+/// edit when it asks for the node that the edit created.
+#[test]
+fn a_node_asked_for_by_the_previous_revision_is_selected() {
+    let mut animation = animation_ready_display_from("WorldBegin\nShape \"sphere\"\n");
+    let core = animation._host.handle();
+    let old = current_reference(&core);
+    let list = |project: &Value, parent: Value| {
+        request(
+            &core,
+            Method::ProjectListNodes,
+            json!({"project":project,"parent":parent,"view":"directives","limit":100}),
+        )
+        .unwrap()["nodes"][0]["node_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let world = list(&old, Value::Null);
+    let shape = list(&old, json!(world));
+    request(
+        &core,
+        Method::ProjectApply,
+        json!({"project":old,"edits":[{"kind":"rename_node","node_id":shape,"label":"New"}]}),
+    )
+    .unwrap();
+    while animation.updates.try_recv().is_ok() {}
+    animation.display.handle_commands([Command::ProjectSelect {
+        project: old,
+        node_id: shape,
+    }]);
+    let label = animation
+        .updates
+        .try_iter()
+        .find_map(|update| match update {
+            Update::ProjectInspector(details) => Some(details["node"]["label"].clone()),
+            _ => None,
+        });
+    assert_eq!(label, Some(json!("New")));
+}

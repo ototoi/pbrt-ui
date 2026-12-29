@@ -544,7 +544,13 @@ impl Display {
                 }
                 Command::ProjectSelect { project, node_id } => {
                     self.selected_project_node = Some(node_id.clone());
-                    match self.node_details(&project,&node_id) {
+                    let mut details = self.node_details(&project, &node_id);
+                    if details.is_err()
+                        && let Some(newer) = super::core_client::newer_revision(&self.core, &project, &node_id)
+                    {
+                        details = self.node_details(&newer, &node_id);
+                    }
+                    match details {
                         Ok(details)=>{let _=self.tx.send(Update::ProjectInspector(details));Ok(())}
                         Err(error)=>{self.selected_project_node=None;let _=self.tx.send(Update::ProjectInspector(json!({"message":error})));Err(error)}
                     }
@@ -1133,13 +1139,12 @@ impl Display {
                 {
                     let _ = self.tx.send(Update::Created {
                         node: node.to_owned(),
-                        wrapper: None,
                         parent,
                     });
                 }
             }
             Follow::Reveal { parent } => {
-                let mut candidate: Option<(usize, String, Option<String>)> = None;
+                let mut candidate: Option<(usize, String)> = None;
                 for item in created.iter().filter(|item| item["kind"] == "node") {
                     let Some(id) = item["id"].as_str() else {
                         continue;
@@ -1159,12 +1164,8 @@ impl Display {
                         candidate = Some(next);
                     }
                 }
-                if let Some((_, node, wrapper)) = candidate {
-                    let _ = self.tx.send(Update::Created {
-                        node,
-                        wrapper,
-                        parent,
-                    });
+                if let Some((_, node)) = candidate {
+                    let _ = self.tx.send(Update::Created { node, parent });
                 }
             }
             Follow::SelectTimeline { timeline } => {
@@ -1339,15 +1340,17 @@ impl Display {
     }
 }
 
-fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String, Option<String>)> {
+/// How well a created node suits the selection (lower is better), and the row
+/// it is shown as: an object's own wrapper has no row and stands for the object.
+fn reveal_candidate(id: &str, data: &Value) -> Option<(usize, String)> {
     match (data["kind"].as_str(), data["entity"].as_str()) {
-        (Some("entity"), Some("shape")) => Some((0, id.to_owned(), None)),
-        (Some("entity"), Some("light")) => Some((1, id.to_owned(), None)),
-        (Some("instance"), _) => Some((2, id.to_owned(), None)),
+        (Some("entity"), Some("shape")) => Some((0, id.to_owned())),
+        (Some("entity"), Some("light")) => Some((1, id.to_owned())),
+        (Some("instance"), _) => Some((2, id.to_owned())),
         (Some("scope"), _) if data["owned_object"].is_string() => data["owned_object"]
             .as_str()
-            .map(|owner| (0, owner.to_owned(), Some(id.to_owned()))),
-        (Some("scope"), _) => Some((3, id.to_owned(), None)),
+            .map(|owner| (0, owner.to_owned())),
+        (Some("scope"), _) => Some((3, id.to_owned())),
         _ => None,
     }
 }
@@ -1412,19 +1415,19 @@ mod tests {
         let wrapper =
             reveal_candidate("wrapper", &json!({"kind":"scope", "owned_object":"shape"})).unwrap();
         let shape = reveal_candidate("shape", &json!({"kind":"entity", "entity":"shape"})).unwrap();
-        assert_eq!(wrapper, (0, "shape".into(), Some("wrapper".into())));
-        assert_eq!(shape, (0, "shape".into(), None));
+        assert_eq!(wrapper, (0, "shape".into()));
+        assert_eq!(shape, (0, "shape".into()));
         assert_eq!(
             reveal_candidate("light", &json!({"kind":"entity", "entity":"light"})).unwrap(),
-            (1, "light".into(), None)
+            (1, "light".into())
         );
         assert_eq!(
             reveal_candidate("instance", &json!({"kind":"instance"})).unwrap(),
-            (2, "instance".into(), None)
+            (2, "instance".into())
         );
         assert_eq!(
             reveal_candidate("group", &json!({"kind":"scope"})).unwrap(),
-            (3, "group".into(), None)
+            (3, "group".into())
         );
     }
 

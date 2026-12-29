@@ -403,6 +403,8 @@ pub struct Hierarchy {
     /// its page, to page back in and scroll to.
     scroll_anchor: Option<SearchHit>,
     reveal_requests: HashSet<String>,
+    /// The project revision `reveal_requests` were sent for.
+    reveal_project: serde_json::Value,
     /// Branches whose stale children are being refreshed (sent, not answered).
     refresh_requests: HashSet<String>,
     force_rebuild: bool,
@@ -729,6 +731,7 @@ impl Hierarchy {
             pending_reveal: None,
             scroll_anchor: None,
             reveal_requests: HashSet::new(),
+            reveal_project: serde_json::Value::Null,
             refresh_requests: HashSet::new(),
             force_rebuild: false,
             icons: Default::default(),
@@ -954,6 +957,11 @@ impl Hierarchy {
         cx: &mut Context<Self>,
     ) -> bool {
         let project = self.session.read(cx).project_value();
+        // A page asked for by an older revision is not answered: ask again.
+        if self.reveal_project != project {
+            self.reveal_project = project.clone();
+            self.reveal_requests.clear();
+        }
         let command = match next_reveal_step(tree, hit, &self.reveal_requests) {
             RevealStep::Wait => return false,
             RevealStep::Reveal => return true,
@@ -1146,11 +1154,10 @@ impl Hierarchy {
                 self.sync(cx);
                 return;
             }
-            if let Some((node, wrapper, parent)) = created {
+            if let Some((node, parent)) = created {
                 self.session
                     .update(cx, |session, _| session.reveal_created = None);
-                let mut path = wrapper.into_iter().collect::<Vec<_>>();
-                path.push(parent.clone());
+                let mut path = vec![parent.clone()];
                 path.extend(super::create_menu::ancestors(&project_tree, &parent));
                 self.activate_reveal(
                     SearchHit {

@@ -221,6 +221,22 @@ pub(super) fn project_descendants(
     }
     Ok(ids)
 }
+/// The same project's newest reference when `project` is an older revision of
+/// it: a node picked right after an edit may be asked for by the revision that
+/// was still on screen.
+pub(super) fn newer_revision(core: &CoreHandle, project: &Value, node_id: &str) -> Option<Value> {
+    let error = request_error(
+        core,
+        Method::ProjectGetNode,
+        json!({"project":project,"node_id":node_id}),
+    )
+    .err()?;
+    if error.code != protocol::ErrorCode::RevisionConflict {
+        return None;
+    }
+    error.details?.get("current").cloned()
+}
+
 pub(super) fn project_node_details(
     core: &CoreHandle,
     project: &Value,
