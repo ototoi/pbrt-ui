@@ -1179,10 +1179,38 @@ pub fn merge_project_children(
         object.insert("children".into(), Value::Array(converted));
         object.remove("stale");
     } else {
-        object
-            .get_mut("children")?
-            .as_array_mut()?
-            .extend(converted);
+        let tail = object.get("more_offset").and_then(Value::as_u64);
+        let children = object.get_mut("children")?.as_array_mut()?;
+        // Find the unloaded range that holds `offset`: a gap between two
+        // pages, or the tail. A page that is already shown changes nothing.
+        let mut position = 0;
+        let gap = children.iter().position(|child| {
+            let end = child["gap_end"].as_u64();
+            let hit = end.is_some_and(|end| (position..end).contains(&offset));
+            if !hit {
+                position = end.unwrap_or(position + 1);
+            }
+            hit
+        });
+        let range = |from: u64, to: u64| {
+            (from < to).then(|| serde_json::json!({"gap_offset":from,"gap_end":to}))
+        };
+        if let Some(index) = gap {
+            let end = children[index]["gap_end"].as_u64()?;
+            converted.truncate((end - offset) as usize);
+            let next = offset + converted.len() as u64;
+            let filled = range(position, offset)
+                .into_iter()
+                .chain(converted)
+                .chain(range(next, end));
+            children.splice(index..=index, filled.collect::<Vec<_>>());
+            return Some(());
+        }
+        if tail.is_none_or(|tail| offset < tail) {
+            return Some(());
+        }
+        children.extend(range(position, offset));
+        children.extend(converted);
     }
     object.insert("loaded".into(), serde_json::json!(true));
     object.insert(
@@ -1221,6 +1249,34 @@ mod merge_tests {
         // Offset 0 replaces: a refresh must not duplicate children.
         assert!(merge_project_children(&mut tree, "world", 0, &first, Some(2)).is_some());
         assert_eq!(tree["nodes"][0]["children"].as_array().unwrap().len(), 2);
+        // A page further down leaves a gap, which its own pages then fill.
+        let ids = |tree: &serde_json::Value| {
+            tree["nodes"][0]["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|child| match child["id"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => format!("{}..{}", child["gap_offset"], child["gap_end"]),
+                })
+                .collect::<Vec<_>>()
+        };
+        let (far, near) = (vec![record("shape-9")], vec![record("shape-5")]);
+        assert!(merge_project_children(&mut tree, "world", 8, &far, Some(9)).is_some());
+        assert_eq!(ids(&tree), ["shape-1", "shape-2", "2..8", "shape-9"]);
+        assert_eq!(tree["nodes"][0]["more_offset"], 9);
+        assert!(merge_project_children(&mut tree, "world", 4, &near, Some(5)).is_some());
+        let split = ["shape-1", "shape-2", "2..4", "shape-5", "5..8", "shape-9"];
+        assert_eq!(ids(&tree), split);
+        assert_eq!(tree["nodes"][0]["more_offset"], 9);
+        // An overlapping page stops at the rows that are already there, and a
+        // page that is already shown adds nothing.
+        let long = (3..9).map(|n| record(&format!("shape-{n}")));
+        let long = long.collect::<Vec<_>>();
+        assert!(merge_project_children(&mut tree, "world", 2, &long, Some(8)).is_some());
+        assert!(merge_project_children(&mut tree, "world", 2, &long, Some(8)).is_some());
+        let filled = "shape-1 shape-2 shape-3 shape-4 shape-5 5..8 shape-9";
+        assert_eq!(ids(&tree).join(" "), filled);
         // Stale pages for a removed parent are dropped untouched.
         assert!(merge_project_children(&mut tree, "gone", 0, &first, None).is_none());
     }

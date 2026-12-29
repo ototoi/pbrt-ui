@@ -155,7 +155,7 @@ cargo xtask dist --dev                                      # debug build into t
 | Paraboloids and hyperboloids | 64×32 tessellations |
 | Height fields | One million vertices |
 | NURBS | At most 64 dice per axis |
-| PBRT source text | 128 MiB, includes expanded |
+| One PBRT source file, after gzip | 256 MiB |
 | One mesh or image file | 512 MiB |
 | Preview geometry | 512 MiB. Shapes with the same mesh share it and count once |
 | Materials in Lit | 4096 |

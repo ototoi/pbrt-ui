@@ -165,6 +165,30 @@ impl ProjectSnapshot {
             .ok_or_else(|| invalid("asset bytes are missing"))
     }
 
+    /// `folder_asset_path` for many assets with one scan of the folder. An
+    /// asset without bytes is left out.
+    pub fn folder_asset_paths(
+        &self,
+        assets_root: &std::path::Path,
+        assets: impl IntoIterator<Item = AssetId>,
+    ) -> Result<BTreeMap<AssetId, std::path::PathBuf>> {
+        let mut files = crate::store::asset_files_by_id(assets_root)?;
+        Ok(assets
+            .into_iter()
+            .filter(|asset| self.document.assets.contains_key(asset))
+            .filter_map(|asset| {
+                let path = if let Some(lease) = self.payload_by(asset) {
+                    lease.path().to_path_buf()
+                } else if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+                    builtin.materialize().ok()?
+                } else {
+                    files.remove(&asset)?.0
+                };
+                Some((asset, path))
+            })
+            .collect())
+    }
+
     /// The staged bytes for one asset, if this snapshot
     /// carries them — the store's save asks when a record's file is gone.
     pub fn payload_by(&self, asset: AssetId) -> Option<&Arc<PayloadLease>> {
@@ -558,6 +582,7 @@ pub struct ProjectSession {
     /// and never read this.
     reference_cache: std::cell::RefCell<Option<(u64, Arc<crate::ReferenceIndex>)>>,
     evaluated: std::cell::RefCell<EvaluatedCache>,
+    parents: std::cell::RefCell<ParentCache>,
 }
 
 /// The last evaluated scene. The document is held weakly, so an edit frees
@@ -566,6 +591,13 @@ type EvaluatedCache = Option<(
     std::sync::Weak<ProjectDocument>,
     SceneId,
     Arc<EvaluatedScene>,
+)>;
+
+/// Parent links of one document, held like `EvaluatedCache`.
+type ParentCache = Option<(
+    std::sync::Weak<ProjectDocument>,
+    SceneId,
+    Arc<BTreeMap<NodeId, NodeId>>,
 )>;
 
 type StagedAsset = (Arc<PayloadLease>, Option<SourceStamp>);
@@ -667,6 +699,7 @@ impl ProjectSession {
             history: History::default(),
             reference_cache: Default::default(),
             evaluated: Default::default(),
+            parents: Default::default(),
         }
     }
     pub fn from_saved_snapshot(snapshot: ProjectSnapshot) -> Result<Self> {
@@ -695,6 +728,7 @@ impl ProjectSession {
             history: History::default(),
             reference_cache: Default::default(),
             evaluated: Default::default(),
+            parents: Default::default(),
         })
     }
     pub(crate) fn loaded(document: ProjectDocument, revision: u64) -> Result<Self> {
@@ -724,6 +758,7 @@ impl ProjectSession {
             history: History::default(),
             reference_cache: Default::default(),
             evaluated: Default::default(),
+            parents: Default::default(),
         })
     }
     /// install the grounds deleted assets stage
@@ -1117,6 +1152,30 @@ impl ProjectSession {
         ));
         Ok(evaluated)
     }
+    /// The scope holding each node of the active scene and of the definitions,
+    /// built once per document.
+    pub fn parents(&self) -> Arc<BTreeMap<NodeId, NodeId>> {
+        let Some(active) = self.active_scene else {
+            return Default::default();
+        };
+        let mut cache = self.parents.borrow_mut();
+        if let Some((document, scene, parents)) = cache.as_ref()
+            && std::ptr::eq(document.as_ptr(), Arc::as_ptr(&self.document))
+            && *scene == active
+        {
+            return parents.clone();
+        }
+        let mut parents = BTreeMap::new();
+        let nodes = self.document.scenes[&active].nodes.values();
+        for node in nodes.chain(self.document.definition_nodes.values()) {
+            if let NodeKind::Scope { children, .. } = &node.data {
+                parents.extend(children.iter().map(|child| (*child, node.id)));
+            }
+        }
+        let parents = Arc::new(parents);
+        *cache = Some((Arc::downgrade(&self.document), active, parents.clone()));
+        parents
+    }
     fn cached_evaluation(&self) -> Option<Arc<EvaluatedScene>> {
         let cache = self.evaluated.borrow();
         let (document, scene, evaluated) = cache.as_ref()?;
@@ -1302,12 +1361,13 @@ impl ProjectSession {
     /// Merge store-registered items created while saving unregistered files.
     /// These records belong to the saved snapshot and do not advance its edit
     /// revision; edits made while the save was in flight remain in place.
+    /// Returns whether anything was merged: nothing is without `unregistered`.
     pub fn merge_registered_items(
         &mut self,
         registered: &ProjectDocument,
         unregistered: &[String],
     ) -> bool {
-        if registered.id != self.document.id {
+        if unregistered.is_empty() || registered.id != self.document.id {
             return false;
         }
         let mut document = (*self.document).clone();

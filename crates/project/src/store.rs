@@ -158,11 +158,21 @@ impl ProjectStore {
         snapshot: &ProjectSnapshot,
         cancelled: impl Fn() -> bool,
     ) -> Result<SaveReceipt> {
+        self.save_and_read_back(snapshot, cancelled)
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Save, and return the document read back from the published files too.
+    pub fn save_and_read_back(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(SaveReceipt, ProjectDocument)> {
         if self.is_read_only() {
             return Err(ProjectError::SaveUnavailable);
         }
         match self {
-            Self::Folder(store) => store.save_cancellable(snapshot, cancelled),
+            Self::Folder(store) => store.save_and_read_back(snapshot, cancelled),
             Self::Legacy(_) => {
                 let _ = (snapshot, cancelled);
                 Err(ProjectError::SaveUnavailable)

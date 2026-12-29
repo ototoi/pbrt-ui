@@ -182,6 +182,7 @@ fn create_submenu(
 
 /// How many label hits one search returns; the response reports the total.
 const SEARCH_LIMIT: usize = 64;
+const ROW_HEIGHT: f32 = 28.;
 /// Typing settles before a project-wide label scan is sent.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -200,6 +201,8 @@ struct SearchHit {
 enum RevealStep {
     Reveal,
     Expand(String),
+    /// Page in this parent's children around this child.
+    ExpandAround(String, String),
     Wait,
 }
 
@@ -321,17 +324,36 @@ fn node_status(node: &serde_json::Value, id: &str) -> Option<(bool, u64)> {
     })
 }
 
+/// Whether a loaded branch still has children that were not paged in.
+fn partly_loaded(node: &serde_json::Value, id: &str) -> bool {
+    let children = || node["children"].as_array().into_iter().flatten();
+    if node["id"].as_str() == Some(id) {
+        return node["more_offset"].is_u64() || children().any(|child| child["gap_end"].is_u64());
+    }
+    children().any(|child| partly_loaded(child, id))
+}
+
 /// Walk ancestors from the root down: an unloaded ancestor must page its
-/// children in before the next one can even exist in the tree.
+/// children in before the next one can even exist in the tree, and a large
+/// branch the page that holds it.
 fn next_reveal_step(
     tree: &serde_json::Value,
     hit: &SearchHit,
     requested: &HashSet<String>,
 ) -> RevealStep {
-    for ancestor in hit.path.iter().rev() {
+    let nodes = || tree["nodes"].as_array().into_iter().flatten();
+    for (index, ancestor) in hit.path.iter().enumerate().rev() {
         let Some((loaded, child_count)) = node_status(tree, ancestor) else {
             return RevealStep::Wait;
         };
+        let child = index.checked_sub(1).map_or(&hit.node_id, |i| &hit.path[i]);
+        if loaded
+            && node_status(tree, child).is_none()
+            && nodes().any(|node| partly_loaded(node, ancestor))
+            && !requested.contains(&around_request(child))
+        {
+            return RevealStep::ExpandAround(ancestor.clone(), child.clone());
+        }
         if !loaded && child_count > 0 {
             if requested.contains(ancestor) {
                 return RevealStep::Wait;
@@ -344,6 +366,10 @@ fn next_reveal_step(
     } else {
         RevealStep::Wait
     }
+}
+
+fn around_request(child: &str) -> String {
+    format!("around:{child}")
 }
 
 pub struct Hierarchy {
@@ -373,7 +399,12 @@ pub struct Hierarchy {
     /// Offset of an in-flight continuation request.
     more_offset: Option<u64>,
     pending_reveal: Option<SearchHit>,
+    /// The row that was at the top of the list when an edit's reload dropped
+    /// its page, to page back in and scroll to.
+    scroll_anchor: Option<SearchHit>,
     reveal_requests: HashSet<String>,
+    /// The project revision `reveal_requests` were sent for.
+    reveal_project: serde_json::Value,
     /// Branches whose stale children are being refreshed (sent, not answered).
     refresh_requests: HashSet<String>,
     force_rebuild: bool,
@@ -456,9 +487,9 @@ impl Hierarchy {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(&label));
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.finish_rename(cx);
+                this.finish_rename(window, cx);
             }
         })
         .detach();
@@ -476,10 +507,12 @@ impl Hierarchy {
         cx.notify();
     }
 
-    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else {
             return;
         };
+        // The input goes away with the focus; without it no shortcut works.
+        self.tree.update(cx, |tree, cx| tree.focus(window, cx));
         let value = rename.input.read(cx).value().to_string();
         let edit = match &rename.target {
             RenameTarget::Node(node_id) => hierarchy_rename_edit(node_id, &rename.label, &value),
@@ -506,8 +539,9 @@ impl Hierarchy {
         cx.notify();
     }
 
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.take().is_some() {
+            self.tree.update(cx, |tree, cx| tree.focus(window, cx));
             cx.notify();
         }
     }
@@ -570,6 +604,14 @@ impl Hierarchy {
                             session.select_timeline_placement(None, cx);
                         });
                         return;
+                    }
+                    // Another row ends a reveal that still waits for its page.
+                    if this
+                        .pending_reveal
+                        .as_ref()
+                        .is_some_and(|hit| hit.node_id != node_id)
+                    {
+                        this.pending_reveal = None;
                     }
                     let project = this.session.read(cx).project_value();
                     this.session.update(cx, |s, cx| {
@@ -687,7 +729,9 @@ impl Hierarchy {
             search_project: serde_json::Value::Null,
             more_offset: None,
             pending_reveal: None,
+            scroll_anchor: None,
             reveal_requests: HashSet::new(),
+            reveal_project: serde_json::Value::Null,
             refresh_requests: HashSet::new(),
             force_rebuild: false,
             icons: Default::default(),
@@ -888,38 +932,101 @@ impl Hierarchy {
             // until both are true, stale Contents selection must not win.
             self.pending_reveal = None;
         }
-        match next_reveal_step(&tree, &hit, &self.reveal_requests) {
-            RevealStep::Wait => {}
+        if !self.request_reveal_step(&tree, &hit, cx) {
+            return;
+        }
+        let Some(item) = self.items.get(&format!("p:{}", hit.node_id)).cloned() else {
+            return;
+        };
+        self.scroll_anchor = None;
+        self.project_selected = Some(format!("p:{}", hit.node_id));
+        self.tree.update(cx, |state, cx| {
+            state.set_selected_item(Some(&item), cx);
+            state.reveal_item(&item.id, ScrollStrategy::Center, cx);
+        });
+        if self.pending_reveal.is_none() {
+            self.reveal_requests.clear();
+        }
+    }
+
+    /// Ask for the next page on the way to `hit`; true once it is loaded.
+    fn request_reveal_step(
+        &mut self,
+        tree: &serde_json::Value,
+        hit: &SearchHit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let project = self.session.read(cx).project_value();
+        // A page asked for by an older revision is not answered: ask again.
+        if self.reveal_project != project {
+            self.reveal_project = project.clone();
+            self.reveal_requests.clear();
+        }
+        let command = match next_reveal_step(tree, hit, &self.reveal_requests) {
+            RevealStep::Wait => return false,
+            RevealStep::Reveal => return true,
             RevealStep::Expand(node_id) => {
                 self.reveal_requests.insert(node_id.clone());
-                let project = self.session.read(cx).project_value();
-                if project.is_object() {
-                    self.session.update(cx, |session, cx| {
-                        session.send(
-                            Command::ProjectExpand {
-                                project,
-                                node_id,
-                                offset: 0,
-                            },
-                            cx,
-                        )
-                    });
+                Command::ProjectExpand {
+                    project: project.clone(),
+                    node_id,
+                    offset: 0,
                 }
             }
-            RevealStep::Reveal => {
-                let Some(item) = self.items.get(&format!("p:{}", hit.node_id)).cloned() else {
-                    return;
-                };
-                self.project_selected = Some(format!("p:{}", hit.node_id));
-                self.tree.update(cx, |state, cx| {
-                    state.set_selected_item(Some(&item), cx);
-                    state.reveal_item(&item.id, ScrollStrategy::Center, cx);
-                });
-                if self.pending_reveal.is_none() {
-                    self.reveal_requests.clear();
+            RevealStep::ExpandAround(parent, child) => {
+                self.reveal_requests.insert(around_request(&child));
+                Command::ProjectExpandAround {
+                    project: project.clone(),
+                    parent,
+                    child,
                 }
             }
+        };
+        if project.is_object() {
+            self.session
+                .update(cx, |session, cx| session.send(command, cx));
         }
+        false
+    }
+
+    /// Scroll back to the row an edit's reload dropped, once it is loaded.
+    fn advance_scroll_anchor(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.scroll_anchor.clone() else {
+            return;
+        };
+        let tree = self.session.read(cx).project_tree.clone();
+        if !self.request_reveal_step(&tree, &hit, cx) {
+            return;
+        }
+        let id = format!("p:{}", hit.node_id).into();
+        let index = self.tree.read(cx).index_of(&id);
+        if let Some(index) = index {
+            self.scroll_anchor = None;
+            self.tree.update(cx, |state, cx| {
+                state
+                    .scroll_handle()
+                    .scroll_to_item_strict(index, ScrollStrategy::Top);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The node of the topmost visible row, passing over `skip`.
+    fn top_visible_node(&self, skip: Option<&str>, cx: &Context<Self>) -> Option<String> {
+        let tree = self.tree.read(cx);
+        let first = {
+            let scroll = tree.scroll_handle().0.borrow();
+            scroll.deferred_scroll_to_item.as_ref().map_or_else(
+                || (-scroll.base_handle.offset().y / px(ROW_HEIGHT)).max(0.) as usize,
+                |scroll| scroll.item_index,
+            )
+        };
+        (first..)
+            .map_while(|index| tree.entry(index))
+            .map(|entry| entry.item().id.as_ref())
+            .filter(|id| Some(*id) != skip)
+            .find_map(|id| id.strip_prefix("p:").filter(|id| !id.starts_with("more:")))
+            .map(str::to_owned)
     }
 
     /// Refresh one expanded branch retained from an older revision per sync.
@@ -1007,6 +1114,7 @@ impl Hierarchy {
                 self.project_scope = scope.clone();
                 self.expansion.retain(|id| !id.starts_with("p:"));
                 self.pending_reveal = None;
+                self.scroll_anchor = None;
                 self.reveal_requests.clear();
                 self.refresh_requests.clear();
                 self.search_pending = false;
@@ -1046,11 +1154,10 @@ impl Hierarchy {
                 self.sync(cx);
                 return;
             }
-            if let Some((node, wrapper, parent)) = created {
+            if let Some((node, parent)) = created {
                 self.session
                     .update(cx, |session, _| session.reveal_created = None);
-                let mut path = wrapper.into_iter().collect::<Vec<_>>();
-                path.push(parent.clone());
+                let mut path = vec![parent.clone()];
                 path.extend(super::create_menu::ancestors(&project_tree, &parent));
                 self.activate_reveal(
                     SearchHit {
@@ -1073,8 +1180,9 @@ impl Hierarchy {
                 || forced;
             if changed {
                 self.rename = None;
+                let same_project = self.project_key == scope;
                 self.project_key = scope;
-                self.shown_tree = project_tree.clone();
+                let previous = std::mem::replace(&mut self.shown_tree, project_tree.clone());
                 let mut items = HashMap::new();
                 let mut icons = HashMap::new();
                 let roots = project_tree["nodes"]
@@ -1084,9 +1192,48 @@ impl Hierarchy {
                     .filter(|root| root["kind"] != "definition_section")
                     .map(|root| project_items(root, &mut items, &mut icons, &self.expansion, false))
                     .collect::<Vec<_>>();
+                let top = self.top_visible_node(self.project_selected.as_deref(), cx);
                 self.items = items;
                 *self.icons.borrow_mut() = icons;
                 self.tree.update(cx, |state, cx| state.set_items(roots, cx));
+                // An edit reloads the first page of a branch only: page the
+                // selected row back in when it was further down.
+                if let Some(id) = selected_node.as_deref()
+                    && same_project
+                    && self.pending_reveal.is_none()
+                    && !self.items.contains_key(&format!("p:{id}"))
+                {
+                    let path = super::create_menu::ancestors(&previous, id);
+                    if !path.is_empty() {
+                        self.reveal_requests.clear();
+                        self.pending_reveal = Some(SearchHit {
+                            node_id: id.to_owned(),
+                            label: String::new(),
+                            kind: String::new(),
+                            path,
+                        });
+                    }
+                }
+                // Without a selected row to return to, keep the place.
+                if same_project
+                    && self.scroll_anchor.is_none()
+                    && let Some(id) = top.filter(|id| !self.items.contains_key(&format!("p:{id}")))
+                {
+                    let path = super::create_menu::ancestors(&previous, &id);
+                    // Another scene's tree has another root.
+                    if path
+                        .last()
+                        .is_some_and(|root| project_tree["nodes"][0]["id"] == root.as_str())
+                    {
+                        self.reveal_requests.clear();
+                        self.scroll_anchor = Some(SearchHit {
+                            node_id: id,
+                            label: String::new(),
+                            kind: String::new(),
+                            path,
+                        });
+                    }
+                }
             }
             let pending_reveal = self
                 .pending_reveal
@@ -1099,6 +1246,9 @@ impl Hierarchy {
                 pending_reveal,
             );
             let item = selected.as_ref().and_then(|id| self.items.get(id));
+            if item.is_some() {
+                self.scroll_anchor = None;
+            }
             if changed || self.project_selected != selected {
                 self.project_selected = selected.clone();
                 self.tree.update(cx, |state, cx| {
@@ -1110,6 +1260,7 @@ impl Hierarchy {
             }
             self.refresh_search(cx);
             self.advance_reveal(cx);
+            self.advance_scroll_anchor(cx);
             self.advance_refresh(cx);
             cx.notify();
             return;
@@ -1125,6 +1276,7 @@ impl Hierarchy {
                 .update(cx, |state, cx| state.set_items(Vec::new(), cx));
         }
         self.pending_reveal = None;
+        self.scroll_anchor = None;
         self.reveal_requests.clear();
         self.hits.clear();
         self.search_total = 0;
@@ -1165,11 +1317,8 @@ impl Render for Hierarchy {
                 format!("{} hits", self.search_total)
             };
             let mut column = div()
-                .flex_shrink_0()
-                .max_h(px(220.))
+                .min_h_0()
                 .overflow_y_scrollbar()
-                .border_b_1()
-                .border_color(rgb(0x3a3d45))
                 .px_2()
                 .pb_1()
                 .text_xs()
@@ -1214,7 +1363,16 @@ impl Render for Hierarchy {
                         .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                 );
             }
-            column
+            // The line belongs to the frame: inside, it would scroll away.
+            div()
+                .flex_shrink_0()
+                .max_h(relative(0.4))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(rgb(0x3a3d45))
+                .child(column)
         });
         div()
             .key_context("HierarchyTree")
@@ -1348,7 +1506,7 @@ impl Render for Hierarchy {
                             };
                             let row_press = row_press.clone();
                             let row = ListItem::new(index)
-                                .h(px(28.))
+                                .h(px(ROW_HEIGHT))
                                 .w_full()
                                 .pl(px(8. + entry.depth() as f32 * 16.))
                                 .pr_2()
@@ -1385,8 +1543,8 @@ impl Render for Hierarchy {
                                                 .key_context("HierarchyRename")
                                                 .on_action(window.listener_for(
                                                     &cancel_hierarchy,
-                                                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
-                                                        this.cancel_rename(cx)
+                                                    |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                                                        this.cancel_rename(window, cx)
                                                     },
                                                 ))
                                                 .child(Input::new(&input).small().w_full())
@@ -1720,14 +1878,13 @@ fn project_items(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|child| project_items(child, items, icons, expansion, inactive))
+            .map(|child| match child["gap_offset"].as_u64() {
+                Some(from) => more_row(id, from, inactive, icons),
+                None => project_items(child, items, icons, expansion, inactive),
+            })
             .collect();
         if let Some(more) = node["more_offset"].as_u64() {
-            let more_row = load_more_row(id, more);
-            if inactive {
-                mark_tree_subtree_dimmed(&more_row, icons);
-            }
-            loaded.push(more_row);
+            loaded.push(more_row(id, more, inactive, icons));
         }
         loaded
     } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
@@ -1788,14 +1945,13 @@ fn definition_item(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|child| project_items(child, items, icons, expansion, inactive))
+            .map(|child| match child["gap_offset"].as_u64() {
+                Some(from) => more_row(scope_id, from, inactive, icons),
+                None => project_items(child, items, icons, expansion, inactive),
+            })
             .collect();
         if let Some(more) = node["more_offset"].as_u64() {
-            let more_row = load_more_row(scope_id, more);
-            if inactive {
-                mark_tree_subtree_dimmed(&more_row, icons);
-            }
-            loaded.push(more_row);
+            loaded.push(more_row(scope_id, more, inactive, icons));
         }
         loaded
     } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
@@ -2039,6 +2195,19 @@ fn load_more_row(parent: &str, offset: u64) -> TreeItem {
         "… load more".to_owned(),
     )
     .child(TreeItem::new(format!("p:pending:{parent}:{offset}"), "…".to_owned()).disabled(true))
+}
+
+fn more_row(
+    parent: &str,
+    offset: u64,
+    inactive: bool,
+    icons: &mut HashMap<String, TreeIcon>,
+) -> TreeItem {
+    let row = load_more_row(parent, offset);
+    if inactive {
+        mark_tree_subtree_dimmed(&row, icons);
+    }
+    row
 }
 
 fn mark_tree_subtree_dimmed(item: &TreeItem, icons: &mut HashMap<String, TreeIcon>) {
@@ -2482,6 +2651,18 @@ mod search_tests {
             next_reveal_step(&loaded_world, &target, &requested(&[])),
             RevealStep::Wait,
             "the attribute page has not arrived yet"
+        );
+        // A large branch pages in the part that holds the target, once.
+        let mut large = loaded("world", json!([]));
+        large["more_offset"] = json!(1000);
+        let large = tree(json!([large]));
+        assert_eq!(
+            next_reveal_step(&large, &target, &requested(&[])),
+            RevealStep::ExpandAround("world".into(), "attribute".into())
+        );
+        assert_eq!(
+            next_reveal_step(&large, &target, &requested(&["around:attribute"])),
+            RevealStep::Wait
         );
     }
 

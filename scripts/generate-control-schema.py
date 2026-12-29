@@ -204,7 +204,7 @@ def generate():
         'project.apply':obj({**common_project,'edits':{'type':'array','items':edit,'minItems':1,'maxItems':64},'capture':nullable(obj({'view':nullable(view_state)}))},['project','edits']),
         'project.undo':obj(common_project,['project']),
         'project.redo':obj(common_project,['project']),
-        'project.list_nodes':obj({**common_project,'parent':nullable(identifier),'view':node_view,'offset':{'type':'integer','minimum':0},'limit':page_limit},['project']),
+        'project.list_nodes':obj({**common_project,'parent':nullable(identifier),'view':node_view,'offset':{'type':'integer','minimum':0},'around':{'description':'Page the children around this child of parent instead of from offset.',**nullable(identifier)},'limit':page_limit},['project']),
         'project.list_contents':obj({**common_project,'folder':nullable(text),'offset':{'type':'integer','minimum':0},'limit':page_limit},['project']),
         'project.list_references':obj({**common_project,'item':project_item,'offset':{'type':'integer','minimum':0},'limit':page_limit},['project','item']),
         'project.list_scenes':obj(common_project,['project']),

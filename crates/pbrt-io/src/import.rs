@@ -16,11 +16,13 @@ use triangle_mesh::triangle_mesh;
 
 #[derive(Clone, Debug)]
 pub struct ImportOptions {
-    pub max_source_bytes: u64,
+    /// All source text after includes and gzip. A small file can expand without
+    /// end, and millions of shapes (a 328 MiB fur scene) use over 20 GB of memory.
     pub max_expanded_bytes: u64,
     pub max_copied_bytes: u64,
     pub max_include_depth: usize,
-    pub max_nodes: usize,
+    /// Times a source file may be read, counting repeated includes.
+    pub max_sources: usize,
     /// Tokens one directive may use. A medium's bulk density can run to
     /// millions of values (smoke-plume: 9,437,184), so this budget sits far
     /// above the per-file byte limits.
@@ -33,11 +35,10 @@ pub struct ImportReport {
 impl Default for ImportOptions {
     fn default() -> Self {
         Self {
-            max_source_bytes: 128 * 1024 * 1024,
-            max_expanded_bytes: 128 * 1024 * 1024,
+            max_expanded_bytes: 256 * 1024 * 1024,
             max_copied_bytes: 8 * 1024 * 1024 * 1024,
             max_include_depth: 64,
-            max_nodes: 250_000,
+            max_sources: 250_000,
             max_directive_tokens: 16_000_000,
         }
     }
@@ -138,10 +139,7 @@ fn parse_document<'a, F: Fn() -> bool>(
     spool: &'a mut ObjectStore,
     cancelled: &'a F,
 ) -> Result<ParsedDocument<'a, F>> {
-    if options.max_source_bytes > 128 * 1024 * 1024
-        || options.max_include_depth > 256
-        || options.max_nodes > 250_000
-    {
+    if options.max_include_depth > 256 {
         return Err(invalid("import limits exceed native format limits"));
     }
     let mut sources = Sources::new(spool, options, cancelled);
@@ -188,13 +186,6 @@ fn parse_document<'a, F: Fn() -> bool>(
     for declaration in declarations {
         check(cancelled)?;
         builder.import(declaration)?;
-        if builder.node_count() > options.max_nodes {
-            return Err(project::ProjectError::ResourceLimit(format!(
-                "more than {} nodes (import limit)",
-                options.max_nodes
-            ))
-            .into());
-        }
     }
     builder.finish();
     builder.set_scene_location(scene_location);
@@ -226,19 +217,8 @@ fn parse_import(
         .ok_or_else(|| invalid("import produced no scene"))?;
     let resolution = project::resolve_transform_parents(&mut document, scene)?;
     // Fold a light's `from` into its own transform run, so the
-    // wire-frame and the Move gizmo sit on the same point. The fold only
-    // inserts nodes, so the budget below re-counts after it.
+    // wire-frame and the Move gizmo sit on the same point.
     project::fold_light_from_transforms(&mut document, scene)?;
-    // Resolution adds nodes (moved groups and explicit attribute states), so
-    // the budget holds a second time over the resolved model.
-    let resolved_nodes = document.scenes[&scene].nodes.len() + document.definition_nodes.len();
-    if resolved_nodes > options.max_nodes {
-        return Err(project::ProjectError::ResourceLimit(format!(
-            "more than {} nodes (import limit)",
-            options.max_nodes
-        ))
-        .into());
-    }
     if let Some(record) = document.imports.get_mut(&sources.record.id) {
         record.diagnostics.extend(resolution.iter().cloned());
     }
@@ -865,9 +845,6 @@ impl<F: Fn() -> bool> Builder<'_, '_, F> {
                 )
             });
         }
-    }
-    fn node_count(&self) -> usize {
-        self.document.scenes[&self.scene].nodes.len() + self.document.definition_nodes.len()
     }
     fn set_scene_location(&mut self, location: String) {
         let scene = std::sync::Arc::make_mut(
