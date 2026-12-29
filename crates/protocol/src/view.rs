@@ -34,6 +34,8 @@ pub enum DisplayMode {
     /// Approximate lit preview: Lambert shading from the scene's light
     /// records plus emissive area lights.
     Lit,
+    /// The ray query path tracer; needs a GPU that supports it.
+    PathTrace,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

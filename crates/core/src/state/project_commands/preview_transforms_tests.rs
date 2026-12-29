@@ -775,7 +775,14 @@ fn viewless_animated_capture_defers_camera_fallback_until_manifest_is_available(
     let project = core.projects.reference().unwrap();
     let result = core
         .start_capture(
-            project, None, None, None, false, false, None, false, None, 1,
+            project,
+            None,
+            None,
+            None,
+            Default::default(),
+            None,
+            false,
+            None,
         )
         .unwrap();
     let id = serde_json::from_value::<JobId>(result["job_id"].clone()).unwrap();

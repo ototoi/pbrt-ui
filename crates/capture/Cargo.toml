@@ -15,6 +15,7 @@ clap = { workspace = true }
 image = { workspace = true }
 protocol = { workspace = true }
 scene-parse = { workspace = true }
+scene-trace = { path = "../scene-trace" }
 scene-view = { path = "../scene-view" }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

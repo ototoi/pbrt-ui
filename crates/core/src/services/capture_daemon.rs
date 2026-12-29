@@ -97,8 +97,12 @@ impl CaptureDaemon {
                 self.kill();
                 fail(format!("capture daemon write failed: {error}"))
             })?;
+        // Path tracing takes as long as its samples do, like a render; the
+        // job can be cancelled.
+        let timeout =
+            (spec.mode != protocol::view::DisplayMode::PathTrace).then_some(REQUEST_TIMEOUT);
         let reply = self
-            .next_reply(task)?
+            .next_reply(task, timeout)?
             .ok_or_else(|| ErrorPayload::new(ErrorCode::Busy, "job cancelled"))?;
         let parsed: Value =
             serde_json::from_str(&reply).map_err(|_| fail("malformed daemon reply"))?;
@@ -126,14 +130,17 @@ impl CaptureDaemon {
     fn next_reply(
         &mut self,
         task: &crate::state::LoadTask,
+        timeout: Option<Duration>,
     ) -> Result<Option<String>, ErrorPayload> {
-        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+        let started = std::time::Instant::now();
         loop {
             if task.is_cancelled() {
                 self.kill();
                 return Ok(None);
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let remaining = timeout.map_or(POLL_INTERVAL, |timeout| {
+                timeout.saturating_sub(started.elapsed())
+            });
             if remaining.is_zero() {
                 self.kill();
                 return Err(fail("capture adapter timed out waiting for a render reply"));

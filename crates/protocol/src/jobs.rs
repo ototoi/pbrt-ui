@@ -138,6 +138,10 @@ pub struct CaptureSpec {
     /// Draw at this many times `size` per axis and average down to `size`.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub supersample: u32,
+    /// Paths per pixel of a `path_trace` capture; None takes
+    /// `DEFAULT_CAPTURE_SAMPLES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
 }
 fn one() -> u32 {
     1
@@ -147,6 +151,8 @@ fn is_one(value: &u32) -> bool {
 }
 /// Largest supersampling factor a capture accepts.
 pub const MAX_SUPERSAMPLE: u32 = 4;
+pub const DEFAULT_CAPTURE_SAMPLES: u32 = 64;
+pub const MAX_CAPTURE_SAMPLES: u32 = 65_536;
 
 #[cfg(test)]
 mod tests {

@@ -1,11 +1,13 @@
 //! Capture/pick adapter requests and image/pick decoding.
 use super::*;
 
-/// Carry a Lit capture's `lit_notes` from the capture daemon's reply into
-/// the job result.
-fn copy_lit_notes(reply: &Value, result: &mut Value) {
-    if let Some(notes) = reply.get("lit_notes") {
-        result["lit_notes"] = notes.clone();
+/// Carry what a capture left out or approximated from the capture daemon's
+/// reply into the job result.
+fn copy_notes(reply: &Value, result: &mut Value) {
+    for key in ["lit_notes", "trace_notes"] {
+        if let Some(notes) = reply.get(key) {
+            result[key] = notes.clone();
+        }
     }
 }
 
@@ -120,6 +122,8 @@ pub(crate) fn fits_render_limits(width: u32, height: u32) -> bool {
 
 /// Run one capture through the resident daemon when possible; spawn, break
 /// or timeout fall back to the historical one-shot `--spec` adapter run.
+/// A path-traced capture reports the reason instead: the one-shot run cannot
+/// draw it. Returns the daemon's reply.
 pub(super) fn run_capture(
     work: &ServiceTask,
     directory: &Path,
@@ -144,6 +148,7 @@ pub(super) fn run_capture(
             ),
         ));
     }
+    let path_trace = spec.mode == protocol::view::DisplayMode::PathTrace;
     let geometry_key = fs::read(&spec.geometry_path)
         .map(|bytes| format!("{:x}", sha2::Sha256::digest(&bytes)))
         .map_err(fail)?;
@@ -158,17 +163,18 @@ pub(super) fn run_capture(
         {
             match capture_daemon::CaptureDaemon::spawn(program) {
                 Ok(session) => *daemon = Some(session),
+                Err(error) if path_trace => return Err(error),
                 Err(_) => *daemon = None,
             }
         }
         if let Some(session) = daemon.as_mut() {
             match session.capture(&work.task, &geometry_key, spec, output) {
-                Ok(reply) => return Ok(reply.get("lit_notes").cloned()),
+                Ok(reply) => return Ok(Some(reply)),
                 Err(error) => {
                     *daemon = None;
                     // A cancelled request must not repaint through the
                     // one-shot fallback; let the job end cancelled.
-                    if error.code == ErrorCode::Busy {
+                    if path_trace || error.code == ErrorCode::Busy {
                         return Err(error);
                     }
                 }
@@ -200,11 +206,9 @@ pub(super) fn execute(
             view,
             view_revision,
             pick,
-            debug_albedo,
-            debug_ao,
+            options,
             camera,
             lit_render,
-            supersample,
             animation,
             capture,
             scene,
@@ -238,7 +242,8 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode where
             // one exists; a shared-view capture keeps it whole.
-            let view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene) {
+            let mut view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene)
+            {
                 lit_render_view(manifest)
             } else if *camera == Some(protocol::project::RenderCamera::Scene) {
                 scene_capture_view(manifest, view.as_ref())
@@ -246,6 +251,14 @@ pub(super) fn execute(
                 view.clone()
                     .unwrap_or_else(|| scene_capture_view(manifest, None))
             };
+            if let Some(mode) = options.mode {
+                view.mode = mode;
+            }
+            let samples = options.path_trace().then(|| {
+                options
+                    .samples
+                    .unwrap_or(protocol::jobs::DEFAULT_CAPTURE_SAMPLES)
+            });
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -257,9 +270,10 @@ pub(super) fn execute(
                 camera: view.camera.clone(),
                 size: view.size,
                 mode: view.mode,
-                debug_albedo: *debug_albedo,
-                debug_ao: *debug_ao,
-                supersample: *supersample,
+                debug_albedo: options.debug_albedo,
+                debug_ao: options.debug_ao,
+                supersample: options.supersample,
+                samples,
                 time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
@@ -268,7 +282,7 @@ pub(super) fn execute(
                 },
             };
             let output = directory.join("preview.png");
-            let lit_notes = run_capture(work, directory, &spec, &output)?;
+            let reply = run_capture(work, directory, &spec, &output)?;
             if let Some(xy) = pick {
                 let bytes = fs::read(output.with_extension("pick")).map_err(fail)?;
                 let x =
@@ -300,11 +314,11 @@ pub(super) fn execute(
                 }));
             }
             let unsupported = preview.manifest.unsupported.len() + resources.warning_count;
-            let result = artifact(
-                &output,
-                "image/png",
-                json!({"kind":"project_capture","project":project,"camera":spec.camera,"size":spec.size,"mode":spec.mode,"debug_albedo":spec.debug_albedo,"debug_ao":spec.debug_ao,"time":spec.time,"unsupported":unsupported}),
-            )?;
+            let mut metadata = json!({"kind":"project_capture","project":project,"camera":spec.camera,"size":spec.size,"mode":spec.mode,"debug_albedo":spec.debug_albedo,"debug_ao":spec.debug_ao,"time":spec.time,"unsupported":unsupported});
+            if let Some(samples) = samples {
+                metadata["samples"] = json!(samples);
+            }
+            let result = artifact(&output, "image/png", metadata)?;
             let id = result.artifact_id;
             artifacts.push(result);
             let mut result = json!({
@@ -313,8 +327,8 @@ pub(super) fn execute(
                 "view": view,
                 "view_revision": view_revision,
             });
-            if let Some(notes) = lit_notes {
-                copy_lit_notes(&json!({"lit_notes":notes}), &mut result);
+            if let Some(reply) = reply {
+                copy_notes(&reply, &mut result);
             }
             Ok(result)
         }
@@ -427,6 +441,7 @@ pub(super) fn draw_lit_frame(
         debug_albedo: false,
         debug_ao: false,
         supersample: lit.supersample,
+        samples: None,
         time: 0.0,
         frame_key: protocol::view::FrameKey {
             scene_id: lit.project.project_id,
@@ -666,10 +681,10 @@ mod tests {
             {"reason": "hair: shown as gray diffuse", "material": "hair", "draws": 3}
         ]});
         let mut result = json!({"artifact_id": "a"});
-        copy_lit_notes(&reply, &mut result);
+        copy_notes(&reply, &mut result);
         assert_eq!(result["lit_notes"], reply["lit_notes"]);
         let mut plain = json!({"artifact_id": "a"});
-        copy_lit_notes(&json!({"ok": true}), &mut plain);
+        copy_notes(&json!({"ok": true}), &mut plain);
         assert!(
             plain.get("lit_notes").is_none(),
             "no notes key without notes"

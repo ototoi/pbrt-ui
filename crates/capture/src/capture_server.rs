@@ -40,18 +40,12 @@ pub struct CaptureRequest {
 
 /// Render one frame. Receives the geometry when it was (re)loaded for this
 /// request and `None` when the scene kept from the previous request is still
-/// current; returns the frame to persist. Overridable for tests.
+/// current; returns the frame to persist and the notes to report with it. Overridable for tests.
 pub type Render = Box<
     dyn FnMut(
         &CaptureRequest,
         Option<&Geometry>,
-    ) -> Result<
-        (
-            scene_view::preview::PreviewFrame,
-            Vec<scene_view::preview::LitNote>,
-        ),
-        String,
-    >,
+    ) -> Result<(scene_view::preview::PreviewFrame, Value), String>,
 >;
 
 /// Serve requests from `input`, writing replies to `output`. Returns on input
@@ -60,6 +54,7 @@ pub fn serve<R: BufRead, W: Write>(input: R, output: W, mut render: Render) -> R
     let mut writer = output;
     let mut session = Session {
         key: String::new(),
+        path_trace: false,
         loaded: false,
     };
     let input = input;
@@ -85,6 +80,8 @@ pub fn serve<R: BufRead, W: Write>(input: R, output: W, mut render: Render) -> R
 
 struct Session {
     key: String,
+    /// Whether the path tracer holds the scene, or the raster renderer.
+    path_trace: bool,
     loaded: bool,
 }
 
@@ -105,12 +102,15 @@ fn handle_line(session: &mut Session, line: &str, render: &mut Render) -> Value 
     if factor == 0 || factor > protocol::jobs::MAX_SUPERSAMPLE {
         return json!({"ok": false, "error": "supersample must be 1 to 4"});
     }
-    // Reload the geometry package only when its content hash changed.
+    // Reload the geometry package only when its content hash changed, or the
+    // other renderer needs it.
     let mut reloaded = None;
-    if !session.loaded || session.key != parsed.geometry_key {
+    let path_trace = path_trace(&parsed.spec);
+    if !session.loaded || session.key != parsed.geometry_key || session.path_trace != path_trace {
         match load_geometry(&parsed) {
             Ok(geometry) => {
                 session.key = parsed.geometry_key.clone();
+                session.path_trace = path_trace;
                 reloaded = Some(geometry);
             }
             Err(error) => return json!({"ok": false, "error": error}),
@@ -120,20 +120,28 @@ fn handle_line(session: &mut Session, line: &str, render: &mut Render) -> Value 
     large.spec.size = parsed.spec.size.map(|n| n * factor);
     let frame =
         render(&large, reloaded.as_ref()).map(|(frame, notes)| (downsample(frame, factor), notes));
-    session.loaded = true;
+    // A failed draw may have left the renderer without this scene.
+    session.loaded = frame.is_ok();
     match frame.and_then(|(frame, notes)| write_frame(&parsed.output, &frame).map(|_| notes)) {
         Ok(notes) => {
             let mut reply = json!({"ok":true,"output":parsed.output.display().to_string(),"pick":parsed.output.with_extension("pick").display().to_string()});
-            if parsed.spec.mode == protocol::view::DisplayMode::Lit
+            if path_trace {
+                reply["trace_notes"] = notes;
+            } else if parsed.spec.mode == protocol::view::DisplayMode::Lit
                 || parsed.spec.debug_albedo
                 || parsed.spec.debug_ao
             {
-                reply["lit_notes"] = json!(notes);
+                reply["lit_notes"] = notes;
             }
             reply
         }
         Err(error) => json!({"ok": false, "error": error}),
     }
+}
+
+/// Whether the path tracer draws this capture.
+pub fn path_trace(spec: &protocol::jobs::CaptureSpec) -> bool {
+    spec.mode == protocol::view::DisplayMode::PathTrace
 }
 
 fn parse_request(request: &Value) -> Result<CaptureRequest, String> {
@@ -379,7 +387,7 @@ mod tests {
         let render: Render = Box::new(move |request, geometry| {
             logs.borrow_mut().push(geometry.is_some());
             let _ = request;
-            Ok((frame(), vec![]))
+            Ok((frame(), json!([])))
         });
         let temp = tempfile::tempdir().unwrap();
         let geometry_path = temp.path().join("geometry.json");
@@ -463,7 +471,7 @@ mod tests {
 
     #[test]
     fn test_server_answers_handshake_and_reports_errors() {
-        let render: Render = Box::new(|_, _| Ok((frame(), vec![])));
+        let render: Render = Box::new(|_, _| Ok((frame(), json!([]))));
         let requests = "{\"hello\":true}\nnot json at all\n";
         let mut writer = Vec::new();
         serve(
@@ -495,15 +503,16 @@ mod tests {
         let render: Render = Box::new(|_, _| {
             Ok((
                 frame(),
-                vec![scene_view::preview::LitNote {
+                json!([scene_view::preview::LitNote {
                     reason: "hair: shown as gray diffuse".into(),
                     material: Some("hair".into()),
                     draws: 3,
-                }],
+                }]),
             ))
         });
         let mut session = Session {
             key: String::new(),
+            path_trace: false,
             loaded: false,
         };
         let mut render = render;
@@ -518,6 +527,7 @@ mod tests {
         request["output"] = json!(temp.path().join("solid.png").display().to_string());
         let mut session = Session {
             key: String::new(),
+            path_trace: false,
             loaded: false,
         };
         let reply = handle_line(
@@ -542,10 +552,11 @@ mod tests {
         request["spec"]["supersample"] = json!(0);
         let mut render: Render = Box::new(|_, geometry| {
             assert!(geometry.is_some(), "the retry must reload the geometry");
-            Ok((frame(), Vec::new()))
+            Ok((frame(), json!([])))
         });
         let mut session = Session {
             key: "scene-a".into(),
+            path_trace: false,
             loaded: true,
         };
         let line = |request: &Value| serde_json::to_string(request).unwrap();
@@ -555,5 +566,46 @@ mod tests {
         request["spec"]["supersample"] = json!(1);
         let reply = handle_line(&mut session, &line(&request), &mut render);
         assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    /// The other renderer needs the scene, and a failed draw may have lost it.
+    #[test]
+    fn another_renderer_or_a_failure_reloads_the_same_geometry() {
+        let temp = tempfile::tempdir().unwrap();
+        let geometry_path = temp.path().join("geometry.json");
+        let manifest = serde_json::to_vec(&GeometryManifest::default()).unwrap();
+        std::fs::write(&geometry_path, manifest).unwrap();
+        let mut request = spec_json(geometry_path.to_str().unwrap());
+        request["output"] = json!(temp.path().join("frame.png").display().to_string());
+        let mut session = Session {
+            key: String::new(),
+            path_trace: false,
+            loaded: false,
+        };
+        let mut draw = |mode: &str, fails: bool| {
+            request["spec"]["mode"] = json!(mode);
+            let reloaded = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = reloaded.clone();
+            let mut render: Render = Box::new(move |_, geometry| {
+                seen.set(geometry.is_some());
+                if fails {
+                    return Err("no ray query".into());
+                }
+                Ok((frame(), json!(["note"])))
+            });
+            let reply = handle_line(&mut session, &request.to_string(), &mut render);
+            (reloaded.get(), reply)
+        };
+        assert!(draw("solid", false).0);
+        assert!(!draw("lit", false).0);
+        let (reloaded, reply) = draw("path_trace", false);
+        assert!(reloaded);
+        assert_eq!(reply["trace_notes"], json!(["note"]), "{reply}");
+        assert!(reply.get("lit_notes").is_none(), "{reply}");
+        assert!(!draw("path_trace", false).0);
+        let (_, reply) = draw("path_trace", true);
+        assert_eq!(reply["error"], "no ray query", "{reply}");
+        assert!(draw("path_trace", false).0);
+        assert!(draw("lit", false).0);
     }
 }

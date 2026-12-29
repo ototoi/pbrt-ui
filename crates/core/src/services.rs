@@ -89,6 +89,37 @@ impl ServiceConfig {
     }
 }
 
+/// How a capture draws, besides its view.
+#[derive(Clone, Copy)]
+pub struct CaptureOptions {
+    /// Over the view's own mode.
+    pub mode: Option<protocol::view::DisplayMode>,
+    pub debug_albedo: bool,
+    pub debug_ao: bool,
+    /// Draw at this many times the size per axis and average down.
+    pub supersample: u32,
+    /// Paths per pixel in `path_trace` mode.
+    pub samples: Option<u32>,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            debug_albedo: false,
+            debug_ao: false,
+            supersample: 1,
+            samples: None,
+        }
+    }
+}
+
+impl CaptureOptions {
+    pub fn path_trace(&self) -> bool {
+        self.mode == Some(protocol::view::DisplayMode::PathTrace)
+    }
+}
+
 #[derive(Clone)]
 pub enum Work {
     ProjectRender {
@@ -115,14 +146,11 @@ pub enum Work {
         /// View revision pinned with the request, reported in the frame key.
         view_revision: protocol::Revision,
         pick: Option<[f64; 2]>,
-        debug_albedo: bool,
-        debug_ao: bool,
+        options: CaptureOptions,
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
         /// A Render Scene / Render View with the Lit renderer.
         lit_render: bool,
-        /// Draw at this many times the size per axis and average down.
-        supersample: u32,
         /// Prepared at job acceptance; later seeks cannot change this job.
         /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,

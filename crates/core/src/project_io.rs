@@ -531,6 +531,7 @@ fn execute(
             snapshot,
             geometry_cache,
             stored_blobs,
+            normal_maps,
             base,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
@@ -565,6 +566,7 @@ fn execute(
                 asset_sha256,
                 stored_blobs,
                 unshared: unshared_entities(snapshot.document()),
+                normal_maps,
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
