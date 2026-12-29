@@ -343,6 +343,7 @@ pub const LIT_TEXTURE_SIZE: u32 = lit::TEXTURE_SIZE;
 #[doc(hidden)]
 pub const LIT_TEXTURE_MEMORY_BUDGET: u64 = lit::TEXTURE_MEMORY_BUDGET;
 mod mesh;
+mod reduced;
 mod renderer;
 mod targets;
 pub use renderer::{
