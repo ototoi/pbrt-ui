@@ -1,13 +1,16 @@
 use protocol::geometry::GeometryManifest;
+use scene_trace::TraceRenderer;
 use scene_view::{
-    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, capture_server,
-    render_preview_at_time_with_options,
+    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, render_preview_at_time_with_options,
 };
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
+
+mod capture_server;
+mod path_trace;
 
 fn main() {
     if let Err(error) = run() {
@@ -16,30 +19,56 @@ fn main() {
     }
 }
 
+/// The one renderer the server keeps. A capture in the other kind of mode
+/// replaces it, so the GPU never holds the scene twice.
+enum Renderer {
+    Raster(Box<PreviewRenderer>),
+    Trace(Box<TraceRenderer>),
+}
+
 /// Resident mode: one device/renderer serves NDJSON requests on stdin/stdout,
 /// reusing the GPU scene while the geometry key is unchanged.
 fn server() -> Result<(), Box<dyn std::error::Error>> {
-    let mut renderer = PreviewRenderer::new()?;
+    let mut renderer = None;
     let stdin = std::io::stdin().lock();
     let stdout = std::io::stdout();
     capture_server::serve(
         stdin,
         stdout,
         Box::new(move |request, geometry| {
-            if let Some(geometry) = geometry {
-                let editions = mesh_editions(&geometry.manifest, &geometry.blobs)?;
-                renderer.update_scene(&geometry.manifest, &geometry.blobs, &editions)?;
+            let spec = &request.spec;
+            let trace = capture_server::path_trace(spec);
+            if matches!(renderer, Some(Renderer::Trace(_))) != trace {
+                renderer = None;
             }
-            let camera = camera_of(request);
-            let frame = renderer.render_with_options(
-                camera,
-                request.spec.size[0],
-                request.spec.size[1],
-                mode_of(request),
-                request.spec.time,
-                debug_of(&request.spec)?,
-            )?;
-            Ok((frame, renderer.lit_notes().to_vec()))
+            let renderer = match &mut renderer {
+                Some(renderer) => renderer,
+                none if trace => none.insert(Renderer::Trace(Box::new(TraceRenderer::new()?))),
+                none => none.insert(Renderer::Raster(Box::new(PreviewRenderer::new()?))),
+            };
+            match renderer {
+                Renderer::Raster(renderer) => {
+                    if let Some(geometry) = geometry {
+                        let editions = mesh_editions(&geometry.manifest, &geometry.blobs)?;
+                        renderer.update_scene(&geometry.manifest, &geometry.blobs, &editions)?;
+                    }
+                    let frame = renderer.render_with_options(
+                        camera_of(request),
+                        spec.size[0],
+                        spec.size[1],
+                        mode_of(spec)?,
+                        spec.time,
+                        debug_of(spec)?,
+                    )?;
+                    Ok((frame, json!(renderer.lit_notes())))
+                }
+                Renderer::Trace(renderer) => {
+                    if let Some(geometry) = geometry {
+                        renderer.set_scene(&geometry.manifest, &geometry.blobs)?;
+                    }
+                    path_trace::draw(renderer, spec)
+                }
+            }
         }),
     )
     .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
@@ -54,12 +83,14 @@ fn debug_of(spec: &protocol::jobs::CaptureSpec) -> Result<LitDebug, String> {
     }
 }
 
-fn mode_of(request: &capture_server::CaptureRequest) -> PreviewMode {
-    match request.spec.mode {
-        protocol::view::DisplayMode::Solid => PreviewMode::Solid,
-        protocol::view::DisplayMode::Normal => PreviewMode::Normal,
-        protocol::view::DisplayMode::Wireframe => PreviewMode::Wireframe,
-        protocol::view::DisplayMode::Lit => PreviewMode::Lit,
+fn mode_of(spec: &protocol::jobs::CaptureSpec) -> Result<PreviewMode, String> {
+    match spec.mode {
+        protocol::view::DisplayMode::Solid => Ok(PreviewMode::Solid),
+        protocol::view::DisplayMode::Normal => Ok(PreviewMode::Normal),
+        protocol::view::DisplayMode::Wireframe => Ok(PreviewMode::Wireframe),
+        protocol::view::DisplayMode::Lit => Ok(PreviewMode::Lit),
+        // The server draws it; a single run could not report its notes.
+        protocol::view::DisplayMode::PathTrace => Err("path_trace needs --server".into()),
     }
 }
 
@@ -198,12 +229,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Some(spec) = &spec {
         [width, height] = spec.size;
-        mode = match spec.mode {
-            protocol::view::DisplayMode::Solid => PreviewMode::Solid,
-            protocol::view::DisplayMode::Normal => PreviewMode::Normal,
-            protocol::view::DisplayMode::Wireframe => PreviewMode::Wireframe,
-            protocol::view::DisplayMode::Lit => PreviewMode::Lit,
-        };
+        mode = mode_of(spec)?;
         if debug == LitDebug::Off {
             debug = debug_of(spec)?;
         }
@@ -259,7 +285,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         || manifest.supported_times[manifest.supported_times.len() / 2],
         |spec| spec.time,
     );
-    let frame = scene_view::capture_server::downsample(
+    let frame = capture_server::downsample(
         render_preview_at_time_with_options(
             &manifest,
             &blobs,

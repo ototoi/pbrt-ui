@@ -360,7 +360,8 @@ impl TraceRenderer {
         Ok(())
     }
 
-    fn restart(&mut self) {
+    /// Forget the samples so far.
+    pub fn restart(&mut self) {
         if let Some(accumulation) = &mut self.accumulation {
             accumulation.samples = 0;
         }

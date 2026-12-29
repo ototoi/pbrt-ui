@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "wgpu offscreen scene view: camera, solid/normal/wireframe, pick, capture. P0 verifies headless offscreen render + RGBA readback."
+description = "wgpu offscreen scene view: camera, solid/normal/wireframe, pick. P0 verifies headless offscreen render + RGBA readback."
 
 [dependencies]
 clap.workspace = true
@@ -23,10 +23,6 @@ half = "2.7.1"
 [[bin]]
 name = "p0-offscreen"
 path = "src/bin/p0_offscreen.rs"
-
-[[bin]]
-name = "pbrt-ui-capture"
-path = "src/bin/pbrt-ui-capture.rs"
 
 [dev-dependencies]
 tempfile = "3"

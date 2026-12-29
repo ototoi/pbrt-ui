@@ -251,6 +251,8 @@ pub(crate) struct PreparedPreview {
 pub(crate) struct CapturePreviewBase {
     pub reference: protocol::project::ProjectRef,
     pub snapshot: project::ProjectSnapshot,
+    /// Whether `capture` carries the normal maps.
+    pub normal_maps: bool,
     pub capture: PreparedCapture,
 }
 
@@ -501,6 +503,7 @@ impl CoreState {
                         snapshot,
                         geometry_cache,
                         stored_blobs,
+                        normal_maps: false,
                         base: self
                             .projects
                             .prepared_preview
@@ -743,6 +746,7 @@ impl CoreState {
         &self,
         reference: &protocol::project::ProjectRef,
         snapshot: &project::ProjectSnapshot,
+        normal_maps: bool,
     ) -> Option<PreparedCapture> {
         let matches = |other: &project::ProjectSnapshot| {
             other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
@@ -750,15 +754,17 @@ impl CoreState {
         self.projects
             .prepared_preview
             .as_ref()
-            .filter(|p| p.reference == *reference && matches(&p.snapshot))
+            .filter(|p| !normal_maps && p.reference == *reference && matches(&p.snapshot))
             .map(|p| PreparedCapture {
                 resources: p.resources.clone(),
                 skinning: p.skinning.clone(),
             })
             .or_else(|| {
                 let base = self.projects.capture_base.as_ref()?;
-                (base.reference == *reference && matches(&base.snapshot))
-                    .then(|| base.capture.clone())
+                (base.normal_maps == normal_maps
+                    && base.reference == *reference
+                    && matches(&base.snapshot))
+                .then(|| base.capture.clone())
             })
     }
 }

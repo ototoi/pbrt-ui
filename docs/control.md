@@ -94,18 +94,29 @@ host remembers the last 100,000 changes; an older one runs as a new request.
 - **`project view`** reads and sets the shared view (`project.get_view`, `set_camera`,
   `configure_view`).
   Setting its camera also moves the open desktop window's viewport.
-  - Its options are `[JSON] [--mode solid|normal|wireframe|lit] [--size WxH]`.
+  - Its options are `[JSON] [--mode solid|normal|wireframe|lit|path_trace] [--size WxH]`.
   - With no JSON and no flags it prints the view.
   - The JSON may be a camera, a view state, or a previous `project view` result. The flags
     override its fields.
   - View `time` is always `0`; non-zero time is refused with `view_time_removed`. Use
     `animation seek` to move the timeline playhead.
-- **`project capture`** (MCP `project_capture`) returns a fast approximate PNG without ray
-  tracing.
+- **`project capture`** (MCP `project_capture`) returns a PNG preview: a fast approximate
+  raster image, or a path-traced one.
   - It uses the optional `view` if one is given.
   - Without one, it uses the shared project view, or the scene camera at the Film's aspect
     ratio when there is no shared view.
   - `--camera scene` always uses the scene camera.
+  - `--mode MODE` sets the display mode of this capture alone.
+  - `--mode path_trace` follows pbrt's materials and lights closely. `--samples N` sets its
+    paths per pixel (1 to 65,536, default 64); more is less noisy and slower.
+    - It needs a GPU with Vulkan ray query and otherwise fails with the reason. It never
+      falls back to Lit.
+    - The result's `trace_notes` list what is missing or approximated, with the number of
+      shapes each note is about.
+    - It has no time limit; `cancel ID` stops it.
+    - It does not combine with `--supersample`, `--debug-albedo` or `--debug-ao`.
+    - The desktop viewport cannot show this mode yet. It keeps its own mode when the shared
+      view asks for `path_trace`, and sets that back when it next moves the view.
 - **`project pick X Y`** (MCP `project_pick`) takes a normalized pixel (origin top-left) in the
   same view.
   - It returns the shape or instance node there, or `null` for the background.

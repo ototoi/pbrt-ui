@@ -8,8 +8,9 @@ A Cargo workspace (`Cargo.toml`), with `README.md` as the user guide and `docs/d
 - `crates/pbrt-io/`: PBRT import/export against the project model.
 - `crates/core/`: the host state machine and runtime (`pbrt-ui-host`); previews, jobs and the socket server.
 - `crates/scene-parse/`: PBRT parsing, the preview manifest, tonemapping and HDR decode (`pbrt-ui-preview`).
-- `crates/scene-view/`: the WGPU viewport and Lit preview (`pbrt-ui-capture`); WGSL shaders live in `src/preview/` and `src/preview/lit/`.
-- `crates/scene-trace/`: the ray query path tracer behind the planned Path Trace view; not used by the app yet.
+- `crates/scene-view/`: the WGPU viewport and Lit preview; WGSL shaders live in `src/preview/` and `src/preview/lit/`.
+- `crates/scene-trace/`: the ray query path tracer behind the planned Path Trace view; so far only captures use it.
+- `crates/capture/`: `pbrt-ui-capture`, which draws one view of a scene package to a PNG for the host's captures.
 - `crates/desktop/`: the GPUI desktop app (`pbrt-ui`); `src/editor/` holds the panels, `src/backend/` the display thread and core bridge.
 - `crates/cli/` (`pbrt-ui-ctl`) and `crates/mcp/` (`pbrt-ui-mcp`): control clients over the same protocol.
 - `tools/fit-ltc/`: offline LTC table fitting. `schemas/`: the generated control schema. `scripts/`: build and smoke scripts. `tests/fixtures/`: shared scene fixtures.

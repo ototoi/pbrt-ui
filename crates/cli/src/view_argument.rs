@@ -83,14 +83,16 @@ fn parse_camera(value: &Value) -> Result<Camera, ClientError> {
     serde_json::from_value(value.clone()).map_err(|_| not_a_camera())
 }
 
-fn parse_mode(mode: &str) -> Result<DisplayMode, ClientError> {
+/// A display mode by its wire name.
+pub fn parse_mode(mode: &str) -> Result<DisplayMode, ClientError> {
     match mode {
         "solid" => Ok(DisplayMode::Solid),
         "normal" => Ok(DisplayMode::Normal),
         "wireframe" => Ok(DisplayMode::Wireframe),
         "lit" => Ok(DisplayMode::Lit),
+        "path_trace" => Ok(DisplayMode::PathTrace),
         _ => Err(invalid(
-            "mode must be one of solid, normal, wireframe or lit",
+            "mode must be one of solid, normal, wireframe, lit or path_trace",
         )),
     }
 }

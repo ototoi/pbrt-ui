@@ -451,7 +451,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1310,7 +1311,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1445,7 +1447,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1504,6 +1507,36 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "description": "Display mode of this capture alone, over the view's own.",
+          "anyOf": [
+            {
+              "enum": [
+                "solid",
+                "normal",
+                "wireframe",
+                "lit",
+                "path_trace"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "samples": {
+          "description": "Paths per pixel in path_trace mode; null draws 64.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
             },
             {
               "type": "null"
@@ -1600,7 +1633,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -4685,7 +4719,8 @@
                             "solid",
                             "normal",
                             "wireframe",
-                            "lit"
+                            "lit",
+                            "path_trace"
                           ]
                         },
                         "time": {
@@ -5920,7 +5955,8 @@
                 "solid",
                 "normal",
                 "wireframe",
-                "lit"
+                "lit",
+                "path_trace"
               ]
             },
             {

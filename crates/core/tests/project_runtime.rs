@@ -8814,3 +8814,157 @@ fn moves_and_their_undo_reuse_the_installed_base() {
     };
     assert!(frame.draws.is_empty());
 }
+
+/// A path-traced capture reaches the resident adapter with its samples and
+/// the normal maps, brings its notes back, fails with the adapter's own
+/// reason instead of being drawn some other way, and can be cancelled.
+#[cfg(unix)]
+#[test]
+fn path_traced_captures_go_to_the_resident_adapter_alone() {
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    let temp = tempfile::tempdir().unwrap();
+    let capture = temp.path().join("capture.py");
+    // 7 samples never finish, and 13 fail.
+    fs::write(
+        &capture,
+        r#"#!/usr/bin/python3
+import json, sys, time
+if sys.argv[1] != '--server':
+    open(sys.argv[3], 'w').write('one-shot')
+    sys.exit(0)
+print(json.dumps({'ready': True, 'protocol': 1}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    spec = request['spec']
+    if spec.get('samples') == 7:
+        open(sys.argv[0] + '.started', 'w').close()
+        time.sleep(600)
+    if spec['mode'] == 'solid':
+        open(sys.argv[0] + '.picked', 'w').close()
+    if spec.get('samples') == 13:
+        print(json.dumps({'ok': False, 'error': 'no ray query here'}), flush=True)
+        continue
+    blobs = json.load(open(spec['geometry_path']))['blobs']
+    seen = {'mode': spec['mode'], 'samples': spec.get('samples'),
+            'normal_maps': sum(name.startswith('normalmap/') for name in blobs)}
+    open(request['output'], 'w').write(json.dumps(seen))
+    open(request['output'][:-3] + 'pick', 'wb').write(bytes(4 * spec['size'][0] * spec['size'][1]))
+    print(json.dumps({'ok': True, 'trace_notes': [{'message': 'hair', 'shapes': 2}]}), flush=True)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&capture, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = CoreHost::start_with_services(
+        Limits::default(),
+        Some(core::services::ServiceConfig {
+            gui: false,
+            capture: Some(capture),
+            renderer: None,
+            directory: Arc::new(project::jobs_tempdir_in(temp.path()).unwrap()),
+            geometry_cache: Default::default(),
+            capture_daemon: Default::default(),
+            project_directories: Default::default(),
+        }),
+    );
+    let core = host.handle();
+    image::RgbImage::from_pixel(2, 2, image::Rgb([128, 128, 255]))
+        .save(temp.path().join("bumps.png"))
+        .unwrap();
+    let source = temp.path().join("source.pbrt");
+    fs::write(
+        &source,
+        "WorldBegin\nMaterial \"diffuse\" \"string normalmap\" \"bumps.png\"\nShape \"sphere\"\n",
+    )
+    .unwrap();
+    import(&core, &source, &temp.path().join("project"));
+    let pinned = state(&core)["context"]["project"].clone();
+    let capture = |options: Value| {
+        let mut params = json!({"project":pinned});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        core.request(request(Method::ProjectCapture, params))
+    };
+    let finished = |options: Value| wait(&core, capture(options).result.unwrap());
+    let seen = |job: &Value| -> (Value, Value) {
+        assert_eq!(job["state"], "succeeded", "{job}");
+        let artifact = call(
+            &core,
+            Method::ArtifactGet,
+            json!({"artifact_id":job["result"]["artifact_id"]}),
+        );
+        let bytes = fs::read(artifact["path"].as_str().unwrap()).unwrap();
+        (
+            serde_json::from_slice(&bytes).unwrap(),
+            artifact["metadata"].clone(),
+        )
+    };
+
+    // A raster capture first: its prepared scene has no normal maps to reuse.
+    let (raster, _) = seen(&finished(json!({"mode":"lit"})));
+    assert_eq!(raster, json!({"mode":"lit","samples":null,"normal_maps":0}));
+    let job = finished(json!({"mode":"path_trace","samples":5}));
+    let (traced, metadata) = seen(&job);
+    assert_eq!(
+        traced,
+        json!({"mode":"path_trace","samples":5,"normal_maps":1})
+    );
+    assert_eq!(metadata["samples"], 5);
+    assert_eq!(job["result"]["view"]["mode"], "path_trace");
+    assert_eq!(job["result"]["trace_notes"][0]["message"], "hair");
+    let (default, _) = seen(&finished(json!({"mode":"path_trace"})));
+    assert_eq!(default["samples"], 64);
+
+    let failed = finished(json!({"mode":"path_trace","samples":13}));
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(
+        failed["error"].to_string().contains("no ray query here"),
+        "{failed}"
+    );
+
+    let running = capture(json!({"mode":"path_trace","samples":7}))
+        .result
+        .unwrap();
+    let id = json!({"job_id":running["job_id"]});
+    wait_for_owner_state(&temp.path().join("capture.py.started"), true);
+    call(&core, Method::JobCancel, id);
+    let cancelled = wait(&core, running);
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    // And the next one starts a new adapter.
+    seen(&finished(json!({"mode":"path_trace"})));
+
+    for refused in [
+        json!({"samples":5}),
+        json!({"mode":"path_trace","samples":0}),
+        json!({"mode":"path_trace","samples":65537}),
+        json!({"mode":"path_trace","supersample":2}),
+        json!({"mode":"path_trace","debug_albedo":true}),
+    ] {
+        let error = capture(refused.clone()).error.expect("refused");
+        assert_eq!(error.code, ErrorCode::InvalidRequest, "{refused}");
+    }
+
+    // The shared view may ask for it too, but a pick needs no paths.
+    call(
+        &core,
+        Method::ProjectConfigureView,
+        json!({"project":pinned,"expected_view_revision":"0","size":[8,8],"mode":"path_trace"}),
+    );
+    let (shared, _) = seen(&finished(json!({"samples":3})));
+    assert_eq!(
+        (&shared["mode"], &shared["samples"]),
+        (&json!("path_trace"), &json!(3))
+    );
+    let picked = wait(
+        &core,
+        call(
+            &core,
+            Method::ProjectPick,
+            json!({"project":pinned,"normalized_xy":[0.5,0.5]}),
+        ),
+    );
+    assert_eq!(picked["state"], "succeeded", "{picked}");
+    assert_eq!(picked["result"]["view"]["mode"], "path_trace");
+    assert!(temp.path().join("capture.py.picked").exists());
+}
