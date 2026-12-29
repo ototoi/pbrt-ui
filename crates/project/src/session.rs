@@ -165,6 +165,30 @@ impl ProjectSnapshot {
             .ok_or_else(|| invalid("asset bytes are missing"))
     }
 
+    /// `folder_asset_path` for many assets with one scan of the folder. An
+    /// asset without bytes is left out.
+    pub fn folder_asset_paths(
+        &self,
+        assets_root: &std::path::Path,
+        assets: impl IntoIterator<Item = AssetId>,
+    ) -> Result<BTreeMap<AssetId, std::path::PathBuf>> {
+        let mut files = crate::store::asset_files_by_id(assets_root)?;
+        Ok(assets
+            .into_iter()
+            .filter(|asset| self.document.assets.contains_key(asset))
+            .filter_map(|asset| {
+                let path = if let Some(lease) = self.payload_by(asset) {
+                    lease.path().to_path_buf()
+                } else if let Some(builtin) = crate::builtin_assets::builtin_asset(asset) {
+                    builtin.materialize().ok()?
+                } else {
+                    files.remove(&asset)?.0
+                };
+                Some((asset, path))
+            })
+            .collect())
+    }
+
     /// The staged bytes for one asset, if this snapshot
     /// carries them — the store's save asks when a record's file is gone.
     pub fn payload_by(&self, asset: AssetId) -> Option<&Arc<PayloadLease>> {
