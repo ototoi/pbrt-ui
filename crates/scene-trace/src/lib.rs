@@ -5,6 +5,7 @@ mod accel;
 mod bsdf_tests;
 mod camera;
 mod device;
+mod images;
 mod lights;
 mod materials;
 mod scene;

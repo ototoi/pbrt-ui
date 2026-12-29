@@ -1,7 +1,9 @@
 //! The Vulkan device with ray queries.
 use std::sync::OnceLock;
 
-const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+    .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
+    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 
 pub(crate) struct Gpu {
     pub device: wgpu::Device,

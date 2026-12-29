@@ -1,0 +1,721 @@
+//! Texture images, decoded the way pbrt reads them and sized to fit the GPU.
+use crate::lights::is_true;
+use crate::scene::TraceNote;
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, Rgba, Rgba32FImage, codecs};
+use protocol::geometry::TextureRecord;
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use wgpu::TextureFormat;
+
+/// What an image is read for, which decides the channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Use {
+    Color,
+    Float,
+    Normal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Encoding {
+    Linear,
+    Srgb,
+    Gamma(f32),
+}
+
+impl Encoding {
+    fn linear(self, encoded: f32) -> f32 {
+        match self {
+            Self::Linear => encoded,
+            Self::Srgb if encoded <= 0.04045 => encoded / 12.92,
+            Self::Srgb => ((encoded + 0.055) / 1.055).powf(2.4),
+            Self::Gamma(gamma) => encoded.powf(gamma),
+        }
+    }
+}
+
+/// pbrt's rules: `encoding`, else `gamma`, else sRGB for a `.png` and linear
+/// for the rest.
+pub(crate) fn encoding(record: &TextureRecord) -> Result<Encoding, String> {
+    let find = |name: &str| record.parameters.iter().find(|p| p.matches(name));
+    let text = |name: &str| find(name).and_then(|p| p.texts.first());
+    let gamma = |value: f64| {
+        let gamma = value as f32;
+        (gamma > 0. && gamma.is_finite()).then_some(Encoding::Gamma(gamma))
+    };
+    if let Some(name) = text("encoding").filter(|name| !name.is_empty()) {
+        let known = match name.split_whitespace().collect::<Vec<_>>()[..] {
+            ["linear"] => Some(Encoding::Linear),
+            ["sRGB" | "srgb"] => Some(Encoding::Srgb),
+            ["gamma", value] => value.parse().ok().and_then(gamma),
+            _ => None,
+        };
+        return known.ok_or_else(|| format!("encoding \"{name}\" is not known"));
+    }
+    Ok(match find("gamma") {
+        Some(parameter) if parameter.value_type == "bool" => {
+            if is_true(parameter) {
+                Encoding::Srgb
+            } else {
+                Encoding::Linear
+            }
+        }
+        Some(parameter) => {
+            let value = parameter.floats.first().copied();
+            let known = value.and_then(gamma);
+            known.ok_or("\"gamma\" is not a number above 0")?
+        }
+        None => {
+            let extension = text("filename").and_then(|name| Path::new(name).extension());
+            if extension.is_some_and(|extension| extension == "png") {
+                Encoding::Srgb
+            } else {
+                Encoding::Linear
+            }
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImageLimits {
+    pub count: u32,
+    /// The longest side to start from; halved until all images fit in `bytes`.
+    pub edge: u32,
+    pub bytes: u64,
+}
+
+/// One texture's level 0, tightly packed.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Image {
+    pub size: [u32; 2],
+    pub format: TextureFormat,
+    pub texels: Vec<u8>,
+}
+
+struct Source<'a> {
+    name: String,
+    bytes: &'a [u8],
+    encoding: Encoding,
+    usage: Use,
+    size: [u32; 2],
+    format: TextureFormat,
+}
+
+/// The images asked for so far, decoded only by `finish`.
+pub(crate) struct Images<'a> {
+    blobs: &'a BTreeMap<String, Vec<u8>>,
+    limits: ImageLimits,
+    sources: Vec<Source<'a>>,
+}
+
+impl<'a> Images<'a> {
+    pub(crate) fn new(blobs: &'a BTreeMap<String, Vec<u8>>, limits: ImageLimits) -> Self {
+        Self {
+            blobs,
+            limits,
+            sources: Vec::new(),
+        }
+    }
+
+    /// The image's index in the binding array; the same blob, use and encoding
+    /// share one. Reads the header only.
+    pub(crate) fn add(
+        &mut self,
+        blob: &str,
+        encoding: Encoding,
+        usage: Use,
+    ) -> Result<u32, String> {
+        let known = self
+            .sources
+            .iter()
+            .position(|s| s.name == blob && s.encoding == encoding && s.usage == usage);
+        if let Some(index) = known {
+            return Ok(index as u32);
+        }
+        if self.sources.len() as u64 >= self.limits.count.into() {
+            return Err("the scene has too many images for the GPU".into());
+        }
+        let bytes = self.blobs.get(blob).ok_or("its image could not be read")?;
+        let (size, color) = header(bytes)?;
+        if usage == Use::Normal && color.channel_count() < 3 {
+            return Err("its image has fewer than three channels".into());
+        }
+        self.sources.push(Source {
+            name: blob.into(),
+            bytes,
+            encoding,
+            usage,
+            size,
+            format: format(color, encoding, usage),
+        });
+        Ok(self.sources.len() as u32 - 1)
+    }
+
+    /// Decode, shrink to fit and note what was changed.
+    pub(crate) fn finish(self, notes: &mut Vec<TraceNote>) -> Vec<Image> {
+        let edge = self.fitting_edge();
+        let mut note = |message: String| {
+            notes.push(TraceNote {
+                pick_id: None,
+                message,
+            })
+        };
+        if self.sources.iter().any(|s| capped(s.size, edge) != s.size) {
+            note(format!("textures are shown at up to {edge} pixels"));
+        }
+        // shortcut: each thread holds a whole image as f32, 16 bytes a pixel;
+        // shrink by rows if images beyond 4096 pixels run out of memory.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(source) = self.sources.get(index) else {
+                    return done;
+                };
+                done.push((index, source.decode(edge)));
+            }
+        };
+        let mut decoded: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            let done = workers.into_iter().map(|w| w.join().expect("decoding"));
+            done.flatten().collect()
+        });
+        decoded.sort_by_key(|(index, _)| *index);
+        let sources = self.sources.iter();
+        sources
+            .zip(decoded)
+            .map(|(source, (_, image))| {
+                image.unwrap_or_else(|reason| {
+                    note(format!("{} is shown plain: {reason}", source.title()));
+                    let texel = match source.usage {
+                        Use::Normal => [128, 128, 255, 255],
+                        _ => [128; 4],
+                    };
+                    Image {
+                        size: [1, 1],
+                        format: TextureFormat::Rgba8Unorm,
+                        texels: texel.to_vec(),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn fitting_edge(&self) -> u32 {
+        let mut edge = self.limits.edge;
+        let bytes = |edge| -> u64 {
+            let sources = self.sources.iter();
+            sources
+                .map(|s| {
+                    let [width, height] = capped(s.size, edge).map(u64::from);
+                    width * height * texel_bytes(s.format)
+                })
+                .sum()
+        };
+        while edge > 1 && bytes(edge) > self.limits.bytes {
+            edge /= 2;
+        }
+        edge
+    }
+}
+
+impl Source<'_> {
+    /// The file, as notes name it.
+    fn title(&self) -> String {
+        format!("image \"{}\"", self.name)
+    }
+
+    fn decode(&self, edge: u32) -> Result<Image, String> {
+        let picture = decode(self.bytes)?;
+        if [picture.width(), picture.height()] != self.size {
+            return Err("it is not the size its header says".into());
+        }
+        let size = capped(self.size, edge);
+        let is_byte = matches!(
+            self.format,
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+        );
+        if is_byte && size == self.size {
+            return Ok(Image {
+                size,
+                format: self.format,
+                texels: picture.into_rgba8().into_raw(),
+            });
+        }
+        let encoding = match picture.color() {
+            // Light, not a picture of it.
+            ColorType::Rgb32F | ColorType::Rgba32F => Encoding::Linear,
+            _ if self.usage == Use::Normal => Encoding::Linear,
+            _ => self.encoding,
+        };
+        let channels = picture.color().channel_count();
+        let mut linear: Rgba32FImage = picture.into_rgba32f();
+        let transparent = channels == 4 && linear.pixels().any(|p| p[3] != 1.);
+        for Rgba(pixel) in linear.pixels_mut() {
+            let [r, g, b, a] = pixel.map(|v| encoding.linear(v));
+            *pixel = match self.usage {
+                Use::Float if transparent => [a; 4],
+                Use::Float => [(r + g + b) / 3.; 4],
+                _ => [r, g, b, 1.],
+            };
+        }
+        if size != self.size {
+            let filter = image::imageops::FilterType::Triangle;
+            linear = image::imageops::resize(&linear, size[0], size[1], filter);
+        }
+        let byte = |v: f32| (v * 255.).round() as u8;
+        let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
+        let values = linear.into_raw();
+        let texels = match self.format {
+            TextureFormat::R8Unorm => values.iter().step_by(4).map(|v| byte(*v)).collect(),
+            TextureFormat::R16Float => values.iter().step_by(4).flat_map(|v| half(*v)).collect(),
+            TextureFormat::Rgba8Unorm => values.into_iter().map(byte).collect(),
+            // Alpha is 1 in either encoding.
+            TextureFormat::Rgba8UnormSrgb => values.into_iter().map(crate::srgb_byte).collect(),
+            _ => values.into_iter().flat_map(half).collect(),
+        };
+        Ok(Image {
+            size,
+            format: self.format,
+            texels,
+        })
+    }
+}
+
+/// `size` with its longer side at most `edge`.
+fn capped(size: [u32; 2], edge: u32) -> [u32; 2] {
+    let longest = size[0].max(size[1]);
+    if longest <= edge {
+        return size;
+    }
+    size.map(|v| ((u64::from(v) * u64::from(edge) / u64::from(longest)) as u32).max(1))
+}
+
+fn format(color: ColorType, encoding: Encoding, usage: Use) -> TextureFormat {
+    let bytes = matches!(
+        color,
+        ColorType::L8 | ColorType::La8 | ColorType::Rgb8 | ColorType::Rgba8
+    );
+    match (usage, encoding) {
+        (Use::Color, Encoding::Srgb) if bytes => TextureFormat::Rgba8UnormSrgb,
+        (Use::Color, Encoding::Linear) if bytes => TextureFormat::Rgba8Unorm,
+        (Use::Normal, _) if bytes => TextureFormat::Rgba8Unorm,
+        (Use::Float, Encoding::Linear) if bytes => TextureFormat::R8Unorm,
+        (Use::Float, _) => TextureFormat::R16Float,
+        _ => TextureFormat::Rgba16Float,
+    }
+}
+
+pub(crate) fn texel_bytes(format: TextureFormat) -> u64 {
+    format.block_copy_size(None).expect("a color format").into()
+}
+
+/// `image` reads Radiance files as bytes, cut off at 1.
+fn is_radiance(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"#?")
+}
+
+fn format_of(bytes: &[u8]) -> ImageFormat {
+    // Only TGA has nothing to recognize it by.
+    image::guess_format(bytes).unwrap_or(ImageFormat::Tga)
+}
+
+/// The size and channels, without decoding the pixels.
+fn header(bytes: &[u8]) -> Result<([u32; 2], ColorType), String> {
+    fn read<'a, D: ImageDecoder<'a>>(
+        decoder: image::ImageResult<D>,
+    ) -> Result<([u32; 2], ColorType), String> {
+        let decoder = decoder.map_err(unreadable)?;
+        let (width, height) = decoder.dimensions();
+        // scene-view's limit.
+        if ![width, height].iter().all(|v| (1..=16_384).contains(v)) {
+            return Err(format!("its image is {width} x {height} pixels"));
+        }
+        Ok(([width, height], decoder.color_type()))
+    }
+    let file = Cursor::new(bytes);
+    if is_radiance(bytes) {
+        let (size, _) = read(codecs::hdr::HdrAdapter::new(file))?;
+        return Ok((size, ColorType::Rgb32F));
+    }
+    match format_of(bytes) {
+        ImageFormat::Png => read(codecs::png::PngDecoder::new(file)),
+        ImageFormat::Jpeg => read(codecs::jpeg::JpegDecoder::new(file)),
+        ImageFormat::OpenExr => read(codecs::openexr::OpenExrDecoder::new(file)),
+        ImageFormat::Tga => read(codecs::tga::TgaDecoder::new(file)),
+        ImageFormat::Bmp => read(codecs::bmp::BmpDecoder::new(file)),
+        ImageFormat::Tiff => read(codecs::tiff::TiffDecoder::new(file)),
+        ImageFormat::Gif => read(codecs::gif::GifDecoder::new(file)),
+        ImageFormat::WebP => read(codecs::webp::WebPDecoder::new(file)),
+        ImageFormat::Pnm => read(codecs::pnm::PnmDecoder::new(file)),
+        ImageFormat::Qoi => read(codecs::qoi::QoiDecoder::new(file)),
+        other => Err(format!("{other:?} images are not supported")),
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
+    if !is_radiance(bytes) {
+        return image::load_from_memory_with_format(bytes, format_of(bytes)).map_err(unreadable);
+    }
+    let decoder = codecs::hdr::HdrDecoder::new(Cursor::new(bytes)).map_err(unreadable)?;
+    let size = decoder.metadata();
+    let pixels = decoder.read_image_hdr().map_err(unreadable)?;
+    let values = pixels.into_iter().flat_map(|pixel| pixel.0).collect();
+    image::Rgb32FImage::from_raw(size.width, size.height, values)
+        .map(DynamicImage::ImageRgb32F)
+        .ok_or_else(|| "its image is incomplete".into())
+}
+
+fn unreadable(error: image::ImageError) -> String {
+    format!("its image could not be read ({error})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::geometry::PreviewParameter;
+
+    const ROOM: ImageLimits = ImageLimits {
+        count: 100,
+        edge: 2048,
+        bytes: 1 << 30,
+    };
+
+    fn png(image: impl Into<DynamicImage>) -> Vec<u8> {
+        encoded(image, ImageFormat::Png)
+    }
+
+    fn encoded(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image.into().write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    fn rgba(size: [u32; 2], pixels: &[[u8; 4]]) -> Vec<u8> {
+        let pixels = pixels.concat();
+        png(image::RgbaImage::from_raw(size[0], size[1], pixels).unwrap())
+    }
+
+    /// `picture` read alone, without notes.
+    fn read(picture: Vec<u8>, encoding: Encoding, usage: Use) -> Result<Image, String> {
+        let blobs = BTreeMap::from([("a".to_owned(), picture)]);
+        let mut images = Images::new(&blobs, ROOM);
+        assert_eq!(images.add("a", encoding, usage)?, 0);
+        let mut notes = Vec::new();
+        let mut images = images.finish(&mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(images.len(), 1);
+        Ok(images.remove(0))
+    }
+
+    /// What the shader gets from each texel: linear, one or three channels.
+    fn texels(image: &Image) -> Vec<Vec<f32>> {
+        let byte = |v: &u8| f32::from(*v) / 255.;
+        let half = |v: &[u8]| half::f16::from_le_bytes([v[0], v[1]]).to_f32();
+        let rgb = |mut v: Vec<f32>| {
+            v.truncate(3);
+            v
+        };
+        let texels = &image.texels;
+        let out: Vec<Vec<f32>> = match image.format {
+            TextureFormat::R8Unorm => texels.iter().map(|v| vec![byte(v)]).collect(),
+            TextureFormat::R16Float => texels.chunks(2).map(|v| vec![half(v)]).collect(),
+            TextureFormat::Rgba8Unorm => texels
+                .chunks(4)
+                .map(|t| rgb(t.iter().map(byte).collect()))
+                .collect(),
+            TextureFormat::Rgba8UnormSrgb => texels
+                .chunks(4)
+                .map(|t| rgb(t.iter().map(|v| Encoding::Srgb.linear(byte(v))).collect()))
+                .collect(),
+            TextureFormat::Rgba16Float => texels
+                .chunks(8)
+                .map(|t| rgb(t.chunks(2).map(half).collect()))
+                .collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(out.len() as u32, image.size[0] * image.size[1]);
+        out
+    }
+
+    fn assert_near(actual: &[f32], expected: &[f32], what: &str) {
+        assert_eq!(actual.len(), expected.len(), "{what}");
+        for (a, e) in actual.iter().zip(expected) {
+            let near = (a - e).abs() < 1. / 255.;
+            assert!(near, "{what}: {actual:?} is not {expected:?}");
+        }
+    }
+
+    #[test]
+    fn channels_are_read_like_pbrt() {
+        let one = |channels: &[u8]| {
+            let data = channels.to_vec();
+            match channels.len() {
+                1 => png(image::GrayImage::from_raw(1, 1, data).unwrap()),
+                2 => png(image::GrayAlphaImage::from_raw(1, 1, data).unwrap()),
+                3 => png(image::RgbImage::from_raw(1, 1, data).unwrap()),
+                _ => png(image::RgbaImage::from_raw(1, 1, data).unwrap()),
+            }
+        };
+        let mean = |r: f32, g: f32, b: f32| (r + g + b) / 3.;
+        for (channels, color, float, normal) in [
+            (&[51][..], [51.; 3], 51., None),
+            (&[51, 102], [51.; 3], 51., None),
+            (
+                &[255, 51, 0],
+                [255., 51., 0.],
+                mean(255., 51., 0.),
+                Some([255., 51., 0.]),
+            ),
+            (
+                &[255, 51, 0, 255],
+                [255., 51., 0.],
+                mean(255., 51., 0.),
+                Some([255., 51., 0.]),
+            ),
+            (&[255, 0, 0, 64], [255., 0., 0.], 64., Some([255., 0., 0.])),
+        ] {
+            let what = format!("{channels:?}");
+            let read = |usage| read(one(channels), Encoding::Linear, usage);
+            let texel = |image: Result<Image, String>| texels(&image.unwrap()).remove(0);
+            let scaled = |v: [f32; 3]| v.map(|v| v / 255.);
+            assert_near(&texel(read(Use::Color)), &scaled(color), &what);
+            assert_near(&texel(read(Use::Float)), &[float / 255.], &what);
+            match normal {
+                Some(normal) => assert_near(&texel(read(Use::Normal)), &scaled(normal), &what),
+                None => assert!(read(Use::Normal).unwrap_err().contains("channel")),
+            }
+        }
+    }
+
+    fn record(filename: &str, parameters: &[(&str, &str, &[f64], &str)]) -> TextureRecord {
+        let parameter = |name: &str, value_type: &str, floats: &[f64], text: &str| {
+            let texts = (!text.is_empty()).then(|| text.to_owned());
+            PreviewParameter {
+                name: name.into(),
+                value_type: value_type.into(),
+                floats: floats.to_vec(),
+                texts: texts.into_iter().collect(),
+                truncated: false,
+            }
+        };
+        let mut all = vec![parameter("filename", "string", &[], filename)];
+        for (name, value_type, floats, text) in parameters {
+            all.push(parameter(name, value_type, floats, text));
+        }
+        TextureRecord {
+            name: "t".into(),
+            value_type: "spectrum".into(),
+            implementation: "imagemap".into(),
+            world_from_texture: [0.; 16],
+            source: None,
+            parameters: all,
+        }
+    }
+
+    #[test]
+    fn encodings_follow_the_file() {
+        let of = |filename: &str, parameters: &[(&str, &str, &[f64], &str)]| {
+            encoding(&record(filename, parameters))
+        };
+        assert_eq!(of("a.png", &[]), Ok(Encoding::Srgb));
+        // pbrt compares the extension as it is written.
+        for linear in ["a.exr", "a.tga", "a.jpg", "a.PNG", "png"] {
+            assert_eq!(of(linear, &[]), Ok(Encoding::Linear), "{linear}");
+        }
+        for (text, expected) in [
+            ("linear", Encoding::Linear),
+            ("sRGB", Encoding::Srgb),
+            ("gamma 2.2", Encoding::Gamma(2.2)),
+        ] {
+            let parameters = [
+                ("encoding", "string", &[][..], text),
+                ("gamma", "float", &[3.], ""),
+            ];
+            assert_eq!(of("a.png", &parameters), Ok(expected));
+        }
+        let gamma = |kind, floats: &[f64], text| of("a.png", &[("gamma", kind, floats, text)]);
+        assert_eq!(gamma("float", &[1.], ""), Ok(Encoding::Gamma(1.)));
+        for (floats, text, expected) in [
+            (&[1.][..], "", Encoding::Srgb),
+            (&[0.], "", Encoding::Linear),
+            (&[], "true", Encoding::Srgb),
+            (&[], "false", Encoding::Linear),
+        ] {
+            assert_eq!(gamma("bool", floats, text), Ok(expected));
+        }
+        for wrong in ["foo", "gamma", "gamma x", "gamma 0", "gamma 2 2"] {
+            let reason = of("a.png", &[("encoding", "string", &[], wrong)]).unwrap_err();
+            assert!(reason.contains(wrong), "{reason}");
+        }
+    }
+
+    #[test]
+    fn one_pixel_reads_the_same_in_every_encoding() {
+        for (encoding, expected) in [
+            (Encoding::Linear, [0.4, 0.8, 0.2]),
+            (Encoding::Gamma(1.), [0.4, 0.8, 0.2]),
+            (Encoding::Srgb, [0.13287, 0.60383, 0.03310]),
+            (Encoding::Gamma(2.2), [0.13321, 0.61207, 0.02899]),
+        ] {
+            let what = format!("{encoding:?}");
+            let picture = || rgba([1, 1], &[[102, 204, 51, 255]]);
+            let color = read(picture(), encoding, Use::Color).unwrap();
+            assert_near(&texels(&color)[0], &expected, &what);
+            let float = read(picture(), encoding, Use::Float).unwrap();
+            let mean = expected.iter().sum::<f32>() / 3.;
+            assert_near(&texels(&float)[0], &[mean], &what);
+            // A normal map is linear whatever it says.
+            let normal = read(picture(), encoding, Use::Normal).unwrap();
+            assert_near(&texels(&normal)[0], &[0.4, 0.8, 0.2], &what);
+        }
+    }
+
+    #[test]
+    fn wide_images_keep_their_precision() {
+        let wide = image::ImageBuffer::from_raw(1, 1, vec![32768u16, 32768, 65535]).unwrap();
+        let wide = png(DynamicImage::ImageRgb16(wide));
+        let normal = read(wide, Encoding::Linear, Use::Normal).unwrap();
+        assert_eq!(texels(&normal), [[0.5, 0.5, 1.]]);
+        // Light beyond 1 stays, and no encoding applies to it.
+        let light = image::ImageBuffer::from_raw(1, 1, vec![4f32, 0.5, 0.]).unwrap();
+        let light = encoded(DynamicImage::ImageRgb32F(light), ImageFormat::OpenExr);
+        let light = read(light, Encoding::Srgb, Use::Color).unwrap();
+        assert_eq!(texels(&light), [[4., 0.5, 0.]]);
+        let mut hdr = Vec::new();
+        codecs::hdr::HdrEncoder::new(&mut hdr)
+            .encode(&[image::Rgb([4f32, 0.5, 0.])], 1, 1)
+            .unwrap();
+        let hdr = read(hdr, Encoding::Srgb, Use::Color).unwrap();
+        assert_near(&texels(&hdr)[0], &[4., 0.5, 0.], "hdr");
+    }
+
+    /// Nothing at the start of a TGA file says that it is one.
+    #[test]
+    fn a_tga_is_read() {
+        let picture = image::RgbImage::from_raw(1, 1, vec![51, 102, 204]).unwrap();
+        let picture = encoded(picture, ImageFormat::Tga);
+        let image = read(picture, Encoding::Linear, Use::Color).unwrap();
+        assert_near(&texels(&image)[0], &[0.2, 0.4, 0.8], "tga");
+    }
+
+    #[test]
+    fn an_encoding_also_curves_transparency() {
+        let image = read(rgba([1, 1], &[[9, 9, 9, 128]]), Encoding::Srgb, Use::Float);
+        assert_near(&texels(&image.unwrap())[0], &[0.2159], "alpha 128");
+    }
+
+    #[test]
+    fn transparency_is_judged_for_the_whole_image() {
+        let picture = [[0, 0, 0, 255], [0, 0, 0, 128], [0, 0, 0, 255], [0; 4]];
+        let image = read(rgba([2, 2], &picture), Encoding::Linear, Use::Float).unwrap();
+        for (actual, alpha) in texels(&image).iter().zip([1., 0.502, 1., 0.]) {
+            assert_near(actual, &[alpha], "alpha");
+        }
+    }
+
+    #[test]
+    fn a_shared_image_is_stored_once() {
+        let blobs = BTreeMap::from([
+            ("a".to_owned(), rgba([1, 1], &[[1; 4]])),
+            ("b".to_owned(), rgba([1, 1], &[[2; 4]])),
+        ]);
+        let mut images = Images::new(&blobs, ROOM);
+        let mut add = |name, encoding, usage| images.add(name, encoding, usage).unwrap();
+        assert_eq!(add("a", Encoding::Srgb, Use::Color), 0);
+        assert_eq!(add("a", Encoding::Linear, Use::Color), 1);
+        assert_eq!(add("a", Encoding::Srgb, Use::Float), 2);
+        assert_eq!(add("b", Encoding::Srgb, Use::Color), 3);
+        assert_eq!(add("a", Encoding::Srgb, Use::Color), 0);
+        assert_eq!(images.finish(&mut Vec::new()).len(), 4);
+    }
+
+    fn plain(size: [u32; 2]) -> Vec<u8> {
+        let pixels = vec![[10, 20, 30, 255]; (size[0] * size[1]) as usize];
+        rgba(size, &pixels)
+    }
+
+    #[test]
+    fn many_images_shrink_together() {
+        let blobs = BTreeMap::from([
+            ("a".to_owned(), plain([64, 64])),
+            ("b".to_owned(), plain([64, 64])),
+            ("c".to_owned(), plain([33, 1])),
+        ]);
+        let sizes = |bytes: u64| {
+            let limits = ImageLimits {
+                edge: 64,
+                bytes,
+                ..ROOM
+            };
+            let mut images = Images::new(&blobs, limits);
+            for name in ["a", "b", "c"] {
+                images.add(name, Encoding::Srgb, Use::Color).unwrap();
+            }
+            let mut notes = Vec::new();
+            let images = images.finish(&mut notes);
+            for image in &images {
+                let color = [10. / 255., 20. / 255., 30. / 255.].map(|v| Encoding::Srgb.linear(v));
+                for texel in texels(image) {
+                    assert_near(&texel, &color, "shrunk");
+                }
+            }
+            let notes: Vec<_> = notes.into_iter().map(|note| note.message).collect();
+            (images.iter().map(|i| i.size).collect::<Vec<_>>(), notes)
+        };
+        let all = 4 * (2 * 64 * 64 + 33);
+        assert_eq!(sizes(all), (vec![[64, 64], [64, 64], [33, 1]], vec![]));
+        assert_eq!(
+            sizes(all - 1),
+            (
+                vec![[32, 32], [32, 32], [32, 1]],
+                vec!["textures are shown at up to 32 pixels".to_owned()]
+            )
+        );
+        assert_eq!(sizes(4 * 600).0, [[16, 16], [16, 16], [16, 1]]);
+        // Nothing fits, and nothing vanishes.
+        assert_eq!(sizes(0).0, [[1, 1]; 3]);
+    }
+
+    #[test]
+    fn more_images_than_the_device_holds_are_noted() {
+        let blobs = BTreeMap::from([
+            ("a".to_owned(), plain([1, 1])),
+            ("b".to_owned(), plain([1, 1])),
+        ]);
+        let mut images = Images::new(&blobs, ImageLimits { count: 1, ..ROOM });
+        assert_eq!(images.add("a", Encoding::Srgb, Use::Color), Ok(0));
+        let reason = images.add("b", Encoding::Srgb, Use::Color).unwrap_err();
+        assert!(reason.contains("too many images"), "{reason}");
+        assert_eq!(images.add("a", Encoding::Srgb, Use::Color), Ok(0));
+    }
+
+    #[test]
+    fn a_broken_image_is_noted() {
+        let mut cut = plain([64, 64]);
+        cut.truncate(60);
+        let blobs = BTreeMap::from([
+            ("empty".to_owned(), Vec::new()),
+            ("cut".to_owned(), cut),
+            ("good".to_owned(), plain([2, 1])),
+        ]);
+        let mut images = Images::new(&blobs, ROOM);
+        for name in ["empty", "missing"] {
+            assert!(images.add(name, Encoding::Srgb, Use::Color).is_err());
+        }
+        images.add("cut", Encoding::Srgb, Use::Color).unwrap();
+        images.add("cut", Encoding::Linear, Use::Normal).unwrap();
+        images.add("good", Encoding::Linear, Use::Color).unwrap();
+        let mut notes = Vec::new();
+        let images = images.finish(&mut notes);
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].message.contains("\"cut\""), "{notes:?}");
+        assert_eq!((images[0].size, images[1].size), ([1, 1], [1, 1]));
+        assert_near(&texels(&images[0])[0], &[0.5; 3], "grey");
+        assert_near(&texels(&images[1])[0], &[0.5, 0.5, 1.], "flat");
+        assert_eq!(images[2].size, [2, 1]);
+    }
+}

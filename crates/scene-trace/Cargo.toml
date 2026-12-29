@@ -12,11 +12,12 @@ spectrum = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
 pollster = { workspace = true }
+image = { workspace = true }
+half = "2.7.1"
 
 [dev-dependencies]
 scene-parse = { workspace = true }
 # Only to compare images: the library must not depend on scene-view.
 scene-view = { path = "../scene-view" }
-image = { workspace = true }
 naga = { version = "31", features = ["wgsl-in"] }
 tempfile = "3"
