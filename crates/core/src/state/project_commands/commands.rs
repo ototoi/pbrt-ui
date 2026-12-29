@@ -1138,6 +1138,7 @@ impl CoreState {
                         .map_err(crate::project_io::project_error)?;
                 }
                 let mut edits = Vec::with_capacity(p.edits.len());
+                let mut tried = Vec::new();
                 // Touched nodes and resources across the transaction, for the
                 // apply-time exportability check.
                 let mut touched_nodes = std::collections::BTreeSet::new();
@@ -1162,14 +1163,7 @@ impl CoreState {
                         rested.as_ref().unwrap_or(wire_edit),
                     );
                     let wire_edit = grounded.as_ref().or(rested.as_ref()).unwrap_or(wire_edit);
-                    validate_item_edit(
-                        wire_edit,
-                        validation_session.document(),
-                        // the delete checks read the session's
-                        // per-revision cached index.
-                        &validation_session.reference_index(),
-                        validation_session.active_scene(),
-                    )?;
+                    validate_item_edit(wire_edit, &validation_session)?;
                     let mut planned = match wire_edit {
                         dto::ProjectEdit::SetImplementation {
                             target,
@@ -1247,12 +1241,7 @@ impl CoreState {
                         if planned.len() != 1 {
                             return Err(invalid("unexpected plan for object instance placement"));
                         }
-                        validate_item_edit(
-                            unpack_wire,
-                            validation_session.document(),
-                            &validation_session.reference_index(),
-                            validation_session.active_scene(),
-                        )?;
+                        validate_item_edit(unpack_wire, &validation_session)?;
                         planned.push(edits::convert(unpack_wire.clone())?);
                     }
                     let paired = paired_unpack.is_some();
@@ -1285,6 +1274,7 @@ impl CoreState {
                                 _ => None,
                             }
                         }));
+                        tried.push(change);
                     }
                     edits.extend(planned);
                     wire_index += if paired { 2 } else { 1 };
@@ -1360,10 +1350,18 @@ impl CoreState {
                         .ensure_temporary_payload_staging(std::path::Path::new(root))
                         .map_err(crate::project_io::project_error)?;
                 }
-                let change = active
-                    .session
-                    .apply(&p.project.revision, &edits)
-                    .map_err(crate::project_io::project_error)?;
+                let change = match tried.pop() {
+                    Some(change)
+                        if tried.is_empty()
+                            && active.session.adopt_trial(&mut validation_session) =>
+                    {
+                        change
+                    }
+                    _ => active
+                        .session
+                        .apply(&p.project.revision, &edits)
+                        .map_err(crate::project_io::project_error)?,
+                };
                 if active_scene != active.session.active_scene() {
                     self.projects.advance_activation();
                     self.project_view = None;
@@ -1437,11 +1435,11 @@ impl CoreState {
 
 fn validate_item_edit(
     edit: &dto::ProjectEdit,
-    document: &project::ProjectDocument,
-    references: &project::ReferenceIndex,
-    active_scene: Option<project::SceneId>,
+    session: &project::ProjectSession,
 ) -> Result<(), ErrorPayload> {
     use dto::{ProjectEdit as Edit, ProjectItemId as Item};
+    let document = session.document();
+    let active_scene = session.active_scene();
     let item_id = |item: Item| match item {
         Item::Scene(id) => project::ItemId::Scene(project::SceneId(id)),
         Item::Resource(id) => project::ItemId::Resource(project::ResourceId(id)),
@@ -1471,6 +1469,8 @@ fn validate_item_edit(
                     "project item not found",
                 ));
             }
+            // The session's per-revision cached index.
+            let references = &session.reference_index();
             let found = references.references(id);
             if !found.is_empty() {
                 // the refusal's head rows name their sources - the same

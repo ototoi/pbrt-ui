@@ -226,8 +226,6 @@ pub(crate) struct ActiveProject {
     staging_owner: Option<Arc<project::Stage>>,
     /// Mesh bounds by content hash, so repeated drops decode a mesh once.
     mesh_bounds: std::cell::RefCell<project_commands::instance_rest::MeshBoundsCache>,
-    /// The active scene's evaluation for Hierarchy and Inspector queries.
-    evaluated: std::cell::RefCell<project_commands::scene_graph::EvaluatedCache>,
 }
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Pending {

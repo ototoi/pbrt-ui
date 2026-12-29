@@ -113,6 +113,11 @@ impl EvaluatedScene {
 
 pub fn evaluate(view: &SceneView) -> Result<EvaluatedScene> {
     view.document.validate()?;
+    evaluate_validated(view)
+}
+
+/// `evaluate` for a document the caller has just validated.
+pub(crate) fn evaluate_validated(view: &SceneView) -> Result<EvaluatedScene> {
     let mut evaluator = Evaluator {
         view: *view,
         result: EvaluatedScene {

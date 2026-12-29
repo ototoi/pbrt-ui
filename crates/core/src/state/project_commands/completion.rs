@@ -608,7 +608,6 @@ impl CoreState {
                         asset_root,
                         staging_owner,
                         mesh_bounds: Default::default(),
-                        evaluated: Default::default(),
                     });
                     Ok(
                         json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report.map(|report| with_diagnostics(json!({}), &report.diagnostics))}),

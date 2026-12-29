@@ -121,7 +121,8 @@ mod tests {
             revision: Revision::initial(),
             scene: None,
             payloads: Vec::new(),
-            references: std::sync::Arc::new(std::sync::OnceLock::new()),
+            references: Default::default(),
+            evaluated: Default::default(),
         };
         let temp = tempfile::tempdir().unwrap();
         let store = ProjectStore::create_folder(
