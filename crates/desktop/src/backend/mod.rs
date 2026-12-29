@@ -180,6 +180,12 @@ pub enum Command {
         node_id: String,
         offset: u64,
     },
+    /// Page in the children of `parent` around `child`.
+    ProjectExpandAround {
+        project: Value,
+        parent: String,
+        child: String,
+    },
     ProjectSearch {
         project: Value,
         query: String,
