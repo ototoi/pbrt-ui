@@ -1362,10 +1362,32 @@ pub fn program_from_project(
     assets: &BTreeMap<AssetId, String>,
     cancelled: impl Fn() -> bool,
 ) -> Result<scene_parse::PreviewProgram> {
+    preview_program(snapshot, store, assets, None, cancelled)
+}
+
+/// The part of [`program_from_project`] that draws these world scopes: the
+/// materials and the scopes, without the camera, textures and lights.
+pub fn program_from_scopes(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+    scopes: &[NodeId],
+    cancelled: impl Fn() -> bool,
+) -> Result<scene_parse::PreviewProgram> {
+    preview_program(snapshot, store, assets, Some(scopes), cancelled)
+}
+
+fn preview_program(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+    scopes: Option<&[NodeId]>,
+    cancelled: impl Fn() -> bool,
+) -> Result<scene_parse::PreviewProgram> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
-    let evaluated = evaluate(&view)?;
+    let evaluated = snapshot.evaluated()?;
     crate::schema::exportable(document)?;
     // No missing-reference check: the preview never reaches pbrt-r4, and a
     // fresh mix must not blank the viewport before its materials are set.
@@ -1398,7 +1420,10 @@ pub fn program_from_project(
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();
-        emitter.whole_scene(&mut sink)?;
+        match scopes {
+            Some(scopes) => emitter.scopes_only(&mut sink, scopes)?,
+            None => emitter.whole_scene(&mut sink)?,
+        }
         sink
     };
     Ok(sink.finish())

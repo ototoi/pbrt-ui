@@ -1702,7 +1702,7 @@ impl CoreState {
             geometry_cache: Some(geometry_cache),
             stored_blobs: Default::default(),
             normal_maps: options.path_trace(),
-            base: None,
+            shown: None,
         };
         let path = active
             .path

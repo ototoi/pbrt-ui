@@ -75,7 +75,7 @@ impl PayloadLease {
             ));
         }
         std::fs::create_dir_all(staging)?;
-        let path = staging.join(format!("{}.payload", uuid::Uuid::new_v4()));
+        let path = staged_path(staging, source);
         if link_source && std::fs::hard_link(source, &path).is_ok() {
             {
                 let mut pending = PendingPayloadFile::new(path.clone());
@@ -191,7 +191,7 @@ impl PayloadLease {
             end = start + bytes.len() as u64;
         }
         std::fs::create_dir_all(staging)?;
-        let path = staging.join(format!("{}.payload", uuid::Uuid::new_v4()));
+        let path = staged_path(staging, source);
         let mut input = std::fs::File::open(source)?;
         let mut pending = PendingPayloadFile::new(path.clone());
         let mut output = std::fs::File::create(&path)?;
@@ -291,7 +291,7 @@ impl PayloadLease {
         staging: &Path,
         staging_owner: Option<Arc<crate::Stage>>,
     ) -> Result<Arc<Self>> {
-        let path = staging.join(format!("{}.payload", uuid::Uuid::new_v4()));
+        let path = staged_path(staging, &self.path);
         let mut pending = PendingPayloadFile::new(path.clone());
         if std::fs::hard_link(&self.path, &path).is_err() {
             std::fs::copy(&self.path, &path)?;
@@ -306,6 +306,16 @@ impl PayloadLease {
             _staging_owner: staging_owner,
         }))
     }
+}
+
+/// A new file in `staging` with the extension of `source`: pbrt picks an
+/// image's encoding by it.
+fn staged_path(staging: &Path, source: &Path) -> PathBuf {
+    let extension = source.extension().and_then(|extension| extension.to_str());
+    let extension = extension
+        .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("payload");
+    staging.join(format!("{}.{extension}", uuid::Uuid::new_v4()))
 }
 
 fn verify_staged_file(
@@ -438,6 +448,47 @@ mod tests {
             std::fs::read_dir(&staging).unwrap().next().is_none(),
             "nothing is left behind in the staging area"
         );
+    }
+
+    /// pbrt reads a PNG as sRGB and other images as linear by the file's
+    /// extension, so previews need the one of the asset.
+    #[test]
+    fn staged_files_keep_the_extension_of_their_source() {
+        let temporary = tempfile::tempdir().unwrap();
+        let staging = temporary.path().join("staging");
+        for (name, expected) in [
+            ("wood.png", "png"),
+            ("wood.PNG", "PNG"),
+            ("mesh.ply.gz", "gz"),
+            ("no-extension", "payload"),
+            ("empty.", "payload"),
+            ("odd.p\"g", "payload"),
+        ] {
+            // Windows does not allow every one of these names.
+            let source = temporary.path().join(name);
+            if std::fs::write(&source, b"bytes").is_err() {
+                continue;
+            }
+            let hash = sha256hex(b"bytes");
+            let lease =
+                PayloadLease::stage(&staging, AssetId::new(), &hash, 5, &source, None, None)
+                    .unwrap();
+            let patched = PayloadLease::stage_patched_cancellable(
+                &staging,
+                AssetId::new(),
+                &source,
+                5,
+                &hash,
+                &[(0, b"B".to_vec())],
+                None,
+                || false,
+            )
+            .unwrap();
+            let moved = lease.relink(&staging, None).unwrap();
+            for lease in [&lease, &patched, &moved] {
+                assert_eq!(lease.path().extension().unwrap(), expected, "{name}");
+            }
+        }
     }
 
     /// A source that does not match its declared size or hash is invalid data.

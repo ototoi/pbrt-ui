@@ -531,14 +531,14 @@ fn execute(
             geometry_cache,
             stored_blobs,
             normal_maps,
-            base,
+            shown,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
             let job_id = task.control.job_id;
             let started = Instant::now();
-            if let Some(base) = base {
+            if let Some(base) = shown.as_ref().map(|shown| shown.base.clone()) {
                 let manifest = base.retarget(&snapshot);
                 preview_timing::record("update_retarget", started, job_id);
                 if let Some(manifest) = manifest {
@@ -555,6 +555,33 @@ fn execute(
             preview_timing::record("update_assets", started, job_id);
             let root_dir = store.directory().to_path_buf();
             let cancelled = || task.control.is_cancelled();
+            if let Some(shown) = &shown {
+                let started = Instant::now();
+                let options = scene_parse::ParseOptions {
+                    asset_sha256: asset_sha256.clone(),
+                    stored_blobs: stored_blobs.clone(),
+                    ..Default::default()
+                };
+                let mut own_cache = scene_parse::GeometryCache::default();
+                let mut cache = geometry_cache
+                    .as_deref()
+                    .map(|cache| cache.lock().unwrap_or_else(|p| p.into_inner()));
+                let preview = shown.patch(
+                    &snapshot,
+                    store,
+                    &assets,
+                    &options,
+                    cache.as_deref_mut().unwrap_or(&mut own_cache),
+                );
+                preview_timing::record("update_patch", started, job_id);
+                if let Some(preview) = preview {
+                    return Ok(IoOutput::PreviewGeometry {
+                        preview,
+                        skins: Default::default(),
+                        base_world: Default::default(),
+                    });
+                }
+            }
             let started = Instant::now();
             let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
                 .map_err(interchange_error)?;

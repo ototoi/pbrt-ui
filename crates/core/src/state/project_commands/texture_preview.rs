@@ -1032,7 +1032,7 @@ mod tests {
                 .path()
                 .extension()
                 .unwrap(),
-            "payload"
+            "png"
         );
         assert!(tree_from_snapshot(&snapshot, id, path.join("Assets").to_str()).is_ok());
     }
