@@ -3001,11 +3001,11 @@ fn import_failure_messages_name_the_file_and_keep_the_project() {
         "state": "failed",
         "root_path": "/scenes/bathroom.scene.pbrt",
         "error": {"code": "parse_failed",
-                  "message": "more than 250000 directives (import limit)"},
+                  "message": "more than 250000 source files (import limit)"},
     });
     assert_eq!(
         commands::import_failure_message(&failed),
-        "Import failed: bathroom.scene.pbrt: more than 250000 directives \
+        "Import failed: bathroom.scene.pbrt: more than 250000 source files \
          (import limit). The open project is unchanged."
     );
     let refused = json!({

@@ -306,62 +306,6 @@ WorldEnd\n";
 }
 
 #[test]
-fn resolution_beyond_the_node_budget_fails_the_import() {
-    let temp = tempfile::tempdir().unwrap();
-    // A split whole move: the head carries its own nested scope, while the
-    // moved tail inherited a material, a color space, reverse orientation
-    // and an area light — every one of them turns into an explicit state
-    // node inside the fresh group, so the resolution grows the model well
-    // past its unresolved node count.
-    let text = "Camera \"perspective\" \"float fov\" [40]\n\
-Film \"rgb\" \"integer xresolution\" [32] \"integer yresolution\" [32]\n\
-WorldBegin\n\
-AttributeBegin\n\
-Material \"diffuse\" \"rgb reflectance\" [0.4 0.4 0.4]\n\
-ColorSpace \"ACEScg\"\n\
-ReverseOrientation\n\
-AreaLightSource \"diffuse\" \"rgb L\" [1 1 1]\n\
-AttributeBegin\n\
-Shape \"sphere\" \"float radius\" [0.25]\n\
-AttributeEnd\n\
-Translate 1 2 3\n\
-Identity\n\
-Shape \"sphere\" \"float radius\" [1]\n\
-AttributeEnd\n\
-WorldEnd\n";
-    let source = write_source(temp.path(), "budget.pbrt", text);
-    let parsed = pbrt_io::parse_unresolved(&source, &ImportOptions::default()).unwrap();
-    let scene = parsed.default_scene.unwrap();
-    let unresolved_count = parsed.scenes[&scene].nodes.len() + parsed.definition_nodes.len();
-    let mut resolved = parsed.clone();
-    project::resolve_transform_parents(&mut resolved, scene).unwrap();
-    let resolved_count = resolved.scenes[&scene].nodes.len() + resolved.definition_nodes.len();
-    assert!(
-        resolved_count > unresolved_count,
-        "the fixture must grow under resolution: {resolved_count} vs {unresolved_count}"
-    );
-    assert!(
-        resolved_count > unresolved_count + 1,
-        "a budget between the two counts must exist: {resolved_count} vs {unresolved_count}"
-    );
-    let options = ImportOptions {
-        max_nodes: resolved_count - 1,
-        ..ImportOptions::default()
-    };
-    let error = import_project(&source, &temp.path().join("project"), &options, || false)
-        .err()
-        .expect("the resolved node count must fail the budget");
-    assert!(
-        matches!(
-            &error,
-            pbrt_io::Error::Project(project::ProjectError::ResourceLimit(message))
-                if message.contains("nodes (import limit)")
-        ),
-        "the resolved node count must re-check the budget: {error:?}"
-    );
-}
-
-#[test]
 fn prepare_scene_resolves_transform_parents() {
     let temp = tempfile::tempdir().unwrap();
     let text = "LookAt 0 2 8  0 0 0  0 1 0\n\

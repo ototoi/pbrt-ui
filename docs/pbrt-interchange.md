@@ -59,8 +59,8 @@ The warnings are shown in the Console after an import, and they are kept in the 
 
 | What | Default |
 |---|---|
-| One source file | 128 MiB |
-| All expanded source text | 128 MiB |
+| All source text, after includes and gzip | 256 MiB |
+| Source files read, counting repeated includes | 250,000 |
 | Bytes copied into the project | 8 GiB |
 | `Include` / `Import` depth | 64 |
 | Tokens in one directive | Large enough for big volume grids (millions of values) |
