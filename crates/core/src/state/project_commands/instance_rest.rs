@@ -59,7 +59,7 @@ pub(super) fn rest_dropped_instance(
     let project::NodeKind::Scope { children, .. } = &scene.scene.nodes.get(&parent)?.data else {
         return None;
     };
-    let evaluated = project::evaluate(&scene).ok()?;
+    let evaluated = session.evaluated().ok()?;
     // The new group inherits the transform at its insertion point.
     let at = after
         .map(project::NodeId)
@@ -99,7 +99,7 @@ pub(super) fn scene_floor(
 ) -> Option<f64> {
     let snapshot = session.snapshot();
     let scene = snapshot.scene_view().ok()?;
-    let evaluated = project::evaluate(&scene).ok()?;
+    let evaluated = session.evaluated().ok()?;
     let up = scene.scene.coordinate_system.up_vector();
     let mut floor = Floor::default();
     let mut stack = vec![scene.scene.world];
