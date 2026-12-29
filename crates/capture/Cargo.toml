@@ -1,0 +1,23 @@
+[package]
+name = "capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "pbrt-ui-capture: draws one view of a geometry package to a PNG and a pick buffer, once or as a resident server."
+
+[[bin]]
+name = "pbrt-ui-capture"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+image = { workspace = true }
+protocol = { workspace = true }
+scene-parse = { workspace = true }
+scene-view = { path = "../scene-view" }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -13,7 +13,6 @@
 
 use wgpu::util::DeviceExt;
 
-pub mod capture_server;
 pub mod preview;
 pub use preview::{
     LitDebug, PreviewFrame, PreviewMode, PreviewRenderer, PreviewRendererStats,

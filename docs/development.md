@@ -17,8 +17,9 @@ This repository is one Cargo workspace (`Cargo.toml`):
 | `crates/pbrt-io/` | PBRT import and export against the project model ([README](../crates/pbrt-io/README.md)) |
 | `crates/core/` | The host state machine and runtime (`pbrt-ui-host`): previews, jobs and the socket server |
 | `crates/scene-parse/` | PBRT parsing, the preview manifest, tone mapping and HDR decoding |
-| `crates/scene-view/` | The wgpu viewport and Lit preview (`pbrt-ui-capture`). The WGSL shaders are in `src/preview/` |
+| `crates/scene-view/` | The wgpu viewport and Lit preview. The WGSL shaders are in `src/preview/` |
 | `crates/scene-trace/` | The ray query path tracer behind the planned Path Trace view; not used by the app yet |
+| `crates/capture/` | `pbrt-ui-capture`: draws one view of a scene package to a PNG, for the host's captures |
 | `crates/desktop/` | The GPUI desktop app (`pbrt-ui`). `src/editor/` holds the panels, `src/backend/` the display thread and the core bridge |
 | `crates/cli/`, `crates/mcp/` | `pbrt-ui-ctl` and `pbrt-ui-mcp` |
 | `tools/xtask/` | `cargo xtask dist` (packaging) |
@@ -35,7 +36,7 @@ parsing, metadata and preview geometry, and it never overwrites source scenes.
 Install the platform requirements from the [README](../README.md#install), then:
 
 ```sh
-cargo build --locked -p desktop -p core -p cli -p mcp -p scene-view
+cargo build --locked -p desktop -p core -p cli -p mcp -p capture
 cargo run -p desktop -- \
   --renderer-path /absolute/path/to/pbrt-r4 \
   --scene "$PWD/tests/fixtures/render-preview.pbrt"

@@ -9,6 +9,7 @@ members = [
     "crates/scene-parse",
     "crates/scene-view",
     "crates/scene-trace",
+    "crates/capture",
     "crates/spectrum",
     "crates/mesh",
     "crates/desktop",

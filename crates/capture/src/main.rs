@@ -1,13 +1,14 @@
 use protocol::geometry::GeometryManifest;
 use scene_view::{
-    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, capture_server,
-    render_preview_at_time_with_options,
+    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, render_preview_at_time_with_options,
 };
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
+
+mod capture_server;
 
 fn main() {
     if let Err(error) = run() {
@@ -259,7 +260,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         || manifest.supported_times[manifest.supported_times.len() / 2],
         |spec| spec.time,
     );
-    let frame = scene_view::capture_server::downsample(
+    let frame = capture_server::downsample(
         render_preview_at_time_with_options(
             &manifest,
             &blobs,

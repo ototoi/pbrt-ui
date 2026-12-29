@@ -92,7 +92,7 @@ fn dist(
     if !dev {
         build.arg("--release");
     }
-    for package in ["desktop", "core", "cli", "mcp", "scene-view"] {
+    for package in ["desktop", "core", "cli", "mcp", "capture"] {
         build.args(["-p", package]);
     }
     status(&mut build)?;

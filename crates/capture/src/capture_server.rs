@@ -45,7 +45,13 @@ pub type Render = Box<
     dyn FnMut(
         &CaptureRequest,
         Option<&Geometry>,
-    ) -> Result<(crate::preview::PreviewFrame, Vec<crate::preview::LitNote>), String>,
+    ) -> Result<
+        (
+            scene_view::preview::PreviewFrame,
+            Vec<scene_view::preview::LitNote>,
+        ),
+        String,
+    >,
 >;
 
 /// Serve requests from `input`, writing replies to `output`. Returns on input
@@ -191,9 +197,9 @@ pub fn load_geometry(request: &CaptureRequest) -> Result<Geometry, String> {
 /// Average each `factor`×`factor` block in linear light; the pick id is
 /// the block's top-left sample.
 pub fn downsample(
-    frame: crate::preview::PreviewFrame,
+    frame: scene_view::preview::PreviewFrame,
     factor: u32,
-) -> crate::preview::PreviewFrame {
+) -> scene_view::preview::PreviewFrame {
     if factor == 1 {
         return frame;
     }
@@ -244,7 +250,7 @@ pub fn downsample(
             pick_ids.push(frame.pick_ids[((y * factor) * frame.width + x * factor) as usize]);
         }
     }
-    crate::preview::PreviewFrame {
+    scene_view::preview::PreviewFrame {
         width,
         height,
         rgba,
@@ -253,7 +259,7 @@ pub fn downsample(
     }
 }
 
-fn write_frame(output: &Path, frame: &crate::preview::PreviewFrame) -> Result<(), String> {
+fn write_frame(output: &Path, frame: &scene_view::preview::PreviewFrame) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
         .ok_or("invalid RGBA frame size")?;
     if let Some(parent) = output.parent() {
@@ -311,7 +317,7 @@ pub fn mesh_editions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::PreviewFrame;
+    use scene_view::preview::PreviewFrame;
 
     #[test]
     fn supersampled_frames_average_in_linear_light_and_keep_the_top_left_pick() {
@@ -489,7 +495,7 @@ mod tests {
         let render: Render = Box::new(|_, _| {
             Ok((
                 frame(),
-                vec![crate::preview::LitNote {
+                vec![scene_view::preview::LitNote {
                     reason: "hair: shown as gray diffuse".into(),
                     material: Some("hair".into()),
                     draws: 3,
