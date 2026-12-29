@@ -327,9 +327,8 @@ impl CoreState {
                 if p.query.chars().count() > 256 {
                     return Err(invalid("node search query exceeds 256 characters"));
                 }
-                // Parent links from every scope once, so hit paths resolve without
-                // walking the full tree per hit.
-                let parents = parent_links(scene.nodes.values());
+                let parents = active.session.parents();
+                let parent_of = |id| parents.get(&id).copied();
                 let needle = p.query.to_lowercase();
                 let matches: Vec<_> = scene
                     .nodes
@@ -352,7 +351,7 @@ impl CoreState {
                         _ => 0,
                     };
                     let path = if scene_graph {
-                        scene_graph::path(&view, **id)
+                        scene_graph::path(&view, parent_of, **id)
                     } else {
                         ancestors(&parents, **id)
                     };
@@ -437,10 +436,12 @@ impl CoreState {
                     };
                 // Ancestors nearest first, as a directives search hit has
                 // them, so a viewport pick can reveal the node in a tree.
+                let parents = active.session.parents();
+                let parent_of = |id| parents.get(&id).copied();
                 let path = if scene_graph::visible_object_kind(&view, node.id).is_some() {
-                    scene_graph::path(&view, node.id)
-                } else if let Some(owner) =
-                    scene_graph::visible_owner(&view, node.id).or(match &node.data {
+                    scene_graph::path(&view, parent_of, node.id)
+                } else if let Some(owner) = scene_graph::visible_owner(&view, parent_of, node.id)
+                    .or(match &node.data {
                         NodeKind::Scope {
                             owned_object: Some(owner),
                             ..
@@ -448,9 +449,11 @@ impl CoreState {
                         _ => None,
                     })
                 {
-                    scene_graph::path(&view, owner)
+                    scene_graph::path(&view, parent_of, owner)
+                } else if scene.nodes.contains_key(&node.id) {
+                    ancestors(&parents, node.id)
                 } else {
-                    ancestors(&parent_links(scene.nodes.values()), node.id)
+                    Vec::new()
                 };
                 // The object definition holding a definition node, so a client
                 // can tell without having paged the definition's tree.
@@ -963,6 +966,7 @@ pub(super) fn reference_row(
         Some(scene_id) => {
             let scene = &document.scenes[&scene_id];
             let node = &scene.nodes[&node_id];
+            let parent_of = |id| parents.get(&(scene_id, id)).copied();
             #[allow(clippy::type_complexity)]
             let (shown_id, shown_label, object): (
                 project::NodeId,
@@ -976,6 +980,7 @@ pub(super) fn reference_row(
                 (None, Some(parent)) => {
                     let visible_owner = scene_graph::visible_owner(
                         &project::SceneView { document, scene },
+                        parent_of,
                         node_id,
                     );
                     let parent_id = visible_owner.unwrap_or(*parent);
@@ -1001,6 +1006,7 @@ pub(super) fn reference_row(
             // `project.search_nodes` reports.
                                    "path":scene_graph::path(
                                        &project::SceneView { document, scene },
+                                       parent_of,
                                        shown_id,
                                    )},
                            "via":via,

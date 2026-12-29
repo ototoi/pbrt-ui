@@ -84,12 +84,15 @@ pub(super) fn visible_object_kind(view: &SceneView, id: NodeId) -> Option<&'stat
 }
 
 /// The visible owner row associated with an object or its internal component.
-pub(super) fn visible_owner(view: &SceneView, id: NodeId) -> Option<NodeId> {
+pub(super) fn visible_owner(
+    view: &SceneView,
+    parent_of: impl Fn(NodeId) -> Option<NodeId>,
+    id: NodeId,
+) -> Option<NodeId> {
     if visible_object_kind(view, id).is_some() {
         return Some(id);
     }
-    let parent = parents(view).get(&id).copied()?;
-    owned_object(view, parent)
+    owned_object(view, parent_of(id)?)
 }
 
 /// The camera a scope is attached to: None for every other node.
@@ -167,34 +170,39 @@ pub(super) fn object_children(view: &SceneView, id: NodeId) -> Vec<NodeId> {
 
 /// Ancestors nearest first in the visible scene graph, ending with SceneId.
 /// The physical World scope is omitted; the underlying node IDs are retained.
-pub(super) fn path(view: &SceneView, id: NodeId) -> Vec<uuid::Uuid> {
-    let parents = visible_parents(view);
+/// `parent_of` answers the scope holding a node.
+pub(super) fn path(
+    view: &SceneView,
+    parent_of: impl Fn(NodeId) -> Option<NodeId>,
+    id: NodeId,
+) -> Vec<uuid::Uuid> {
+    if !view.scene.nodes.contains_key(&id) {
+        return Vec::new();
+    }
     let mut result = Vec::new();
-    let mut current = id;
-    while let Some(parent) = parents.get(&current).copied() {
-        if parent != view.scene.world {
-            result.push(parent.0);
-        }
-        current = parent;
+    let mut current = visible_object_kind(view, id).map(|_| id);
+    while let Some(node) = current {
+        current = visible_parent(view, &parent_of, node);
+        result.extend(current.map(|parent| parent.0));
     }
-    if view.scene.nodes.contains_key(&id) {
-        result.push(view.scene.id.0);
-    }
+    result.push(view.scene.id.0);
     result
 }
 
-/// Parent links in the user-visible hierarchy. Internal owned scopes are
-/// flattened while their owned object IDs stay stable for selection/editing.
-pub(super) fn visible_parents(view: &SceneView) -> BTreeMap<NodeId, NodeId> {
-    let mut parents = BTreeMap::new();
-    let mut stack = scene_children(view);
-    while let Some(parent) = stack.pop() {
-        for child in object_children(view, parent) {
-            parents.insert(child, parent);
-            stack.push(child);
-        }
+/// A visible node's parent row, None below the scene itself. An internal owned
+/// scope is skipped, and a group attached to a camera lists under it.
+fn visible_parent(
+    view: &SceneView,
+    parent_of: impl Fn(NodeId) -> Option<NodeId>,
+    id: NodeId,
+) -> Option<NodeId> {
+    let mut row = id;
+    let mut parent = parent_of(id)?;
+    if owned_object(view, parent) == Some(id) {
+        row = parent;
+        parent = parent_of(parent)?;
     }
-    parents
+    parent_camera_of(view, row).or((parent != view.scene.world).then_some(parent))
 }
 
 fn active_film(view: &SceneView) -> Option<(NodeId, String)> {
@@ -212,28 +220,10 @@ fn active_film(view: &SceneView) -> Option<(NodeId, String)> {
     })
 }
 
-/// Scope parent of every scene and definition node.
-pub(super) fn parents(view: &SceneView) -> BTreeMap<NodeId, NodeId> {
-    let mut parents = BTreeMap::new();
-    for node in view
-        .scene
-        .nodes
-        .values()
-        .chain(view.document.definition_nodes.values())
-    {
-        if let NodeKind::Scope { children, .. } = &node.data {
-            for child in children {
-                parents.insert(*child, node.id);
-            }
-        }
-    }
-    parents
-}
-
 pub(super) struct Components<'a> {
     view: SceneView<'a>,
     evaluated: Arc<EvaluatedScene>,
-    parents: BTreeMap<NodeId, NodeId>,
+    parents: Arc<BTreeMap<NodeId, NodeId>>,
     /// Where `Assets/` lives on disk: plymesh statistics read the PLY
     /// header. None leaves them null.
     asset_root: Option<&'a str>,
@@ -246,7 +236,7 @@ impl<'a> Components<'a> {
                 .session
                 .evaluated()
                 .map_err(|error| invalid(error.to_string()))?,
-            parents: parents(&view),
+            parents: active.session.parents(),
             view,
             asset_root: None,
         })
