@@ -84,6 +84,23 @@ pub(crate) struct PreparedScene {
     pub images: Vec<Image>,
 }
 
+/// What the path tracer needs code for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Uses {
+    pub alpha: bool,
+    pub textures: bool,
+}
+
+impl PreparedScene {
+    pub(crate) fn uses(&self) -> Uses {
+        let mut draws = self.draws.iter();
+        Uses {
+            alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
+            textures: self.materials.iter().any(Material::is_textured),
+        }
+    }
+}
+
 /// What the device can hold.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capacity {

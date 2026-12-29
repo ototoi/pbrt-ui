@@ -148,7 +148,7 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
 fn setup() -> (Gpu, wgpu::ComputePipeline) {
     let gpu = Gpu::new().unwrap();
     let source = format!("{}{MAIN}", crate::BSDF_WGSL);
-    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source, None).unwrap();
+    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source, None, &[]).unwrap();
     (gpu, pipeline)
 }
 

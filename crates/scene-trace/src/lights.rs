@@ -205,7 +205,7 @@ pub(crate) fn alias_table(weights: &[f64]) -> Vec<(f32, u32)> {
 mod tests {
     use super::*;
     use crate::scene::tests::ROOM;
-    use crate::scene::{Alpha, Capacity, prepare};
+    use crate::scene::{Alpha, Capacity, Uses, prepare};
 
     const QUAD: &str = "Shape \"trianglemesh\" \"point3 P\" [-2 -2 0 2 -2 0 2 2 0 -2 2 0] \"integer indices\" [0 1 2 0 2 3]\n";
 
@@ -491,9 +491,20 @@ mod tests {
                 light("", &format!("{quad} {alpha}\n"))
             ));
             assert_eq!(scene.draws[0].alpha, expected, "{alpha}");
+            assert_eq!(scene.uses(), Uses::default(), "{alpha}");
             assert_eq!(scene.light_triangles.len(), 2, "{alpha}");
             assert!(scene.notes.is_empty(), "{:?}", scene.notes);
         }
+    }
+
+    #[test]
+    fn a_faint_shape_uses_alpha() {
+        let scene = prepared(&format!("{} \"float alpha\" .5\n", QUAD.trim_end()));
+        let expected = Uses {
+            alpha: true,
+            textures: false,
+        };
+        assert_eq!(scene.uses(), expected);
     }
 
     #[test]

@@ -806,7 +806,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         ]);
         let gpu = crate::Gpu::new().unwrap();
         let source = format!("{}{TABLE_MAIN}", crate::TEXTURE_WGSL);
-        let pipeline = crate::pipeline(&gpu, "table-test", &source, None).unwrap();
+        let pipeline = crate::pipeline(&gpu, "table-test", &source, None, &[]).unwrap();
         let bytes = gpu.checked(|| {
             let usage = wgpu::BufferUsages::STORAGE;
             let input = gpu.buffer("colors", bytemuck::cast_slice(&colors), usage)?;

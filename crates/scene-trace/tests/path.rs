@@ -301,6 +301,43 @@ fn changing_the_view_or_scene_restarts() {
     assert_eq!(steps(&mut renderer, 1), Some(1));
 }
 
+/// The shader leaves out what a scene does not use.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_scene_looks_the_same_whatever_came_before() {
+    let texture = image_texture("c", "spectrum", "color.png", "");
+    let quad = QUAD.trim_end();
+    let textured = format!(
+        "{texture}AttributeBegin\n{GLOWING}Translate 0 0 9\nRotate 180 0 1 0\nScale 9 9 1\n{QUAD}AttributeEnd\n\
+         Material \"diffuse\" \"texture reflectance\" \"c\"\n"
+    );
+    let worlds = [
+        format!("{GLOWING}{QUAD}"),
+        format!("{GLOWING}{quad} \"float alpha\" .5\n"),
+        format!("{textured}{QUAD}"),
+        format!("{textured}{quad} \"float alpha\" .5\n"),
+    ];
+    let trace = |renderer: &mut TraceRenderer| {
+        for _ in 0..4 {
+            renderer.step().unwrap();
+        }
+        renderer.radiance().unwrap().rgb
+    };
+    let alone = worlds
+        .each_ref()
+        .map(|world| trace(&mut renderer("", world, &front())));
+    for (i, image) in alone.iter().enumerate() {
+        assert!(image.iter().any(|v| *v > 0.), "world {i} is black");
+        assert!(!alone[..i].contains(image), "world {i} is not new");
+    }
+    let mut shared = renderer("", &worlds[3], &front());
+    for i in [0, 3, 1, 2, 0, 1] {
+        let scene = load("", &worlds[i]);
+        shared.set_scene(&scene.manifest, &scene.blobs).unwrap();
+        assert!(trace(&mut shared) == alone[i], "world {i}");
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn a_failed_load_keeps_the_accumulation() {

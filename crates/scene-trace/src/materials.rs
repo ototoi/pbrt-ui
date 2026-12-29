@@ -65,6 +65,11 @@ impl Material {
             pad_end: [0; 3],
         }
     }
+
+    pub(crate) fn is_textured(&self) -> bool {
+        let programs = [self.reflectance, self.amount_program, self.normal_map];
+        programs.iter().chain(&self.roughness).any(|v| *v != 0)
+    }
 }
 
 /// pbrt's default `diffuse` reflectance.
@@ -417,6 +422,36 @@ mod tests {
         assert!(notes.is_empty(), "{world}: {notes:?}");
         let material = materials.table[index as usize];
         (materials, material, curves)
+    }
+
+    #[test]
+    fn every_program_and_normal_map_counts_as_textured() {
+        let plain = Material::new(DIFFUSE);
+        assert!(!plain.is_textured());
+        for textured in [
+            Material {
+                reflectance: 1,
+                ..plain
+            },
+            Material {
+                roughness: [1, 0],
+                ..plain
+            },
+            Material {
+                roughness: [0, 1],
+                ..plain
+            },
+            Material {
+                amount_program: 1,
+                ..plain
+            },
+            Material {
+                normal_map: 1,
+                ..plain
+            },
+        ] {
+            assert!(textured.is_textured(), "{textured:?}");
+        }
     }
 
     #[test]

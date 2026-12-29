@@ -17,10 +17,10 @@ use device::Gpu;
 use images::ImageLimits;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
-use scene::{Alpha, Capacity, Draw, Vertex};
+use scene::{Alpha, Capacity, Draw, Uses, Vertex};
 use settings::{Filter, Settings};
 use spectra::Spectrum;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 const PRIMARY_WGSL: &str = concat!(
     include_str!("common.wgsl"),
@@ -136,8 +136,7 @@ struct Scene {
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
     settings: Settings,
-    /// Some shape has an alpha.
-    cuts: bool,
+    uses: Uses,
     light_triangles: wgpu::Buffer,
     lights: u32,
     curves: wgpu::Buffer,
@@ -150,7 +149,9 @@ struct Scene {
 pub struct TraceRenderer {
     gpu: Gpu,
     primary: wgpu::ComputePipeline,
-    trace: wgpu::ComputePipeline,
+    trace_layout: wgpu::PipelineLayout,
+    /// Made when a scene first needs it.
+    trace: BTreeMap<Uses, wgpu::ComputePipeline>,
     texture_layout: wgpu::BindGroupLayout,
     rgb_table: wgpu::Buffer,
     scene: Option<Scene>,
@@ -183,8 +184,8 @@ impl TraceRenderer {
                 vertex_return: false,
             },
         ];
-        let open = |label, source, buffers: &[wgpu::BindingType]| {
-            let layout = gpu.checked(|| {
+        let pipeline_layout = |label, buffers: &[wgpu::BindingType]| {
+            gpu.checked(|| {
                 let own = layout(&gpu, &[&first, buffers].concat());
                 let descriptor = wgpu::PipelineLayoutDescriptor {
                     label: Some(label),
@@ -192,19 +193,16 @@ impl TraceRenderer {
                     ..Default::default()
                 };
                 Ok(gpu.device.create_pipeline_layout(&descriptor))
-            })?;
-            pipeline(&gpu, label, source, Some(&layout))
+            })
         };
         let (input, output) = (read(true), read(false));
-        let primary = open(
-            "scene-trace-primary",
-            PRIMARY_WGSL,
-            &[input, input, input, output],
-        )?;
+        let label = "scene-trace-primary";
+        let primary_layout = pipeline_layout(label, &[input, input, input, output])?;
+        let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
         let mut buffers = [input; 9];
         // The image.
         buffers[7] = output;
-        let trace = open("scene-trace-paths", TRACE_WGSL, &buffers)?;
+        let trace_layout = pipeline_layout("scene-trace-paths", &buffers)?;
         let rgb_table = gpu.checked(|| {
             let usage = wgpu::BufferUsages::STORAGE;
             gpu.buffer("rgb-table", spectra::COEFFICIENTS, usage)
@@ -212,7 +210,8 @@ impl TraceRenderer {
         Ok(Self {
             gpu,
             primary,
-            trace,
+            trace_layout,
+            trace: BTreeMap::new(),
             texture_layout,
             rgb_table,
             scene: None,
@@ -230,6 +229,16 @@ impl TraceRenderer {
         let gpu = &self.gpu;
         let mut prepared = scene::prepare(manifest, blobs, &capacity(&gpu.device.limits()))?;
         let settings = settings::settings(manifest, &mut prepared.notes);
+        let uses = prepared.uses();
+        if let Entry::Vacant(missing) = self.trace.entry(uses) {
+            let constants = [
+                ("USES_ALPHA", f64::from(uses.alpha)),
+                ("USES_TEXTURES", f64::from(uses.textures)),
+            ];
+            let layout = Some(&self.trace_layout);
+            let label = "scene-trace-paths";
+            missing.insert(pipeline(gpu, label, TRACE_WGSL, layout, &constants)?);
+        }
         let filter_cdf = match &settings.filter {
             Filter::Gaussian { cdf, .. } => cdf.concat(),
             _ => Vec::new(),
@@ -305,10 +314,7 @@ impl TraceRenderer {
                 filter_cdf: storage(gpu, "filter", &filter_cdf, wgpu::BufferUsages::STORAGE)?,
                 textures,
                 blases,
-                cuts: prepared
-                    .draws
-                    .iter()
-                    .any(|draw| matches!(draw.alpha, Alpha::Program(_))),
+                uses,
                 draws: prepared.draws,
                 notes: prepared.notes,
                 settings,
@@ -375,10 +381,8 @@ impl TraceRenderer {
             filter_steps,
             imaging_ratio: settings.imaging_ratio,
             max_component: settings.max_component,
-            // `INTERFACES_BLOCK`, `REGULARIZE` and `CUTS` in trace.wgsl.
-            flags: u32::from(settings.interfaces_block)
-                | u32::from(settings.regularize) << 1
-                | u32::from(scene.cuts) << 2,
+            // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
+            flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
             pad: 0,
         };
         gpu.checked(|| {
@@ -389,7 +393,7 @@ impl TraceRenderer {
             )?;
             let encoder = dispatch(
                 gpu,
-                &self.trace,
+                &self.trace[&scene.uses],
                 view.size,
                 &[
                     uniform.as_entire_binding(),
@@ -588,6 +592,7 @@ fn pipeline(
     label: &str,
     source: &str,
     layout: Option<&wgpu::PipelineLayout>,
+    constants: &[(&str, f64)],
 ) -> Result<wgpu::ComputePipeline, String> {
     gpu.checked(|| {
         let module = gpu
@@ -603,7 +608,10 @@ fn pipeline(
                 layout,
                 module: &module,
                 entry_point: Some("main"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
                 cache: None,
             }))
     })

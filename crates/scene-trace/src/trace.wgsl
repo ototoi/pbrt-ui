@@ -51,6 +51,11 @@ struct Material {
 @group(0) @binding(9) var<storage, read_write> image: array<vec4<f32>>;
 @group(0) @binding(10) var<storage, read> materials: array<Material>;
 
+// `Uses` in scene.rs. Code for what a scene does not use slows it down even
+// though it never runs.
+override USES_ALPHA: bool;
+override USES_TEXTURES: bool;
+
 const CURVE_SAMPLES = 471;
 const MASK_SURFACE = 1u;
 // Surfaces, and interface shapes that shine.
@@ -64,7 +69,6 @@ const FLAG_INTERFACE = 8u;
 const FLAG_HIDDEN = 32u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
-const CUTS = 4u;
 const KIND_MIX = 4u;
 const DISPERSIVE = 1u;
 const REFLECTANCE = 2u;
@@ -173,9 +177,8 @@ fn leave(s: Surface, direction: vec3<f32>) -> vec3<f32> {
     return s.position + select(offset, -offset, dot(s.geometric, direction) < 0.0);
 }
 
-// Faster where no shape has an alpha.
 fn opaque_flag() -> u32 {
-    return select(RAY_FLAG_FORCE_OPAQUE, RAY_FLAG_NONE, (params.flags & CUTS) != 0u);
+    return select(RAY_FLAG_FORCE_OPAQUE, RAY_FLAG_NONE, USES_ALPHA);
 }
 
 fn nearest(origin: vec3<f32>, direction: vec3<f32>) -> RayIntersection {
@@ -183,7 +186,7 @@ fn nearest(origin: vec3<f32>, direction: vec3<f32>) -> RayIntersection {
     var query: ray_query;
     rayQueryInitialize(&query, scene, RayDesc(opaque_flag(), mask, 0.0, 1e30, origin, direction));
     while rayQueryProceed(&query) {
-        if random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
+        if USES_ALPHA && random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -196,7 +199,7 @@ fn blocked(origin: vec3<f32>, target_point: vec3<f32>) -> bool {
     let flags = opaque_flag() | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
     rayQueryInitialize(&query, scene, RayDesc(flags, mask, 0.0, 0.9999, origin, target_point - origin));
     while rayQueryProceed(&query) {
-        if random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
+        if USES_ALPHA && random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
             rayQueryConfirmIntersection(&query);
         }
     }
@@ -221,8 +224,9 @@ fn emitted(draw: u32, s: Surface, direction: vec3<f32>, wavelengths: vec4<f32>) 
         if s.area <= 0.0 { return Emitted(vec4(0.0), 0.0); }
         share = 1.0 / s.area;
     }
+    var radiance = share * evaluate(draws[draw].radiance, wavelengths);
     // pbrt dims the light, but not the density.
-    let radiance = share * alpha_at(draw, s.uv) * evaluate(draws[draw].radiance, wavelengths);
+    if USES_ALPHA { radiance *= alpha_at(draw, s.uv); }
     return Emitted(radiance, share * draws[draw].area_pdf);
 }
 
@@ -308,7 +312,7 @@ fn choose_material(draw: u32, uv: vec2<f32>) -> u32 {
     for (var i = 0u; i < MAX_MIXES && materials[index].kind == KIND_MIX; i += 1u) {
         var amount = materials[index].amount;
         let program = materials[index].amount_program;
-        if program != 0u { amount = texture_float(program, uv); }
+        if USES_TEXTURES && program != 0u { amount = texture_float(program, uv); }
         let second = random().x < amount;
         index = select(materials[index].children.x, materials[index].children.y, second);
     }
@@ -321,13 +325,13 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     var out = Bsdf(kind, 1.0, materials[index].alpha, vec4(0.0), vec4(0.0));
     for (var axis = 0; axis < 2; axis += 1) {
         let program = materials[index].roughness[axis];
-        if program != 0u {
+        if USES_TEXTURES && program != 0u {
             let roughness = max(texture_float(program, uv), 0.0);
             out.alpha[axis] = select(roughness, sqrt(roughness), (flags & REMAP) != 0u);
         }
     }
     let reflectance = materials[index].reflectance;
-    if reflectance != 0u {
+    if USES_TEXTURES && reflectance != 0u {
         path_wavelengths = wavelengths;
         out.a = texture_value(reflectance, uv);
     } else {
@@ -397,9 +401,9 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             bsdf.alpha = select(bsdf.alpha, clamp(2.0 * bsdf.alpha, vec2(0.1), vec2(0.3)), bsdf.alpha < vec2(0.3));
         }
         let normal_map = materials[material].normal_map;
-        let tangent_matters = normal_map != 0u || bsdf.alpha.x != bsdf.alpha.y;
+        let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y;
         var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
-        if normal_map != 0u {
+        if USES_TEXTURES && normal_map != 0u {
             frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric);
         }
         let wo = -direction * frame;
