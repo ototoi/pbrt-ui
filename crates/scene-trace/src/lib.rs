@@ -11,8 +11,10 @@ mod materials;
 mod scene;
 mod settings;
 mod spectra;
+mod textures;
 
 use device::Gpu;
+use images::ImageLimits;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
 use scene::{Capacity, Draw, Vertex};
@@ -28,6 +30,9 @@ const TRACE_WGSL: &str = concat!(
     include_str!("bsdf.wgsl"),
     include_str!("trace.wgsl")
 );
+
+/// The most textures a scene may have; any GPU with ray queries takes more.
+const MAX_IMAGES: u32 = 4096;
 
 /// What a frame shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,6 +533,13 @@ fn storage<T: bytemuck::Pod>(
     gpu.buffer(label, bytemuck::cast_slice(data), usage)
 }
 
+/// The length of the shaders' array of textures.
+fn image_slots(limits: &wgpu::Limits) -> u32 {
+    MAX_IMAGES
+        .min(limits.max_binding_array_elements_per_shader_stage)
+        .min(limits.max_sampled_textures_per_shader_stage)
+}
+
 fn capacity(limits: &wgpu::Limits) -> Capacity {
     let bytes = limits
         .max_storage_buffer_binding_size
@@ -539,6 +551,12 @@ fn capacity(limits: &wgpu::Limits) -> Capacity {
         triangles_per_mesh: limits.max_blas_primitive_count.into(),
         draws: elements(std::mem::size_of::<GpuDraw>()).min(limits.max_tlas_instance_count.into()),
         light_triangles: elements(std::mem::size_of::<lights::LightTriangle>()),
+        images: ImageLimits {
+            count: image_slots(limits),
+            edge: limits.max_texture_dimension_2d.min(2048),
+            // As much as the Lit view takes.
+            bytes: 1 << 30,
+        },
     }
 }
 

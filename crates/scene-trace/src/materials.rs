@@ -1,7 +1,9 @@
 //! The scene's materials as the table the shader reads.
+use crate::images::{Encoding, Use};
 use crate::lights::is_true;
 use crate::scene::TraceNote;
 use crate::spectra::{Curves, Spectrum};
+use crate::textures::{Color, Float, Textures};
 use protocol::geometry::{MaterialRecord, PreviewParameter};
 use std::collections::BTreeMap;
 
@@ -15,6 +17,8 @@ pub(crate) const MIX: u32 = 4;
 pub(crate) const DISPERSIVE: u32 = 1;
 /// `a` is a conductor's reflectance, not its eta.
 pub(crate) const REFLECTANCE: u32 = 2;
+/// Take the square root of what the `roughness` programs give.
+pub(crate) const REMAP: u32 = 4;
 /// How many mixes a path may go through at one point; `MAX_MIXES` in
 /// trace.wgsl.
 const MAX_MIXES: u32 = 16;
@@ -33,6 +37,13 @@ pub(crate) struct Material {
     /// The reflectance or eta, and a conductor's k.
     pub a: Spectrum,
     pub b: Spectrum,
+    /// Programs that replace `a`, each `alpha` and `amount`; 0 for none.
+    pub reflectance: u32,
+    pub roughness: [u32; 2],
+    pub amount_program: u32,
+    /// One more than the image's index; 0 for none.
+    pub normal_map: u32,
+    pub pad_end: [u32; 3],
 }
 
 impl Material {
@@ -47,6 +58,11 @@ impl Material {
             pad: 0,
             a: nothing,
             b: nothing,
+            reflectance: 0,
+            roughness: [0; 2],
+            amount_program: 0,
+            normal_map: 0,
+            pad_end: [0; 3],
         }
     }
 }
@@ -60,8 +76,12 @@ pub(crate) struct Materials {
     pub table: Vec<Material>,
     /// Linear RGB, for `FrameKind::Albedo`.
     pub albedos: Vec<[f32; 3]>,
+    /// The programs that replace them; 0 for none.
+    pub albedo_programs: Vec<u32>,
     /// Where in the table a material of the manifest is.
     known: BTreeMap<u64, u32>,
+    /// What `fits` found before.
+    fitting: BTreeMap<(u64, u32), bool>,
 }
 
 impl Materials {
@@ -71,7 +91,9 @@ impl Materials {
         Self {
             table: vec![grey],
             albedos: vec![[DEFAULT_ALBEDO; 3]],
+            albedo_programs: vec![0],
             known: BTreeMap::new(),
+            fitting: BTreeMap::new(),
         }
     }
 
@@ -80,6 +102,7 @@ impl Materials {
         &mut self,
         records: &[MaterialRecord],
         id: u64,
+        textures: &mut Textures,
         curves: &mut Curves,
         notes: &mut Vec<TraceNote>,
     ) -> u32 {
@@ -88,55 +111,93 @@ impl Materials {
         }
         let record = &records[id as usize];
         let name = &record.implementation;
-        let mut note = |message: String| {
+        let note = |notes: &mut Vec<TraceNote>, message: String| {
             notes.push(TraceNote {
                 pick_id: None,
                 message,
             })
         };
-        let bumpy = record.parameters.iter().any(|p| {
-            (p.matches("normalmap") || p.matches("displacement"))
-                && p.texts.iter().any(|name| !name.is_empty())
-        });
-        if bumpy {
-            note(format!(
-                "the bumps of material \"{name}\" are not traced yet"
-            ));
+        let named = |name: &str| {
+            let parameter = find(record, name);
+            parameter.and_then(|p| p.texts.iter().find(|name| !name.is_empty()))
+        };
+        // As in pbrt, a normal map goes before a displacement.
+        let normal_map = named("normalmap");
+        if normal_map.is_none() && named("displacement").is_some() {
+            let bumps = format!("the bumps of material \"{name}\" are not traced yet");
+            note(notes, bumps);
         }
+        let mut albedo_program = 0;
         let read = match name.as_str() {
-            "diffuse" => diffuse(record, curves),
-            "conductor" => conductor(record, curves),
-            "dielectric" => glass(record, DIELECTRIC, curves),
-            "thindielectric" => glass(record, THIN, curves),
+            "diffuse" => diffuse(record, textures, curves),
+            "conductor" => conductor(record, textures, curves),
+            "dielectric" => glass(record, DIELECTRIC, textures, curves),
+            "thindielectric" => glass(record, THIN, textures, curves),
             // Inside a mix, pbrt makes this glass that bends nothing.
             "interface" => {
                 let mut air = Material::new(DIELECTRIC);
                 air.a = Spectrum::constant(1.);
                 Ok((air, [1.; 3]))
             }
-            "mix" => mix(records, id).map(|(children, amount)| {
-                let mut mix = Material::new(MIX);
-                mix.children = children.map(|child| self.add(records, child, curves, notes));
-                mix.amount = amount;
-                let [first, second] = mix.children.map(|child| self.albedos[child as usize]);
-                let share = amount.clamp(0., 1.);
-                let albedo = std::array::from_fn(|i| first[i] * (1. - share) + second[i] * share);
-                (mix, albedo)
-            }),
+            "mix" => self
+                .mix(records, id, textures, curves)
+                .map(|(children, amount)| {
+                    let mut mix = Material::new(MIX);
+                    mix.children =
+                        children.map(|child| self.add(records, child, textures, curves, notes));
+                    let share = match amount {
+                        Float::Constant(value) => {
+                            mix.amount = value;
+                            value.clamp(0., 1.)
+                        }
+                        Float::Program(program) => {
+                            mix.amount_program = program;
+                            0.5
+                        }
+                    };
+                    let children = mix.children.map(|child| child as usize);
+                    let [first, second] = children.map(|child| self.albedos[child]);
+                    let albedo =
+                        std::array::from_fn(|i| first[i] * (1. - share) + second[i] * share);
+                    let programs = children.map(|child| self.albedo_programs[child]);
+                    if programs != [0; 2] || mix.amount_program != 0 {
+                        let colors = [(first, programs[0]), (second, programs[1])];
+                        albedo_program = textures.mixed(colors, amount);
+                    }
+                    (mix, albedo)
+                }),
             _ => Err(String::new()),
         };
         let index = match read {
-            Ok((material, albedo)) => {
+            Ok((mut material, albedo)) => {
+                if let Some(file) =
+                    normal_map.filter(|_| !matches!(name.as_str(), "mix" | "interface"))
+                {
+                    let blob = format!("normalmap/{file}");
+                    match textures.images.add(&blob, Encoding::Linear, Use::Normal) {
+                        Ok(image) => material.normal_map = image + 1,
+                        Err(reason) => note(
+                            notes,
+                            format!(
+                                "the normal map of material \"{name}\" could not be read: {reason}"
+                            ),
+                        ),
+                    }
+                }
+                if material.reflectance != 0 {
+                    albedo_program = material.reflectance;
+                }
                 self.table.push(material);
                 self.albedos.push(albedo);
+                self.albedo_programs.push(albedo_program);
                 self.table.len() as u32 - 1
             }
             Err(reason) => {
                 let colon = if reason.is_empty() { "" } else { ": " };
-                notes.push(TraceNote {
-                    pick_id: None,
-                    message: format!("material \"{name}\" is shown as grey diffuse{colon}{reason}"),
-                });
+                note(
+                    notes,
+                    format!("material \"{name}\" is shown as grey diffuse{colon}{reason}"),
+                );
                 0
             }
         };
@@ -149,44 +210,81 @@ fn find<'a>(record: &'a MaterialRecord, name: &str) -> Option<&'a PreviewParamet
     record.parameters.iter().find(|p| p.matches(name))
 }
 
-/// A constant float, or `None` when it is not given.
-fn number(record: &MaterialRecord, name: &str) -> Result<Option<f32>, String> {
-    let Some(parameter) = find(record, name) else {
-        return Ok(None);
-    };
-    match parameter.floats[..] {
-        [value, ..] if parameter.texts.is_empty() => Ok(Some(value as f32)),
-        _ => Err(format!(
-            "\"{} {name}\" is not supported yet",
-            parameter.value_type
-        )),
-    }
+fn float(
+    record: &MaterialRecord,
+    name: &str,
+    textures: &mut Textures,
+    curves: &mut Curves,
+) -> Result<Option<Float>, String> {
+    let parameter = find(record, name);
+    let read = parameter.map(|parameter| textures.float(parameter, curves));
+    read.transpose()
+        .map_err(|reason| format!("\"{name}\": {reason}"))
 }
 
-fn alpha(record: &MaterialRecord) -> Result<[f32; 2], String> {
-    let both = number(record, "roughness")?.unwrap_or(0.);
-    let remap = find(record, "remaproughness").is_none_or(is_true);
-    let mut alpha = [both; 2];
-    for (alpha, name) in alpha.iter_mut().zip(["uroughness", "vroughness"]) {
-        let roughness = number(record, name)?.unwrap_or(*alpha).max(0.);
-        *alpha = if remap { roughness.sqrt() } else { roughness };
+impl Material {
+    fn read_roughness(
+        &mut self,
+        record: &MaterialRecord,
+        textures: &mut Textures,
+        curves: &mut Curves,
+    ) -> Result<(), String> {
+        let mut read = |name| float(record, name, textures, curves);
+        let both = read("roughness")?.unwrap_or(Float::Constant(0.));
+        let remap = find(record, "remaproughness").is_none_or(is_true);
+        for (axis, name) in ["uroughness", "vroughness"].into_iter().enumerate() {
+            match read(name)?.unwrap_or(both) {
+                Float::Constant(value) => {
+                    let value = value.max(0.);
+                    self.alpha[axis] = if remap { value.sqrt() } else { value };
+                }
+                Float::Program(program) => {
+                    self.roughness[axis] = program;
+                    self.flags |= if remap { REMAP } else { 0 };
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(alpha)
+
+    /// Returns the albedo.
+    fn read_reflectance(
+        &mut self,
+        parameter: &PreviewParameter,
+        textures: &mut Textures,
+        curves: &mut Curves,
+    ) -> Result<[f32; 3], String> {
+        let read = textures.color(parameter, curves);
+        match read.map_err(|reason| format!("\"{}\": {reason}", parameter.name))? {
+            Color::Constant(spectrum, color) => {
+                self.a = spectrum;
+                Ok(color)
+            }
+            Color::Program(program) => {
+                self.reflectance = program;
+                Ok([DEFAULT_ALBEDO; 3])
+            }
+        }
+    }
 }
 
 type Read = Result<(Material, [f32; 3]), String>;
 
-fn diffuse(record: &MaterialRecord, curves: &mut Curves) -> Read {
+fn diffuse(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
     let mut material = Material::new(DIFFUSE);
     let Some(parameter) = find(record, "reflectance") else {
         material.a = Spectrum::constant(DEFAULT_ALBEDO.into());
         return Ok((material, [DEFAULT_ALBEDO; 3]));
     };
-    material.a = curves.reflectance(parameter)?;
-    Ok((material, declared_color(parameter, &material.a, curves)))
+    let albedo = material.read_reflectance(parameter, textures, curves)?;
+    Ok((material, albedo))
 }
 
-fn declared_color(parameter: &PreviewParameter, read: &Spectrum, curves: &Curves) -> [f32; 3] {
+pub(crate) fn declared_color(
+    parameter: &PreviewParameter,
+    read: &Spectrum,
+    curves: &Curves,
+) -> [f32; 3] {
     match parameter.floats[..] {
         // As declared, like the viewport shows it.
         [r, g, b] if parameter.value_type == "rgb" => [r, g, b].map(|v| v as f32),
@@ -194,17 +292,16 @@ fn declared_color(parameter: &PreviewParameter, read: &Spectrum, curves: &Curves
     }
 }
 
-fn conductor(record: &MaterialRecord, curves: &mut Curves) -> Read {
+fn conductor(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
     let mut material = Material::new(CONDUCTOR);
-    material.alpha = alpha(record)?;
+    material.read_roughness(record, textures, curves)?;
     let [eta, k] = ["eta", "k"].map(|name| find(record, name));
     if let Some(reflectance) = find(record, "reflectance") {
         if eta.is_some() || k.is_some() {
             return Err("\"reflectance\" does not go with \"eta\" and \"k\"".into());
         }
-        material.flags = REFLECTANCE;
-        material.a = curves.reflectance(reflectance)?;
-        let albedo = declared_color(reflectance, &material.a, curves);
+        material.flags |= REFLECTANCE;
+        let albedo = material.read_reflectance(reflectance, textures, curves)?;
         return Ok((material, albedo));
     }
     let mut read = |parameter: Option<&PreviewParameter>, copper: &str| match parameter {
@@ -222,16 +319,16 @@ fn conductor(record: &MaterialRecord, curves: &mut Curves) -> Read {
     Ok((material, albedo))
 }
 
-fn glass(record: &MaterialRecord, kind: u32, curves: &mut Curves) -> Read {
+fn glass(record: &MaterialRecord, kind: u32, textures: &mut Textures, curves: &mut Curves) -> Read {
     let mut material = Material::new(kind);
     if kind == DIELECTRIC {
-        material.alpha = alpha(record)?;
+        material.read_roughness(record, textures, curves)?;
     }
     // pbrt-r4 also takes a pane's "index".
     let index = find(record, "index").filter(|_| kind == THIN);
     material.a = curves.index_of_refraction(find(record, "eta").or(index))?;
     if !material.a.is_constant() {
-        material.flags = DISPERSIVE;
+        material.flags |= DISPERSIVE;
     }
     Ok((material, [1.; 3]))
 }
@@ -250,30 +347,45 @@ fn mix_children(records: &[MaterialRecord], id: u64) -> Result<[u64; 2], String>
     Ok([find(first)?, find(second)?])
 }
 
-fn mix(records: &[MaterialRecord], id: u64) -> Result<([u64; 2], f32), String> {
-    fn fits(records: &[MaterialRecord], id: u64, mixes: u32) -> bool {
+impl Materials {
+    fn mix(
+        &mut self,
+        records: &[MaterialRecord],
+        id: u64,
+        textures: &mut Textures,
+        curves: &mut Curves,
+    ) -> Result<([u64; 2], Float), String> {
+        let children = mix_children(records, id)?;
+        if !self.fits(records, id, MAX_MIXES) {
+            return Err("its materials are mixes too many times over".into());
+        }
+        let amount = float(&records[id as usize], "amount", textures, curves)?;
+        Ok((children, amount.unwrap_or(Float::Constant(0.5))))
+    }
+
+    /// Whether material `id` leads through at most `mixes` mixes.
+    fn fits(&mut self, records: &[MaterialRecord], id: u64, mixes: u32) -> bool {
         if records[id as usize].implementation != "mix" {
             return true;
         }
-        match mix_children(records, id) {
-            Ok(ids) => mixes > 0 && ids.iter().all(|id| fits(records, *id, mixes - 1)),
+        if let Some(known) = self.fitting.get(&(id, mixes)) {
+            return *known;
+        }
+        let fits = match mix_children(records, id) {
+            Ok(ids) => mixes > 0 && ids.iter().all(|id| self.fits(records, *id, mixes - 1)),
             // It becomes grey on its own.
             Err(_) => true,
-        }
+        };
+        self.fitting.insert((id, mixes), fits);
+        fits
     }
-    let children = mix_children(records, id)?;
-    if !fits(records, id, MAX_MIXES) {
-        return Err("its materials are mixes too many times over".into());
-    }
-    Ok((
-        children,
-        number(&records[id as usize], "amount")?.unwrap_or(0.5),
-    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images::Images;
+    use crate::scene::tests::ROOM;
 
     /// The material of the scene's only shape.
     fn read(world: &str) -> (Materials, u32, Vec<TraceNote>, Curves) {
@@ -285,8 +397,13 @@ mod tests {
         let id = manifest.draws[0].material_id.unwrap();
         let (mut materials, mut curves) = (Materials::new(), Curves::new());
         let mut notes = Vec::new();
-        let index = materials.add(&manifest.materials, id, &mut curves, &mut notes);
-        let again = materials.add(&manifest.materials, id, &mut curves, &mut Vec::new());
+        let images = Images::new(&scene.blobs, ROOM.images);
+        let mut textures = Textures::new(&manifest.textures, images);
+        let mut add = |notes: &mut Vec<TraceNote>| {
+            materials.add(&manifest.materials, id, &mut textures, &mut curves, notes)
+        };
+        let index = add(&mut notes);
+        let again = add(&mut Vec::new());
         assert_eq!(index, again);
         assert_eq!(materials.table.len(), materials.albedos.len());
         (materials, index, notes, curves)
@@ -422,6 +539,36 @@ MakeNamedMaterial \"ab\" \"string type\" \"mix\" \"string materials\" [\"a\" \"b
     }
 
     #[test]
+    fn mixes_that_share_mixes_do_not_explode() {
+        let mut world = NAMED.to_owned();
+        let mut inner = "ab".to_owned();
+        for i in 0..14 {
+            world += &format!(
+                "MakeNamedMaterial \"m{i}\" \"string type\" \"mix\" \"string materials\" [\"{inner}\" \"{inner}\"]\n"
+            );
+            inner = format!("m{i}");
+        }
+        for i in 0..300 {
+            world += &format!(
+                "Material \"mix\" \"string materials\" [\"{inner}\" \"{inner}\"] \"float amount\" .{i:03}\nShape \"disk\"\n"
+            );
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scene.pbrt");
+        std::fs::write(&path, format!("WorldBegin\n{world}")).unwrap();
+        let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+        let started = std::time::Instant::now();
+        let room = crate::scene::Capacity {
+            vertices: 1 << 20,
+            indices: 1 << 20,
+            ..ROOM
+        };
+        let prepared = crate::scene::prepare(&scene.manifest, &scene.blobs, &room).unwrap();
+        assert!(prepared.notes.is_empty(), "{:?}", prepared.notes);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
     fn unsupported_inputs_are_grey_with_a_note() {
         let long: Vec<_> = (0..70).map(|i| format!("{} 1.5", 300 + i)).collect();
         let long = format!(
@@ -432,11 +579,11 @@ MakeNamedMaterial \"ab\" \"string type\" \"mix\" \"string materials\" [\"a\" \"b
 Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
         for (material, reason) in [
             (
-                "Material \"conductor\" \"texture roughness\" \"t\"",
+                "Material \"conductor\" \"texture roughness\" \"u\"",
                 "roughness",
             ),
             (
-                "Material \"dielectric\" \"texture vroughness\" \"t\"",
+                "Material \"dielectric\" \"texture vroughness\" \"u\"",
                 "vroughness",
             ),
             ("Material \"conductor\" \"texture eta\" \"t\"", "eta"),
@@ -445,7 +592,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
                 "reflectance",
             ),
             (
-                "Material \"mix\" \"string materials\" [\"a\" \"b\"] \"texture amount\" \"t\"",
+                "Material \"mix\" \"string materials\" [\"a\" \"b\"] \"texture amount\" \"u\"",
                 "amount",
             ),
             (long.as_str(), "eta"),

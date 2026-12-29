@@ -1,8 +1,10 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
+use crate::images::{Image, ImageLimits, Images};
 use crate::lights::{self, Emission, LightTriangle};
 use crate::materials::{Material, Materials};
 use crate::spectra::Curves;
+use crate::textures::{Op, Textures};
 use protocol::geometry::{
     DrawRecord, GeometryManifest, MeshRecord, PreviewParameter, check_blob_header,
     read_f32x2_array, read_f32x3_array, read_indices,
@@ -46,6 +48,8 @@ pub(crate) struct Draw {
     pub normal: [[f32; 4]; 3],
     /// Linear RGB, for `FrameKind::Albedo`.
     pub albedo: [f32; 3],
+    /// The program in `PreparedScene::ops` that replaces it, or 0.
+    pub albedo_program: u32,
     /// Index into `PreparedScene::materials`.
     pub material: u32,
     /// 1 when the front of the surface is where `normal` points, else -1.
@@ -65,6 +69,8 @@ pub(crate) struct PreparedScene {
     pub curves: Curves,
     pub light_triangles: Vec<LightTriangle>,
     pub materials: Vec<Material>,
+    pub ops: Vec<Op>,
+    pub images: Vec<Image>,
 }
 
 /// What the device can hold.
@@ -75,6 +81,7 @@ pub(crate) struct Capacity {
     pub triangles_per_mesh: u64,
     pub draws: u64,
     pub light_triangles: u64,
+    pub images: ImageLimits,
 }
 
 pub(crate) fn prepare(
@@ -98,6 +105,8 @@ pub(crate) fn prepare(
         .collect();
     let mut picks = BTreeSet::new();
     let mut materials = Materials::new();
+    let images = Images::new(blobs, capacity.images);
+    let mut textures = Textures::new(&manifest.textures, images);
     let mut light_weights = Vec::new();
     for record in &manifest.draws {
         let mesh = *mesh_of
@@ -138,7 +147,7 @@ pub(crate) fn prepare(
             }
             Some(id) if !record.interface => {
                 let (curves, notes) = (&mut scene.curves, &mut scene.notes);
-                materials.add(&manifest.materials, id, curves, notes)
+                materials.add(&manifest.materials, id, &mut textures, curves, notes)
             }
             _ => 0,
         };
@@ -147,6 +156,7 @@ pub(crate) fn prepare(
             world_from_object: matrix,
             normal,
             albedo: materials.albedos[material as usize],
+            albedo_program: materials.albedo_programs[material as usize],
             material,
             side: side(record, &matrix),
             emission: None,
@@ -169,6 +179,8 @@ pub(crate) fn prepare(
     }
     lights::finish(&mut scene, &light_weights);
     scene.materials = materials.table;
+    scene.ops = textures.ops;
+    scene.images = textures.images.finish(&mut scene.notes);
     let mut kinds = BTreeSet::new();
     for light in &manifest.lights {
         if kinds.insert(&light.implementation) {
@@ -362,6 +374,11 @@ pub(crate) mod tests {
         triangles_per_mesh: 1000,
         draws: 1000,
         light_triangles: 1000,
+        images: ImageLimits {
+            count: 100,
+            edge: 2048,
+            bytes: 1 << 30,
+        },
     };
     const IDENTITY: [f64; 16] = [
         1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,

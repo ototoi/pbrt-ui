@@ -445,16 +445,16 @@ mod tests {
 
     #[test]
     fn a_materials_bumps_are_noted_once() {
-        for bumps in [
-            "\"string normalmap\" \"n.png\"",
-            "\"texture displacement\" \"bumps\"",
+        for (bumps, what) in [
+            ("\"string normalmap\" \"n.png\"", "normal map"),
+            ("\"texture displacement\" \"bumps\"", "bumps"),
         ] {
             let texture = "Texture \"bumps\" \"float\" \"constant\" \"float value\" 1\n";
             let scene = prepared(&format!(
                 "{texture}Material \"diffuse\" {bumps}\n{QUAD}{QUAD}"
             ));
             assert_eq!(scene.notes.len(), 1, "{bumps}: {:?}", scene.notes);
-            assert!(scene.notes[0].message.contains("bumps"));
+            assert!(scene.notes[0].message.contains(what));
         }
         let plain = format!("Material \"diffuse\" \"string normalmap\" \"\"\n{QUAD}");
         assert!(prepared(&plain).notes.is_empty());

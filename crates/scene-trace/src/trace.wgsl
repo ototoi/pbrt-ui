@@ -31,6 +31,15 @@ struct Material {
     pad0: u32,
     a: Spectrum,
     b: Spectrum,
+    // Texture programs that replace `a`, each `alpha` and `amount`, or 0.
+    reflectance: u32,
+    roughness: array<u32, 2>,
+    amount_program: u32,
+    // One more than the image's index, or 0.
+    normal_map: u32,
+    pad1: u32,
+    pad2: u32,
+    pad3: u32,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 // Three rows of world from object per draw, relative to the eye.
