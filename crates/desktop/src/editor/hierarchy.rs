@@ -182,6 +182,7 @@ fn create_submenu(
 
 /// How many label hits one search returns; the response reports the total.
 const SEARCH_LIMIT: usize = 64;
+const ROW_HEIGHT: f32 = 28.;
 /// Typing settles before a project-wide label scan is sent.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -398,6 +399,9 @@ pub struct Hierarchy {
     /// Offset of an in-flight continuation request.
     more_offset: Option<u64>,
     pending_reveal: Option<SearchHit>,
+    /// The row that was at the top of the list when an edit's reload dropped
+    /// its page, to page back in and scroll to.
+    scroll_anchor: Option<SearchHit>,
     reveal_requests: HashSet<String>,
     /// Branches whose stale children are being refreshed (sent, not answered).
     refresh_requests: HashSet<String>,
@@ -481,9 +485,9 @@ impl Hierarchy {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(&label));
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.finish_rename(cx);
+                this.finish_rename(window, cx);
             }
         })
         .detach();
@@ -501,10 +505,12 @@ impl Hierarchy {
         cx.notify();
     }
 
-    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else {
             return;
         };
+        // The input goes away with the focus; without it no shortcut works.
+        self.tree.update(cx, |tree, cx| tree.focus(window, cx));
         let value = rename.input.read(cx).value().to_string();
         let edit = match &rename.target {
             RenameTarget::Node(node_id) => hierarchy_rename_edit(node_id, &rename.label, &value),
@@ -531,8 +537,9 @@ impl Hierarchy {
         cx.notify();
     }
 
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.take().is_some() {
+            self.tree.update(cx, |tree, cx| tree.focus(window, cx));
             cx.notify();
         }
     }
@@ -720,6 +727,7 @@ impl Hierarchy {
             search_project: serde_json::Value::Null,
             more_offset: None,
             pending_reveal: None,
+            scroll_anchor: None,
             reveal_requests: HashSet::new(),
             refresh_requests: HashSet::new(),
             force_rebuild: false,
@@ -921,52 +929,96 @@ impl Hierarchy {
             // until both are true, stale Contents selection must not win.
             self.pending_reveal = None;
         }
-        match next_reveal_step(&tree, &hit, &self.reveal_requests) {
-            RevealStep::Wait => {}
+        if !self.request_reveal_step(&tree, &hit, cx) {
+            return;
+        }
+        let Some(item) = self.items.get(&format!("p:{}", hit.node_id)).cloned() else {
+            return;
+        };
+        self.scroll_anchor = None;
+        self.project_selected = Some(format!("p:{}", hit.node_id));
+        self.tree.update(cx, |state, cx| {
+            state.set_selected_item(Some(&item), cx);
+            state.reveal_item(&item.id, ScrollStrategy::Center, cx);
+        });
+        if self.pending_reveal.is_none() {
+            self.reveal_requests.clear();
+        }
+    }
+
+    /// Ask for the next page on the way to `hit`; true once it is loaded.
+    fn request_reveal_step(
+        &mut self,
+        tree: &serde_json::Value,
+        hit: &SearchHit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let project = self.session.read(cx).project_value();
+        let command = match next_reveal_step(tree, hit, &self.reveal_requests) {
+            RevealStep::Wait => return false,
+            RevealStep::Reveal => return true,
             RevealStep::Expand(node_id) => {
                 self.reveal_requests.insert(node_id.clone());
-                let project = self.session.read(cx).project_value();
-                if project.is_object() {
-                    self.session.update(cx, |session, cx| {
-                        session.send(
-                            Command::ProjectExpand {
-                                project,
-                                node_id,
-                                offset: 0,
-                            },
-                            cx,
-                        )
-                    });
+                Command::ProjectExpand {
+                    project: project.clone(),
+                    node_id,
+                    offset: 0,
                 }
             }
             RevealStep::ExpandAround(parent, child) => {
                 self.reveal_requests.insert(around_request(&child));
-                let project = self.session.read(cx).project_value();
-                self.session.update(cx, |session, cx| {
-                    session.send(
-                        Command::ProjectExpandAround {
-                            project,
-                            parent,
-                            child,
-                        },
-                        cx,
-                    )
-                });
-            }
-            RevealStep::Reveal => {
-                let Some(item) = self.items.get(&format!("p:{}", hit.node_id)).cloned() else {
-                    return;
-                };
-                self.project_selected = Some(format!("p:{}", hit.node_id));
-                self.tree.update(cx, |state, cx| {
-                    state.set_selected_item(Some(&item), cx);
-                    state.reveal_item(&item.id, ScrollStrategy::Center, cx);
-                });
-                if self.pending_reveal.is_none() {
-                    self.reveal_requests.clear();
+                Command::ProjectExpandAround {
+                    project: project.clone(),
+                    parent,
+                    child,
                 }
             }
+        };
+        if project.is_object() {
+            self.session
+                .update(cx, |session, cx| session.send(command, cx));
         }
+        false
+    }
+
+    /// Scroll back to the row an edit's reload dropped, once it is loaded.
+    fn advance_scroll_anchor(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.scroll_anchor.clone() else {
+            return;
+        };
+        let tree = self.session.read(cx).project_tree.clone();
+        if !self.request_reveal_step(&tree, &hit, cx) {
+            return;
+        }
+        let id = format!("p:{}", hit.node_id).into();
+        let index = self.tree.read(cx).index_of(&id);
+        if let Some(index) = index {
+            self.scroll_anchor = None;
+            self.tree.update(cx, |state, cx| {
+                state
+                    .scroll_handle()
+                    .scroll_to_item_strict(index, ScrollStrategy::Top);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The node of the topmost visible row, passing over `skip`.
+    fn top_visible_node(&self, skip: Option<&str>, cx: &Context<Self>) -> Option<String> {
+        let tree = self.tree.read(cx);
+        let first = {
+            let scroll = tree.scroll_handle().0.borrow();
+            scroll.deferred_scroll_to_item.as_ref().map_or_else(
+                || (-scroll.base_handle.offset().y / px(ROW_HEIGHT)).max(0.) as usize,
+                |scroll| scroll.item_index,
+            )
+        };
+        (first..)
+            .map_while(|index| tree.entry(index))
+            .map(|entry| entry.item().id.as_ref())
+            .filter(|id| Some(*id) != skip)
+            .find_map(|id| id.strip_prefix("p:").filter(|id| !id.starts_with("more:")))
+            .map(str::to_owned)
     }
 
     /// Refresh one expanded branch retained from an older revision per sync.
@@ -1054,6 +1106,7 @@ impl Hierarchy {
                 self.project_scope = scope.clone();
                 self.expansion.retain(|id| !id.starts_with("p:"));
                 self.pending_reveal = None;
+                self.scroll_anchor = None;
                 self.reveal_requests.clear();
                 self.refresh_requests.clear();
                 self.search_pending = false;
@@ -1132,6 +1185,7 @@ impl Hierarchy {
                     .filter(|root| root["kind"] != "definition_section")
                     .map(|root| project_items(root, &mut items, &mut icons, &self.expansion, false))
                     .collect::<Vec<_>>();
+                let top = self.top_visible_node(self.project_selected.as_deref(), cx);
                 self.items = items;
                 *self.icons.borrow_mut() = icons;
                 self.tree.update(cx, |state, cx| state.set_items(roots, cx));
@@ -1153,6 +1207,26 @@ impl Hierarchy {
                         });
                     }
                 }
+                // Without a selected row to return to, keep the place.
+                if same_project
+                    && self.scroll_anchor.is_none()
+                    && let Some(id) = top.filter(|id| !self.items.contains_key(&format!("p:{id}")))
+                {
+                    let path = super::create_menu::ancestors(&previous, &id);
+                    // Another scene's tree has another root.
+                    if path
+                        .last()
+                        .is_some_and(|root| project_tree["nodes"][0]["id"] == root.as_str())
+                    {
+                        self.reveal_requests.clear();
+                        self.scroll_anchor = Some(SearchHit {
+                            node_id: id,
+                            label: String::new(),
+                            kind: String::new(),
+                            path,
+                        });
+                    }
+                }
             }
             let pending_reveal = self
                 .pending_reveal
@@ -1165,6 +1239,9 @@ impl Hierarchy {
                 pending_reveal,
             );
             let item = selected.as_ref().and_then(|id| self.items.get(id));
+            if item.is_some() {
+                self.scroll_anchor = None;
+            }
             if changed || self.project_selected != selected {
                 self.project_selected = selected.clone();
                 self.tree.update(cx, |state, cx| {
@@ -1176,6 +1253,7 @@ impl Hierarchy {
             }
             self.refresh_search(cx);
             self.advance_reveal(cx);
+            self.advance_scroll_anchor(cx);
             self.advance_refresh(cx);
             cx.notify();
             return;
@@ -1191,6 +1269,7 @@ impl Hierarchy {
                 .update(cx, |state, cx| state.set_items(Vec::new(), cx));
         }
         self.pending_reveal = None;
+        self.scroll_anchor = None;
         self.reveal_requests.clear();
         self.hits.clear();
         self.search_total = 0;
@@ -1231,11 +1310,8 @@ impl Render for Hierarchy {
                 format!("{} hits", self.search_total)
             };
             let mut column = div()
-                .flex_shrink_0()
-                .max_h(px(220.))
+                .min_h_0()
                 .overflow_y_scrollbar()
-                .border_b_1()
-                .border_color(rgb(0x3a3d45))
                 .px_2()
                 .pb_1()
                 .text_xs()
@@ -1280,7 +1356,16 @@ impl Render for Hierarchy {
                         .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                 );
             }
-            column
+            // The line belongs to the frame: inside, it would scroll away.
+            div()
+                .flex_shrink_0()
+                .max_h(relative(0.4))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(rgb(0x3a3d45))
+                .child(column)
         });
         div()
             .key_context("HierarchyTree")
@@ -1414,7 +1499,7 @@ impl Render for Hierarchy {
                             };
                             let row_press = row_press.clone();
                             let row = ListItem::new(index)
-                                .h(px(28.))
+                                .h(px(ROW_HEIGHT))
                                 .w_full()
                                 .pl(px(8. + entry.depth() as f32 * 16.))
                                 .pr_2()
@@ -1451,8 +1536,8 @@ impl Render for Hierarchy {
                                                 .key_context("HierarchyRename")
                                                 .on_action(window.listener_for(
                                                     &cancel_hierarchy,
-                                                    |this, _: &gpui_kit::component::input::Escape, _, cx| {
-                                                        this.cancel_rename(cx)
+                                                    |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                                                        this.cancel_rename(window, cx)
                                                     },
                                                 ))
                                                 .child(Input::new(&input).small().w_full())
