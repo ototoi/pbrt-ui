@@ -135,45 +135,27 @@ pub(super) fn analyze(
             });
             continue;
         };
-        let asset_sha = options.asset_sha256.get(&filename);
-        let stored_sha = asset_sha.filter(|sha| options.stored_blobs.contains_key(*sha));
-        let bytes = if stored_sha.is_some() {
-            None
-        } else {
-            match read_referenced_asset(&filename, record.source.as_ref(), root_dir, options) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    let warning = Diagnostic::warning(
-                        "texture_failed",
-                        format!("imagemap could not be read: {error}"),
-                    );
-                    diagnostics.push(match record.source.as_ref() {
-                        Some(source) => warning.at(&source.path, source.line),
-                        None => warning,
-                    });
-                    continue;
-                }
-            }
-        };
         let name = format!("texture/{}/{}", record.value_type, record.name);
-        let sha256 = asset_sha
-            .cloned()
-            .unwrap_or_else(|| format!("{:x}", sha2::Sha256::digest(bytes.as_ref().unwrap())));
-        let size = stored_sha
-            .and_then(|sha| options.stored_blobs.get(sha).copied())
-            .unwrap_or_else(|| bytes.as_ref().unwrap().len() as u64);
-        manifest.blobs.insert(
-            name.clone(),
-            protocol::package::PackageFile {
-                size,
-                // A source that is a project asset takes
-                // the model's sha256; the bytes still ride along until
-                // the content store is available.
-                sha256,
-            },
-        );
-        if let Some(bytes) = bytes {
-            texture_blobs.insert(name, bytes);
+        let (records, source) = (&mut manifest.blobs, record.source.as_ref());
+        let blobs = &mut texture_blobs;
+        if let Err(error) = attach(name, &filename, source, root_dir, options, records, blobs) {
+            diagnostics.push(unreadable("imagemap", &error, source));
+        }
+    }
+    if options.normal_maps {
+        let mut seen = std::collections::BTreeSet::new();
+        for record in &manifest.materials {
+            let filename = record.parameters.iter().find(|p| p.matches("normalmap"));
+            let filename = filename.and_then(|p| p.texts.first());
+            let Some(filename) = filename.filter(|f| !f.is_empty() && seen.insert(*f)) else {
+                continue;
+            };
+            let name = format!("normalmap/{filename}");
+            let (records, source) = (&mut manifest.blobs, record.source.as_ref());
+            let blobs = &mut texture_blobs;
+            if let Err(error) = attach(name, filename, source, root_dir, options, records, blobs) {
+                diagnostics.push(unreadable("normal map", &error, source));
+            }
         }
     }
     blobs.extend(texture_blobs);
@@ -385,6 +367,50 @@ fn add_mix_children(
 }
 
 /// A file a declaration names, next to that declaration or under the scene root.
+/// Record the image `filename` as the blob `name`, with its bytes unless the
+/// content store has them already.
+fn attach(
+    name: String,
+    filename: &str,
+    source: Option<&protocol::SourceLocation>,
+    root_dir: &Path,
+    options: &ParseOptions,
+    records: &mut BTreeMap<String, protocol::package::PackageFile>,
+    blobs: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), SceneParseError> {
+    // A source that is a project asset takes the model's sha256.
+    let asset_sha = options.asset_sha256.get(filename);
+    let stored = asset_sha.and_then(|sha| Some((sha, options.stored_blobs.get(sha)?)));
+    let (sha256, size) = if let Some((sha, size)) = stored {
+        (sha.clone(), *size)
+    } else {
+        let bytes = read_referenced_asset(filename, source, root_dir, options)?;
+        let sha256 = asset_sha
+            .cloned()
+            .unwrap_or_else(|| format!("{:x}", sha2::Sha256::digest(&bytes)));
+        let size = bytes.len() as u64;
+        blobs.insert(name.clone(), bytes);
+        (sha256, size)
+    };
+    records.insert(name, protocol::package::PackageFile { size, sha256 });
+    Ok(())
+}
+
+fn unreadable(
+    what: &str,
+    error: &SceneParseError,
+    source: Option<&protocol::SourceLocation>,
+) -> Diagnostic {
+    let warning = Diagnostic::warning(
+        "texture_failed",
+        format!("{what} could not be read: {error}"),
+    );
+    match source {
+        Some(source) => warning.at(&source.path, source.line),
+        None => warning,
+    }
+}
+
 fn read_referenced_asset(
     filename: &str,
     source: Option<&protocol::SourceLocation>,
@@ -477,11 +503,14 @@ fn appearance_keys(manifest: &protocol::geometry::GeometryManifest) -> BTreeMap<
         .materials
         .iter()
         .map(|record| {
+            let normal_map = record.parameters.iter().find(|p| p.matches("normalmap"));
+            let normal_map = normal_map.and_then(|p| p.texts.first());
             resolved_key(&(
                 &record.resource_id,
                 &record.name,
                 &record.implementation,
                 &record.parameters,
+                normal_map.and_then(|filename| blob(&format!("normalmap/{filename}"))),
             ))
         })
         .collect();

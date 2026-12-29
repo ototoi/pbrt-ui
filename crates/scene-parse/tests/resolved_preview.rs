@@ -256,3 +256,56 @@ fn a_deformable_entity_keeps_its_own_mesh() {
         preview.manifest.draws[1].mesh_id
     );
 }
+
+/// Two materials share the normal map `n.png`; a third has none.
+const NORMAL_MAPPED: &str = "WorldBegin\n\
+Material \"diffuse\" \"string normalmap\" \"n.png\"\nShape \"sphere\"\n\
+Material \"conductor\" \"string normalmap\" \"n.png\"\nShape \"disk\"\n\
+Material \"diffuse\" \"string normalmap\" \"\"\nShape \"disk\"\n";
+
+fn normal_mapped(dir: &std::path::Path, normal_maps: bool) -> ResolvedPreview {
+    let options = ParseOptions {
+        normal_maps,
+        ..Default::default()
+    };
+    resolve_with_options(dir, NORMAL_MAPPED, options, &mut GeometryCache::default())
+}
+
+#[test]
+fn normal_maps_ride_along_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("n.png"), b"a picture").unwrap();
+    let plain = normal_mapped(dir.path(), false);
+    let mut asked = normal_mapped(dir.path(), true);
+    assert!(plain.blobs.keys().all(|name| !name.contains("normalmap")));
+    assert!(asked.diagnostics.is_empty(), "{:?}", asked.diagnostics);
+    assert_eq!(asked.blobs.remove("normalmap/n.png").unwrap(), b"a picture");
+    let record = asked.manifest.blobs.remove("normalmap/n.png").unwrap();
+    assert_eq!(record.size, 9);
+    assert_eq!(plain.blobs, asked.blobs);
+    assert_eq!(plain.manifest, asked.manifest);
+}
+
+#[test]
+fn a_missing_normal_map_is_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = normal_mapped(dir.path(), true);
+    let codes: Vec<_> = scene.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["texture_failed"]);
+    assert!(scene.diagnostics[0].message.contains("n.png"));
+    assert_eq!(scene.manifest.draws.len(), 3);
+}
+
+#[test]
+fn a_changed_normal_map_changes_the_appearance_key() {
+    let dir = tempfile::tempdir().unwrap();
+    for (normal_maps, changes) in [(true, true), (false, false)] {
+        let mut keys = [b"one", b"two"].map(|picture| {
+            fs::write(dir.path().join("n.png"), picture).unwrap();
+            normal_mapped(dir.path(), normal_maps).appearance_keys
+        });
+        let [before, after] = keys.each_mut().map(|keys| keys.remove("materials"));
+        assert!(before.is_some());
+        assert_eq!(before != after, changes, "{normal_maps}");
+    }
+}
