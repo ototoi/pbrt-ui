@@ -359,12 +359,7 @@ mod tests {
         };
         let mut staging = project::ImportStaging::new_in(directory.path()).unwrap();
         let payload = staging.stage_file(&asset, &source).unwrap();
-        assert!(
-            payload
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "payload")
-        );
+        assert!(payload.path().extension().is_some_and(|ext| ext == "gz"));
 
         let info = scene_parse::ply::ply_info_from_file(payload.path()).unwrap();
         assert_eq!((info.vertices, info.faces), (3, 1));

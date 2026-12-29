@@ -851,6 +851,43 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         self.children(sink, scene.world)
     }
 
+    /// The materials and only these world scopes, each in the graphics state
+    /// it is entered with.
+    pub fn scopes_only(&self, sink: &mut dyn Emission, roots: &[NodeId]) -> Result<(), Error> {
+        sink.begin("WorldBegin", false)?;
+        sink.end_directive()?;
+        for resource in self.view.document.resources.values() {
+            if resource.kind == ResourceKind::Material {
+                self.resource(sink, resource)?;
+            }
+        }
+        for id in roots {
+            let state = self
+                .evaluated
+                .nodes
+                .get(id)
+                .filter(|state| state.area_light.is_none())
+                .ok_or_else(|| invalid("the scope cannot be written on its own"))?;
+            sink.begin("AttributeBegin", false)?;
+            sink.end_directive()?;
+            self.matrix(sink, "Transform", &state.transform.0)?;
+            self.graphics_state(
+                sink,
+                &project::CapturedGraphics {
+                    material: state.material.clone(),
+                    inside_medium: state.inside_medium,
+                    outside_medium: state.outside_medium,
+                    reverse_orientation: state.reverse_orientation,
+                    color_space: state.color_space.clone(),
+                },
+            )?;
+            self.node(sink, *id)?;
+            sink.begin("AttributeEnd", false)?;
+            sink.end_directive()?;
+        }
+        Ok(())
+    }
+
     /// How long the camera's own shutter stays open when a sequence replaces it
     /// with one that opens for a time of 1. The exposure depends on this time, so
     /// the film has to make up for it.

@@ -509,12 +509,16 @@ impl CoreState {
                         geometry_cache,
                         stored_blobs,
                         normal_maps,
-                        base: self
+                        shown: self
                             .projects
                             .prepared_preview
                             .as_ref()
-                            .map(|prepared| prepared.base.clone())
-                            .filter(|base| base.has_normal_maps(normal_maps)),
+                            .filter(|prepared| prepared.base.has_normal_maps(normal_maps))
+                            .map(|prepared| crate::preview_patch::Shown {
+                                snapshot: prepared.snapshot.clone(),
+                                resources: prepared.resources.clone(),
+                                base: prepared.base.clone(),
+                            }),
                     },
                 },
             ));
@@ -614,6 +618,7 @@ impl CoreState {
                 appearance_key,
                 structure_key,
                 normal_maps: request.normal_maps,
+                diagnostics: preview.diagnostics,
                 deforms: !skins.is_empty() || !base_world.is_empty(),
                 placements: Default::default(),
             }),

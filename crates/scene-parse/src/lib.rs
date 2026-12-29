@@ -38,7 +38,7 @@ pub use export::{
 };
 pub use params::{Directive, Parameter, Params, Value};
 pub use scene::program::{
-    PREVIEW_PATH, PreviewProgram, ResolvedPreview, aim_camera, preview_from_program,
+    PREVIEW_PATH, PreviewProgram, ResolvedPreview, aim_camera, preview_from_program, preview_keys,
     resolve_preview,
 };
 pub use scene::{
