@@ -57,9 +57,34 @@ pub fn duplicate_parent(tree: &Value, node: &str) -> Option<String> {
     ancestors.first().cloned()
 }
 
+/// The copy to select. A copied group brings copies of its contents along, so
+/// it is the first created node; `Reveal` would pick a shape inside it.
+pub fn duplicate_follow(object: &str, parent: String) -> crate::backend::Follow {
+    use crate::backend::Follow;
+    match object {
+        "shape" | "light" | "instance" => Follow::Reveal { parent },
+        _ => Follow::RevealFirstCreated { parent },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicated_group_is_selected_rather_than_its_contents() {
+        use crate::backend::Follow;
+        for object in ["group", "camera"] {
+            assert_eq!(
+                duplicate_follow(object, "p".into()),
+                Follow::RevealFirstCreated { parent: "p".into() }
+            );
+        }
+        assert_eq!(
+            duplicate_follow("shape", "p".into()),
+            Follow::Reveal { parent: "p".into() }
+        );
+    }
 
     fn tree() -> Value {
         json!({"nodes":[{"id":"scene","object":"scene","children":[

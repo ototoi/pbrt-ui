@@ -247,8 +247,8 @@ struct Session {
     /// clears their in-flight refresh requests.
     children_arrived: Vec<String>,
     /// A Create-menu object waiting to be revealed in the Hierarchy:
-    ///.
-    reveal_created: Option<(String, Option<String>, String)>,
+    /// the object and its parent.
+    reveal_created: Option<(String, String)>,
     /// A node picked in the Scene viewport waiting to be revealed in the
     /// Hierarchy.
     reveal_picked: Option<(String, Vec<String>)>,
