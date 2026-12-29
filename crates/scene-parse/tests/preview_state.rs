@@ -419,6 +419,26 @@ fn loopsubdiv_keeps_a_bowtie_vertex_in_place() {
 }
 
 #[test]
+fn quadrics_without_bounds_have_the_size_pbrt_gives_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = dir.path().join("quadrics.pbrt");
+    for (shape, bottom, top) in [
+        ("\"cylinder\"", -1., 1.),
+        ("\"cylinder\" \"float zmax\" -.5", -1., -0.5),
+        ("\"cylinder\" \"float radius\" 3 \"float zmin\" 0", 0., 1.),
+        ("\"sphere\" \"float radius\" 2", -2., 2.),
+        ("\"disk\"", 0., 0.),
+        ("\"cone\"", 0., 1.),
+        ("\"paraboloid\"", 0., 1.),
+    ] {
+        std::fs::write(&scene, format!("WorldBegin\nShape {shape}\n")).unwrap();
+        let preview = parse_scene(&scene, ParseOptions::default()).unwrap();
+        let bounds = preview.manifest.bounds.expect(shape);
+        assert_eq!([bounds.min[2], bounds.max[2]], [bottom, top], "{shape}");
+    }
+}
+
+#[test]
 fn clipped_paraboloid_generates_open_surface_and_rejects_empty_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let scene = dir.path().join("paraboloid.pbrt");

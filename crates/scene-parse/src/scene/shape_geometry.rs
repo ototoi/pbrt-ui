@@ -157,7 +157,7 @@ pub(super) fn build(
             let p = directive.params();
             let (r, z0, z1, phi) = (
                 p.float("radius", 1.),
-                p.float("zmin", 0.),
+                p.float("zmin", -1.),
                 p.float("zmax", 1.),
                 p.float("phimax", 360.),
             );

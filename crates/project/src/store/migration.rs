@@ -29,6 +29,7 @@ impl FormatThreePlan {
                 scene: source.scene(),
                 payloads: vec![],
                 references: Default::default(),
+                evaluated: Default::default(),
             },
             sources,
             source_content: ContentId::of(source.document()),

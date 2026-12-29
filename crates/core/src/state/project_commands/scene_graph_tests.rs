@@ -1960,3 +1960,26 @@ fn a_drop_whose_lift_reaches_the_eye_is_still_placed() {
     });
     assert_eq!(position, [1., 1., 2.]);
 }
+
+/// The queries keep the last evaluation; an edit and its Undo must not see
+/// the previous one.
+#[test]
+fn node_components_follow_every_edit_between_queries() {
+    let shape = entity("Moved", EntityKind::Shape, "sphere");
+    let mut core = loaded(document(&[], &[&shape], vec![shape.clone()]));
+    let transform = |core: &mut CoreState| {
+        let node = ok(core, Method::ProjectGetNode, json!({"node_id":shape.id}));
+        component(&node, "transform").clone()
+    };
+    let before = transform(&mut core);
+    assert_eq!(transform(&mut core), before);
+    ok(
+        &mut core,
+        Method::ProjectApply,
+        json!({"edits":[{"kind":"set_local_trs","node_id":shape.id,"translation":[1.,2.,3.],
+            "rotation_euler_degrees":[0.,0.,0.],"scale":[1.,1.,1.]}]}),
+    );
+    assert_ne!(transform(&mut core), before);
+    ok(&mut core, Method::ProjectUndo, json!({}));
+    assert_eq!(transform(&mut core), before);
+}

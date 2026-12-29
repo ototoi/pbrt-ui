@@ -531,17 +531,35 @@ fn execute(
             snapshot,
             geometry_cache,
             stored_blobs,
+            base,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
+            let job_id = task.control.job_id;
+            let started = Instant::now();
+            if let Some(base) = base {
+                let manifest = base.retarget(&snapshot);
+                preview_timing::record("update_retarget", started, job_id);
+                if let Some(manifest) = manifest {
+                    return Ok(IoOutput::PreviewRetargeted {
+                        base,
+                        manifest: Box::new(manifest),
+                    });
+                }
+            }
+            let started = Instant::now();
             let assets = pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?;
             let asset_sha256 =
                 pbrt_io::program_asset_sha256(&snapshot, store, &assets).unwrap_or_default();
+            preview_timing::record("update_assets", started, job_id);
             let root_dir = store.directory().to_path_buf();
             let cancelled = || task.control.is_cancelled();
+            let started = Instant::now();
             let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
                 .map_err(interchange_error)?;
+            preview_timing::record("update_program", started, job_id);
+            let started = Instant::now();
             let origins = program.origins.clone();
             let options = scene_parse::ParseOptions {
                 asset_sha256,
@@ -570,6 +588,8 @@ fn execute(
                 )
                 .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
             };
+            preview_timing::record("update_geometry", started, job_id);
+            let started = Instant::now();
             let skins = crate::preview_update::prepare_skinning(&snapshot, store, &preview);
             let document = snapshot.document();
             let has_bones = document
@@ -587,6 +607,7 @@ fn execute(
                     .and_then(|view| project::world_matrices(&view).ok())
                     .unwrap_or_default()
             };
+            preview_timing::record("update_skins", started, job_id);
             Ok(IoOutput::PreviewGeometry {
                 preview,
                 skins,

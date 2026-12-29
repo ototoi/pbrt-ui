@@ -271,6 +271,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 adopt,
                 mut update,
             } => {
+                let started = Instant::now();
                 let request_id = update.request_id();
                 let resources_changed = matches!(
                     *update,
@@ -302,6 +303,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                         .to_owned()
                         .into())
                 };
+                preview_timing::record("update_gpu", started, None, &adopt, None);
                 match result {
                     Ok((ids, bounds)) => {
                         installed_key = Some(adopt.clone());

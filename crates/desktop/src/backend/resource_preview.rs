@@ -8,6 +8,7 @@ use protocol::preview_update::{
 pub(super) struct PreviewUpdateFlight {
     key: String,
     request_id: u64,
+    started: Instant,
     pose_generation: u64,
     /// The animation frame this update displays, for the playback gate.
     animation_frame: u64,
@@ -47,6 +48,7 @@ impl Display {
         self.preview_update = Some(PreviewUpdateFlight {
             key: key.to_owned(),
             request_id,
+            started: Instant::now(),
             pose_generation: self.animation_pose_generation,
             animation_frame: self.animation_frame,
             retried: false,
@@ -182,6 +184,7 @@ impl Display {
             }
             self.project_geometry = Some(manifest);
         }
+        preview_timing::record("update_total", flight.started, None, &key, None);
         self.gizmo_delta = None;
         self.last_frame = None;
         self.dirty = true;
@@ -314,6 +317,7 @@ mod tests {
     fn applying(key: String, ids: AppliedIds, frame: ResourceFrame) -> PreviewUpdateFlight {
         PreviewUpdateFlight {
             key,
+            started: Instant::now(),
             request_id: ids.request_id,
             pose_generation: 0,
             animation_frame: 0,
