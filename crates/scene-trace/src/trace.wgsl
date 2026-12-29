@@ -49,7 +49,8 @@ struct Material {
     amount_program: u32,
     // One more than the image's index, or 0.
     normal_map: u32,
-    pad1: u32,
+    // What it emits, or 0.
+    emission: u32,
     pad2: u32,
     pad3: u32,
 }
@@ -73,6 +74,8 @@ struct Features {
 // though it never runs.
 override USES_ALPHA: bool;
 override USES_TEXTURES: bool;
+// Materials that shine, and normal maps that follow v.
+override USES_GLTF: bool;
 
 const CURVE_SAMPLES = 471;
 const MASK_SURFACE = 1u;
@@ -85,12 +88,15 @@ const FLAG_TWO_SIDED = 2u;
 const FLAG_PER_TRIANGLE = 4u;
 const FLAG_INTERFACE = 8u;
 const FLAG_HIDDEN = 32u;
+// It emits what its material does, which light sampling does not find.
+const FLAG_GLOWS = 64u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
 const KIND_MIX = 4u;
 const DISPERSIVE = 1u;
 const REFLECTANCE = 2u;
 const REMAP = 4u;
+const FOLLOWS_V = 8u;
 const MAX_MIXES = 16u;
 const FILTER_TRIANGLE = 1u;
 const FILTER_GAUSSIAN = 2u;
@@ -283,9 +289,24 @@ fn shading_frame(draw: u32, primitive: u32, s: Surface, tangent_matters: bool) -
     return mat3x3(x, y, n);
 }
 
+// Whether v grows towards `bitangent`. It does not where a texture is mirrored:
+// pbrt still builds a right-handed frame there, glTF does not.
+fn follows_v(draw: u32, primitive: u32, bitangent: vec3<f32>) -> bool {
+    let v = corners(draw, primitive);
+    let uv = texture_coordinates(draw, v);
+    let d02 = uv[0] - uv[2];
+    let d12 = uv[1] - uv[2];
+    let p2 = unpack(v[2].position);
+    let along = (d02.x * (unpack(v[1].position) - p2) - d12.x * (unpack(v[0].position) - p2))
+        * sign(d02.x * d12.y - d02.y * d12.x);
+    let rows = placements[draw];
+    return dot(vec3(dot(rows[0].xyz, along), dot(rows[1].xyz, along), dot(rows[2].xyz, along)), bitangent) >= 0.0;
+}
+
 // `frame` turned to the normal map's normal at `uv`.
-fn apply_normal_map(image: u32, uv: vec2<f32>, frame: mat3x3<f32>, geometric: vec3<f32>) -> mat3x3<f32> {
-    let mapped = 2.0 * image_texel(image, vec2(uv.x, 1.0 - uv.y), 0u).xyz - 1.0;
+fn apply_normal_map(image: u32, uv: vec2<f32>, frame: mat3x3<f32>, geometric: vec3<f32>, flipped: bool) -> mat3x3<f32> {
+    var mapped = 2.0 * image_texel(image, vec2(uv.x, 1.0 - uv.y), 0u).xyz - 1.0;
+    if flipped { mapped.y = -mapped.y; }
     if dot(mapped, mapped) == 0.0 { return frame; }
     let n = normalize(frame * mapped);
     let tangent = frame[0] - dot(frame[0], n) * n;
@@ -308,44 +329,62 @@ fn choose_material(draw: u32, uv: vec2<f32>) -> u32 {
     return index;
 }
 
-fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
-    let kind = materials[index].kind;
-    let flags = materials[index].flags;
-    var out = Bsdf(kind, 1.0, materials[index].alpha, vec4(0.0), vec4(0.0));
+fn regularized(alpha: vec2<f32>) -> vec2<f32> {
+    return select(alpha, clamp(2.0 * alpha, vec2(0.1), vec2(0.3)), alpha < vec2(0.3));
+}
+
+fn alpha_of(index: u32, uv: vec2<f32>) -> vec2<f32> {
+    var alpha = materials[index].alpha;
     for (var axis = 0; axis < 2; axis += 1) {
         let program = materials[index].roughness[axis];
         if USES_TEXTURES && program != 0u {
             let roughness = max(texture_float(program, uv), 0.0);
-            out.alpha[axis] = select(roughness, sqrt(roughness), (flags & REMAP) != 0u);
+            alpha[axis] = select(roughness, sqrt(roughness), (materials[index].flags & REMAP) != 0u);
         }
     }
-    let reflectance = materials[index].reflectance;
-    if USES_TEXTURES && reflectance != 0u {
-        path_wavelengths = wavelengths;
-        out.a = texture_value(reflectance, uv);
+    return alpha;
+}
+
+// Its `a`, or the texture in its place.
+fn color_of(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
+    let program = materials[index].reflectance;
+    if !USES_TEXTURES || program == 0u { return evaluate(materials[index].a, wavelengths); }
+    path_wavelengths = wavelengths;
+    return texture_value(program, uv);
+}
+
+fn metal(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
+    var out = Bsdf(KIND_CONDUCTOR, 1.0, alpha_of(index, uv), color_of(index, uv, wavelengths), vec4(0.0));
+    if (materials[index].flags & REFLECTANCE) != 0u {
+        let r = clamp(out.a, vec4(0.0), vec4(0.9999));
+        out.a = vec4(1.0);
+        out.b = 2.0 * sqrt(r / (1.0 - r));
     } else {
-        out.a = evaluate(materials[index].a, wavelengths);
+        out.b = evaluate(materials[index].b, wavelengths);
     }
-    if kind == KIND_DIFFUSE {
-        out.a = clamp(out.a, vec4(0.0), vec4(1.0));
-    } else if USES_COATS && kind == KIND_COATED {
-        out.a = clamp(out.a, vec4(0.0), vec4(1.0));
+    return out;
+}
+
+fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
+    let kind = materials[index].kind;
+    if kind == KIND_CONDUCTOR { return metal(index, uv, wavelengths); }
+    var out = Bsdf(kind, 1.0, alpha_of(index, uv), vec4(0.0), vec4(0.0));
+    if is_coated(out) {
         out.eta = evaluate(materials[index].b, wavelengths).x;
         var thickness = materials[index].amount;
         let program = materials[index].amount_program;
         if USES_TEXTURES && program != 0u { thickness = texture_float(program, uv); }
         out.b = vec4(max(thickness, 0.0), f32(materials[index].children.x), 0.0, 0.0);
-    } else if kind == KIND_DIELECTRIC || kind == KIND_THIN {
-        out.eta = out.a.x;
-    } else if kind == KIND_CONDUCTOR {
-        if (flags & REFLECTANCE) != 0u {
-            let r = clamp(out.a, vec4(0.0), vec4(0.9999));
-            out.a = vec4(1.0);
-            out.b = 2.0 * sqrt(r / (1.0 - r));
-        } else {
-            out.b = evaluate(materials[index].b, wavelengths);
+        if USES_METAL_COATS && kind == KIND_COATED_METAL {
+            metal_below = metal(materials[index].children.y, uv, wavelengths);
+            metal_below.a /= out.eta;
+            metal_below.b /= out.eta;
+            return out;
         }
     }
+    out.a = color_of(index, uv, wavelengths);
+    if kind == KIND_DIELECTRIC || kind == KIND_THIN { out.eta = out.a.x; }
+    else { out.a = clamp(out.a, vec4(0.0), vec4(1.0)); }
     return out;
 }
 
@@ -399,6 +438,10 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             }
             light += beta * glow.radiance * weight;
         }
+        if USES_GLTF && USES_TEXTURES && (draws[draw].flags & FLAG_GLOWS) != 0u && dot(s.geometric, direction) < 0.0 {
+            path_wavelengths = wavelengths;
+            light += beta * texture_value(materials[draws[draw].material].emission, s.uv);
+        }
         if (draws[draw].flags & FLAG_INTERFACE) != 0u {
             // It hid what is behind from light sampling.
             if (params.flags & INTERFACES_BLOCK) != 0u { specular = true; }
@@ -411,15 +454,18 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         let material = choose_material(draw, s.uv);
         if (materials[material].flags & DISPERSIVE) != 0u { one_wavelength = true; }
         var bsdf = scattering(material, s.uv, wavelengths);
-        // pbrt leaves coats as they are.
-        if met_rough && (params.flags & REGULARIZE) != 0u && !is_coated(bsdf) {
-            bsdf.alpha = select(bsdf.alpha, clamp(2.0 * bsdf.alpha, vec2(0.1), vec2(0.3)), bsdf.alpha < vec2(0.3));
+        // pbrt leaves coats as they are, but not the metal below one.
+        if met_rough && (params.flags & REGULARIZE) != 0u {
+            if !is_coated(bsdf) { bsdf.alpha = regularized(bsdf.alpha); }
+            else if USES_METAL_COATS { metal_below.alpha = regularized(metal_below.alpha); }
         }
         let normal_map = materials[material].normal_map;
         let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y;
         var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
         if USES_TEXTURES && normal_map != 0u {
-            frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric);
+            let flipped = USES_GLTF && (materials[material].flags & FOLLOWS_V) != 0u
+                && !follows_v(draw, hit.primitive_index, frame[1]);
+            frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric, flipped);
         }
         let wo = -direction * frame;
         let rough = !bsdf_is_specular(bsdf);

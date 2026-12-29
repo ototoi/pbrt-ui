@@ -330,7 +330,8 @@ fn world_up(forward: [f64; 3], up: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Append the named materials a `mix` refers to (`"string materials"`),
+/// Append the named materials a `mix` or a traced glTF material refers to
+/// (`"string materials"`),
 /// recursively, so the preview can resolve them by name. Draws keep their
 /// material ids: children only ever append.
 fn add_mix_children(
@@ -339,7 +340,10 @@ fn add_mix_children(
 ) {
     let mut index = 0;
     while index < materials.len() {
-        if matches!(materials[index].implementation.as_str(), "mix" | "add") {
+        if matches!(
+            materials[index].implementation.as_str(),
+            "mix" | "add" | "gltf" | "mtoon"
+        ) {
             let children = materials[index]
                 .parameters
                 .iter()

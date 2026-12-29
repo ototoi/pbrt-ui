@@ -17,17 +17,252 @@ fn renderer(scene: &str, size: u32) -> TraceRenderer {
         normal_maps: true,
         ..Default::default()
     };
-    let scene = scene_parse::parse_scene(path, options).unwrap();
+    let (manifest, blobs) = if scene.starts_with("gltf") {
+        gltf::preview(scene, options)
+    } else {
+        let scene = scene_parse::parse_scene(path, options).unwrap();
+        (scene.manifest, scene.blobs)
+    };
     let mut renderer = TraceRenderer::new().unwrap();
-    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    renderer.set_scene(&manifest, &blobs).unwrap();
     let estimated = "declared vertex normals are estimated from the shape";
     for note in renderer.notes() {
         // placed-5 declares the very normals that are estimated.
         assert_eq!(note.message, estimated);
     }
-    let camera = protocol::view::manifest_camera(&scene.manifest).unwrap();
+    let camera = protocol::view::manifest_camera(&manifest).unwrap();
     renderer.set_view(&camera, [size, size]).unwrap();
     renderer
+}
+
+/// Scenes with glTF materials: export makes the reference's, and the preview
+/// of the same project is traced.
+mod gltf {
+    use super::reference;
+    use pbrt_io::{ImportOptions, export_project, import_project};
+    use project::{AssetId, ColorSpaceBinding, FloatValue, Parameter, ParameterValues};
+    use project::{ProjectSession, ProjectSnapshot, ProjectStore};
+    use protocol::geometry::GeometryManifest;
+    use std::collections::BTreeMap;
+
+    enum Is {
+        Float(f64),
+        Rgb([f64; 3]),
+        Word(&'static str),
+        Map(&'static str),
+    }
+    use Is::*;
+
+    /// What the materials of `scene` are, by their names there.
+    fn materials(scene: &str) -> Vec<(&'static str, Vec<(&'static str, Is)>)> {
+        let base = |r, g, b| ("base_color", Rgb([r, g, b]));
+        let metallic = |v| ("metallic", Float(v));
+        let roughness = |v| ("roughness", Float(v));
+        if scene == "gltf-5" {
+            vec![
+                // Glossy enough for a coat, partly metal.
+                (
+                    "floor",
+                    vec![base(0.8, 0.5, 0.3), metallic(0.4), roughness(0.45)],
+                ),
+                // Rough: diffuse.
+                (
+                    "back",
+                    vec![base(0.3, 0.4, 0.8), metallic(0.), roughness(0.8)],
+                ),
+                (
+                    "left",
+                    vec![
+                        base(0.9, 0.6, 0.3),
+                        metallic(1.),
+                        roughness(0.6),
+                        ("clearcoat", Float(0.7)),
+                        ("clearcoat_roughness", Float(0.3)),
+                    ],
+                ),
+                (
+                    "right",
+                    vec![
+                        base(0.2, 0.7, 0.3),
+                        metallic(0.5),
+                        roughness(0.5),
+                        ("ior", Float(1.8)),
+                        ("clearcoat", Float(0.5)),
+                        ("clearcoat_roughness", Float(0.4)),
+                    ],
+                ),
+                (
+                    "near",
+                    vec![
+                        base(0.8, 0.8, 0.8),
+                        metallic(0.),
+                        roughness(0.3),
+                        ("transmission", Float(0.6)),
+                        ("ior", Float(1.4)),
+                    ],
+                ),
+                // One color: a light that is sampled.
+                (
+                    "far",
+                    vec![
+                        base(0.5, 0.5, 0.5),
+                        metallic(0.),
+                        roughness(1.),
+                        ("emissive", Rgb([0.9, 0.3, 0.1])),
+                        ("emissive_strength", Float(2.)),
+                        ("alpha", Float(0.6)),
+                        ("alpha_mode", Word("blend")),
+                    ],
+                ),
+            ]
+        } else {
+            vec![
+                (
+                    "floor",
+                    vec![
+                        base(0.8, 0.8, 0.8),
+                        ("base_color_map", Map("tiles")),
+                        metallic(0.),
+                        roughness(0.5),
+                        ("normal_map", Map("domes")),
+                    ],
+                ),
+                (
+                    "back",
+                    vec![
+                        base(0.8, 0.7, 0.6),
+                        metallic(0.9),
+                        roughness(0.9),
+                        ("metallic_roughness_map", Map("tiles")),
+                    ],
+                ),
+                // Lit from within by a picture, which light sampling skips.
+                (
+                    "left",
+                    vec![
+                        base(0.2, 0.2, 0.2),
+                        metallic(0.),
+                        roughness(1.),
+                        ("emissive", Rgb([0.6, 0.9, 0.7])),
+                        ("emissive_map", Map("tiles")),
+                    ],
+                ),
+                (
+                    "right",
+                    vec![
+                        ("base_color_map", Map("cutout")),
+                        metallic(1.),
+                        roughness(0.5),
+                        ("clearcoat", Float(1.)),
+                    ],
+                ),
+                (
+                    "near",
+                    vec![
+                        ("base_color_map", Map("cutout")),
+                        metallic(0.),
+                        roughness(0.9),
+                        ("alpha_mode", Word("mask")),
+                        ("alpha_cutoff", Float(0.3)),
+                        ("alpha", Float(0.9)),
+                    ],
+                ),
+                // Its texture is mirrored.
+                (
+                    "far",
+                    vec![
+                        base(0.8, 0.8, 0.8),
+                        metallic(1.),
+                        roughness(0.6),
+                        ("normal_map", Map("domes")),
+                    ],
+                ),
+            ]
+        }
+    }
+
+    fn project(scene: &str, directory: &std::path::Path) -> (ProjectStore, ProjectSnapshot) {
+        let (store, session) = import_project(
+            &reference(&format!("{scene}.pbrt")),
+            &directory.join("project"),
+            &ImportOptions::default(),
+            || false,
+        )
+        .unwrap();
+        let mut document = session.snapshot().document().clone();
+        let assets: BTreeMap<String, AssetId> = document
+            .assets
+            .values()
+            .map(|asset| (asset.location.clone(), asset.id))
+            .collect();
+        for (name, parameters) in materials(scene) {
+            let mut resources = document.resources.values_mut();
+            let resource = resources.find(|r| r.label == name).expect(name);
+            resource.implementation = "gltf".into();
+            resource.parameters = parameters
+                .into_iter()
+                .map(|(name, value)| {
+                    let (value_type, values) = match value {
+                        Float(v) => (
+                            "float",
+                            ParameterValues::Floats(vec![FloatValue::Finite(v)]),
+                        ),
+                        Rgb(v) => (
+                            "rgb",
+                            ParameterValues::Floats(v.map(FloatValue::Finite).into()),
+                        ),
+                        Word(v) => ("string", ParameterValues::Strings(vec![v.into()])),
+                        Map(v) => {
+                            let mut assets = assets.iter();
+                            let (_, id) = assets.find(|(at, _)| at.contains(v)).expect(v);
+                            ("string", ParameterValues::Assets(vec![*id]))
+                        }
+                    };
+                    Parameter {
+                        value_type: value_type.into(),
+                        name: name.into(),
+                        color_space: ColorSpaceBinding::Inherit,
+                        values,
+                    }
+                })
+                .collect();
+        }
+        (store, ProjectSession::new(document).unwrap().snapshot())
+    }
+
+    pub fn preview(
+        scene: &str,
+        options: scene_parse::ParseOptions,
+    ) -> (GeometryManifest, BTreeMap<String, Vec<u8>>) {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, snapshot) = project(scene, directory.path());
+        let assets = pbrt_io::asset_store_paths(&snapshot, &store).unwrap();
+        let program =
+            pbrt_io::traced_program_from_project(&snapshot, &store, &assets, || false).unwrap();
+        let origins = program.origins.clone();
+        let preview = scene_parse::resolve_preview(
+            program,
+            Some(&origins),
+            store.directory(),
+            options,
+            &mut Default::default(),
+        )
+        .unwrap();
+        (preview.manifest, preview.blobs)
+    }
+
+    /// What pbrt-r4 is to render: see `tests/reference/README.md`.
+    #[test]
+    #[ignore = "writes to SCENE_TRACE_OUT"]
+    fn export_for_r4() {
+        let out = std::env::var_os("SCENE_TRACE_OUT").expect("SCENE_TRACE_OUT");
+        for scene in ["gltf-5", "gltf-maps-5"] {
+            let directory = tempfile::tempdir().unwrap();
+            let (store, snapshot) = project(scene, directory.path());
+            let destination = std::path::Path::new(&out).join(scene);
+            export_project(&snapshot, &store, &destination, None, || false).unwrap();
+        }
+    }
 }
 
 fn accumulate(renderer: &mut TraceRenderer, samples: u32) -> Vec<f32> {
@@ -80,6 +315,10 @@ fn the_picture_matches_r4() {
         ("lights-5", 65_536),
         ("coated-5", 65_536),
         ("coated-sky-5", 65_536),
+        ("coated-metal-5", 65_536),
+        ("coated-metal-sky-5", 65_536),
+        ("gltf-5", 65_536),
+        ("gltf-maps-5", 65_536),
     ] {
         if !scene.starts_with(&only) {
             continue;
@@ -107,6 +346,19 @@ fn the_picture_matches_r4() {
                         "{scene} block {index} channel {channel}: {a} is not {e}"
                     ));
                 }
+            }
+        }
+        if std::env::var_os("SCENE_TRACE_MAP").is_some() {
+            for channel in 0..3 {
+                for row in actual.chunks(8).zip(expected.chunks(8)) {
+                    let off = row
+                        .0
+                        .iter()
+                        .zip(row.1)
+                        .map(|(a, e)| format!("{:6.2}", 100. * (a[channel] / e[channel] - 1.)));
+                    println!("{}", off.collect::<String>());
+                }
+                println!();
             }
         }
         println!("{scene}: at most {:.2}% off", worst * 100.);

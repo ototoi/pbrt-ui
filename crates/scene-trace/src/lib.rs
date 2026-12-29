@@ -827,6 +827,8 @@ fn trace_pipeline(
             ("USES_TEXTURES", f64::from(uses.textures)),
             ("USES_LIGHTS", f64::from(uses.lights)),
             ("USES_COATS", f64::from(uses.coats)),
+            ("USES_METAL_COATS", f64::from(uses.metal_coats)),
+            ("USES_GLTF", f64::from(uses.gltf)),
             ("REUSES", f64::from(reuses)),
         ];
         let label = "scene-trace-paths";
@@ -853,6 +855,7 @@ fn gpu_draws(draws: &[Draw], meshes: &[MeshRange]) -> Vec<GpuDraw> {
                 flags: flag(1, emission.is_some())
                     | flag(2, emission.is_some_and(|e| e.two_sided))
                     | flag(4, emission.is_some_and(|e| e.per_triangle))
+                    | flag(64, draw.glows)
                     | flag(8, draw.interface)
                     | flag(16, mesh.has_uv)
                     | flag(32, draw.alpha == Alpha::Hidden),

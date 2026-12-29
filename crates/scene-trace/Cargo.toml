@@ -17,6 +17,9 @@ half = "2.7.1"
 
 [dev-dependencies]
 scene-parse = { workspace = true }
+# For the materials that render gets for a glTF one.
+pbrt-io = { workspace = true }
+project = { workspace = true }
 # Only to compare images: the library must not depend on scene-view.
 scene-view = { path = "../scene-view" }
 naga = { version = "31", features = ["wgsl-in"] }

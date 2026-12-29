@@ -1,0 +1,26 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "coated-metal-sky-5.exr"
+Sampler "zsobol" "integer pixelsamples" 65536
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+Rotate -90 1 0 0
+Rotate 25 0 0 1
+LightSource "infinite" "string filename" "sky.exr" "float scale" .8
+AttributeEnd
+Texture "tiles" "spectrum" "imagemap" "string filename" "tiles.png" "float uscale" 3 "float udelta" .25 "float vscale" 3
+Texture "blend" "float" "imagemap" "string filename" "blend.png" "string encoding" "linear"
+Texture "thick" "float" "scale" "texture tex" "blend" "float scale" .5
+Texture "rough" "float" "scale" "texture tex" "blend" "float scale" .4
+Material "coatedconductor" "texture reflectance" "tiles" "float interface.roughness" .2 "texture conductor.roughness" "rough" "bool remaproughness" false
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 1 0 1 1 0 -1 -1 0 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "coatedconductor" "rgb reflectance" [.7 .5 .4] "float interface.roughness" 0 "float conductor.roughness" .4 "string normalmap" "domes.png"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "coatedconductor" "rgb reflectance" [.63 .3 .25]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1]
+MakeNamedMaterial "c" "string type" "coatedconductor" "float conductor.roughness" .3 "float interface.roughness" .1
+MakeNamedMaterial "m" "string type" "conductor" "float roughness" .3
+Material "mix" "string materials" ["c" "m"] "float amount" .3
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1]

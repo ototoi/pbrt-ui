@@ -9,6 +9,7 @@ const KIND_CONDUCTOR = 1u;
 const KIND_DIELECTRIC = 2u;
 const KIND_THIN = 3u;
 const KIND_COATED = 5u;
+const KIND_COATED_METAL = 6u;
 
 struct Bsdf {
     kind: u32,
@@ -20,6 +21,9 @@ struct Bsdf {
     a: vec4<f32>,
     b: vec4<f32>,
 }
+// Under the coat of the surface at hand. Not in `Bsdf`, whose size costs every
+// path time.
+var<private> metal_below: Bsdf;
 struct BsdfValue {
     f: vec4<f32>,
     pdf: f32,
@@ -42,6 +46,11 @@ fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
         case KIND_DIFFUSE, KIND_COATED: { return false; }
         case KIND_THIN: { return true; }
+        // Light only leaves by mirroring.
+        case KIND_COATED_METAL: {
+            return (b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3)
+                && max(metal_below.alpha.x, metal_below.alpha.y) < 1e-3;
+        }
         case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }
     }

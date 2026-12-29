@@ -8,9 +8,10 @@ const CONDUCTOR: u32 = 1;
 const DIELECTRIC: u32 = 2;
 const THIN: u32 = 3;
 const COATED: u32 = 5;
+const COATED_METAL: u32 = 6;
 
 const MAIN: &str = r#"
-struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, pad: f32 }
+struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, base: f32 }
 struct Sums {
     // Samples, reflected ones, and those unlike their own evaluation.
     samples: f32, reflected: f32, wrong: f32,
@@ -40,7 +41,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     state = vec4(id.xy, 7u, 0u);
     let c = test_case;
     var b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b));
-    if USES_COATS { b.b.y = 10.0; }
+    // The metal below has the eta and k of `a` and 2, and its alpha is `base`.
+    if USES_COATS {
+        b.b.y = 10.0;
+        metal_below = Bsdf(KIND_CONDUCTOR, 1.0, vec2(c.base), vec4(c.a), vec4(2.0));
+    }
     let sine = sqrt(1.0 - c.cosine * c.cosine);
     let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
     var out: Sums;
@@ -88,7 +93,7 @@ struct Case {
     a: f32,
     b: f32,
     cosine: f32,
-    pad: f32,
+    base: f32,
 }
 
 /// Means over all samples, except `eta` and `bend`.
@@ -116,7 +121,7 @@ fn case(kind: u32, eta: f32, alpha: [f32; 2], cosine: f32) -> Case {
         a,
         b,
         cosine,
-        pad: 0.,
+        base: 0.,
     }
 }
 
@@ -164,7 +169,10 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
         "bsdf-test",
         &source,
         None,
-        &[("USES_COATS", f64::from(coats))],
+        &[
+            ("USES_COATS", f64::from(coats)),
+            ("USES_METAL_COATS", f64::from(coats)),
+        ],
     )
     .unwrap();
     (gpu, pipeline)
@@ -283,6 +291,37 @@ fn a_coat_samples_what_it_evaluates() {
             );
             assert!((0.1..1.).contains(&means.albedo), "{case:?}: {means:?}");
             assert!((0.2..1.8).contains(&means.density), "{case:?}: {means:?}");
+        }
+    }
+}
+
+/// Both sides smooth is a mirror, which the evaluation leaves out.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_coated_metal_samples_what_it_evaluates() {
+    let (gpu, pipeline) = setup(true);
+    for (alpha, base) in [(0., 0.), (0., 0.3), (0.3, 0.), (0.3, 0.3), (0.1, 0.6)] {
+        for cosine in [0.9, 0.3, -0.6] {
+            let mut case = case(COATED_METAL, 1.5, [alpha; 2], cosine);
+            (case.a, case.b, case.base) = (0.2, 0.01, base);
+            let means = measure(&gpu, &pipeline, case);
+            println!("{case:?}: {means:?}");
+            assert!((0.3..1.).contains(&means.albedo), "{case:?}: {means:?}");
+            if (alpha, base) == (0., 0.) {
+                assert_eq!(means.integral, 0., "{means:?}");
+                continue;
+            }
+            let specular = if alpha == 0. {
+                f64::from(fresnel(cosine.abs(), 1.5))
+            } else {
+                0.
+            };
+            let scattered = means.albedo - specular;
+            let tolerance = if alpha == 0. { 0.02 } else { 0.12 };
+            assert!(
+                (means.integral / scattered - 1.).abs() < tolerance,
+                "{case:?}: {means:?}"
+            );
         }
     }
 }

@@ -342,6 +342,8 @@ pub(crate) struct SequenceOverrides {
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub preview: bool,
+    /// Of a preview: glTF materials also carry what render writes for them.
+    pub traced: bool,
     pub dialect: crate::Dialect,
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
@@ -612,7 +614,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 material,
                 &base,
                 &occupied,
-                self.channels,
+                Some(self.channels),
                 self.dialect,
             )
             .3
@@ -1057,18 +1059,22 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         .map(|name| name.to_ascii_lowercase())
                         .collect();
                     let declarations = if self.preview {
-                        crate::gltf_export::preview_declarations(
+                        let mut declarations = crate::gltf_export::preview_declarations(
                             r,
                             &self.resource_name(r.id),
                             &occupied,
                         )
-                        .0
+                        .0;
+                        if self.traced {
+                            crate::gltf_export::add_traced(r, &occupied, &mut declarations);
+                        }
+                        declarations
                     } else {
                         crate::gltf_export::declarations(
                             r,
                             &self.resource_name(r.id),
                             &occupied,
-                            self.channels,
+                            Some(self.channels),
                             self.dialect,
                         )
                         .0
@@ -1744,7 +1750,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             r,
                             &self.resource_name(r.id),
                             &occupied,
-                            self.channels,
+                            Some(self.channels),
                             self.dialect,
                         )
                         .2
@@ -2312,6 +2318,7 @@ mod tests {
             );
             let emitter = Emitter {
                 preview: false,
+                traced: false,
                 dialect: crate::Dialect::PbrtR4,
                 snapshot: None,
                 view,

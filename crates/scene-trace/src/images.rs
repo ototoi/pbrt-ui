@@ -14,6 +14,10 @@ use wgpu::TextureFormat;
 pub(crate) enum Use {
     Color,
     Float,
+    /// One of the four, as a number.
+    Channel(u8),
+    /// 1 where the alpha is at least this many ten-thousandths, else 0.
+    Mask(u16),
     Normal,
 }
 
@@ -209,7 +213,7 @@ impl<'a> Images<'a> {
                     Image::plain(match source.usage {
                         Use::Normal => [128, 128, 255, 255],
                         // As alpha, it keeps the shape.
-                        Use::Float => [255; 4],
+                        Use::Float | Use::Channel(_) | Use::Mask(_) => [255; 4],
                         Use::Color => [128; 4],
                     })
                 })
@@ -279,6 +283,10 @@ impl Source<'_> {
                 let value = match self.usage {
                     Use::Float if transparent => [a; 4],
                     Use::Float => [(r + g + b) / 3.; 4],
+                    Use::Channel(channel) => [[r, g, b, a][usize::from(channel)]; 4],
+                    Use::Mask(least) => {
+                        [f32::from(u8::from(pixel.0[3] >= f32::from(least) / 10_000.)); 4]
+                    }
                     _ => [r, g, b, 1.],
                 };
                 // What a half float holds.
@@ -401,8 +409,9 @@ fn format(color: ColorType, encoding: Encoding, usage: Use) -> TextureFormat {
         (Use::Color, Encoding::Srgb) if bytes => TextureFormat::Rgba8UnormSrgb,
         (Use::Color, Encoding::Linear) if bytes => TextureFormat::Rgba8Unorm,
         (Use::Normal, _) if bytes => TextureFormat::Rgba8Unorm,
-        (Use::Float, Encoding::Linear) if bytes => TextureFormat::R8Unorm,
-        (Use::Float, _) => TextureFormat::R16Float,
+        (Use::Mask(_), _) => TextureFormat::R8Unorm,
+        (Use::Float | Use::Channel(_), Encoding::Linear) if bytes => TextureFormat::R8Unorm,
+        (Use::Float | Use::Channel(_), _) => TextureFormat::R16Float,
         _ => TextureFormat::Rgba16Float,
     }
 }
@@ -557,6 +566,30 @@ mod tests {
         for (a, e) in actual.iter().zip(expected) {
             let near = (a - e).abs() < 1. / 255.;
             assert!(near, "{what}: {actual:?} is not {expected:?}");
+        }
+    }
+
+    #[test]
+    fn channels_and_masks_become_numbers() {
+        let picture =
+            image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 40, 50, 60, 70, 128]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        picture.write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let blobs = Blobs::from([("p", &png[..])]);
+        let mut images = Images::new(&blobs, crate::scene::tests::ROOM.images);
+        for (usage, texels) in [
+            (Use::Channel(1), [20, 60]),
+            (Use::Channel(3), [40, 128]),
+            // 128 is 0.50196.
+            (Use::Mask(5019), [0, 255]),
+            (Use::Mask(5020), [0, 0]),
+            (Use::Mask(0), [255, 255]),
+        ] {
+            let index = images.add("p", Encoding::Linear, usage).unwrap() as usize;
+            let image = images.sources[index].decode(4096).unwrap();
+            assert_eq!(image.format, TextureFormat::R8Unorm, "{usage:?}");
+            assert_eq!(image.texels, texels, "{usage:?}");
         }
     }
 

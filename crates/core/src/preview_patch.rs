@@ -57,9 +57,16 @@ impl Shown {
             let mut preview = if groups.roots.is_empty() {
                 ResolvedPreview::default()
             } else {
-                let program =
-                    pbrt_io::program_from_scopes(snapshot, store, assets, &groups.roots, || false)
-                        .ok()?;
+                let traced = self.base.normal_maps;
+                let program = pbrt_io::program_from_scopes(
+                    snapshot,
+                    store,
+                    assets,
+                    &groups.roots,
+                    traced,
+                    || false,
+                )
+                .ok()?;
                 let origins = program.origins.clone();
                 let mut preview = scene_parse::resolve_preview(
                     program,
