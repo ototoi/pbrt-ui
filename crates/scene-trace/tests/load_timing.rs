@@ -2,7 +2,7 @@
 //!
 //! `SCENE_TRACE_SCENE=/path/to/scene.pbrt cargo test --release -p scene-trace
 //! --test load_timing -- --ignored --nocapture`
-use scene_trace::{FrameKind, TraceRenderer};
+use scene_trace::{FrameKind, Model, TraceRenderer};
 use std::time::Instant;
 
 fn timed<T>(label: &str, work: impl FnOnce() -> T) -> T {
@@ -162,5 +162,73 @@ fn error_while_moving() {
             mean(&rgb),
             mean(&truth)
         );
+    }
+}
+
+/// How far few samples are from many, with and without the denoiser, and how
+/// long a frame takes from the camera to its bytes. Writes the pictures to
+/// `SCENE_TRACE_OUT` when that is set.
+#[test]
+#[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
+fn denoised_error_and_time() {
+    let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let camera = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {
+        protocol::view::framing_camera(scene.manifest.bounds.as_ref(), 16. / 9.)
+    });
+    let kinds = [
+        ("raw", FrameKind::Raw),
+        ("small", FrameKind::Denoised(Model::Small)),
+        ("standard", FrameKind::Denoised(Model::Standard)),
+    ];
+    for size in [[640, 360], [1280, 720], [1920, 1080]] {
+        renderer.set_view(&camera, size).unwrap();
+        for (name, kind) in kinds {
+            let mut times: Vec<_> = (0..9)
+                .map(|_| {
+                    renderer.restart();
+                    let started = Instant::now();
+                    renderer.step_moving().unwrap();
+                    let traced = started.elapsed().as_secs_f64() * 1e3;
+                    renderer.frame(kind).unwrap();
+                    (started.elapsed().as_secs_f64() * 1e3, traced)
+                })
+                .collect();
+            times.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (whole, traced) = times[4];
+            println!("{size:?} {name}: {whole:.1} ms, {traced:.1} of them to trace");
+        }
+    }
+    let size = [1280, 720];
+    renderer.set_view(&camera, size).unwrap();
+    let mut pictures = Vec::new();
+    let mut samples = 0;
+    for wanted in [1, 4, 16] {
+        while samples < wanted {
+            samples = renderer.step().unwrap().samples;
+        }
+        for (name, kind) in kinds {
+            let picture = renderer.frame(kind).unwrap().rgba;
+            pictures.push((format!("{wanted}spp-{name}"), picture));
+        }
+    }
+    let started = Instant::now();
+    while started.elapsed().as_secs() < 25 {
+        samples = renderer.step().unwrap().samples;
+    }
+    let answer = renderer.frame(FrameKind::Raw).unwrap().rgba;
+    for (name, picture) in &pictures {
+        let square = |(a, b): (&u8, &u8)| (f64::from(*a) - f64::from(*b)).powi(2);
+        let sum: f64 = picture.iter().zip(&answer).map(square).sum();
+        println!("{name}: {:.2} off", (sum / answer.len() as f64).sqrt());
+    }
+    pictures.push((format!("{samples}spp-raw"), answer));
+    if let Ok(directory) = std::env::var("SCENE_TRACE_OUT") {
+        for (name, picture) in pictures {
+            let path = format!("{directory}/{name}.png");
+            image::save_buffer(path, &picture, size[0], size[1], image::ColorType::Rgba8).unwrap();
+        }
     }
 }

@@ -192,7 +192,7 @@ fn capture_takes_a_known_mode_and_a_number_of_samples() {
         error["error"]["message"].as_str().unwrap().to_owned()
     };
     // Valid options get as far as asking for a host.
-    let valid = message(&["--mode", "path_trace", "--samples", "16"]);
+    let valid = message(&["--mode", "path_trace", "--samples", "16", "--no-denoise"]);
     assert!(valid.contains("--endpoint"), "{valid}");
     let samples = message(&["--samples", "many"]);
     assert!(samples.contains("invalid samples"), "{samples}");

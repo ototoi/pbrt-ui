@@ -44,6 +44,7 @@ actions!(
         WireframeMode,
         LitMode,
         PathTraceMode,
+        ToggleDenoise,
         PreviewClippingDialog,
         UnsavedSave,
         UnsavedDiscard,
@@ -258,6 +259,8 @@ pub struct MenuState {
     pub lit_renderer: bool,
     /// This machine can show Path Trace.
     pub path_trace: bool,
+    /// Path Trace shows its picture without the noise.
+    pub denoise: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,6 +302,7 @@ impl MenuState {
             animation_timeline_selected: false,
             lit_renderer: false,
             path_trace: true,
+            denoise: true,
         }
     }
 
@@ -398,6 +402,10 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
         MenuItem::action("Lit", LitMode).checked(state.mode == DisplayMode::Lit),
         MenuItem::action("Path Trace", PathTraceMode)
             .checked(state.mode == DisplayMode::PathTrace)
+            .disabled(!state.path_trace),
+        MenuItem::separator(),
+        MenuItem::action("Denoise Path Trace", ToggleDenoise)
+            .checked(state.denoise)
             .disabled(!state.path_trace),
     ]);
     let recent = Menu::new("Open Recent").items(if state.recent.is_empty() {
@@ -1028,6 +1036,13 @@ mod tests {
         assert_eq!(labels, ["Default", "Animation", "Render"]);
     }
 
+    fn action_name(item: &MenuItem) -> Option<String> {
+        match item {
+            MenuItem::Action { name, .. } => Some(name.to_string()),
+            _ => None,
+        }
+    }
+
     #[test]
     fn menus_check_the_current_display_mode() {
         let mut state = state(&project_document(false));
@@ -1042,8 +1057,11 @@ mod tests {
                 _ => None,
             })
             .expect("the display-mode submenu");
-        let checked = modes.items.iter().filter(|item| item.is_checked()).count();
-        assert_eq!(checked, 1);
+        let checked = |menu: &gpui_kit::Menu| -> Vec<_> {
+            let checked = menu.items.iter().filter(|item| item.is_checked());
+            checked.filter_map(action_name).collect()
+        };
+        assert_eq!(checked(modes), ["Wireframe", "Denoise Path Trace"]);
         assert!(matches!(
             &modes.items[2],
             MenuItem::Action { name, .. } if name == "Wireframe"

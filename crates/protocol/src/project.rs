@@ -256,6 +256,9 @@ pub struct CaptureProjectParams {
     /// takes `DEFAULT_CAPTURE_SAMPLES`.
     #[serde(default)]
     pub samples: Option<u32>,
+    /// Remove the noise in `path_trace` mode; None does.
+    #[serde(default)]
+    pub denoise: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -301,7 +301,7 @@ impl Source<'_> {
             TextureFormat::R16Float => values.iter().step_by(4).flat_map(|v| half(*v)).collect(),
             TextureFormat::Rgba8Unorm => values.into_iter().map(byte).collect(),
             // Alpha is 1 in either encoding.
-            TextureFormat::Rgba8UnormSrgb => values.into_iter().map(crate::srgb_byte).collect(),
+            TextureFormat::Rgba8UnormSrgb => values.into_iter().map(srgb_byte).collect(),
             _ => values.into_iter().flat_map(half).collect(),
         };
         Ok(Image {
@@ -469,6 +469,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
 
 fn unreadable(error: image::ImageError) -> String {
     format!("its image could not be read ({error})")
+}
+
+fn srgb_byte(linear: f32) -> u8 {
+    let v = linear.clamp(0., 1.);
+    let encoded = if v <= 0.0031308 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1. / 2.4) - 0.055
+    };
+    (encoded * 255.).round() as u8
 }
 
 #[cfg(test)]

@@ -261,6 +261,9 @@ pub(super) fn execute(
                     .samples
                     .unwrap_or(protocol::jobs::DEFAULT_CAPTURE_SAMPLES)
             });
+            let denoise = options
+                .path_trace()
+                .then(|| options.denoise.unwrap_or(true));
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -276,6 +279,7 @@ pub(super) fn execute(
                 debug_ao: options.debug_ao,
                 supersample: options.supersample,
                 samples,
+                denoise,
                 time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
@@ -319,6 +323,9 @@ pub(super) fn execute(
             let mut metadata = json!({"kind":"project_capture","project":project,"camera":spec.camera,"size":spec.size,"mode":spec.mode,"debug_albedo":spec.debug_albedo,"debug_ao":spec.debug_ao,"time":spec.time,"unsupported":unsupported});
             if let Some(samples) = samples {
                 metadata["samples"] = json!(samples);
+            }
+            if let Some(denoise) = denoise {
+                metadata["denoise"] = json!(denoise);
             }
             let result = artifact(&output, "image/png", metadata)?;
             let id = result.artifact_id;
@@ -444,6 +451,7 @@ pub(super) fn draw_lit_frame(
         debug_ao: false,
         supersample: lit.supersample,
         samples: None,
+        denoise: None,
         time: 0.0,
         frame_key: protocol::view::FrameKey {
             scene_id: lit.project.project_id,

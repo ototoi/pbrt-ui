@@ -1915,6 +1915,7 @@ impl Session {
                                     }
                                 }
                                 Update::Mode(mode) => this.preview_mode = mode,
+                                Update::Denoise(on) => this.denoise = on,
                                 Update::PathTraceUnavailable(reason) => {
                                     this.path_trace_unavailable = Some(reason);
                                 }
@@ -3116,6 +3117,7 @@ impl Session {
             preview_error: None,
             gizmo_reset: false,
             preview_mode: DisplayMode::Solid,
+            denoise: true,
             project: super::document::empty_project_state(),
             animation_state: None,
             animation_dropped_frames: 0,

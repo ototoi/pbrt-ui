@@ -148,6 +148,8 @@ struct Session {
     /// an uncommitted move never stays on screen.
     gizmo_reset: bool,
     preview_mode: DisplayMode,
+    /// Path Trace shows its picture without the noise.
+    denoise: bool,
     project: ProjectState,
     /// Shared, so that panels can hold it without copying a large scene.
     project_tree: Arc<serde_json::Value>,

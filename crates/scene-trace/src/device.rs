@@ -16,9 +16,20 @@ impl Gpu {
     }
 
     fn open(adapter: &wgpu::Adapter) -> Result<Self, String> {
+        // Only makes the denoiser faster.
+        let half_floats = adapter.features() & wgpu::Features::SHADER_F16;
+        Self::open_with(adapter, FEATURES | half_floats)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_f16() -> Result<Self, String> {
+        Self::open_with(&find_adapter()?, FEATURES)
+    }
+
+    fn open_with(adapter: &wgpu::Adapter, features: wgpu::Features) -> Result<Self, String> {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("scene-trace"),
-            required_features: FEATURES,
+            required_features: features,
             required_limits: adapter.limits(),
             // SAFETY: ray queries are experimental in wgpu; every BLAS
             // and TLAS is built from validated input before it is traced.

@@ -277,7 +277,7 @@ impl ViewerCamera {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreviewFrame {
     pub width: u32,
     pub height: u32,

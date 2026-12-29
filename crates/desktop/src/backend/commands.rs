@@ -105,6 +105,10 @@ impl Display {
                     self.view_due = Some(Instant::now() + Duration::from_millis(300));
                     Ok(())
                 }
+                Command::Denoise(on) => {
+                    self.set_denoise(on);
+                    Ok(())
+                }
                 Command::Overlays(visible) => {
                     if self.overlays_visible != visible {
                         self.overlays_visible = visible;

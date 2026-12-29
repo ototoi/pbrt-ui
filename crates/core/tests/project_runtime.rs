@@ -8910,6 +8910,7 @@ for line in sys.stdin:
         continue
     blobs = json.load(open(spec['geometry_path']))['blobs']
     seen = {'mode': spec['mode'], 'samples': spec.get('samples'),
+            'denoise': spec.get('denoise'),
             'normal_maps': sum(name.startswith('normalmap/') for name in blobs)}
     open(request['output'], 'w').write(json.dumps(seen))
     open(request['output'][:-3] + 'pick', 'wb').write(bytes(4 * spec['size'][0] * spec['size'][1]))
@@ -8967,18 +8968,23 @@ for line in sys.stdin:
 
     // A raster capture first: its prepared scene has no normal maps to reuse.
     let (raster, _) = seen(&finished(json!({"mode":"lit"})));
-    assert_eq!(raster, json!({"mode":"lit","samples":null,"normal_maps":0}));
-    let job = finished(json!({"mode":"path_trace","samples":5}));
+    assert_eq!(
+        raster,
+        json!({"mode":"lit","samples":null,"denoise":null,"normal_maps":0})
+    );
+    let job = finished(json!({"mode":"path_trace","samples":5,"denoise":false}));
     let (traced, metadata) = seen(&job);
     assert_eq!(
         traced,
-        json!({"mode":"path_trace","samples":5,"normal_maps":1})
+        json!({"mode":"path_trace","samples":5,"denoise":false,"normal_maps":1})
     );
     assert_eq!(metadata["samples"], 5);
+    assert_eq!(metadata["denoise"], false);
     assert_eq!(job["result"]["view"]["mode"], "path_trace");
     assert_eq!(job["result"]["trace_notes"][0]["message"], "hair");
     let (default, _) = seen(&finished(json!({"mode":"path_trace"})));
     assert_eq!(default["samples"], 64);
+    assert_eq!(default["denoise"], true);
 
     let failed = finished(json!({"mode":"path_trace","samples":13}));
     assert_eq!(failed["state"], "failed", "{failed}");
@@ -9000,6 +9006,7 @@ for line in sys.stdin:
 
     for refused in [
         json!({"samples":5}),
+        json!({"denoise":true}),
         json!({"mode":"path_trace","samples":0}),
         json!({"mode":"path_trace","samples":65537}),
         json!({"mode":"path_trace","supersample":2}),

@@ -1859,6 +1859,59 @@ fn red_shapes_are_red_in_lit_and_path_trace() {
 }
 
 #[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn the_denoiser_is_switched_without_losing_samples() {
+    let (_temp, host, reference) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 30\nWorldBegin\n\
+         LightSource \"infinite\"\nMaterial \"diffuse\" \"rgb reflectance\" [0.8 0.8 0.8]\n\
+         Shape \"sphere\"\nTranslate 0 -1 0 Scale 1 .1 1 Shape \"sphere\" \"float radius\" 3\n",
+    );
+    let core = host.handle();
+    let scene = request(&core, Method::ProjectGetState, json!({})).unwrap()["active_scene"].clone();
+    let key = project_preview_key(&reference, &scene);
+    let backend = Backend::start(core, None);
+    backend
+        .commands
+        .send(Command::Mode(DisplayMode::PathTrace))
+        .unwrap();
+    // The next frame with fewer than all samples, so that they go on.
+    let next = |least: u32| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "no frame");
+            if let Some(update) = backend.take_frame(&key) {
+                backend.frame_painted(update.id);
+                if update.samples.is_some_and(|samples| samples >= least) {
+                    return update;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // How much neighboring pixels of a shape differ.
+    let noise = |update: &FrameUpdate| {
+        let (pixels, picks) = (update.frame.rgba.as_chunks::<4>().0, &update.frame.pick_ids);
+        let pairs = pixels.windows(2).zip(picks.windows(2));
+        let inside = pairs.filter(|(_, pick)| pick[0] != 0 && pick[0] == pick[1]);
+        inside
+            .map(|(p, _)| u64::from(p[0][1].abs_diff(p[1][1])))
+            .sum::<u64>()
+    };
+    let clean = next(2);
+    backend.commands.send(Command::Denoise(false)).unwrap();
+    let before = clean.samples.unwrap();
+    let raw = loop {
+        let update = next(before);
+        if noise(&update) > 2 * noise(&clean) {
+            break update;
+        }
+    };
+    backend.commands.send(Command::Denoise(true)).unwrap();
+    let samples = raw.samples.unwrap();
+    while 2 * noise(&next(samples)) > noise(&raw) {}
+}
+
+#[test]
 #[ignore = "requires a GPU adapter"]
 fn native_viewport_picks_nodes_rejects_old_frames_and_preserves_selection_after_edit() {
     fn frame(backend: &Backend, key: &str) -> FrameUpdate {

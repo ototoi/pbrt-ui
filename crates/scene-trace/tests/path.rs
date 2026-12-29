@@ -1,6 +1,6 @@
 //! GPU: accumulated paths against closed-form answers.
 use protocol::view::{Camera, Projection};
-use scene_trace::{FrameKind, TraceRenderer};
+use scene_trace::{FrameKind, Model, TraceRenderer};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -1216,4 +1216,66 @@ fn reuse_ends_with_the_scene() {
     assert_grey([actual; 3], 0.5, 0.01, "after many lights");
     renderer.restart();
     assert_eq!(still, traced(&mut renderer, 4));
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn denoised_pictures_are_closer_to_the_answer() {
+    let world = format!(
+        "AttributeBegin\nTranslate 0 0 3\n{GLOWING}Scale .3 .3 1\n{QUAD}AttributeEnd\n\
+         Material \"diffuse\" \"rgb reflectance\" [.6 .3 .2]\n{QUAD}\
+         Translate .3 0 .5 Scale .3 .3 .3\n{BOX}"
+    );
+    let scene = load("", &world);
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    // Not a multiple of 16.
+    let view = camera([1.5, 1., 2.5], [0.; 3], 40.);
+    renderer.set_view(&view, [150, 101]).unwrap();
+    let image = |renderer: &mut TraceRenderer, kind| renderer.frame(kind).unwrap().rgba;
+    let error = |a: &[u8], b: &[u8]| {
+        let square = |(a, b): (&u8, &u8)| (f64::from(*a) - f64::from(*b)).powi(2);
+        (a.iter().zip(b).map(square).sum::<f64>() / a.len() as f64).sqrt()
+    };
+
+    renderer.step().unwrap();
+    let radiance = renderer.radiance().unwrap().rgb;
+    let raw = image(&mut renderer, FrameKind::Raw);
+    let small = image(&mut renderer, FrameKind::Denoised(Model::Small));
+    let standard = image(&mut renderer, FrameKind::Denoised(Model::Standard));
+    // It leaves the samples as they were.
+    assert_eq!(renderer.radiance().unwrap().rgb, radiance);
+    assert_eq!(image(&mut renderer, FrameKind::Raw), raw);
+    // As the shader has it, but for rounding.
+    for (shown, linear) in raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(radiance.as_chunks::<3>().0)
+    {
+        for (shown, linear) in shown.iter().zip(linear) {
+            let c = f64::from(linear.clamp(0., 1.));
+            let low = c <= 0.0031308;
+            let srgb = if low {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1. / 2.4) - 0.055
+            };
+            assert!(
+                (f64::from(*shown) - 255. * srgb).abs() < 0.51,
+                "{shown} {linear}"
+            );
+        }
+    }
+
+    for _ in 0..1023 {
+        renderer.step().unwrap();
+    }
+    let answer = image(&mut renderer, FrameKind::Raw);
+    let errors = [&raw, &small, &standard].map(|picture| error(picture, &answer));
+    println!("raw, small, standard: {errors:?}");
+    assert!(
+        errors[1] < 0.35 * errors[0] && errors[2] < 0.35 * errors[0],
+        "{errors:?}"
+    );
 }

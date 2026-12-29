@@ -4,6 +4,7 @@ mod accel;
 #[cfg(test)]
 mod bsdf_tests;
 mod camera;
+mod denoise;
 mod device;
 mod environment;
 mod images;
@@ -14,6 +15,8 @@ mod settings;
 mod spectra;
 mod textures;
 
+pub use denoise::Model;
+use denoise::{Denoiser, FEATURE_BYTES};
 use device::Gpu;
 use images::ImageLimits;
 use lights::Light;
@@ -44,6 +47,9 @@ const TRACE_WGSL: &str = concat!(
     include_str!("trace.wgsl")
 );
 
+const RESOLVE_WGSL: &str = include_str!("resolve.wgsl");
+const SHOW_WGSL: &str = include_str!("show.wgsl");
+
 /// The most textures a scene may have; any GPU with ray queries takes more.
 const MAX_IMAGES: u32 = 4096;
 
@@ -57,6 +63,8 @@ pub enum FrameKind {
     Albedo,
     /// The paths accumulated so far, without a denoiser.
     Raw,
+    /// The same without its noise, and with what was hidden in it guessed.
+    Denoised(Model),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +133,15 @@ struct TraceParams {
     eye_moved: [f32; 4],
 }
 
+/// `Params` in resolve.wgsl and show.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ShowParams {
+    size: [u32; 2],
+    film_scale: f32,
+    pad: u32,
+}
+
 /// `Reservoir` in reuse.wgsl.
 const RESERVOIR_BYTES: u64 = 48;
 
@@ -146,6 +163,10 @@ struct Placed {
 /// The image being accumulated.
 struct Accumulation {
     pixels: wgpu::Buffer,
+    /// What the denoiser wants to know about the surfaces.
+    features: wgpu::Buffer,
+    /// The picture to show, in linear sRGB.
+    shown: wgpu::Buffer,
     /// 0 means `pixels` holds nothing of this view yet.
     samples: u32,
 }
@@ -180,6 +201,9 @@ struct Scene {
 pub struct TraceRenderer {
     gpu: Gpu,
     primary: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+    show: wgpu::ComputePipeline,
+    denoiser: Denoiser,
     trace_layout: wgpu::PipelineLayout,
     /// Made when a scene first needs it; the second key is whether it takes
     /// over the light samples of the frame before.
@@ -240,10 +264,13 @@ impl TraceRenderer {
         let label = "scene-trace-primary";
         let primary_layout = pipeline_layout(label, &[input, input, input, output])?;
         let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
-        let mut buffers = [input; 13];
-        // The image and the new reservoirs.
+        let resolve = pipeline(&gpu, "scene-trace-resolve", RESOLVE_WGSL, None, &[])?;
+        let show = pipeline(&gpu, "scene-trace-show", SHOW_WGSL, None, &[])?;
+        let mut buffers = [input; 14];
+        // The image, the new reservoirs and the features.
         buffers[7] = output;
         buffers[12] = output;
+        buffers[13] = output;
         let trace_layout = pipeline_layout("scene-trace-paths", &buffers)?;
         let rgb_table = gpu.checked(|| {
             let usage = wgpu::BufferUsages::STORAGE;
@@ -260,6 +287,9 @@ impl TraceRenderer {
         Ok(Self {
             gpu,
             primary,
+            resolve,
+            show,
+            denoiser: Denoiser::default(),
             trace_layout,
             trace: BTreeMap::new(),
             no_reservoirs,
@@ -444,12 +474,21 @@ impl TraceRenderer {
         place(gpu, scene, eye)?;
         let placed = scene.placed.as_ref().expect("placed above");
         let size = u64::from(view.size[0]) * u64::from(view.size[1]) * 16;
-        let accumulation = match self.accumulation.take() {
-            Some(old) if old.pixels.size() == size => old,
-            _ => Accumulation {
-                pixels: gpu.checked(|| Ok(output(gpu, "scene-trace-accumulation", size)))?,
-                samples: 0,
-            },
+        // Free the old one before making the new.
+        let old = self.accumulation.take();
+        let accumulation = match old.filter(|old| old.pixels.size() == size) {
+            Some(old) => old,
+            None => {
+                self.denoiser.forget_size();
+                gpu.checked(|| {
+                    Ok(Accumulation {
+                        pixels: output(gpu, "scene-trace-accumulation", size),
+                        features: output(gpu, "scene-trace-features", size / 16 * FEATURE_BYTES),
+                        shown: output(gpu, "scene-trace-shown", size),
+                        samples: 0,
+                    })
+                })?
+            }
         };
         let accumulation = self.accumulation.insert(accumulation);
         trace_pipeline(gpu, &mut self.trace, &self.trace_layout, scene.uses, moving)?;
@@ -534,6 +573,7 @@ impl TraceRenderer {
                         scene.sky_cells.as_entire_binding(),
                         old.as_entire_binding(),
                         new.as_entire_binding(),
+                        accumulation.features.as_entire_binding(),
                     ],
                     Some(&scene.textures),
                 );
@@ -591,31 +631,25 @@ impl TraceRenderer {
     }
 
     pub fn frame(&mut self, kind: FrameKind) -> Result<Frame, String> {
-        if kind == FrameKind::Raw {
-            let radiance = self.radiance()?;
-            // The shapes to pick are the same in every kind.
-            let mut frame = self.frame(FrameKind::Normal)?;
-            let shown = frame.rgba.as_chunks_mut::<4>().0;
-            for (shown, linear) in shown.iter_mut().zip(radiance.rgb.as_chunks::<3>().0) {
-                let [r, g, b] = linear.map(srgb_byte);
-                *shown = [r, g, b, 255];
-            }
-            return Ok(frame);
-        }
         let gpu = &self.gpu;
         let scene = self.scene.as_mut().ok_or("no scene uploaded")?;
         let (eye, mut params) = self.view.ok_or("no view set")?;
+        let accumulation = match kind {
+            FrameKind::Normal | FrameKind::Albedo => None,
+            FrameKind::Raw | FrameKind::Denoised(_) => {
+                let accumulation = self.accumulation.as_ref().filter(|a| a.samples > 0);
+                Some(accumulation.ok_or("nothing has been accumulated")?)
+            }
+        };
         params.kind = (kind == FrameKind::Albedo).into();
         params.interfaces = scene.draws.iter().any(|draw| draw.interface).into();
         place(gpu, scene, eye)?;
         let placed = scene.placed.as_ref().expect("placed above");
         let [width, height] = params.size;
-        let bytes = gpu.checked(|| {
-            let uniform = gpu.buffer(
-                "scene-trace-params",
-                bytemuck::bytes_of(&params),
-                wgpu::BufferUsages::UNIFORM,
-            )?;
+        let uniform =
+            |bytes: &[u8]| gpu.buffer("scene-trace-params", bytes, wgpu::BufferUsages::UNIFORM);
+        let pixels = gpu.checked(|| {
+            let uniform = uniform(bytemuck::bytes_of(&params))?;
             let size = u64::from(width) * u64::from(height) * 8;
             let pixels = output(gpu, "scene-trace-pixels", size);
             let encoder = dispatch(
@@ -632,6 +666,39 @@ impl TraceRenderer {
                 ],
                 Some(&scene.textures),
             );
+            gpu.queue.submit([encoder.finish()]);
+            Ok(pixels)
+        })?;
+        if let Some(Accumulation {
+            pixels: image,
+            features,
+            shown,
+            ..
+        }) = accumulation
+        {
+            let show = ShowParams {
+                size: params.size,
+                film_scale: scene.settings.film_scale,
+                pad: 0,
+            };
+            let run = |pipeline, from: &wgpu::Buffer, to: &wgpu::Buffer| {
+                gpu.checked(|| {
+                    let uniform = uniform(bytemuck::bytes_of(&show))?;
+                    let resources = [&uniform, from, to].map(|b| b.as_entire_binding());
+                    let encoder = dispatch(gpu, pipeline, params.size, &resources, None);
+                    gpu.queue.submit([encoder.finish()]);
+                    Ok(())
+                })
+            };
+            run(&self.resolve, image, shown)?;
+            if let FrameKind::Denoised(model) = kind {
+                self.denoiser
+                    .run(gpu, model, params.size, shown, features)?;
+            }
+            run(&self.show, shown, &pixels)?;
+        }
+        let bytes = gpu.checked(|| {
+            let encoder = gpu.device.create_command_encoder(&Default::default());
             gpu.read(encoder, &pixels)
         })?;
         let mut frame = Frame {
@@ -646,16 +713,6 @@ impl TraceRenderer {
         }
         Ok(frame)
     }
-}
-
-fn srgb_byte(linear: f32) -> u8 {
-    let v = linear.clamp(0., 1.);
-    let encoded = if v <= 0.0031308 {
-        12.92 * v
-    } else {
-        1.055 * v.powf(1. / 2.4) - 0.055
-    };
-    (encoded * 255.).round() as u8
 }
 
 /// A layout with `types` bound in order.
@@ -947,6 +1004,78 @@ fn capacity(limits: &wgpu::Limits) -> Capacity {
 mod tests {
     use super::*;
 
+    /// The mean albedo and normal of the pixel in the middle.
+    fn features(world: &str) -> ([f32; 3], [f32; 3]) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scene.pbrt");
+        std::fs::write(&path, format!("WorldBegin\n{world}")).unwrap();
+        let red = image::RgbImage::from_pixel(1, 1, image::Rgb([230, 124, 89]));
+        red.save(directory.path().join("red.png")).unwrap();
+        let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+        let mut renderer = TraceRenderer::new().unwrap();
+        renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+        let camera = protocol::view::Camera {
+            eye: [0., 0., 5.],
+            target: [0.; 3],
+            up: [0., 1., 0.],
+            projection: protocol::view::Projection::Perspective,
+            fov_y_degrees: 5.,
+            near: 0.01,
+            far: 100.,
+            mirror: false,
+        };
+        renderer.set_view(&camera, [8, 8]).unwrap();
+        renderer.step().unwrap();
+        renderer.step_moving().unwrap();
+        let accumulation = renderer.accumulation.as_ref().unwrap();
+        let encoder = renderer
+            .gpu
+            .device
+            .create_command_encoder(&Default::default());
+        let bytes = renderer.gpu.read(encoder, &accumulation.features).unwrap();
+        let pixel: [f32; 8] = bytemuck::pod_read_unaligned(&bytes[36 * 32..][..32]);
+        assert_eq!(pixel[3], 2.);
+        let mean = |from: usize| std::array::from_fn(|i| pixel[from + i] / 2.);
+        (mean(0), mean(4))
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan adapter with ray query"]
+    fn features_are_those_of_the_first_rough_surface() {
+        let quad = |z: f32| {
+            format!(
+                "Shape \"trianglemesh\" \"point3 P\" [-9 -9 {z} 9 -9 {z} 9 9 {z} -9 9 {z}] \
+                 \"integer indices\" [0 1 2 0 2 3]\n"
+            )
+        };
+        let red = "Material \"diffuse\" \"rgb reflectance\" [.8 .2 .1]\n";
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3);
+        let check = |world: &str, albedo, normal| {
+            let (a, n) = features(world);
+            assert!(near(a, albedo) && near(n, normal), "{world}: {a:?} {n:?}");
+        };
+        let wall = format!("{red}{}", quad(0.));
+        let (color, up) = ([0.8, 0.2, 0.1], [0., 0., 1.]);
+        check(&wall, color, up);
+        let textured = format!(
+            "Texture \"t\" \"spectrum\" \"imagemap\" \"string filename\" \"red.png\"\n\
+             Material \"diffuse\" \"texture reflectance\" \"t\"\n{}",
+            quad(0.)
+        );
+        // sRGB 230, 124 and 89.
+        check(&textured, [0.7913, 0.2016, 0.0999], up);
+        // Smooth surfaces show others; alone they count themselves.
+        let pane = format!(
+            "Material \"thindielectric\" \"float eta\" 1.0\n{}",
+            quad(1.)
+        );
+        check(&format!("{wall}{pane}"), color, up);
+        check(&pane, [1.; 3], up);
+        // Behind the eye: a light, to have one.
+        let light = "LightSource \"point\"\n";
+        check(&format!("{light}{red}{}", quad(9.)), [0.; 3], [0.; 3]);
+    }
+
     #[test]
     fn shaders_validate_and_match_the_rust_layout() {
         let sizes = |source: &str| {
@@ -976,6 +1105,7 @@ mod tests {
         let sizes = sizes(TRACE_WGSL);
         assert_eq!(sizes["Params"], std::mem::size_of::<TraceParams>());
         assert_eq!(sizes["Reservoir"], RESERVOIR_BYTES as usize);
+        assert_eq!(sizes["Features"], FEATURE_BYTES as usize);
         let material = std::mem::size_of::<materials::Material>();
         assert_eq!(sizes["Material"], material);
         let light = std::mem::size_of::<lights::LightTriangle>();

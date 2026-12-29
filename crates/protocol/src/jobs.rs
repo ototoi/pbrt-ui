@@ -142,6 +142,9 @@ pub struct CaptureSpec {
     /// `DEFAULT_CAPTURE_SAMPLES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<u32>,
+    /// Remove the noise of a `path_trace` capture; None does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<bool>,
 }
 fn one() -> u32 {
     1

@@ -61,6 +61,7 @@ pub struct StatusBar {
     pub mode: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn status_bar(
     document: &DocumentState,
     scene: Option<&str>,
@@ -69,6 +70,7 @@ pub fn status_bar(
     warnings: usize,
     mode: DisplayMode,
     samples: Option<u32>,
+    denoised: bool,
 ) -> StatusBar {
     StatusBar {
         badge: match document {
@@ -83,9 +85,10 @@ pub fn status_bar(
         warnings,
         mode: match samples.filter(|_| mode == DisplayMode::PathTrace) {
             Some(samples) => format!(
-                "{} {samples} / {} spp",
+                "{} {samples} / {} spp{}",
                 mode_label(mode),
-                crate::backend::path_trace::MAX_SAMPLES
+                crate::backend::path_trace::MAX_SAMPLES,
+                if denoised { ", denoised" } else { "" }
             ),
             None => mode_label(mode).to_owned(),
         },
@@ -209,6 +212,7 @@ mod tests {
             2,
             DisplayMode::Wireframe,
             Some(3),
+            true,
         );
         assert_eq!(bar.badge, Some("PROJECT"));
         assert_eq!(bar.title, "MyRoom / Kitchen");
@@ -217,16 +221,21 @@ mod tests {
         assert_eq!(bar.mode, "Wireframe");
         assert_eq!(bar.job, None);
 
-        let viewer_bar = status_bar(
-            &viewer(),
-            None,
-            &serde_json::json!({"jobs": []}),
-            Some(&project()),
-            0,
-            DisplayMode::PathTrace,
-            Some(37),
-        );
-        assert_eq!(viewer_bar.mode, "Path Trace 37 / 1024 spp");
+        let traced = |denoised| {
+            status_bar(
+                &viewer(),
+                None,
+                &serde_json::json!({"jobs": []}),
+                Some(&project()),
+                0,
+                DisplayMode::PathTrace,
+                Some(37),
+                denoised,
+            )
+        };
+        assert_eq!(traced(false).mode, "Path Trace 37 / 1024 spp");
+        let viewer_bar = traced(true);
+        assert_eq!(viewer_bar.mode, "Path Trace 37 / 1024 spp, denoised");
         assert_eq!(viewer_bar.badge, Some("VIEWER"));
         assert!(!viewer_bar.dirty);
     }
