@@ -174,9 +174,10 @@ That folder is `$XDG_CONFIG_HOME/pbrt-ui` or `~/.config/pbrt-ui` on Linux, and
 
 | What | Limit |
 |---|---|
-| One JSON file (manifest, scene or resource body) | 64 MiB |
 | One sidecar | 1 MiB |
-| Nodes, resources or assets in a project | 250,000 each |
 | Scope depth | 256 |
+
+A scene, resource or manifest file has no size limit, and a project has no limit on its nodes,
+resources or assets: a project that can be edited can be saved.
 
 Going over a limit is an explicit error, never silent truncation.

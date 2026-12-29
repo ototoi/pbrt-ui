@@ -1,7 +1,6 @@
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_NODES: usize = 250_000;
 const MAX_DEPTH: usize = 256;
 
 /// `Assets/`-relative placement. Full grammar checks live in the folder store
@@ -43,13 +42,6 @@ pub(crate) fn validate(doc: &ProjectDocument) -> Result<()> {
         && !doc.scenes.contains_key(&scene)
     {
         return Err(invalid("default scene does not exist"));
-    }
-    let scene_nodes = doc.scenes.values().map(|s| s.nodes.len()).sum::<usize>();
-    if scene_nodes + doc.definition_nodes.len() > MAX_NODES
-        || doc.resources.len() > MAX_NODES
-        || doc.assets.len() > MAX_NODES
-    {
-        return Err(ProjectError::ResourceLimit("project record count".into()));
     }
     validate_imports(doc)?;
 

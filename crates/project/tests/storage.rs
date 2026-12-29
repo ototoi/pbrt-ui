@@ -184,3 +184,31 @@ fn format_two_does_not_publish_a_zero_scene_snapshot() {
     );
     assert_eq!(store.read_document().unwrap().scenes.len(), 1);
 }
+
+/// 64 MiB was once the most one scene file could hold.
+#[test]
+fn a_scene_file_over_64_mib_saves_and_reopens() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("project");
+    let (mut document, _, shape) = native_scene();
+    let label = "x".repeat(65 * 1024 * 1024);
+    let scene_id = document.default_scene.unwrap();
+    std::sync::Arc::make_mut(document.scenes.get_mut(&scene_id).unwrap())
+        .nodes
+        .get_mut(&shape)
+        .unwrap()
+        .label = label.clone();
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    {
+        let mut store = FolderStore::create_v4(
+            &path,
+            snapshot.document().id,
+            &snapshot.document().title,
+            snapshot.revision().clone(),
+        )
+        .unwrap();
+        store.save(&snapshot).unwrap();
+    }
+    let (_, reopened) = ProjectStore::open(&path).unwrap();
+    assert!(scene(reopened.document()).nodes[&shape].label == label);
+}

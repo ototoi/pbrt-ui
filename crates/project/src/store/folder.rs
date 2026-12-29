@@ -11,7 +11,6 @@ const FOLDER_META_FORMAT: &str = "pbrt-ui.meta/1";
 const FOLDER_SCENE_FORMAT: &str = "pbrt-ui.scene/4";
 const LEGACY_SCENE_FORMAT: &str = "pbrt-ui.scene/3";
 const FOLDER_RESOURCE_FORMAT: &str = "pbrt-ui.resource/2";
-const MAX_FOLDER_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -339,7 +338,7 @@ impl FolderStore {
         // it when the user deleted it instead of refusing to open.
         cache::ensure_cache(&directory.join("Library/Cache"))?;
         recover_journal(&directory)?;
-        let bytes = read_bounded(&directory.join(FOLDER_MANIFEST), MAX_RECORD_BYTES)?;
+        let bytes = read_regular(&directory.join(FOLDER_MANIFEST))?;
         let manifest: FolderManifest = serde_json::from_slice(&bytes)?;
         if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V4 {
             let version = manifest
@@ -433,7 +432,7 @@ impl FolderStore {
             }
             match meta.kind.as_str() {
                 "scene" => {
-                    let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
+                    let bytes = read_regular(&path)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
                     reject_legacy_animated_scene(&raw)?;
                     if !matches!(
@@ -519,7 +518,7 @@ impl FolderStore {
                     );
                 }
                 "resource" => {
-                    let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
+                    let bytes = read_regular(&path)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
                     reject_legacy_animated_nodes(&raw, "resource")?;
                     if raw["format"].as_str() != Some(FOLDER_RESOURCE_FORMAT)
@@ -678,8 +677,7 @@ impl FolderStore {
                 continue;
             }
             let import_path = entry.path().join("import.json");
-            let file: ImportFile =
-                serde_json::from_slice(&read_bounded(&import_path, MAX_FOLDER_JSON_BYTES)?)?;
+            let file: ImportFile = serde_json::from_slice(&read_regular(&import_path)?)?;
             if file.format != "pbrt-ui.import/1" {
                 return Err(invalid("unrecognized import record format"));
             }
@@ -2111,11 +2109,6 @@ fn meta_path(path: &Path) -> PathBuf {
 
 fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
-    if bytes.len() as u64 > MAX_FOLDER_JSON_BYTES {
-        return Err(ProjectError::ResourceLimit(
-            "project JSON exceeds 64 MiB".into(),
-        ));
-    }
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -2418,7 +2411,7 @@ fn finish_journal(root: &Path) -> Result<()> {
 
 fn recover_journal(root: &Path) -> Result<()> {
     let path = root.join(".pbrtui/save-journal.json");
-    let bytes = match read_bounded(&path, MAX_FOLDER_JSON_BYTES) {
+    let bytes = match read_regular(&path) {
         Ok(bytes) => bytes,
         Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(());
