@@ -37,6 +37,20 @@ pub(super) fn project_nodes_page(
     )
 }
 
+/// The page of `parent`'s children that holds `child`.
+pub(super) fn project_nodes_around(
+    core: &CoreHandle,
+    project: &Value,
+    parent: &str,
+    child: &str,
+) -> Result<Value, String> {
+    request(
+        core,
+        Method::ProjectListNodes,
+        json!({"project":project,"parent":parent,"around":child,"limit":1000,"view":"scene_graph"}),
+    )
+}
+
 /// Label search across the whole project. `path` on each hit is parent-first so
 /// the lazy hierarchy can expand to it without walking the tree again.
 pub(super) fn project_search(

@@ -532,6 +532,14 @@ fn scene_graph_flattens_only_explicitly_owned_attribute_scopes() {
     );
     assert_eq!(listing["total"], 2);
     assert_eq!(listing["next_offset"], 1);
+    let around = json!({"parent":scene,"view":"scene_graph","limit":1,"around":ordinary_group.id});
+    let listing = ok(&mut core, Method::ProjectListNodes, around);
+    assert_eq!(
+        ids(listing["nodes"].as_array().unwrap()),
+        [id(&ordinary_group)]
+    );
+    assert_eq!(listing["offset"], 1);
+    assert!(listing["next_offset"].is_null());
 
     let generated = ok(
         &mut core,

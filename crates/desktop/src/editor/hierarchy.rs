@@ -200,6 +200,8 @@ struct SearchHit {
 enum RevealStep {
     Reveal,
     Expand(String),
+    /// Page in this parent's children around this child.
+    ExpandAround(String, String),
     Wait,
 }
 
@@ -321,17 +323,36 @@ fn node_status(node: &serde_json::Value, id: &str) -> Option<(bool, u64)> {
     })
 }
 
+/// Whether a loaded branch still has children that were not paged in.
+fn partly_loaded(node: &serde_json::Value, id: &str) -> bool {
+    let children = || node["children"].as_array().into_iter().flatten();
+    if node["id"].as_str() == Some(id) {
+        return node["more_offset"].is_u64() || children().any(|child| child["gap_end"].is_u64());
+    }
+    children().any(|child| partly_loaded(child, id))
+}
+
 /// Walk ancestors from the root down: an unloaded ancestor must page its
-/// children in before the next one can even exist in the tree.
+/// children in before the next one can even exist in the tree, and a large
+/// branch the page that holds it.
 fn next_reveal_step(
     tree: &serde_json::Value,
     hit: &SearchHit,
     requested: &HashSet<String>,
 ) -> RevealStep {
-    for ancestor in hit.path.iter().rev() {
+    let nodes = || tree["nodes"].as_array().into_iter().flatten();
+    for (index, ancestor) in hit.path.iter().enumerate().rev() {
         let Some((loaded, child_count)) = node_status(tree, ancestor) else {
             return RevealStep::Wait;
         };
+        let child = index.checked_sub(1).map_or(&hit.node_id, |i| &hit.path[i]);
+        if loaded
+            && node_status(tree, child).is_none()
+            && nodes().any(|node| partly_loaded(node, ancestor))
+            && !requested.contains(&around_request(child))
+        {
+            return RevealStep::ExpandAround(ancestor.clone(), child.clone());
+        }
         if !loaded && child_count > 0 {
             if requested.contains(ancestor) {
                 return RevealStep::Wait;
@@ -344,6 +365,10 @@ fn next_reveal_step(
     } else {
         RevealStep::Wait
     }
+}
+
+fn around_request(child: &str) -> String {
+    format!("around:{child}")
 }
 
 pub struct Hierarchy {
@@ -570,6 +595,14 @@ impl Hierarchy {
                             session.select_timeline_placement(None, cx);
                         });
                         return;
+                    }
+                    // Another row ends a reveal that still waits for its page.
+                    if this
+                        .pending_reveal
+                        .as_ref()
+                        .is_some_and(|hit| hit.node_id != node_id)
+                    {
+                        this.pending_reveal = None;
                     }
                     let project = this.session.read(cx).project_value();
                     this.session.update(cx, |s, cx| {
@@ -906,6 +939,20 @@ impl Hierarchy {
                     });
                 }
             }
+            RevealStep::ExpandAround(parent, child) => {
+                self.reveal_requests.insert(around_request(&child));
+                let project = self.session.read(cx).project_value();
+                self.session.update(cx, |session, cx| {
+                    session.send(
+                        Command::ProjectExpandAround {
+                            project,
+                            parent,
+                            child,
+                        },
+                        cx,
+                    )
+                });
+            }
             RevealStep::Reveal => {
                 let Some(item) = self.items.get(&format!("p:{}", hit.node_id)).cloned() else {
                     return;
@@ -1073,8 +1120,9 @@ impl Hierarchy {
                 || forced;
             if changed {
                 self.rename = None;
+                let same_project = self.project_key == scope;
                 self.project_key = scope;
-                self.shown_tree = project_tree.clone();
+                let previous = std::mem::replace(&mut self.shown_tree, project_tree.clone());
                 let mut items = HashMap::new();
                 let mut icons = HashMap::new();
                 let roots = project_tree["nodes"]
@@ -1087,6 +1135,24 @@ impl Hierarchy {
                 self.items = items;
                 *self.icons.borrow_mut() = icons;
                 self.tree.update(cx, |state, cx| state.set_items(roots, cx));
+                // An edit reloads the first page of a branch only: page the
+                // selected row back in when it was further down.
+                if let Some(id) = selected_node.as_deref()
+                    && same_project
+                    && self.pending_reveal.is_none()
+                    && !self.items.contains_key(&format!("p:{id}"))
+                {
+                    let path = super::create_menu::ancestors(&previous, id);
+                    if !path.is_empty() {
+                        self.reveal_requests.clear();
+                        self.pending_reveal = Some(SearchHit {
+                            node_id: id.to_owned(),
+                            label: String::new(),
+                            kind: String::new(),
+                            path,
+                        });
+                    }
+                }
             }
             let pending_reveal = self
                 .pending_reveal
@@ -1720,14 +1786,13 @@ fn project_items(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|child| project_items(child, items, icons, expansion, inactive))
+            .map(|child| match child["gap_offset"].as_u64() {
+                Some(from) => more_row(id, from, inactive, icons),
+                None => project_items(child, items, icons, expansion, inactive),
+            })
             .collect();
         if let Some(more) = node["more_offset"].as_u64() {
-            let more_row = load_more_row(id, more);
-            if inactive {
-                mark_tree_subtree_dimmed(&more_row, icons);
-            }
-            loaded.push(more_row);
+            loaded.push(more_row(id, more, inactive, icons));
         }
         loaded
     } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
@@ -1788,14 +1853,13 @@ fn definition_item(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|child| project_items(child, items, icons, expansion, inactive))
+            .map(|child| match child["gap_offset"].as_u64() {
+                Some(from) => more_row(scope_id, from, inactive, icons),
+                None => project_items(child, items, icons, expansion, inactive),
+            })
             .collect();
         if let Some(more) = node["more_offset"].as_u64() {
-            let more_row = load_more_row(scope_id, more);
-            if inactive {
-                mark_tree_subtree_dimmed(&more_row, icons);
-            }
-            loaded.push(more_row);
+            loaded.push(more_row(scope_id, more, inactive, icons));
         }
         loaded
     } else if node["child_count"].as_u64().unwrap_or(0) > 0 {
@@ -2039,6 +2103,19 @@ fn load_more_row(parent: &str, offset: u64) -> TreeItem {
         "… load more".to_owned(),
     )
     .child(TreeItem::new(format!("p:pending:{parent}:{offset}"), "…".to_owned()).disabled(true))
+}
+
+fn more_row(
+    parent: &str,
+    offset: u64,
+    inactive: bool,
+    icons: &mut HashMap<String, TreeIcon>,
+) -> TreeItem {
+    let row = load_more_row(parent, offset);
+    if inactive {
+        mark_tree_subtree_dimmed(&row, icons);
+    }
+    row
 }
 
 fn mark_tree_subtree_dimmed(item: &TreeItem, icons: &mut HashMap<String, TreeIcon>) {
@@ -2482,6 +2559,18 @@ mod search_tests {
             next_reveal_step(&loaded_world, &target, &requested(&[])),
             RevealStep::Wait,
             "the attribute page has not arrived yet"
+        );
+        // A large branch pages in the part that holds the target, once.
+        let mut large = loaded("world", json!([]));
+        large["more_offset"] = json!(1000);
+        let large = tree(json!([large]));
+        assert_eq!(
+            next_reveal_step(&large, &target, &requested(&[])),
+            RevealStep::ExpandAround("world".into(), "attribute".into())
+        );
+        assert_eq!(
+            next_reveal_step(&large, &target, &requested(&["around:attribute"])),
+            RevealStep::Wait
         );
     }
 

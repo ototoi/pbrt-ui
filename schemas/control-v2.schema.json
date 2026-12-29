@@ -4773,6 +4773,18 @@
           "type": "integer",
           "minimum": 0
         },
+        "around": {
+          "description": "Page the children around this child of parent instead of from offset.",
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,

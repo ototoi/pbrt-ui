@@ -138,7 +138,10 @@ pub fn next_stale_refresh(
         requested: &HashSet<String>,
     ) -> Option<String> {
         for node in nodes {
-            let id = node["id"].as_str()?;
+            // A gap between two loaded pages has no id.
+            let Some(id) = node["id"].as_str() else {
+                continue;
+            };
             // A definition root's row is keyed by its resource, not its scope.
             let expanded = expansion.contains(&format!("p:{id}"))
                 || node["resource_id"]

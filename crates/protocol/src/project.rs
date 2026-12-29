@@ -288,6 +288,9 @@ pub struct ListProjectNodesParams {
     pub view: NodeView,
     #[serde(default)]
     pub offset: usize,
+    /// Page the children around this one instead of from `offset`.
+    #[serde(default)]
+    pub around: Option<Uuid>,
     #[serde(default = "page_limit")]
     pub limit: usize,
 }

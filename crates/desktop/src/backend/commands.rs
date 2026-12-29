@@ -625,6 +625,20 @@ impl Display {
                         }
                     }
                 }
+                Command::ProjectExpandAround { project, parent, child } => {
+                    // The child may be gone by now, and then nothing is shown.
+                    if self.last_project["context"]["project"] == project
+                        && let Ok(page) = project_nodes_around(&self.core, &project, &parent, &child)
+                    {
+                        let _ = self.tx.send(Update::ProjectChildren {
+                            parent,
+                            offset: page["offset"].as_u64().unwrap_or_default(),
+                            nodes: page["nodes"].as_array().cloned().unwrap_or_default(),
+                            next_offset: page["next_offset"].as_u64(),
+                        });
+                    }
+                    Ok(())
+                }
                 Command::ProjectContents { project, folder, offset, limit } => {
                     if self.last_project["context"]["project"] != project {
                         Ok(())

@@ -159,7 +159,7 @@ impl CoreState {
             Method::ProjectListNodes => {
                 let view = scene_view()?;
                 let scene = view.scene;
-                let p: dto::ListProjectNodesParams = params(request)?;
+                let mut p: dto::ListProjectNodesParams = params(request)?;
                 self.projects.check(&p.project)?;
                 self.check_limit(p.limit)?;
                 if p.view == dto::NodeView::SceneGraph {
@@ -181,16 +181,14 @@ impl CoreState {
                         .chain([scene.world])
                         .collect::<Vec<_>>()
                 };
-                if p.offset > ids.len() {
-                    return Err(invalid("node offset exceeds child count"));
-                }
+                p.offset = page_start(&ids, &p)?;
                 let nodes=ids.iter().skip(p.offset).take(p.limit).map(|id|{
                     let node=view.node(*id).expect("listed node exists");let count=match &node.data{NodeKind::Scope{children,..}=>children.len(),_=>0};
                     json!({"node_id":id,"label":shortened(&node.label),"label_truncated":node.label.chars().count()>256,"edition":node.edition,"kind":node_kind(&node.data),"child_count":count})
                 }).collect::<Vec<_>>();
                 let next = p.offset + nodes.len();
                 Ok(
-                    json!({"project":p.project,"nodes":nodes,"total":ids.len(),"next_offset":(next<ids.len()).then_some(next)}),
+                    json!({"project":p.project,"nodes":nodes,"offset":p.offset,"total":ids.len(),"next_offset":(next<ids.len()).then_some(next)}),
                 )
             }
             Method::ProjectListReferences => {
@@ -846,10 +844,23 @@ fn scene_uses_medium(view: &project::SceneView, components: &scene_graph::Compon
     false
 }
 
+/// Where a node page starts: `offset`, or half a page before `around`.
+fn page_start(ids: &[NodeId], p: &dto::ListProjectNodesParams) -> Result<usize, ErrorPayload> {
+    match p.around {
+        Some(around) => ids
+            .iter()
+            .position(|id| id.0 == around)
+            .map(|index| index.saturating_sub(p.limit / 2))
+            .ok_or_else(|| ErrorPayload::new(ErrorCode::NotFound, "around is not a listed child")),
+        None if p.offset > ids.len() => Err(invalid("node offset exceeds child count")),
+        None => Ok(p.offset),
+    }
+}
+
 fn list_scene_graph(
     active: &ActiveProject,
     view: &project::SceneView,
-    p: dto::ListProjectNodesParams,
+    mut p: dto::ListProjectNodesParams,
 ) -> Result<Value, ErrorPayload> {
     let scene = view.scene;
     let components = scene_graph::Components::new(active, *view)?;
@@ -866,7 +877,9 @@ fn list_scene_graph(
         }
     };
     let total = if p.parent.is_none() { 1 } else { ids.len() };
-    if p.offset > total {
+    if p.parent.is_some() || p.around.is_some() {
+        p.offset = page_start(&ids, &p)?;
+    } else if p.offset > total {
         return Err(invalid("node offset exceeds child count"));
     }
     let mut nodes = Vec::new();
@@ -920,7 +933,7 @@ fn list_scene_graph(
     }
     let next = p.offset + nodes.len();
     Ok(
-        json!({"project":p.project,"nodes":nodes,"total":total,"next_offset":(next<total).then_some(next)}),
+        json!({"project":p.project,"nodes":nodes,"offset":p.offset,"total":total,"next_offset":(next<total).then_some(next)}),
     )
 }
 
