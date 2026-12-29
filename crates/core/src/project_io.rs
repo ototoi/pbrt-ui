@@ -466,10 +466,9 @@ fn execute(
                 let store = stores.get_mut(&store_id).ok_or_else(|| {
                     ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
                 })?;
-                let receipt = store
-                    .save_cancellable(&snapshot, cancelled)
+                let (receipt, registered) = store
+                    .save_and_read_back(&snapshot, cancelled)
                     .map_err(project_error)?;
-                let registered = store.read_document().map_err(project_error)?;
                 Ok(IoOutput::Saved {
                     receipt,
                     registered,

@@ -1361,12 +1361,13 @@ impl ProjectSession {
     /// Merge store-registered items created while saving unregistered files.
     /// These records belong to the saved snapshot and do not advance its edit
     /// revision; edits made while the save was in flight remain in place.
+    /// Returns whether anything was merged: nothing is without `unregistered`.
     pub fn merge_registered_items(
         &mut self,
         registered: &ProjectDocument,
         unregistered: &[String],
     ) -> bool {
-        if registered.id != self.document.id {
+        if unregistered.is_empty() || registered.id != self.document.id {
             return false;
         }
         let mut document = (*self.document).clone();
