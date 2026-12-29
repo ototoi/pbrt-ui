@@ -1084,3 +1084,136 @@ fn deformed_meshes_replace_the_loaded_vertices() {
             .is_err()
     );
 }
+
+/// The mean of what `step_moving` shows from the second view while the camera
+/// goes to and fro between both.
+fn mean_while_moving(renderer: &mut TraceRenderer, views: [&Camera; 2], frames: u32) -> f64 {
+    let mut sum = 0.;
+    for _ in 0..frames {
+        for camera in views {
+            renderer.set_view(camera, [SIZE, SIZE]).unwrap();
+            renderer.restart();
+            renderer.step_moving().unwrap();
+        }
+        sum += mean(renderer);
+    }
+    sum / f64::from(frames)
+}
+
+fn mean(renderer: &mut TraceRenderer) -> f64 {
+    let rgb = renderer.radiance().unwrap().rgb;
+    assert!(rgb.iter().all(|v| v.is_finite()));
+    rgb.iter().map(|v| f64::from(*v)).sum::<f64>() / rgb.len() as f64
+}
+
+const LAMP: &str = "AttributeBegin\nTranslate 1.2 0 1\nScale 0.3 0.3 0.3\n\
+    AreaLightSource \"diffuse\" \"bool twosided\" true \"rgb L\" [5 5 5]\n\
+    Shape \"trianglemesh\" \"point3 P\" [-1 -1 0  1 -1 0  1 1 0  -1 1 0] \"integer indices\" [0 1 2 0 2 3]\n\
+    AttributeEnd\n";
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn reused_light_samples_keep_the_brightness() {
+    // Hides the lights from parts of the floor.
+    let post = "AttributeBegin\nTranslate 0 0 0.3\nScale 0.1 0.6 0.3\nMaterial \"diffuse\"\n";
+    let post = format!("{post}{BOX}AttributeEnd\n");
+    let points = "LightSource \"point\" \"point3 from\" [-1 0 1]\n\
+                  LightSource \"spot\" \"point3 from\" [1 0 1] \"point3 to\" [0.3 0 0] \"float coneangle\" 40\n\
+                  LightSource \"distant\" \"point3 from\" [0 1 1]\n";
+    let sky = "LightSource \"infinite\" \"string filename\" \"quad.png\"\n";
+    let diffuse = "Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n";
+    let metal = "Material \"conductor\" \"float roughness\" 0.2\n";
+    let coat =
+        "Material \"coateddiffuse\" \"rgb reflectance\" [.5 .5 .5] \"float roughness\" 0.3\n";
+    let glass = "Material \"dielectric\" \"float roughness\" 0.5\n";
+    for (what, lights, floor) in [
+        ("points", points, diffuse),
+        ("sky", sky, diffuse),
+        ("lamp on metal", LAMP, metal),
+        ("lamp on a coat", LAMP, coat),
+        ("sky through glass", sky, glass),
+    ] {
+        let world = format!("{lights}{post}{floor}{QUAD}");
+        let here = camera([0., -1.5, 2.5], [0.; 3], 40.);
+        let there = camera([0.1, -1.45, 2.55], [0.; 3], 40.);
+        let mut renderer = renderer(&depth(1), &world, &here);
+        for _ in 0..2048 {
+            renderer.step().unwrap();
+        }
+        let expected = mean(&mut renderer);
+        for (how, from) in [("still", &here), ("moving", &there)] {
+            let actual = mean_while_moving(&mut renderer, [from, &here], 1000);
+            // The edges of shadows are too dark, and these pixels are large.
+            let actual = [actual; 3];
+            assert_grey(actual, expected, 0.05, &format!("{what}, {how}"));
+        }
+    }
+}
+
+/// Many lights, of which each point of the floor sees a few well.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn reused_light_samples_have_less_noise() {
+    let mut world = String::new();
+    for at in 0..64 {
+        let (x, y) = (f64::from(at % 8) / 4. - 0.9, f64::from(at / 8) / 4. - 0.9);
+        world += &format!("LightSource \"point\" \"point3 from\" [{x} {y} 0.1]\n");
+    }
+    world += &format!("Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
+    let mut renderer = renderer(&depth(1), &world, &front());
+    for _ in 0..4096 {
+        renderer.step().unwrap();
+    }
+    let truth = renderer.radiance().unwrap().rgb;
+    let mut error = |moving: bool| {
+        let mut sum = 0.;
+        for frame in 0..60 {
+            let x = if frame % 2 == 0 { 0. } else { 0.01 };
+            let view = camera([x, 0., 5.], [x, 0., 0.], 10.);
+            renderer.set_view(&view, [SIZE, SIZE]).unwrap();
+            if moving {
+                renderer.step_moving().unwrap();
+            } else {
+                renderer.step().unwrap();
+            }
+            if frame >= 20 && frame % 2 == 0 {
+                let rgb = renderer.radiance().unwrap().rgb;
+                let squares = rgb
+                    .iter()
+                    .zip(&truth)
+                    .map(|(a, b)| f64::from(a - b).powi(2));
+                sum += squares.sum::<f64>();
+            }
+        }
+        sum
+    };
+    let (apart, reused) = (error(false), error(true));
+    println!("{apart} {reused}");
+    assert!(reused < 0.5 * apart, "{reused} is not less than {apart}");
+}
+
+/// The lights of the scene before must not be looked up in the new one, and
+/// still pictures do not depend on what moved before them.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn reuse_ends_with_the_scene() {
+    let floor = format!("Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
+    let sky = "LightSource \"infinite\"\n";
+    let many = load(&depth(1), &format!("{LAMP}{LAMP}{LAMP}{floor}"));
+    let one = load(&depth(1), &format!("{sky}{floor}"));
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&one.manifest, &one.blobs).unwrap();
+    let still = traced(&mut renderer, 4);
+
+    renderer.set_scene(&many.manifest, &many.blobs).unwrap();
+    for size in [[SIZE, SIZE], [SIZE / 2, SIZE / 2], [SIZE, SIZE + 3]] {
+        renderer.set_view(&front(), size).unwrap();
+        renderer.step_moving().unwrap();
+        assert!(mean(&mut renderer) > 0.);
+    }
+    renderer.set_scene(&one.manifest, &one.blobs).unwrap();
+    let actual = mean_while_moving(&mut renderer, [&front(), &front()], 100);
+    assert_grey([actual; 3], 0.5, 0.01, "after many lights");
+    renderer.restart();
+    assert_eq!(still, traced(&mut renderer, 4));
+}
