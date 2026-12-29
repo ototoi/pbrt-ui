@@ -2,7 +2,7 @@
 use crate::device::Gpu;
 use crate::lights::is_true;
 use crate::scene::TraceNote;
-use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, Rgba, Rgba32FImage, codecs};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, codecs};
 use protocol::geometry::TextureRecord;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -110,6 +110,8 @@ struct Source<'a> {
     encoding: Encoding,
     usage: Use,
     size: [u32; 2],
+    /// What the whole file takes once decoded.
+    decoded_bytes: u64,
     format: TextureFormat,
 }
 
@@ -160,6 +162,8 @@ impl<'a> Images<'a> {
             encoding,
             usage,
             size,
+            decoded_bytes: size.map(u64::from).iter().product::<u64>()
+                * u64::from(color.bytes_per_pixel()),
             format: format(color, encoding, usage),
         });
         Ok(self.sources.len() as u32 - 1)
@@ -177,9 +181,9 @@ impl<'a> Images<'a> {
         if self.sources.iter().any(|s| capped(s.size, edge) != s.size) {
             note(format!("textures are shown at up to {edge} pixels"));
         }
-        // shortcut: each thread holds a whole image as f32, 16 bytes a pixel;
-        // shrink by rows if images beyond 4096 pixels run out of memory.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let largest = self.sources.iter().map(|s| s.decoded_bytes).max();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = decoders(threads, largest.unwrap_or(0));
         let next = AtomicUsize::new(0);
         let work = || {
             let mut done = Vec::new();
@@ -261,32 +265,38 @@ impl Source<'_> {
             _ if self.usage == Use::Normal => Encoding::Linear,
             _ => self.encoding,
         };
-        let channels = picture.color().channel_count();
-        let mut linear: Rgba32FImage = picture.into_rgba32f();
-        let transparent = channels == 4 && linear.pixels().any(|p| p[3] != 1.);
-        for Rgba(pixel) in linear.pixels_mut() {
-            let [r, g, b, a] = pixel.map(|v| encoding.linear(v));
-            *pixel = match self.usage {
-                Use::Float if transparent => [a; 4],
-                Use::Float => [(r + g + b) / 3.; 4],
-                _ => [r, g, b, 1.],
-            };
-        }
-        // What a half float holds.
-        for v in linear.iter_mut() {
-            *v = v.min(65504.);
-        }
-        if size != self.size {
-            let filter = image::imageops::FilterType::Triangle;
-            // `resize` cuts off at 1.
-            let peak = linear.iter().copied().fold(1f32, f32::max);
-            linear.iter_mut().for_each(|v| *v /= peak);
-            linear = image::imageops::resize(&linear, size[0], size[1], filter);
-            linear.iter_mut().for_each(|v| *v *= peak);
+        let [width, height] = self.size;
+        // By rows: a whole image as f32 may take gigabytes.
+        let row = |y| picture.crop_imm(0, y, width, 1).into_rgba32f();
+        let transparent = self.usage == Use::Float
+            && picture.color().channel_count() == 4
+            && (0..height).any(|y| row(y).pixels().any(|p| p[3] != 1.));
+        let columns = size[0] as usize;
+        let mut linear = vec![[0f32; 4]; columns * size[1] as usize];
+        for y in 0..height {
+            let mut shrunk = vec![[0f32; 4]; columns];
+            for (x, pixel) in (0..).zip(row(y).pixels()) {
+                let [r, g, b, a] = pixel.0.map(|v| encoding.linear(v));
+                let value = match self.usage {
+                    Use::Float if transparent => [a; 4],
+                    Use::Float => [(r + g + b) / 3.; 4],
+                    _ => [r, g, b, 1.],
+                };
+                // What a half float holds.
+                let value = value.map(|v| v.min(65504.));
+                for (column, share) in shares(x, width, size[0]) {
+                    add(&mut shrunk[column], share, value);
+                }
+            }
+            for (line, share) in shares(y, height, size[1]) {
+                for (sum, value) in linear[line * columns..].iter_mut().zip(&shrunk) {
+                    add(sum, share, *value);
+                }
+            }
         }
         let byte = |v: f32| (v * 255.).round() as u8;
         let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
-        let values = linear.into_raw();
+        let values = linear.into_flattened();
         let texels = match self.format {
             TextureFormat::R8Unorm => values.iter().step_by(4).map(|v| byte(*v)).collect(),
             TextureFormat::R16Float => values.iter().step_by(4).flat_map(|v| half(*v)).collect(),
@@ -300,6 +310,34 @@ impl Source<'_> {
             format: self.format,
             texels,
         })
+    }
+}
+
+/// How many images to decode at once, the largest taking `bytes`: together at
+/// most 2 GiB, unless one alone takes more.
+fn decoders(threads: usize, bytes: u64) -> usize {
+    let fitting = (2 << 30) / bytes.max(1);
+    threads.min(fitting.clamp(1, 8) as usize)
+}
+
+/// The pixels, out of `target`, that pixel `at` of `source` falls on, and how
+/// much of each it covers. `target` is at most `source`.
+fn shares(at: u32, source: u32, target: u32) -> impl Iterator<Item = (usize, f32)> {
+    let [at, source, target] = [at, source, target].map(u64::from);
+    // In units of 1 / (source * target) of the whole side.
+    let start = at * target;
+    let end = start + target;
+    let first = start / source;
+    let middle = end.min((first + 1) * source);
+    [(first, middle - start), (first + 1, end - middle)]
+        .into_iter()
+        .filter(|(_, covered)| *covered > 0)
+        .map(move |(index, covered)| (index as usize, covered as f32 / source as f32))
+}
+
+fn add(sum: &mut [f32; 4], share: f32, value: [f32; 4]) {
+    for (sum, value) in sum.iter_mut().zip(value) {
+        *sum += share * value;
     }
 }
 
@@ -674,6 +712,32 @@ mod tests {
         }
         let image = read(picture(1, 1e6), Encoding::Linear, Use::Color).unwrap();
         assert_eq!(texels(&image), [[65504.; 3]]);
+    }
+
+    #[test]
+    fn shrinking_averages_what_each_pixel_covers() {
+        let row = [0, 90, 240].map(|v| [v, v, v, 255]);
+        let blobs = BTreeMap::from([
+            ("wide".to_owned(), rgba([3, 1], &row)),
+            ("high".to_owned(), rgba([1, 3], &row)),
+        ]);
+        let mut images = Images::new(&blobs, ImageLimits { edge: 2, ..ROOM });
+        for name in ["wide", "high"] {
+            images.add(name, Encoding::Linear, Use::Float).unwrap();
+        }
+        for image in images.finish(&mut Vec::new()) {
+            assert_eq!(image.size[0] * image.size[1], 2);
+            let texels = texels(&image).concat();
+            assert_near(&texels, &[30. / 255., 190. / 255.], "shrunk");
+        }
+    }
+
+    #[test]
+    fn huge_images_are_decoded_a_few_at_a_time() {
+        for (bytes, expected) in [(0, 8), (256 << 20, 8), (512 << 20, 4), (8 << 30, 1)] {
+            assert_eq!(decoders(8, bytes), expected, "{bytes}");
+        }
+        assert_eq!(decoders(2, 0), 2);
     }
 
     /// As alpha, it must not make a shape vanish.
