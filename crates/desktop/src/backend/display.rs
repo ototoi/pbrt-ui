@@ -46,7 +46,7 @@ pub(super) fn run(
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),

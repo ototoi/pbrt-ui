@@ -2433,7 +2433,7 @@ fn an_export_puts_its_warnings_in_the_console() {
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),
@@ -2560,7 +2560,7 @@ fn a_settled_save_logs_one_console_line() {
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),
@@ -2720,7 +2720,7 @@ fn a_refused_job_submission_settles_its_form() {
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),
@@ -2841,7 +2841,7 @@ fn parallel_imports_each_deliver_their_reports() {
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),
@@ -3077,7 +3077,7 @@ pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiv
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),
@@ -3901,6 +3901,44 @@ fn stale_installed_result_is_dropped() {
     );
 }
 
+/// The click answers from the picture on screen, so it counts while the next
+/// one is drawn, but not once the ids belong to another preview.
+#[test]
+fn a_click_while_the_next_frame_is_drawn_selects_from_the_shown_frame() {
+    let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let core = host.handle();
+    let state = request(&core, Method::ProjectGetState, json!({})).unwrap();
+    let (mut display, _updates) = bare_display(core);
+    display.project_preview_key = Some(project_preview_key(
+        &state["context"]["project"],
+        &state["active_scene"],
+    ));
+    display.preview_ready = true;
+    display.install_pick_nodes(BTreeMap::from([(7, "a".to_owned())]));
+    // The panel still shows frame 4 when frame 5 has just been drawn.
+    display.pick_frames = [(4, 7), (5, 0)]
+        .map(|(frame, pick)| {
+            let frame_ids = PreviewFrame {
+                pick_ids: vec![pick],
+                ..tiny_frame()
+            };
+            (frame, frame_ids)
+        })
+        .into();
+    display.dirty = true;
+    display.render_in_flight = true;
+    let click = |frame_id| Command::Pick {
+        frame_id,
+        xy: [0.5, 0.5],
+    };
+    display.handle_commands([click(4)]);
+    assert_eq!(display.selected_project_node.as_deref(), Some("a"));
+
+    display.install_pick_nodes(BTreeMap::from([(7, "b".to_owned())]));
+    display.handle_commands([click(4)]);
+    assert_eq!(display.selected_project_node.as_deref(), Some("a"));
+}
+
 #[test]
 fn rendered_applies_pick_state_and_publishes_frame() {
     let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
@@ -3924,7 +3962,7 @@ fn rendered_applies_pick_state_and_publishes_frame() {
     display.poll_gpu();
     assert_eq!(display.frame_id, 4);
     assert!(!display.render_in_flight);
-    let kept = display.last_frame.as_ref().unwrap();
+    let kept = &display.pick_frames[&4];
     assert_eq!(kept.pick_ids, vec![7, 7]);
     assert!(
         kept.rgba.is_empty(),
@@ -4526,7 +4564,7 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),

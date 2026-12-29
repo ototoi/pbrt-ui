@@ -698,6 +698,7 @@ pub fn bind_keys(cx: &mut App) {
             Some("EditorWorkspace"),
         ),
         KeyBinding::new("delete", DeleteNode, Some("HierarchyTree")),
+        KeyBinding::new("delete", DeleteNode, Some("SceneViewport")),
         KeyBinding::new("f2", RenameHierarchyNode, Some("HierarchyTree")),
         // Esc clears the selection in the Hierarchy. The Scene
         // panel keeps its own escape binding: there a gizmo drag

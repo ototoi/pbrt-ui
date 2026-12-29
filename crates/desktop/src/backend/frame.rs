@@ -52,6 +52,8 @@ impl Display {
     /// Take the pick ids of a newly uploaded preview.
     pub(super) fn install_pick_nodes(&mut self, bindings: BTreeMap<u32, String>) {
         self.project_pick_nodes = bindings;
+        // The shown frame's pixels hold the ids of the preview before.
+        self.pick_frames.clear();
         // The ids follow draw order, so the selection's ids may have moved
         // under an unchanged selection and preview key.
         self.highlight_key = None;
@@ -115,7 +117,7 @@ impl Display {
                     self.preview_update_failed(&key, request_id, message, confirmed);
                 }
                 gpu::GpuResult::PlacementFailed { message } => {
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     let _ = self
                         .tx
                         .send(Update::Status(format!("Preview placement: {message}")));
@@ -147,14 +149,21 @@ impl Display {
                         self.animation_frame_shown_at = Some(Instant::now());
                     }
                     self.frame_id = id;
-                    // One pick buffer is retained; RGBA is sent once to GPUI.
-                    self.last_frame = Some(PreviewFrame {
-                        rgba: Vec::new(),
-                        pick_ids: frame.pick_ids.clone(),
-                        width: frame.width,
-                        height: frame.height,
-                        backend: frame.backend.clone(),
-                    });
+                    // The panel may still show the frame before this one.
+                    while self.pick_frames.len() > 1 {
+                        self.pick_frames.pop_first();
+                    }
+                    // Only pick ids are retained; RGBA is sent once to GPUI.
+                    self.pick_frames.insert(
+                        id,
+                        PreviewFrame {
+                            rgba: Vec::new(),
+                            pick_ids: frame.pick_ids.clone(),
+                            width: frame.width,
+                            height: frame.height,
+                            backend: frame.backend.clone(),
+                        },
+                    );
                     if let Ok(mut latest) = self.frames.lock() {
                         *latest = Some(FrameUpdate {
                             scene_key: key,
@@ -177,7 +186,7 @@ impl Display {
                         self.animation_awaiting_frame = None;
                         self.animation_frame_shown_at = Some(Instant::now());
                     }
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     let _ = self.tx.send(Update::Status(format!("Preview: {message}")));
                 }
                 gpu::GpuResult::RenderSkipped { key } => {
