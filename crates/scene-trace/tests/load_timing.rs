@@ -17,7 +17,11 @@ fn timed<T>(label: &str, work: impl FnOnce() -> T) -> T {
 fn a_scene_loads_and_traces() {
     let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
     let scene = timed("parse", || {
-        scene_parse::parse_scene(&path, scene_parse::ParseOptions::default()).unwrap()
+        let options = scene_parse::ParseOptions {
+            normal_maps: true,
+            ..Default::default()
+        };
+        scene_parse::parse_scene(&path, options).unwrap()
     });
     let triangles: u64 = scene
         .manifest

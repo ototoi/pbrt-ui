@@ -1,0 +1,32 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "texture-5.exr"
+Sampler "zsobol" "integer pixelsamples" 4096
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [12 10 8]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.35 1.98 -0.35 0.35 1.98 -0.35 0.35 1.98 0.35 -0.35 1.98 0.35] "point2 uv" [0 0 1 0 1 1 0 1]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.63 .06 .05]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.14 .45 .09]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Texture "tiles" "spectrum" "imagemap" "string filename" "tiles.png" "float uscale" 3 "float udelta" .25 "float vscale" 3
+Texture "tile" "spectrum" "imagemap" "string filename" "tiles.png" "string wrap" "clamp" "float uscale" 2 "float udelta" -.5 "float vscale" 2 "float vdelta" -.5
+Texture "blend" "float" "imagemap" "string filename" "blend.png" "string encoding" "linear"
+Texture "dim" "spectrum" "scale" "texture tex" "tiles" "float scale" .6
+Texture "wall" "spectrum" "mix" "texture tex1" "dim" "rgb tex2" [.2 .3 .8] "texture amount" "blend"
+Material "diffuse" "texture reflectance" "tiles"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 1 0 1 1 0 -1 -1 0 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "texture reflectance" "wall"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "texture reflectance" "tile"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.8 0.3 -0.4 -0.1 0.3 -0.6 -0.1 1 -0.6 -0.8 1 -0.4] "point2 uv" [0 0 1 0 1 1 0 1]
+Texture "rough" "float" "scale" "texture tex" "blend" "float scale" .5
+Material "conductor" "texture roughness" "rough" "spectrum eta" "metal-Au-eta" "spectrum k" "metal-Au-k"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0.05 0.2 -0.5 0.85 0.2 0 0.85 1.1 -0.2 0.05 1.1 -0.7] "point2 uv" [0 0 1 0 1 1 0 1]

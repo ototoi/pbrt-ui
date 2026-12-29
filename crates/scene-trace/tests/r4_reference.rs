@@ -13,7 +13,11 @@ fn reference(name: &str) -> PathBuf {
 
 fn renderer(scene: &str, size: u32) -> TraceRenderer {
     let path = reference(&format!("{scene}.pbrt"));
-    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let options = scene_parse::ParseOptions {
+        normal_maps: true,
+        ..Default::default()
+    };
+    let scene = scene_parse::parse_scene(path, options).unwrap();
     let mut renderer = TraceRenderer::new().unwrap();
     renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
     let estimated = "declared vertex normals are estimated from the shape";
@@ -48,6 +52,8 @@ fn blocks(rgb: &[f32], width: usize) -> Vec<[f64; 3]> {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn the_picture_matches_r4() {
+    // To compare only one scene.
+    let only = std::env::var("SCENE_TRACE_ONLY").unwrap_or_default();
     let mut wrong = Vec::new();
     for (scene, samples) in [
         ("cornell-box-1", 16_384),
@@ -66,7 +72,13 @@ fn the_picture_matches_r4() {
         ("dispersion-8", 65_536),
         ("mix-5", 65_536),
         ("path-regularize-5", 65_536),
+        ("texture-5", 65_536),
+        ("alpha-5", 65_536),
+        ("normalmap-5", 65_536),
     ] {
+        if !scene.starts_with(&only) {
+            continue;
+        }
         let expected = image::open(reference(&format!("{scene}.exr")))
             .unwrap()
             .to_rgb32f();
