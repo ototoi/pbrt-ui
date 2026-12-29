@@ -169,6 +169,25 @@ impl<'a> Textures<'a> {
         })
     }
 
+    /// The program of an emission: the `L` and `scale` of an "emissive".
+    pub(crate) fn emission(
+        &mut self,
+        parameter: Option<&PreviewParameter>,
+        scale: f64,
+        curves: &mut Curves,
+    ) -> Result<u32, String> {
+        let light = |spectrum: Spectrum| Op::spectrum(spectrum.scaled(scale), [0.; 3]);
+        let ops = match parameter {
+            Some(parameter) if parameter.value_type == "texture" => {
+                let mut ops = self.operand(Some(parameter), Kind::Unbounded, 0., 0, curves)?;
+                ops.extend([light(Curves::white()), Op::new(OP_MULTIPLY)]);
+                checked(ops)?
+            }
+            _ => vec![light(curves.illuminant(parameter)?)],
+        };
+        Ok(self.program(ops))
+    }
+
     /// The albedo of a mix of two, each a constant or a program; 0 when it is
     /// too deep for a program.
     pub(crate) fn mixed(&mut self, colors: [([f32; 3], u32); 2], amount: Float) -> u32 {
@@ -362,7 +381,7 @@ impl<'a> Textures<'a> {
                 0
             };
         let (op, usage) = match kind {
-            Kind::Float => (OP_FLOAT_IMAGE, Use::Float),
+            Kind::Float => (OP_FLOAT_IMAGE, channel(text("channel"))?),
             _ => (OP_COLOR_IMAGE, Use::Color),
         };
         let blob = format!("texture/{}/{}", record.value_type, record.name);
@@ -382,6 +401,21 @@ impl<'a> Textures<'a> {
             ..Op::new(op)
         })
     }
+}
+
+/// What the preview's `channel` asks of an image.
+fn channel(name: Option<&String>) -> Result<Use, String> {
+    let Some(name) = name else {
+        return Ok(Use::Float);
+    };
+    let known = match name.strip_prefix("mask-") {
+        Some(least) => least.parse().ok().map(Use::Mask),
+        None => ["r", "g", "b", "a"]
+            .iter()
+            .position(|channel| channel == name)
+            .map(|channel| Use::Channel(channel as u8)),
+    };
+    known.ok_or_else(|| format!("channel \"{name}\" is not known"))
 }
 
 /// `ops`, if the shader's stack holds it.

@@ -12,8 +12,20 @@ first, and `scene-trace` does not. Lights have an alpha of 0 or 1 only: in
 between, pbrt's result depends on how it samples lights. `sky.exr` is a smooth
 sky with one bright pixel for a sun, in pbrt's equal-area mapping.
 
-To make them again, run in this directory:
+`coatedconductor` with a rough interface over a perfectly smooth metal is left
+out: pbrt-r4 4.7.0 weighs the light that leaves it as if the metal were rough and
+comes out darker, unlike pbrt-v4, which `scene-trace` follows.
+
+The materials of `gltf-*.pbrt` get their glTF parameters from
+`tests/r4_reference.rs`. For their pictures, export them, render each
+`scene.pbrt` and keep its `render.exr` under the scene's name here:
 
 ```
-for scene in *.pbrt; do pbrt-r4 "$scene"; done
+SCENE_TRACE_OUT=/some/directory cargo test --release -p scene-trace --test r4_reference -- --ignored export_for_r4
+```
+
+To make the others again, run in this directory:
+
+```
+for scene in [!g]*.pbrt ground-1.pbrt; do pbrt-r4 "$scene"; done
 ```

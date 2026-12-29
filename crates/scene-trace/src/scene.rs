@@ -3,11 +3,11 @@ use crate::camera::cross;
 use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images};
 use crate::lights::{self, Emission, Light, LightTriangle};
-use crate::materials::{COATED, Material, Materials};
+use crate::materials::{COATED, COATED_METAL, Material, Materials, coverage, emitter, is_gltf};
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
 use protocol::geometry::{
-    DrawRecord, GeometryManifest, MeshRecord, check_blob_header, read_f32x2_array,
+    AreaLightRecord, DrawRecord, GeometryManifest, MeshRecord, check_blob_header, read_f32x2_array,
     read_f32x3_array, read_indices,
 };
 use protocol::preview_update::DeformedMesh;
@@ -80,6 +80,8 @@ pub(crate) struct Draw {
     pub pick_id: u32,
     pub interface: bool,
     pub alpha: Alpha,
+    /// Its material shines, unlike `emission` unknown to light sampling.
+    pub glows: bool,
 }
 
 #[derive(Debug, Default)]
@@ -118,7 +120,10 @@ impl PreparedScene {
             alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
             textures: self.materials.iter().any(Material::is_textured),
             lights: !self.lights.is_empty(),
-            coats: self.materials.iter().any(|m| m.kind == COATED),
+            coats: self
+                .materials
+                .iter()
+                .any(|m| [COATED, COATED_METAL].contains(&m.kind)),
         }
     }
 }
@@ -220,9 +225,15 @@ pub(crate) fn prepare_posed(
             }
             _ => 0,
         };
-        let alpha = record.alpha.as_ref().map_or(Ok(Alpha::Opaque), |alpha| {
-            textures.alpha(alpha, &mut scene.curves)
-        });
+        let shown = record.material_id.filter(|_| !record.interface);
+        let shown = shown.map(|id| &manifest.materials[id as usize]);
+        let covered = shown.and_then(|material| coverage(material, record.alpha.as_ref()));
+        let alpha = covered
+            .as_ref()
+            .or(record.alpha.as_ref())
+            .map_or(Ok(Alpha::Opaque), |alpha| {
+                textures.alpha(alpha, &mut scene.curves)
+            });
         let alpha = alpha.unwrap_or_else(|reason| {
             let note = TraceNote {
                 pick_id: None,
@@ -245,8 +256,29 @@ pub(crate) fn prepare_posed(
             pick_id: record.pick_id,
             interface: record.interface,
             alpha,
+            glows: false,
         });
-        if let Some(light) = &record.area_light {
+        let glow = shown.and_then(|_| emitter(&manifest.materials, record.material_id?));
+        // One color is sampled like the light that render makes of it. A light
+        // of the shape's own takes the place of what a glTF material emits.
+        let mut light = record.area_light.clone();
+        if let Some(glow) = glow {
+            let is_plain = !glow
+                .parameters
+                .iter()
+                .any(|p| p.matches("L") && p.value_type == "texture");
+            if light.is_none() && is_plain {
+                light = Some(AreaLightRecord {
+                    implementation: "diffuse".into(),
+                    source: None,
+                    parameters: glow.parameters.clone(),
+                });
+            } else if light.is_none() || !shown.is_some_and(is_gltf) {
+                let last = scene.draws.last_mut().expect("just added");
+                last.glows = materials.table[material as usize].emission != 0;
+            }
+        }
+        if let Some(light) = &light {
             let limit = capacity.light_triangles;
             lights::add(&mut scene, &mut light_weights, record, light, limit);
             let emission = scene.draws.last().and_then(|draw| draw.emission);
@@ -711,7 +743,7 @@ pub(crate) mod tests {
             ("diffuse", vec![], [0.5; 3], 0),
             ("diffuse", vec![parameter("texture", &[])], [0.5; 3], 1),
             ("coateddiffuse", vec![], [0.5; 3], 0),
-            ("coatedconductor", vec![], [0.5; 3], 1),
+            ("hair", vec![], [0.5; 3], 1),
             ("dielectric", vec![], [1.; 3], 0),
         ];
         for (implementation, parameters, albedo, notes) in cases {

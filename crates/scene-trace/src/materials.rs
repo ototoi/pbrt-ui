@@ -14,12 +14,15 @@ pub(crate) const DIELECTRIC: u32 = 2;
 pub(crate) const THIN: u32 = 3;
 pub(crate) const MIX: u32 = 4;
 pub(crate) const COATED: u32 = 5;
+pub(crate) const COATED_METAL: u32 = 6;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
 /// `a` is a conductor's reflectance, not its eta.
 pub(crate) const REFLECTANCE: u32 = 2;
 /// Take the square root of what the `roughness` programs give.
 pub(crate) const REMAP: u32 = 4;
+/// The normal map's green goes along v also where the texture is mirrored.
+pub(crate) const FOLLOWS_V: u32 = 8;
 /// How many mixes a path may go through at one point; `MAX_MIXES` in
 /// trace.wgsl.
 const MAX_MIXES: u32 = 16;
@@ -32,7 +35,7 @@ pub(crate) struct Material {
     pub flags: u32,
     pub alpha: [f32; 2],
     /// A mix's materials, and how likely the second one is. Of a coat, the most
-    /// steps of a walk inside it, and its thickness.
+    /// steps of a walk inside it, the metal below, and its thickness.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
@@ -45,7 +48,9 @@ pub(crate) struct Material {
     pub amount_program: u32,
     /// One more than the image's index; 0 for none.
     pub normal_map: u32,
-    pub pad_end: [u32; 3],
+    /// The program of what it emits; 0 for nothing.
+    pub emission: u32,
+    pub pad_end: [u32; 2],
 }
 
 impl Material {
@@ -64,12 +69,18 @@ impl Material {
             roughness: [0; 2],
             amount_program: 0,
             normal_map: 0,
-            pad_end: [0; 3],
+            emission: 0,
+            pad_end: [0; 2],
         }
     }
 
     pub(crate) fn is_textured(&self) -> bool {
-        let programs = [self.reflectance, self.amount_program, self.normal_map];
+        let programs = [
+            self.reflectance,
+            self.amount_program,
+            self.normal_map,
+            self.emission,
+        ];
         programs.iter().chain(&self.roughness).any(|v| *v != 0)
     }
 }
@@ -137,17 +148,31 @@ impl Materials {
         let mut albedo_program = 0;
         let read = match name.as_str() {
             "diffuse" => diffuse(record, textures, curves),
-            "conductor" => conductor(record, textures, curves),
+            "conductor" => conductor(record, "", textures, curves),
             "dielectric" => glass(record, DIELECTRIC, textures, curves),
             "thindielectric" => glass(record, THIN, textures, curves),
-            "coateddiffuse" => {
+            "coateddiffuse" | "coatedconductor" => {
                 if scatters_inside(record) {
                     note(
                         notes,
                         format!("the haze inside material \"{name}\" is not traced yet"),
                     );
                 }
-                coated(record, textures, curves)
+                if name == "coateddiffuse" {
+                    diffuse(record, textures, curves).and_then(|(mut coat, albedo)| {
+                        coat.kind = COATED;
+                        coat.read_coat(record, "", textures, curves)?;
+                        Ok((coat, albedo))
+                    })
+                } else {
+                    conductor(record, "conductor.", textures, curves).and_then(|(base, albedo)| {
+                        let mut coat = Material::new(COATED_METAL);
+                        coat.read_coat(record, "interface.", textures, curves)?;
+                        albedo_program = base.reflectance;
+                        coat.children[1] = self.push(base, albedo, albedo_program);
+                        Ok((coat, albedo))
+                    })
+                }
             }
             // Inside a mix, pbrt makes this glass that bends nothing.
             "interface" => {
@@ -155,6 +180,30 @@ impl Materials {
                 air.a = Spectrum::constant(1.);
                 Ok((air, [1.; 3]))
             }
+            // The preview's own form of a glTF material names what render gets.
+            "gltf" | "mtoon" => {
+                if name == "mtoon" {
+                    let message = "toon shading is not traced: its materials look as they render";
+                    if !notes.iter().any(|note| note.message == message) {
+                        note(notes, message.into());
+                    }
+                }
+                match children(records, id) {
+                    Ok(ids) if self.fits(records, id, MAX_MIXES) => {
+                        let index = self.add(records, ids[0], textures, curves, notes);
+                        self.known.insert(id, index);
+                        return index;
+                    }
+                    Ok(_) => Err("its materials are mixes too many times over".into()),
+                    Err(reason) => Err(reason),
+                }
+            }
+            "add" | "emissive" => self.glowing(records, id, textures, curves, notes).map(
+                |(glowing, albedo, program)| {
+                    albedo_program = program;
+                    (glowing, albedo)
+                },
+            ),
             "mix" => self
                 .mix(records, id, textures, curves)
                 .map(|(children, amount)| {
@@ -171,6 +220,14 @@ impl Materials {
                             0.5
                         }
                     };
+                    if mix
+                        .children
+                        .iter()
+                        .any(|i| self.table[*i as usize].emission != 0)
+                    {
+                        let message = "materials that shine do not shine inside a mix yet";
+                        note(notes, message.into());
+                    }
                     let children = mix.children.map(|child| child as usize);
                     let [first, second] = children.map(|child| self.albedos[child]);
                     let albedo =
@@ -186,12 +243,17 @@ impl Materials {
         };
         let index = match read {
             Ok((mut material, albedo)) => {
-                if let Some(file) =
-                    normal_map.filter(|_| !matches!(name.as_str(), "mix" | "interface"))
+                if let Some(file) = normal_map
+                    .filter(|_| !matches!(name.as_str(), "mix" | "interface" | "add" | "emissive"))
                 {
                     let blob = format!("normalmap/{file}");
                     match textures.images.add(&blob, Encoding::Linear, Use::Normal) {
-                        Ok(image) => material.normal_map = image + 1,
+                        Ok(image) => {
+                            material.normal_map = image + 1;
+                            if find(record, "normalmap_follows_v").is_some_and(is_true) {
+                                material.flags |= FOLLOWS_V;
+                            }
+                        }
                         Err(reason) => {
                             let message =
                                 format!("the normal map \"{file}\" could not be read: {reason}");
@@ -205,10 +267,7 @@ impl Materials {
                 if material.reflectance != 0 {
                     albedo_program = material.reflectance;
                 }
-                self.table.push(material);
-                self.albedos.push(albedo);
-                self.albedo_programs.push(albedo_program);
-                self.table.len() as u32 - 1
+                self.push(material, albedo, albedo_program)
             }
             Err(reason) => {
                 let colon = if reason.is_empty() { "" } else { ": " };
@@ -221,6 +280,13 @@ impl Materials {
         };
         self.known.insert(id, index);
         index
+    }
+
+    fn push(&mut self, material: Material, albedo: [f32; 3], albedo_program: u32) -> u32 {
+        self.table.push(material);
+        self.albedos.push(albedo);
+        self.albedo_programs.push(albedo_program);
+        self.table.len() as u32 - 1
     }
 }
 
@@ -241,13 +307,15 @@ fn float(
 }
 
 impl Material {
+    /// `prefix` goes before the names, except "remaproughness".
     fn read_roughness(
         &mut self,
         record: &MaterialRecord,
+        prefix: &str,
         textures: &mut Textures,
         curves: &mut Curves,
     ) -> Result<(), String> {
-        let mut read = |name| float(record, name, textures, curves);
+        let mut read = |name| float(record, &format!("{prefix}{name}"), textures, curves);
         let both = read("roughness")?.unwrap_or(Float::Constant(0.));
         let remap = find(record, "remaproughness").is_none_or(is_true);
         for (axis, name) in ["uroughness", "vroughness"].into_iter().enumerate() {
@@ -310,10 +378,16 @@ pub(crate) fn declared_color(
     }
 }
 
-fn conductor(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
+/// `prefix` goes before the names, except "reflectance".
+fn conductor(
+    record: &MaterialRecord,
+    prefix: &str,
+    textures: &mut Textures,
+    curves: &mut Curves,
+) -> Read {
     let mut material = Material::new(CONDUCTOR);
-    material.read_roughness(record, textures, curves)?;
-    let [eta, k] = ["eta", "k"].map(|name| find(record, name));
+    material.read_roughness(record, prefix, textures, curves)?;
+    let [eta, k] = ["eta", "k"].map(|name| find(record, &format!("{prefix}{name}")));
     if let Some(reflectance) = find(record, "reflectance") {
         if eta.is_some() || k.is_some() {
             return Err("\"reflectance\" does not go with \"eta\" and \"k\"".into());
@@ -340,7 +414,7 @@ fn conductor(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curv
 fn glass(record: &MaterialRecord, kind: u32, textures: &mut Textures, curves: &mut Curves) -> Read {
     let mut material = Material::new(kind);
     if kind == DIELECTRIC {
-        material.read_roughness(record, textures, curves)?;
+        material.read_roughness(record, "", textures, curves)?;
     }
     // pbrt-r4 also takes a pane's "index".
     let index = find(record, "index").filter(|_| kind == THIN);
@@ -357,42 +431,94 @@ fn scatters_inside(record: &MaterialRecord) -> bool {
     albedo.is_some_and(|p| p.floats.is_empty() || p.floats.iter().any(|v| *v != 0.))
 }
 
-fn coated(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
-    let (mut material, albedo) = diffuse(record, textures, curves)?;
-    material.kind = COATED;
-    material.read_roughness(record, textures, curves)?;
-    let eta = find(record, "eta");
-    // Unlike glass, for which pbrt falls back to 1.5.
-    material.b = if eta.is_some_and(|p| p.floats == [0.]) {
-        Spectrum::constant(1.)
-    } else {
-        curves.index_of_refraction(eta)?
-    };
-    if !material.b.is_constant() {
-        material.flags |= DISPERSIVE;
+impl Material {
+    /// All of a coat but what is below it.
+    fn read_coat(
+        &mut self,
+        record: &MaterialRecord,
+        prefix: &str,
+        textures: &mut Textures,
+        curves: &mut Curves,
+    ) -> Result<(), String> {
+        self.read_roughness(record, prefix, textures, curves)?;
+        let eta = find(record, &format!("{prefix}eta"));
+        // Unlike glass, for which pbrt falls back to 1.5.
+        self.b = if eta.is_some_and(|p| p.floats == [0.]) {
+            Spectrum::constant(1.)
+        } else {
+            curves.index_of_refraction(eta)?
+        };
+        if !self.b.is_constant() {
+            self.flags |= DISPERSIVE;
+        }
+        match float(record, "thickness", textures, curves)?.unwrap_or(Float::Constant(0.01)) {
+            Float::Constant(value) => self.amount = value,
+            Float::Program(program) => self.amount_program = program,
+        }
+        // `nsamples` only changes the noise.
+        let steps = find(record, "maxdepth").and_then(|p| p.floats.first());
+        self.children[0] = steps.map_or(10, |v| (*v as u32).max(1));
+        Ok(())
     }
-    match float(record, "thickness", textures, curves)?.unwrap_or(Float::Constant(0.01)) {
-        Float::Constant(value) => material.amount = value,
-        Float::Program(program) => material.amount_program = program,
-    }
-    // `nsamples` only changes the noise.
-    let steps = find(record, "maxdepth").and_then(|p| p.floats.first());
-    material.children[0] = steps.map_or(10, |v| (*v as u32).max(1));
-    Ok((material, albedo))
 }
 
-/// The materials a mix names, as ids of `records`.
-fn mix_children(records: &[MaterialRecord], id: u64) -> Result<[u64; 2], String> {
+/// The materials a material names, as ids of `records`; at least one.
+fn children(records: &[MaterialRecord], id: u64) -> Result<Vec<u64>, String> {
     let names = find(&records[id as usize], "materials").map(|p| &p.texts[..]);
-    let Some([first, second, ..]) = names else {
-        return Err("\"materials\" does not name two".into());
-    };
+    let names = names.filter(|names| !names.is_empty());
     let find = |name: &String| {
         let at = records.iter().position(|r| r.name.as_ref() == Some(name));
         at.map(|at| at as u64)
             .ok_or_else(|| format!("there is no material \"{name}\""))
     };
-    Ok([find(first)?, find(second)?])
+    let names = names.ok_or("\"materials\" names none")?;
+    names.iter().map(find).collect()
+}
+
+fn mix_children(records: &[MaterialRecord], id: u64) -> Result<[u64; 2], String> {
+    let ids = children(records, id)?;
+    let two = ids.first_chunk::<2>().copied();
+    two.ok_or_else(|| "\"materials\" does not name two".into())
+}
+
+pub(crate) fn is_gltf(record: &MaterialRecord) -> bool {
+    matches!(record.implementation.as_str(), "gltf" | "mtoon")
+}
+
+/// The "emissive" that material `id` shines with.
+pub(crate) fn emitter(records: &[MaterialRecord], id: u64) -> Option<&MaterialRecord> {
+    let mut id = id;
+    // A glTF material names an "add", which names the "emissive".
+    for _ in 0..3 {
+        let record = records.get(id as usize)?;
+        let ids = match record.implementation.as_str() {
+            "emissive" => return Some(record),
+            "gltf" | "mtoon" | "add" => children(records, id).ok()?,
+            _ => return None,
+        };
+        let emissive = |id: &&u64| records[**id as usize].implementation == "emissive";
+        id = *ids.iter().find(emissive).or(ids.first())?;
+    }
+    None
+}
+
+/// How much of a glTF material's shapes is there: its `export_alpha`, times
+/// their own alpha where both are numbers, as export has it.
+pub(crate) fn coverage(
+    record: &MaterialRecord,
+    own: Option<&PreviewParameter>,
+) -> Option<PreviewParameter> {
+    let mut alpha = find(record, "export_alpha")?.clone();
+    // A mask is already in the preview's alpha of the shape.
+    let masked = find(record, "alpha_mode").is_some_and(|p| p.texts == ["mask"]);
+    if let (Some(own), false, [value]) = (own, masked, &mut alpha.floats[..]) {
+        match own.floats[..] {
+            [own] => *value *= own,
+            _ if *value == 1. => return None,
+            _ => {}
+        }
+    }
+    Some(alpha)
 }
 
 impl Materials {
@@ -411,10 +537,58 @@ impl Materials {
         Ok((children, amount.unwrap_or(Float::Constant(0.5))))
     }
 
+    /// An "emissive", or an "add" of one and a material that scatters.
+    fn glowing(
+        &mut self,
+        records: &[MaterialRecord],
+        id: u64,
+        textures: &mut Textures,
+        curves: &mut Curves,
+        notes: &mut Vec<TraceNote>,
+    ) -> Result<(Material, [f32; 3], u32), String> {
+        if !self.fits(records, id, MAX_MIXES) {
+            return Err("its materials are mixes too many times over".into());
+        }
+        let mut out = (Material::new(DIFFUSE), [0.; 3], 0);
+        let ids = match records[id as usize].implementation.as_str() {
+            "add" => children(records, id)?,
+            _ => vec![id],
+        };
+        let is_emissive = |id: &u64| records[*id as usize].implementation == "emissive";
+        let (emitters, others): (Vec<_>, Vec<_>) = ids.into_iter().partition(is_emissive);
+        if emitters.len() > 1 || others.len() > 1 {
+            return Err("it adds up more than one light and one material".into());
+        }
+        if let Some(other) = others.first() {
+            let index = self.add(records, *other, textures, curves, notes) as usize;
+            out = (
+                self.table[index],
+                self.albedos[index],
+                self.albedo_programs[index],
+            );
+        }
+        if let Some(emitter) = emitters.first() {
+            let record = &records[*emitter as usize];
+            let scale = find(record, "scale").and_then(|p| p.floats.first());
+            out.0.emission = textures
+                .emission(find(record, "L"), *scale.unwrap_or(&1.), curves)
+                .map_err(|reason| format!("\"L\": {reason}"))?;
+        }
+        Ok(out)
+    }
+
     /// Whether material `id` leads through at most `mixes` mixes.
     fn fits(&mut self, records: &[MaterialRecord], id: u64, mixes: u32) -> bool {
-        if records[id as usize].implementation != "mix" {
-            return true;
+        match records[id as usize].implementation.as_str() {
+            "mix" => {}
+            "gltf" | "mtoon" | "add" => {
+                // An "add" may name itself. One that names nothing becomes
+                // grey on its own.
+                return children(records, id).map_or(true, |ids| {
+                    mixes > 0 && ids.iter().all(|id| self.fits(records, *id, mixes - 1))
+                });
+            }
+            _ => return true,
         }
         if let Some(known) = self.fitting.get(&(id, mixes)) {
             return *known;
@@ -588,6 +762,116 @@ mod tests {
     }
 
     #[test]
+    fn a_coated_metal_reads_both_sides_like_pbrt() {
+        let read = |parameters: &str| {
+            let (materials, coat, curves) =
+                plain(&format!("Material \"coatedconductor\" {parameters}"));
+            assert_eq!(coat.kind, COATED_METAL);
+            let base = materials.table[coat.children[1] as usize];
+            assert_eq!(base.kind, CONDUCTOR);
+            (coat, base, curves)
+        };
+        let (coat, base, mut curves) = read("");
+        assert_eq!((coat.alpha, base.alpha), ([0.; 2], [0.; 2]));
+        assert_eq!((coat.amount, coat.children[0]), (0.01, 10));
+        assert_eq!(coat.b, Spectrum::constant(1.5));
+        assert_eq!(base.a, curves.named("metal-Cu-eta"));
+        assert_eq!(base.b, curves.named("metal-Cu-k"));
+        let (coat, base, _) = read(
+            "\"float interface.roughness\" .25 \"float interface.eta\" 1.3 \"float conductor.uroughness\" .04 \
+             \"float conductor.vroughness\" .09 \"rgb reflectance\" [.5 .5 .5]",
+        );
+        assert_eq!((coat.alpha, base.alpha), ([0.5; 2], [0.2, 0.3]));
+        assert_eq!(coat.b, Spectrum::constant(1.3));
+        assert_eq!(base.flags, REFLECTANCE);
+        let (coat, base, _) = read(
+            "\"float interface.roughness\" .25 \"float conductor.roughness\" .5 \"bool remaproughness\" false",
+        );
+        assert_eq!((coat.alpha, base.alpha), ([0.25; 2], [0.5; 2]));
+    }
+
+    const GLOW: &str = "MakeNamedMaterial \"d\" \"string type\" \"conductor\"\n\
+MakeNamedMaterial \"e\" \"string type\" \"emissive\" \"rgb L\" [1 2 3]\n\
+MakeNamedMaterial \"de\" \"string type\" \"add\" \"string materials\" [\"d\" \"e\"]\n";
+
+    #[test]
+    fn an_add_shines_and_scatters() {
+        let (_, metal, _) = plain(&format!("{GLOW}NamedMaterial \"de\""));
+        assert_eq!(metal.kind, CONDUCTOR);
+        assert_ne!(metal.emission, 0);
+        let (_, alone, _) = plain(&format!("{GLOW}NamedMaterial \"e\""));
+        assert_eq!((alone.kind, alone.a), (DIFFUSE, Spectrum::constant(0.)));
+        assert_ne!(alone.emission, 0);
+        // What it adds to stays as it is.
+        let (_, metal, _) = plain(&format!("{GLOW}NamedMaterial \"d\""));
+        assert_eq!(metal.emission, 0);
+        for (world, reason) in [
+            ("Material \"add\"", "names none"),
+            (
+                "Material \"add\" \"string materials\" [\"d\" \"d\"]",
+                "more than one",
+            ),
+            (
+                "MakeNamedMaterial \"x\" \"string type\" \"add\" \"string materials\" [\"x\"]\nNamedMaterial \"x\"",
+                "too many",
+            ),
+        ] {
+            let (_, index, notes, _) = read(&format!("{GLOW}{world}"));
+            assert_eq!((index, notes.len()), (0, 1), "{world}: {notes:?}");
+            assert!(notes[0].message.contains(reason), "{notes:?}");
+        }
+        let mix = "Material \"mix\" \"string materials\" [\"de\" \"d\"]";
+        let (_, _, notes, _) = read(&format!("{GLOW}{mix}"));
+        assert!(notes.len() == 1 && notes[0].message.contains("inside a mix"));
+    }
+
+    #[test]
+    fn a_gltf_material_is_what_it_names() {
+        for (name, notes) in [("gltf", 0), ("mtoon", 1)] {
+            let world = format!("{GLOW}Material \"{name}\" \"string materials\" [\"d\"]");
+            let (materials, index, found, _) = read(&world);
+            assert_eq!(materials.table[index as usize].kind, CONDUCTOR);
+            assert_eq!(found.len(), notes, "{found:?}");
+        }
+        // One that was made for Lit only.
+        let (_, index, notes, _) = read("Material \"gltf\"");
+        assert_eq!((index, notes.len()), (0, 1), "{notes:?}");
+    }
+
+    #[test]
+    fn export_alpha_covers_a_shape_like_export() {
+        let number = |v: &[f64]| PreviewParameter {
+            value_type: if v.is_empty() { "texture" } else { "float" }.into(),
+            name: "alpha".into(),
+            floats: v.to_vec(),
+            texts: Vec::new(),
+            truncated: false,
+        };
+        let covered = |alpha: &[f64], mode: &str, own: Option<&[f64]>| {
+            let mut export = number(alpha);
+            export.name = "export_alpha".into();
+            let mut mode_of = number(&[]);
+            (mode_of.name, mode_of.texts) = ("alpha_mode".into(), vec![mode.into()]);
+            let record = MaterialRecord {
+                implementation: "gltf".into(),
+                resource_id: None,
+                name: None,
+                source: None,
+                parameters: vec![export, mode_of],
+            };
+            coverage(&record, own.map(number).as_ref()).map(|p| p.floats)
+        };
+        assert_eq!(covered(&[0.5], "blend", None), Some(vec![0.5]));
+        assert_eq!(covered(&[0.5], "blend", Some(&[0.5])), Some(vec![0.25]));
+        // The shape's own texture stays unless the material has a say.
+        assert_eq!(covered(&[1.], "opaque", Some(&[])), None);
+        assert_eq!(covered(&[0.5], "blend", Some(&[])), Some(vec![0.5]));
+        assert_eq!(covered(&[], "blend", Some(&[0.5])), Some(vec![]));
+        // The preview scales a mask's alpha for its own cut.
+        assert_eq!(covered(&[1.], "mask", Some(&[0.7])), Some(vec![1.]));
+    }
+
+    #[test]
     fn only_a_pane_reads_index() {
         for (name, eta) in [("thindielectric", 1.33), ("dielectric", 1.5)] {
             let (_, glass, _) = plain(&format!("Material \"{name}\" \"float index\" 1.33"));
@@ -714,7 +998,11 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
                 "amount",
             ),
             (long.as_str(), "eta"),
-            ("Material \"coatedconductor\"", "coatedconductor"),
+            ("Material \"hair\"", "hair"),
+            (
+                "Material \"coatedconductor\" \"rgb reflectance\" [.5 .5 .5] \"rgb conductor.k\" [1 2 3]",
+                "reflectance",
+            ),
         ] {
             let (materials, index, notes, _) = read(&format!("{NAMED}{texture}{material}"));
             assert_eq!((index, notes.len()), (0, 1), "{material}: {notes:?}");
@@ -727,7 +1015,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
 
     #[test]
     fn an_unsupported_child_keeps_the_mix() {
-        let world = "MakeNamedMaterial \"a\" \"string type\" \"coatedconductor\"\n\
+        let world = "MakeNamedMaterial \"a\" \"string type\" \"hair\"\n\
 MakeNamedMaterial \"b\" \"string type\" \"conductor\"\n\
 Material \"mix\" \"string materials\" [\"a\" \"b\"]";
         let (materials, index, notes, _) = read(world);

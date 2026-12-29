@@ -2712,3 +2712,56 @@ fn mtoon_exports_as_diffuse_with_base_color_reflectance() {
     assert!(!text.contains("\"gltf\""), "{text}");
     assert!(text.contains("reflectance"), "{text}");
 }
+
+/// Path Trace follows `materials` to what render gets; Lit must not carry it.
+#[test]
+fn only_a_traced_program_names_the_materials_that_render_gets() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("traced");
+    let mut value = material("Glow", 0.5);
+    let image = image(&mut document, "Textures/mr.png");
+    set(&mut value, map("metallic_roughness_map", image));
+    set(
+        &mut value,
+        Parameter {
+            value_type: "rgb".into(),
+            name: "emissive".into(),
+            color_space: ColorSpaceBinding::Inherit,
+            values: ParameterValues::Floats([1., 0., 0.].map(FloatValue::Finite).into()),
+        },
+    );
+    document.resources.insert(value.id, value);
+    let folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let assets = [(image, "mr.png".to_owned())].into();
+    let declared = |program: &scene_parse::PreviewProgram| -> Vec<String> {
+        let directives = program.directives.iter();
+        let made = directives.filter(|d| d.name == "MakeNamedMaterial");
+        made.map(|d| d.positional_tokens[0].trim_matches('"').to_owned())
+            .collect()
+    };
+    let lit = pbrt_io::program_from_project(&snapshot, &store, &assets, || false).unwrap();
+    assert_eq!(declared(&lit), ["Glow"]);
+    let traced =
+        pbrt_io::traced_program_from_project(&snapshot, &store, &assets, || false).unwrap();
+    assert_eq!(
+        declared(&traced),
+        [
+            "Glow:pbrt:dielectric",
+            "Glow:pbrt:metal",
+            "Glow:pbrt:surface",
+            "Glow:pbrt:emission",
+            "Glow:pbrt",
+            "Glow"
+        ]
+    );
+    let text = format!("{:?}", program_directives(&traced));
+    assert!(text.contains("channel") && text.contains("export_alpha"));
+}

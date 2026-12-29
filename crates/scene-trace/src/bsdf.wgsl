@@ -9,16 +9,19 @@ const KIND_CONDUCTOR = 1u;
 const KIND_DIELECTRIC = 2u;
 const KIND_THIN = 3u;
 const KIND_COATED = 5u;
+const KIND_COATED_METAL = 6u;
 
 struct Bsdf {
     kind: u32,
     // Of glass, relative to the side z leaves to.
     eta: f32,
     alpha: vec2<f32>,
-    // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
-    // and the most steps of a walk inside it.
+    // The reflectance, or a metal's eta and k. Of a coat, b is its thickness,
+    // the most steps of a walk inside it, and the alpha of a metal below.
     a: vec4<f32>,
     b: vec4<f32>,
+    // The k of a metal below a coat.
+    c: vec4<f32>,
 }
 struct BsdfValue {
     f: vec4<f32>,
@@ -42,6 +45,10 @@ fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
         case KIND_DIFFUSE, KIND_COATED: { return false; }
         case KIND_THIN: { return true; }
+        // Light only leaves by mirroring.
+        case KIND_COATED_METAL: {
+            return (b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3) && max(b.b.z, b.b.w) < 1e-3;
+        }
         case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }
     }

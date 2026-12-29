@@ -1,0 +1,27 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "coated-metal-5.exr"
+Sampler "zsobol" "integer pixelsamples" 65536
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [12 10 8]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.35 1.98 -0.35 0.35 1.98 -0.35 0.35 1.98 0.35 -0.35 1.98 0.35]
+AttributeEnd
+LightSource "point" "point3 from" [.4 1.6 .7] "float scale" .4
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1]
+Material "coatedconductor" "float interface.roughness" .3 "float conductor.roughness" .2 "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 -1 0 1 1 0 1 1 0 -1]
+Material "coatedconductor" "float conductor.roughness" .3
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1]
+Material "coatedconductor" "float interface.uroughness" .1 "float interface.vroughness" .4 "float conductor.uroughness" .5 "float conductor.vroughness" .1 "float interface.eta" 1.8 "spectrum conductor.eta" "metal-Au-eta" "spectrum conductor.k" "metal-Au-k"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1]
+Material "coatedconductor" "float interface.roughness" .4 "bool remaproughness" false "float conductor.roughness" .1 "float interface.eta" 1.33 "float thickness" .3 "rgb reflectance" [.2 .6 .3]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1]
+Material "coatedconductor" "integer maxdepth" 3 "integer nsamples" 4 "rgb reflectance" [.9 .8 .2]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.9 0.4 -0.3 -0.2 0.4 -0.6 -0.2 1.2 -0.6 -0.9 1.2 -0.3]
+Material "coatedconductor" "float interface.roughness" .2 "float conductor.roughness" .2 "float interface.eta" 2.2 "float conductor.eta" .3 "float conductor.k" 3
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0.1 0.3 -0.6 0.8 0.3 -0.2 0.8 1 -0.3 0.1 1 -0.7]

@@ -583,8 +583,12 @@ fn execute(
                 }
             }
             let started = Instant::now();
-            let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
-                .map_err(interchange_error)?;
+            let program = if normal_maps {
+                pbrt_io::traced_program_from_project(&snapshot, store, &assets, cancelled)
+            } else {
+                pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
+            }
+            .map_err(interchange_error)?;
             preview_timing::record("update_program", started, job_id);
             let started = Instant::now();
             let origins = program.origins.clone();
