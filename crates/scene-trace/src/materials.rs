@@ -176,12 +176,14 @@ impl Materials {
                     let blob = format!("normalmap/{file}");
                     match textures.images.add(&blob, Encoding::Linear, Use::Normal) {
                         Ok(image) => material.normal_map = image + 1,
-                        Err(reason) => note(
-                            notes,
-                            format!(
-                                "the normal map of material \"{name}\" could not be read: {reason}"
-                            ),
-                        ),
+                        Err(reason) => {
+                            let message =
+                                format!("the normal map \"{file}\" could not be read: {reason}");
+                            // Many materials may share it.
+                            if !notes.iter().any(|note| note.message == message) {
+                                note(notes, message);
+                            }
+                        }
                     }
                 }
                 if material.reflectance != 0 {

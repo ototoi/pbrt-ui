@@ -734,11 +734,11 @@ mod tests {
         for (parameters, message) in [
             (
                 "\"string normalmap\" \"gone.png\"",
-                "the normal map of material \"conductor\" could not be read",
+                "the normal map \"gone.png\" could not be read",
             ),
             (
                 "\"string normalmap\" \"grey.png\"",
-                "the normal map of material \"conductor\" could not be read",
+                "the normal map \"grey.png\" could not be read",
             ),
             (bumps, "the bumps of material \"conductor\""),
         ] {
@@ -756,6 +756,20 @@ mod tests {
                 (crate::materials::CONDUCTOR, 0)
             );
         }
+    }
+
+    #[test]
+    fn a_missing_normal_map_is_noted_once() {
+        let material = |roughness| {
+            format!(
+                "Material \"conductor\" \"float roughness\" {roughness} \"string normalmap\" \"gone.png\""
+            )
+        };
+        let shape =
+            "Shape \"trianglemesh\" \"point3 P\" [0 0 1 1 0 1 0 1 1] \"integer indices\" [0 1 2]";
+        let scene = prepared(&format!("{}\n{shape}\n{}", material(0.1), material(0.2)));
+        assert_eq!(scene.materials.len(), 3);
+        assert_eq!(scene.notes.len(), 1, "{:?}", scene.notes);
     }
 
     const TABLE_MAIN: &str = r#"

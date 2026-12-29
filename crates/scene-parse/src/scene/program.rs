@@ -366,7 +366,6 @@ fn add_mix_children(
     }
 }
 
-/// A file a declaration names, next to that declaration or under the scene root.
 /// Record the image `filename` as the blob `name`, with its bytes unless the
 /// content store has them already.
 fn attach(
@@ -411,6 +410,7 @@ fn unreadable(
     }
 }
 
+/// A file a declaration names, next to that declaration or under the scene root.
 fn read_referenced_asset(
     filename: &str,
     source: Option<&protocol::SourceLocation>,

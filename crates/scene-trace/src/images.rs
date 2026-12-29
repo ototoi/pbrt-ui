@@ -129,25 +129,27 @@ impl<'a> Images<'a> {
         }
     }
 
-    /// The image's index in the binding array; the same blob, use and encoding
-    /// share one. Reads the header only.
+    /// The image's index in the binding array; the same bytes, use and encoding
+    /// share one, since textures often name the same file. Reads the header
+    /// only.
     pub(crate) fn add(
         &mut self,
         blob: &str,
         encoding: Encoding,
         usage: Use,
     ) -> Result<u32, String> {
-        let known = self
-            .sources
-            .iter()
-            .position(|s| s.name == blob && s.encoding == encoding && s.usage == usage);
+        let bytes = self.blobs.get(blob).ok_or("its image could not be read")?;
+        let known = self.sources.iter().position(|s| {
+            s.encoding == encoding
+                && s.usage == usage
+                && (std::ptr::eq(s.bytes, &bytes[..]) || s.bytes == bytes)
+        });
         if let Some(index) = known {
             return Ok(index as u32);
         }
         if self.sources.len() as u64 >= self.limits.count.into() {
             return Err("the scene has too many images for the GPU".into());
         }
-        let bytes = self.blobs.get(blob).ok_or("its image could not be read")?;
         let (size, color) = header(bytes)?;
         if usage == Use::Normal && color.channel_count() < 3 {
             return Err("its image has fewer than three channels".into());
@@ -203,7 +205,9 @@ impl<'a> Images<'a> {
                     note(format!("{} is shown plain: {reason}", source.title()));
                     Image::plain(match source.usage {
                         Use::Normal => [128, 128, 255, 255],
-                        _ => [128; 4],
+                        // As alpha, it keeps the shape.
+                        Use::Float => [255; 4],
+                        Use::Color => [128; 4],
                     })
                 })
             })
@@ -268,9 +272,17 @@ impl Source<'_> {
                 _ => [r, g, b, 1.],
             };
         }
+        // What a half float holds.
+        for v in linear.iter_mut() {
+            *v = v.min(65504.);
+        }
         if size != self.size {
             let filter = image::imageops::FilterType::Triangle;
+            // `resize` cuts off at 1.
+            let peak = linear.iter().copied().fold(1f32, f32::max);
+            linear.iter_mut().for_each(|v| *v /= peak);
             linear = image::imageops::resize(&linear, size[0], size[1], filter);
+            linear.iter_mut().for_each(|v| *v *= peak);
         }
         let byte = |v: f32| (v * 255.).round() as u8;
         let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
@@ -642,6 +654,41 @@ mod tests {
         assert_near(&texels(&hdr)[0], &[4., 0.5, 0.], "hdr");
     }
 
+    #[test]
+    fn bright_images_stay_bright_and_finite() {
+        let picture = |size, value: f32| {
+            let values = vec![value; 3 * size as usize];
+            let picture = image::ImageBuffer::from_raw(size, 1, values).unwrap();
+            encoded(DynamicImage::ImageRgb32F(picture), ImageFormat::OpenExr)
+        };
+        let blobs = BTreeMap::from([("a".to_owned(), picture(4, 4.))]);
+        let mut images = Images::new(&blobs, ImageLimits { edge: 2, ..ROOM });
+        for usage in [Use::Color, Use::Float] {
+            images.add("a", Encoding::Linear, usage).unwrap();
+        }
+        for image in images.finish(&mut Vec::new()) {
+            assert_eq!(image.size, [2, 1]);
+            for texel in texels(&image) {
+                assert!(texel.iter().all(|v| (v - 4.).abs() < 0.01), "{texel:?}");
+            }
+        }
+        let image = read(picture(1, 1e6), Encoding::Linear, Use::Color).unwrap();
+        assert_eq!(texels(&image), [[65504.; 3]]);
+    }
+
+    /// As alpha, it must not make a shape vanish.
+    #[test]
+    fn a_broken_float_image_is_white() {
+        let mut cut = plain([64, 64]);
+        cut.truncate(60);
+        let blobs = BTreeMap::from([("cut".to_owned(), cut)]);
+        let mut images = Images::new(&blobs, ROOM);
+        images.add("cut", Encoding::Linear, Use::Float).unwrap();
+        let mut notes = Vec::new();
+        assert_eq!(texels(&images.finish(&mut notes)[0])[0][0], 1.);
+        assert_eq!(notes.len(), 1);
+    }
+
     /// Nothing at the start of a TGA file says that it is one.
     #[test]
     fn a_tga_is_read() {
@@ -671,6 +718,7 @@ mod tests {
         let blobs = BTreeMap::from([
             ("a".to_owned(), rgba([1, 1], &[[1; 4]])),
             ("b".to_owned(), rgba([1, 1], &[[2; 4]])),
+            ("a again".to_owned(), rgba([1, 1], &[[1; 4]])),
         ]);
         let mut images = Images::new(&blobs, ROOM);
         let mut add = |name, encoding, usage| images.add(name, encoding, usage).unwrap();
@@ -679,6 +727,8 @@ mod tests {
         assert_eq!(add("a", Encoding::Srgb, Use::Float), 2);
         assert_eq!(add("b", Encoding::Srgb, Use::Color), 3);
         assert_eq!(add("a", Encoding::Srgb, Use::Color), 0);
+        // Two textures often read the same file.
+        assert_eq!(add("a again", Encoding::Srgb, Use::Color), 0);
         assert_eq!(images.finish(&mut Vec::new()).len(), 4);
     }
 
@@ -691,7 +741,8 @@ mod tests {
     fn many_images_shrink_together() {
         let blobs = BTreeMap::from([
             ("a".to_owned(), plain([64, 64])),
-            ("b".to_owned(), plain([64, 64])),
+            // The same picture, but another file.
+            ("b".to_owned(), [plain([64, 64]), vec![0]].concat()),
             ("c".to_owned(), plain([33, 1])),
         ]);
         let sizes = |bytes: u64| {
@@ -733,7 +784,7 @@ mod tests {
     fn more_images_than_the_device_holds_are_noted() {
         let blobs = BTreeMap::from([
             ("a".to_owned(), plain([1, 1])),
-            ("b".to_owned(), plain([1, 1])),
+            ("b".to_owned(), plain([2, 1])),
         ]);
         let mut images = Images::new(&blobs, ImageLimits { count: 1, ..ROOM });
         assert_eq!(images.add("a", Encoding::Srgb, Use::Color), Ok(0));
