@@ -53,6 +53,7 @@ fn the_server_switches_between_raster_and_path_tracing() {
         let mut spec = spec(temp.path(), mode);
         if let Some(samples) = samples {
             spec["samples"] = json!(samples);
+            spec["denoise"] = json!(name.starts_with("clean"));
         }
         let request = json!({"geometry_key": "one", "spec": spec, "output": output});
         writeln!(requests, "{request}").unwrap();
@@ -75,6 +76,13 @@ fn the_server_switches_between_raster_and_path_tracing() {
     // sRGB of the sphere's middle: 0.8 and 0.2 under a white sky of 1.
     let middle = &many[(32 * 64 + 32) * 4..][..3];
     assert!(middle[0] > 200 && middle[1] < 150, "{middle:?}");
+    let (clean, _, _) = draw("clean.png", "path_trace", Some(1));
+    let (default, _, _) = draw("default.png", "path_trace", None);
+    let off = |image: &[u8]| -> u64 {
+        let pairs = image.iter().zip(&default);
+        pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum()
+    };
+    assert!(2 * off(&clean) < off(&one), "{} {}", off(&clean), off(&one));
     draw("lit.png", "lit", None);
     drop(requests);
     assert!(server.wait().unwrap().success());

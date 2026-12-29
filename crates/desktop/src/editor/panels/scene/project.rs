@@ -5,7 +5,8 @@ use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
 use crate::editor::menu::{
-    LitMode, NormalMode, PathTraceMode, PreviewClippingDialog, SolidMode, WireframeMode,
+    LitMode, NormalMode, PathTraceMode, PreviewClippingDialog, SolidMode, ToggleDenoise,
+    WireframeMode,
 };
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
@@ -292,6 +293,20 @@ impl EditorPanel {
                     .accessibility_label(label)
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(action.boxed_clone(), cx);
+                    }),
+            );
+        }
+        if model.preview_mode == DisplayMode::PathTrace {
+            toolbar = toolbar.child(
+                Button::new("denoise")
+                    .icon(assets::IconName::Sparkles)
+                    .small()
+                    .when(model.denoise, |button| button.primary())
+                    .toggled(model.denoise)
+                    .tooltip("Denoise: remove the noise from the path trace")
+                    .accessibility_label("Denoise")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleDenoise), cx);
                     }),
             );
         }

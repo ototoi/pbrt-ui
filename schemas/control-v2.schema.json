@@ -1542,6 +1542,13 @@
               "type": "null"
             }
           ]
+        },
+        "denoise": {
+          "description": "Remove the noise in path_trace mode; null does.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [

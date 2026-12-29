@@ -201,6 +201,11 @@ impl Display {
                         self.logged_trace_notes = lines;
                     }
                 }
+                gpu::GpuResult::DenoiserFailed { reason } => {
+                    let text = format!("Path Trace: denoising was turned off: {reason}");
+                    let _ = self.tx.send(Update::Log(text));
+                    let _ = self.tx.send(Update::Denoise(false));
+                }
                 gpu::GpuResult::PathTraceUnavailable { reason } => {
                     let _ = self.tx.send(Update::PathTraceUnavailable(reason));
                 }
@@ -293,6 +298,13 @@ impl Display {
         self.trace_error = None;
         self.dirty = true;
         let _ = self.tx.send(Update::Mode(mode));
+    }
+
+    pub(super) fn set_denoise(&mut self, on: bool) {
+        let _ = self.gpu.requests.send(gpu::GpuRequest::Denoise(on));
+        let _ = self.tx.send(Update::Denoise(on));
+        // The samples stay: only what is shown of them changes.
+        self.dirty = true;
     }
 
     /// The scene was prepared for the other modes, which show no normal maps.

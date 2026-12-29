@@ -101,6 +101,8 @@ pub enum Command {
     CancelJob(String),
     Export(protocol::ArtifactId, PathBuf),
     Mode(DisplayMode),
+    /// Show path traces without their noise.
+    Denoise(bool),
     /// Show or hide Scene viewport gizmos, light guides and selection outline.
     Overlays(bool),
     /// Auto (from the current eye and scene bounds) or explicit near/far.
@@ -423,6 +425,7 @@ pub enum Update {
         received: Option<(String, f64)>,
     },
     Mode(DisplayMode),
+    Denoise(bool),
     /// Why this machine cannot show Path Trace.
     PathTraceUnavailable(String),
     Log(String),

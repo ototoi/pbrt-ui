@@ -62,6 +62,12 @@ struct Material {
 // Sensor RGB, and the number of samples in w.
 @group(0) @binding(9) var<storage, read_write> image: array<vec4<f32>>;
 @group(0) @binding(10) var<storage, read> materials: array<Material>;
+// For the denoiser, summed like `image`; both 0 where nothing is hit.
+struct Features {
+    albedo: vec4<f32>,
+    normal: vec4<f32>,
+}
+@group(0) @binding(15) var<storage, read_write> features: array<Features>;
 
 // `Uses` in scene.rs. Code for what a scene does not use slows it down even
 // though it never runs.
@@ -125,12 +131,16 @@ fn evaluate(spectrum: Spectrum, wavelengths: vec4<f32>) -> vec4<f32> {
 
 // Of the path, for the texture programs.
 var<private> path_wavelengths: vec4<f32>;
+// They give linear sRGB instead of a spectrum.
+var<private> as_rgb = false;
 
 fn constant_color(op: u32) -> vec4<f32> {
+    if as_rgb { return texture_ops[op].color; }
     return evaluate(texture_ops[op].spectrum, path_wavelengths);
 }
 
 fn image_color(rgb: vec3<f32>, flags: u32) -> vec4<f32> {
+    if as_rgb { return vec4(rgb, 0.0); }
     if (flags & UNBOUNDED) == 0u {
         return rgb_reflectance(min(rgb, vec3(1.0)), path_wavelengths);
     }
@@ -339,6 +349,18 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     return out;
 }
 
+// As `albedo` in primary.wgsl.
+fn seen_albedo(draw: u32, uv: vec2<f32>) -> vec3<f32> {
+    let program = draws[draw].albedo_program;
+    if !USES_TEXTURES || program == 0u { return draws[draw].albedo; }
+    as_rgb = true;
+    let color = texture_value(program, uv).rgb;
+    as_rgb = false;
+    return color;
+}
+
+var<private> seen: Features;
+
 fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     var light = vec4(0.0);
     var beta = vec4(1.0);
@@ -347,6 +369,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     // Light sampling cannot find what the last bounce did: no weights.
     var specular = true;
     var met_rough = false;
+    var featured = false;
     // Dispersion: only the first wavelength still follows this path.
     var one_wavelength = false;
     // What crossing into glass took from beta, for russian roulette.
@@ -399,7 +422,13 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric);
         }
         let wo = -direction * frame;
-        if !bsdf_is_specular(bsdf) {
+        let rough = !bsdf_is_specular(bsdf);
+        // Behind smooth glass and in mirrors, what is seen there.
+        if !featured && (rough || depth == 1u) {
+            seen = Features(vec4(seen_albedo(draw, s.uv), 0.0), vec4(frame[2], 0.0));
+            featured = rough;
+        }
+        if rough {
             // Which light rough glass could have kept also depends on where it
             // was seen from.
             let reuses = depth == 1u && bsdf.kind != KIND_DIELECTRIC;
@@ -500,6 +529,14 @@ fn main(@builtin(global_invocation_id) invocation: vec3<u32>) {
     }
     let index = id.y * size.x + id.x;
     let sum = vec4(color, 1.0);
+    seen.albedo.w = 1.0;
     // The first sample also clears what an earlier view left.
-    if params.sample == 0u { image[index] = sum; } else { image[index] += sum; }
+    if params.sample == 0u {
+        image[index] = sum;
+        features[index] = seen;
+    } else {
+        image[index] += sum;
+        features[index].albedo += seen.albedo;
+        features[index].normal += seen.normal;
+    }
 }

@@ -3,7 +3,7 @@ use super::*;
 use protocol::geometry::{DrawRecord, GeometryManifest, LightRecord};
 use protocol::preview_update::{PreviewFrame as PosedFrame, PreviewUpdate};
 use protocol::view::Camera;
-use scene_trace::{FrameKind, TraceNote, TraceRenderer};
+use scene_trace::{FrameKind, Model, TraceNote, TraceRenderer};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// The picture is good enough by then; the GPU rests.
@@ -43,6 +43,16 @@ pub(super) struct Traced {
     pub samples: u32,
     /// For the Console, when the scene was loaded.
     pub notes: Option<Vec<String>>,
+    /// Why the denoiser stopped, once; it stays off until it is asked for
+    /// again.
+    pub denoiser_failed: Option<String>,
+}
+
+/// The picture without noise that stays until there is a better one.
+struct Denoised {
+    frame: PreviewFrame,
+    samples: u32,
+    made: Instant,
 }
 
 #[derive(Default)]
@@ -54,13 +64,27 @@ pub(super) struct PathTrace {
     /// The tracer draws at the view's size divided by this.
     divisor: u32,
     samples: u32,
+    /// Show the samples as they are, without the denoiser.
+    raw: bool,
+    denoised: Option<Denoised>,
+    /// Milliseconds the denoiser and the read-back took per pixel in the last
+    /// frame of a moving view.
+    finish_cost: f64,
     /// Why it stopped; it stays so until the scene or the mode changes.
     failed: Option<String>,
 }
 
 impl PathTrace {
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            raw: self.raw,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn denoise(&mut self, on: bool) {
+        self.raw = !on;
+        self.denoised = None;
     }
 
     /// Another mode is shown: free the GPU memory.
@@ -192,6 +216,7 @@ impl PathTrace {
         let tracer = self.tracer.take();
         let _ = catch_unwind(AssertUnwindSafe(|| drop(tracer)));
         self.view = None;
+        self.denoised = None;
         self.change = Change::Scene;
     }
 
@@ -215,11 +240,12 @@ impl PathTrace {
         let fresh = self.change != Change::Nothing || self.view != view;
         self.change = Change::Nothing;
         let divisor = if fresh {
-            divisor(tracer.pixel_cost(), size)
+            divisor(tracer.pixel_cost() + self.finish_cost, size)
         } else {
             1
         };
-        if fresh || divisor != self.divisor {
+        let resized = divisor != self.divisor;
+        if fresh || resized {
             tracer.set_view(camera, size.map(|side| side.div_ceil(divisor)))?;
             (self.view, self.divisor, self.samples) = (view, divisor, 0);
         }
@@ -236,11 +262,51 @@ impl PathTrace {
                 break;
             }
         }
-        let frame = tracer.frame(FrameKind::Raw)?;
+        let traced = started.elapsed();
+        let mut denoiser_failed = None;
+        let mut frame = None;
+        if fresh {
+            self.denoised = None;
+        }
+        if !self.raw {
+            let last = self.denoised.as_ref();
+            let last = last.map(|last| (last.samples, last.made.elapsed()));
+            if !fresh && !denoise_again(self.samples, last) {
+                frame = self.denoised.as_ref().map(|last| last.frame.clone());
+            } else {
+                let model = if fresh { Model::Small } else { Model::Standard };
+                match tracer.frame(FrameKind::Denoised(model)) {
+                    Ok(made) => frame = Some(enlarged(made, size)),
+                    Err(reason) => {
+                        self.raw = true;
+                        self.denoised = None;
+                        denoiser_failed = Some(reason);
+                    }
+                }
+                if !fresh {
+                    self.denoised = frame.clone().map(|frame| Denoised {
+                        frame,
+                        samples: self.samples,
+                        made: Instant::now(),
+                    });
+                }
+            }
+        }
+        let frame = match frame {
+            Some(frame) => frame,
+            None => enlarged(tracer.frame(FrameKind::Raw)?, size),
+        };
+        // The first frame of a size also makes the buffers.
+        if fresh && (!resized || self.finish_cost == 0.) {
+            let pixels = size.map(|side| f64::from(side.div_ceil(divisor)));
+            let finished = started.elapsed() - traced;
+            self.finish_cost = finished.as_secs_f64() * 1e3 / (pixels[0] * pixels[1]);
+        }
         Ok(Traced {
-            frame: enlarged(frame, size),
+            frame,
             samples: self.samples,
             notes,
+            denoiser_failed,
         })
     }
 }
@@ -265,6 +331,18 @@ impl Source {
             }
         }
     }
+}
+
+/// Whether a still view with `samples` is worth denoising again after the last
+/// time, which had fewer.
+fn denoise_again(samples: u32, last: Option<(u32, Duration)>) -> bool {
+    let Some((before, ago)) = last else {
+        return true;
+    };
+    samples > before
+        && (samples >= MAX_SAMPLES
+            || ago >= Duration::from_secs(10)
+            || samples >= (2 * before).max(4) && ago >= Duration::from_millis(500))
 }
 
 /// How much smaller each side has to be for a frame that is quick enough.
@@ -331,6 +409,29 @@ mod tests {
         assert_eq!(divisor(41e-6, size), 2);
         assert_eq!(divisor(161e-6, size), 4);
         assert_eq!(divisor(1., size), 4);
+    }
+
+    #[test]
+    fn a_still_view_is_denoised_when_it_has_many_more_samples() {
+        let again = |samples, before, ago| {
+            denoise_again(samples, Some((before, Duration::from_millis(ago))))
+        };
+        assert!(denoise_again(1, None));
+        assert!(!again(3, 1, 600) && again(4, 1, 600));
+        assert!(!again(4, 1, 400));
+        assert!(!again(199, 100, 9000) && again(200, 100, 600));
+        assert!(again(101, 100, 10_000) && !again(100, 100, 10_000));
+        assert!(again(MAX_SAMPLES, MAX_SAMPLES - 1, 0));
+        assert!(!again(MAX_SAMPLES, MAX_SAMPLES, 20_000));
+    }
+
+    #[test]
+    fn the_denoiser_stays_off_with_another_scene() {
+        let mut path = PathTrace::default();
+        assert!(!path.raw);
+        path.denoise(false);
+        path.clear();
+        assert!(path.raw);
     }
 
     #[test]

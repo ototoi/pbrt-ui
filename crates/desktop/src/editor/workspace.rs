@@ -19,9 +19,9 @@ use super::menu::{
     OpenTimeline, PathTraceMode, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource,
     RenderCurrentView, RenderLayout, RenderSceneCamera, RenderSequenceExr, RenderSequencePng,
     ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs,
-    ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleGpu,
-    TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave,
-    WireframeMode,
+    ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleDenoise,
+    ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard,
+    UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -790,7 +790,7 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let (mut state, timeline_selected, lit_renderer, path_trace) = {
+        let (mut state, timeline_selected, lit_renderer, path_trace, denoise) = {
             let session = self.session.read(cx);
             (
                 MenuState::from_parts(
@@ -805,11 +805,13 @@ impl Workspace {
                 session.animation_timeline_id.is_some(),
                 session.settings["settings"]["renderer"] == "lit",
                 session.path_trace_unavailable.is_none(),
+                session.denoise,
             )
         };
         state.animation_timeline_selected = timeline_selected;
         state.lit_renderer = lit_renderer;
         state.path_trace = path_trace;
+        state.denoise = denoise;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -1974,6 +1976,7 @@ impl Workspace {
                     session.import_warnings,
                     session.preview_mode,
                     session.trace_samples,
+                    session.denoise,
                 ),
                 session.import_warnings,
             )
@@ -2102,6 +2105,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &LitMode, _, cx| this.set_mode(DisplayMode::Lit, cx)))
             .on_action(cx.listener(|this, _: &PathTraceMode, _, cx| {
                 this.set_mode(DisplayMode::PathTrace, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDenoise, _, cx| {
+                this.session.update(cx, |session, cx| {
+                    session.denoise = !session.denoise;
+                    session.send(Command::Denoise(session.denoise), cx);
+                })
             }))
             .on_action(cx.listener(|this, _: &FrameSelected, _, cx| {
                 if this.session.read(cx).project.active_scene.is_none() {

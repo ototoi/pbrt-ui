@@ -72,6 +72,8 @@ pub(super) enum GpuRequest {
         mode: DisplayMode,
         highlight: BTreeSet<u32>,
     },
+    /// Whether to show path traces without their noise.
+    Denoise(bool),
     Shutdown,
 }
 
@@ -142,6 +144,10 @@ pub(super) enum GpuResult {
     TraceNotes {
         key: String,
         lines: Vec<String>,
+    },
+    /// It is off now.
+    DenoiserFailed {
+        reason: String,
     },
     /// Sent once, with the first scene.
     PathTraceUnavailable {
@@ -238,6 +244,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
         }
         match request {
             GpuRequest::Shutdown => break,
+            GpuRequest::Denoise(on) => path_trace.denoise(on),
             GpuRequest::Clear => {
                 if let Some(renderer) = renderer.as_mut() {
                     renderer.clear_scene();
@@ -412,6 +419,9 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                             if let Some(lines) = traced.notes {
                                 let key = key.clone();
                                 let _ = results.send(GpuResult::TraceNotes { key, lines });
+                            }
+                            if let Some(reason) = traced.denoiser_failed {
+                                let _ = results.send(GpuResult::DenoiserFailed { reason });
                             }
                             GpuResult::RenderedOk {
                                 id,

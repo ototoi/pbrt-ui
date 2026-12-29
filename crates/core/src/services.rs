@@ -100,6 +100,8 @@ pub struct CaptureOptions {
     pub supersample: u32,
     /// Paths per pixel in `path_trace` mode.
     pub samples: Option<u32>,
+    /// Remove the noise in `path_trace` mode; None does.
+    pub denoise: Option<bool>,
 }
 
 impl Default for CaptureOptions {
@@ -110,6 +112,7 @@ impl Default for CaptureOptions {
             debug_ao: false,
             supersample: 1,
             samples: None,
+            denoise: None,
         }
     }
 }

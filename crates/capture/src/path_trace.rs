@@ -1,6 +1,6 @@
 //! Captures drawn by the path tracer.
 use protocol::jobs::{CaptureSpec, DEFAULT_CAPTURE_SAMPLES};
-use scene_trace::{FrameKind, TraceNote, TraceRenderer};
+use scene_trace::{FrameKind, Model, TraceNote, TraceRenderer};
 use scene_view::PreviewFrame;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -18,7 +18,11 @@ pub fn draw(
     for _ in 0..samples.max(1) {
         renderer.step()?;
     }
-    let frame = renderer.frame(FrameKind::Raw)?;
+    let frame = renderer.frame(if spec.denoise.unwrap_or(true) {
+        FrameKind::Denoised(Model::Standard)
+    } else {
+        FrameKind::Raw
+    })?;
     let frame = PreviewFrame {
         width: frame.width,
         height: frame.height,

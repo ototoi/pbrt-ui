@@ -966,6 +966,7 @@ impl CoreState {
                             debug_ao: p.debug_ao,
                             supersample: p.supersample.unwrap_or(1),
                             samples: p.samples,
+                            denoise: p.denoise,
                         };
                         (p.project, p.view, None, p.scene, options, p.camera)
                     };
@@ -1650,6 +1651,8 @@ impl CoreState {
             }
         } else if options.samples.is_some() {
             return Err(invalid("samples applies to path_trace captures"));
+        } else if options.denoise.is_some() {
+            return Err(invalid("denoise applies to path_trace captures"));
         }
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
