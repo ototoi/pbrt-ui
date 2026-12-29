@@ -61,12 +61,12 @@ const FLAG_EMISSIVE = 1u;
 const FLAG_TWO_SIDED = 2u;
 const FLAG_PER_TRIANGLE = 4u;
 const FLAG_INTERFACE = 8u;
-const FLAG_UV = 16u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
 const KIND_MIX = 4u;
 const DISPERSIVE = 1u;
 const REFLECTANCE = 2u;
+const REMAP = 4u;
 const MAX_MIXES = 16u;
 const FILTER_TRIANGLE = 1u;
 const FILTER_GAUSSIAN = 2u;
@@ -102,10 +102,23 @@ fn curve(index: u32, wavelengths: vec4<f32>) -> vec4<f32> {
 }
 
 fn evaluate(spectrum: Spectrum, wavelengths: vec4<f32>) -> vec4<f32> {
-    let c = spectrum.coefficients;
-    let x = (c.x * wavelengths + c.y) * wavelengths + c.z;
-    let sigmoid = 0.5 + x / (2.0 * sqrt(1.0 + x * x));
-    return spectrum.scale * sigmoid * curve(spectrum.curve, wavelengths);
+    return spectrum.scale * sigmoid(spectrum.coefficients, wavelengths) * curve(spectrum.curve, wavelengths);
+}
+
+// Of the path, for the texture programs.
+var<private> path_wavelengths: vec4<f32>;
+
+fn constant_color(op: u32) -> vec4<f32> {
+    return evaluate(texture_ops[op].spectrum, path_wavelengths);
+}
+
+fn image_color(rgb: vec3<f32>, flags: u32) -> vec4<f32> {
+    if (flags & UNBOUNDED) == 0u {
+        return rgb_reflectance(min(rgb, vec3(1.0)), path_wavelengths);
+    }
+    let scale = 2.0 * largest(rgb);
+    if scale == 0.0 { return vec4(0.0); }
+    return scale * rgb_reflectance(rgb / scale, path_wavelengths);
 }
 
 struct Surface {
@@ -116,6 +129,7 @@ struct Surface {
     // On the front of the surface, like pbrt's.
     geometric: vec3<f32>,
     shading: vec3<f32>,
+    uv: vec2<f32>,
     area: f32,
 }
 
@@ -138,6 +152,7 @@ fn surface(draw: u32, primitive: u32, weights: vec3<f32>) -> Surface {
     out.error = 6.0 * HALF_ULP * (absolute * abs(object) + abs(offset))
         + 8.0 * HALF_ULP * (absolute * vec3(extent));
     out.area = 0.5 * length(cross(linear * (b - a), linear * (c - a)));
+    out.uv = texture_point(draw, v, weights);
     out.geometric = flat_normal(draw, v);
     out.shading = smooth_normal(draw, v, weights);
     if any(out.shading != vec3(0.0)) {
@@ -230,17 +245,9 @@ fn shading_frame(draw: u32, primitive: u32, s: Surface, tangent_matters: bool) -
     let n = s.shading;
     if tangent_matters {
         let v = corners(draw, primitive);
-        // pbrt's texture coordinates for a mesh without any.
-        var uv0 = vec2(0.0, 0.0);
-        var uv1 = vec2(1.0, 0.0);
-        var uv2 = vec2(1.0, 1.0);
-        if (draws[draw].flags & FLAG_UV) != 0u {
-            uv0 = vec2(v[0].uv[0], v[0].uv[1]);
-            uv1 = vec2(v[1].uv[0], v[1].uv[1]);
-            uv2 = vec2(v[2].uv[0], v[2].uv[1]);
-        }
-        let d02 = uv0 - uv2;
-        let d12 = uv1 - uv2;
+        let uv = texture_coordinates(draw, v);
+        let d02 = uv[0] - uv[2];
+        let d12 = uv[1] - uv[2];
         let determinant = d02.x * d12.y - d02.y * d12.x;
         if abs(determinant) >= 1e-9 {
             let p2 = unpack(v[2].position);
@@ -264,23 +271,55 @@ fn shading_frame(draw: u32, primitive: u32, s: Surface, tangent_matters: bool) -
     return mat3x3(x, y, n);
 }
 
+// `frame` turned to the normal map's normal at `uv`.
+fn apply_normal_map(image: u32, uv: vec2<f32>, frame: mat3x3<f32>, geometric: vec3<f32>) -> mat3x3<f32> {
+    let mapped = 2.0 * image_texel(image, vec2(uv.x, 1.0 - uv.y), 0u).xyz - 1.0;
+    if dot(mapped, mapped) == 0.0 { return frame; }
+    let n = normalize(frame * mapped);
+    let tangent = frame[0] - dot(frame[0], n) * n;
+    if dot(tangent, tangent) <= 1e-12 { return frame; }
+    let x = normalize(tangent);
+    let z = select(n, -n, dot(n, geometric) < 0.0);
+    return mat3x3(x, cross(z, x), z);
+}
+
 // The material of `draw`, after choosing between those a mix consists of.
-fn choose_material(draw: u32) -> u32 {
+fn choose_material(draw: u32, uv: vec2<f32>) -> u32 {
     var index = draws[draw].material;
     for (var i = 0u; i < MAX_MIXES && materials[index].kind == KIND_MIX; i += 1u) {
-        let second = random().x < materials[index].amount;
+        var amount = materials[index].amount;
+        let program = materials[index].amount_program;
+        if program != 0u { amount = texture_float(program, uv); }
+        let second = random().x < amount;
         index = select(materials[index].children.x, materials[index].children.y, second);
     }
     return index;
 }
 
-fn scattering(index: u32, wavelengths: vec4<f32>) -> Bsdf {
+fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     let kind = materials[index].kind;
-    var out = Bsdf(kind, 1.0, materials[index].alpha, evaluate(materials[index].a, wavelengths), vec4(0.0));
-    if kind == KIND_DIELECTRIC || kind == KIND_THIN {
+    let flags = materials[index].flags;
+    var out = Bsdf(kind, 1.0, materials[index].alpha, vec4(0.0), vec4(0.0));
+    for (var axis = 0; axis < 2; axis += 1) {
+        let program = materials[index].roughness[axis];
+        if program != 0u {
+            let roughness = max(texture_float(program, uv), 0.0);
+            out.alpha[axis] = select(roughness, sqrt(roughness), (flags & REMAP) != 0u);
+        }
+    }
+    let reflectance = materials[index].reflectance;
+    if reflectance != 0u {
+        path_wavelengths = wavelengths;
+        out.a = texture_value(reflectance, uv);
+    } else {
+        out.a = evaluate(materials[index].a, wavelengths);
+    }
+    if kind == KIND_DIFFUSE {
+        out.a = clamp(out.a, vec4(0.0), vec4(1.0));
+    } else if kind == KIND_DIELECTRIC || kind == KIND_THIN {
         out.eta = out.a.x;
     } else if kind == KIND_CONDUCTOR {
-        if (materials[index].flags & REFLECTANCE) != 0u {
+        if (flags & REFLECTANCE) != 0u {
             let r = clamp(out.a, vec4(0.0), vec4(0.9999));
             out.a = vec4(1.0);
             out.b = 2.0 * sqrt(r / (1.0 - r));
@@ -332,13 +371,18 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         }
         if depth >= params.max_depth { break; }
         depth += 1u;
-        let material = choose_material(draw);
+        let material = choose_material(draw, s.uv);
         if (materials[material].flags & DISPERSIVE) != 0u { one_wavelength = true; }
-        var bsdf = scattering(material, wavelengths);
+        var bsdf = scattering(material, s.uv, wavelengths);
         if met_rough && (params.flags & REGULARIZE) != 0u {
             bsdf.alpha = select(bsdf.alpha, clamp(2.0 * bsdf.alpha, vec2(0.1), vec2(0.3)), bsdf.alpha < vec2(0.3));
         }
-        let frame = shading_frame(draw, hit.primitive_index, s, bsdf.alpha.x != bsdf.alpha.y);
+        let normal_map = materials[material].normal_map;
+        let tangent_matters = normal_map != 0u || bsdf.alpha.x != bsdf.alpha.y;
+        var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
+        if normal_map != 0u {
+            frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric);
+        }
         let wo = -direction * frame;
         if !bsdf_is_specular(bsdf) {
             light += beta * sample_light(s, frame, bsdf, wo, wavelengths);

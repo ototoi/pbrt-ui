@@ -116,7 +116,7 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
             let uniform = gpu.buffer("case", bytes, wgpu::BufferUsages::UNIFORM)?;
             let sums = crate::output(gpu, "sums", u64::from(SIDE * SIDE) * 32);
             let resources = [uniform.as_entire_binding(), sums.as_entire_binding()];
-            let encoder = crate::dispatch(gpu, pipeline, [SIDE; 2], &resources);
+            let encoder = crate::dispatch(gpu, pipeline, [SIDE; 2], &resources, None);
             gpu.read(encoder, &sums)
         })
         .unwrap();
@@ -148,7 +148,7 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
 fn setup() -> (Gpu, wgpu::ComputePipeline) {
     let gpu = Gpu::new().unwrap();
     let source = format!("{}{MAIN}", crate::BSDF_WGSL);
-    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source).unwrap();
+    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source, None).unwrap();
     (gpu, pipeline)
 }
 

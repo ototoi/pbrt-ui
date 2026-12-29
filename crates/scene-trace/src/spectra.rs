@@ -11,7 +11,7 @@ const Y: usize = 3;
 pub(crate) const CIE_Y_INTEGRAL: f64 = 106.856895;
 
 /// Both files are written by tools/trace-spectra.py.
-const COEFFICIENTS: &[u8] = include_bytes!("../assets/srgb-coefficients.bin");
+pub(crate) const COEFFICIENTS: &[u8] = include_bytes!("../assets/srgb-coefficients.bin");
 const CURVES: &[u8] = include_bytes!("../assets/curves.bin");
 const RESOLUTION: usize = 64;
 
@@ -334,7 +334,7 @@ fn blackbody(kelvin: f64) -> [f64; SAMPLES] {
 }
 
 /// pbrt's `RGBToSpectrumTable`: the sigmoid's polynomial for an RGB in 0..=1.
-fn coefficients(rgb: [f64; 3]) -> [f32; 3] {
+pub(crate) fn coefficients(rgb: [f64; 3]) -> [f32; 3] {
     let rgb = rgb.map(|v| v.clamp(0., 1.));
     let [r, g, b] = rgb;
     if r == g && g == b {

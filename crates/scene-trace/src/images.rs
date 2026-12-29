@@ -1,4 +1,5 @@
 //! Texture images, decoded the way pbrt reads them and sized to fit the GPU.
+use crate::device::Gpu;
 use crate::lights::is_true;
 use crate::scene::TraceNote;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, Rgba, Rgba32FImage, codecs};
@@ -91,6 +92,16 @@ pub(crate) struct Image {
     pub size: [u32; 2],
     pub format: TextureFormat,
     pub texels: Vec<u8>,
+}
+
+impl Image {
+    fn plain(texel: [u8; 4]) -> Self {
+        Self {
+            size: [1, 1],
+            format: TextureFormat::Rgba8Unorm,
+            texels: texel.to_vec(),
+        }
+    }
 }
 
 struct Source<'a> {
@@ -190,15 +201,10 @@ impl<'a> Images<'a> {
             .map(|(source, (_, image))| {
                 image.unwrap_or_else(|reason| {
                     note(format!("{} is shown plain: {reason}", source.title()));
-                    let texel = match source.usage {
+                    Image::plain(match source.usage {
                         Use::Normal => [128, 128, 255, 255],
                         _ => [128; 4],
-                    };
-                    Image {
-                        size: [1, 1],
-                        format: TextureFormat::Rgba8Unorm,
-                        texels: texel.to_vec(),
-                    }
+                    })
                 })
             })
             .collect()
@@ -294,6 +300,49 @@ fn capped(size: [u32; 2], edge: u32) -> [u32; 2] {
     size.map(|v| ((u64::from(v) * u64::from(edge) / u64::from(longest)) as u32).max(1))
 }
 
+/// Put `images` on the GPU, in order; one stands in when there are none.
+pub(crate) fn upload(gpu: &Gpu, images: &[Image]) -> Result<Vec<wgpu::TextureView>, String> {
+    let nothing = [Image::plain([0; 4])];
+    let images = if images.is_empty() { &nothing } else { images };
+    let mut waiting = 0;
+    let mut views = Vec::with_capacity(images.len());
+    for image in images {
+        let [width, height] = image.size;
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene-trace-image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: image.format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * texel_bytes(image.format) as u32),
+            rows_per_image: None,
+        };
+        let size = texture.size();
+        gpu.queue
+            .write_texture(texture.as_image_copy(), &image.texels, layout, size);
+        views.push(texture.create_view(&Default::default()));
+        waiting += image.texels.len();
+        // Each write holds a copy until it has run.
+        if waiting > 128 << 20 {
+            gpu.queue.submit([]);
+            gpu.wait()?;
+            waiting = 0;
+        }
+    }
+    Ok(views)
+}
+
 fn format(color: ColorType, encoding: Encoding, usage: Use) -> TextureFormat {
     let bytes = matches!(
         color,
@@ -309,7 +358,7 @@ fn format(color: ColorType, encoding: Encoding, usage: Use) -> TextureFormat {
     }
 }
 
-pub(crate) fn texel_bytes(format: TextureFormat) -> u64 {
+fn texel_bytes(format: TextureFormat) -> u64 {
     format.block_copy_size(None).expect("a color format").into()
 }
 

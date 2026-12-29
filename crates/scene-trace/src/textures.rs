@@ -279,13 +279,12 @@ impl<'a> Textures<'a> {
                         },
                     ],
                 ) = (&mut ops[..], &scale[..])
+                    && matches!(a.kind, OP_FLOAT | OP_SPECTRUM)
                 {
-                    if matches!(a.kind, OP_FLOAT | OP_SPECTRUM) {
-                        a.value *= value;
-                        a.spectrum = a.spectrum.scaled((*value).into());
-                        a.color = a.color.map(|v| v * value);
-                        return Ok(ops);
-                    }
+                    a.value *= value;
+                    a.spectrum = a.spectrum.scaled((*value).into());
+                    a.color = a.color.map(|v| v * value);
+                    return Ok(ops);
                 }
                 ops.extend(scale);
                 ops.push(Op::new(OP_MULTIPLY));
@@ -739,6 +738,85 @@ mod tests {
                 (metal.kind, metal.normal_map),
                 (crate::materials::CONDUCTOR, 0)
             );
+        }
+    }
+
+    const TABLE_MAIN: &str = r#"
+@group(0) @binding(0) var<storage, read> colors: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> reflectances: array<vec4<f32>>;
+fn constant_color(op: u32) -> vec4<f32> { return vec4(0.0); }
+fn image_color(rgb: vec3<f32>, flags: u32) -> vec4<f32> { return vec4(0.0); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = id.y * 32u + id.x;
+    reflectances[at] = rgb_reflectance(colors[at].rgb, vec4(400.0, 500.0, 600.0, 700.0));
+}
+"#;
+
+    /// The shader reads pbrt's table as spectra.rs does.
+    #[test]
+    #[ignore = "requires a Vulkan adapter with ray query"]
+    fn the_gpu_turns_rgb_into_the_same_spectra() {
+        let mut state = 1u32;
+        let mut random = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / 16777216.
+        };
+        let mut colors: Vec<[f32; 4]> = (0..1024).map(|_| [0; 4].map(|_| random())).collect();
+        colors[..8].copy_from_slice(&[
+            [0., 0., 0., 0.],
+            [1., 1., 1., 0.],
+            [1., 0., 0., 0.],
+            [0., 1., 1., 0.],
+            [1., 1., 0., 0.],
+            [0.5, 0.2, 0.5, 0.],
+            [1e-4, 0., 0., 0.],
+            [0.3, 0.3, 0.3, 0.],
+        ]);
+        let gpu = crate::Gpu::new().unwrap();
+        let source = format!("{}{TABLE_MAIN}", crate::TEXTURE_WGSL);
+        let pipeline = crate::pipeline(&gpu, "table-test", &source, None).unwrap();
+        let bytes = gpu.checked(|| {
+            let usage = wgpu::BufferUsages::STORAGE;
+            let input = gpu.buffer("colors", bytemuck::cast_slice(&colors), usage)?;
+            let table = gpu.buffer("table", crate::spectra::COEFFICIENTS, usage)?;
+            let output = crate::output(&gpu, "reflectances", 1024 * 16);
+            let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
+                let entries = buffers
+                    .iter()
+                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                        binding: *binding,
+                        resource: buffer.as_entire_binding(),
+                    });
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(index),
+                    entries: &entries.collect::<Vec<_>>(),
+                })
+            };
+            let own = group(0, &[(0, &input), (5, &output)]);
+            let shared = group(1, &[(2, &table)]);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &own, &[]);
+                pass.set_bind_group(1, &shared, &[]);
+                pass.dispatch_workgroups(4, 4, 1);
+            }
+            gpu.read(encoder, &output)
+        });
+        let curves = Curves::new();
+        for (color, seen) in colors.iter().zip(bytes.unwrap().as_chunks::<16>().0) {
+            let seen: [f32; 4] = bytemuck::pod_read_unaligned(seen);
+            let rgb = [color[0], color[1], color[2]].map(f64::from);
+            let mut expected = Spectrum::constant(0.5);
+            expected.coefficients = crate::spectra::coefficients(rgb);
+            for (seen, nm) in seen.iter().zip([400, 500, 600, 700]) {
+                let value = curves.value(&expected, nm - 360);
+                let near = (f64::from(*seen) - value).abs() < 1e-3;
+                assert!(near, "{color:?} at {nm}: {seen} is not {value}");
+            }
         }
     }
 }

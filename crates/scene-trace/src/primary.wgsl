@@ -30,6 +30,22 @@ fn shading_normal(hit: RayIntersection) -> vec3<f32> {
     return flat_normal(draw, v);
 }
 
+fn constant_color(op: u32) -> vec4<f32> {
+    return texture_ops[op].color;
+}
+
+fn image_color(rgb: vec3<f32>, flags: u32) -> vec4<f32> {
+    return vec4(rgb, 0.0);
+}
+
+fn albedo(hit: RayIntersection) -> vec3<f32> {
+    let draw = hit.instance_custom_data;
+    let program = draws[draw].albedo_program;
+    if program == 0u { return draws[draw].albedo; }
+    let v = corners(draw, hit.primitive_index);
+    return texture_value(program, texture_point(draw, v, barycentric_weights(hit.barycentrics))).rgb;
+}
+
 fn srgb(linear: vec3<f32>) -> vec3<f32> {
     let c = clamp(linear, vec3(0.0), vec3(1.0));
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3(0.0031308));
@@ -49,7 +65,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if params.kind == KIND_NORMAL {
             color = shading_normal(hit) * 0.5 + 0.5;
         } else {
-            color = draws[hit.instance_custom_data].albedo.rgb;
+            color = albedo(hit);
         }
     }
     if params.interfaces != 0u {
