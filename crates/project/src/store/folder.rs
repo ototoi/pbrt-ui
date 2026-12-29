@@ -1197,6 +1197,16 @@ impl FolderStore {
         snapshot: &ProjectSnapshot,
         cancelled: impl Fn() -> bool,
     ) -> Result<SaveReceipt> {
+        self.save_and_read_back(snapshot, cancelled)
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Save, and return the document read back from the published files too.
+    pub fn save_and_read_back(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(SaveReceipt, ProjectDocument)> {
         self.require_recovered()?;
         let current_revision = crate::validation::revision(&self.manifest.saved_revision)?;
         let incoming_revision = crate::validation::revision(snapshot.revision())?;
@@ -1262,12 +1272,13 @@ impl FolderStore {
         finish_journal(&self.directory)?;
         self.baseline = baseline;
         super::derived::prune(&self.directory, snapshot.document());
-        Ok(SaveReceipt {
+        let receipt = SaveReceipt {
             project_id: self.manifest.project_id,
             revision: self.manifest.saved_revision.clone(),
             generation: uuid::Uuid::new_v4(),
             content_id: ContentId::of(&published),
-        })
+        };
+        Ok((receipt, published))
     }
 
     /// A move that only changes case names the same file on Windows and macOS:
@@ -3432,6 +3443,28 @@ mod tests {
         let (_, reopened) = FolderStore::open_project(&path).unwrap();
         assert_eq!(reopened.document().title, "Stable");
         assert_eq!(reopened.document().scenes.len(), 1);
+    }
+
+    #[test]
+    fn a_save_returns_what_a_fresh_read_finds() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Readback");
+        let session = ProjectSession::new(ProjectDocument::new("Readback")).unwrap();
+        let mut store = FolderStore::create(
+            &path,
+            session.document().id,
+            "Readback",
+            Revision("0".into()),
+        )
+        .unwrap();
+        fs::write(path.join("Assets/External.bin"), b"external asset").unwrap();
+        let (receipt, published) = store
+            .save_and_read_back(&session.snapshot(), || false)
+            .unwrap();
+        // The file registered by this save is part of it.
+        assert_eq!(published.assets.len(), 1);
+        assert_eq!(published, store.read_document().unwrap());
+        assert_eq!(*receipt.content_id(), ContentId::of(&published));
     }
 
     #[test]
