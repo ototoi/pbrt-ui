@@ -1844,6 +1844,7 @@ impl PreviewRenderer {
         for (id, edition, prepared) in prepared {
             meshes.insert(id, prepared.upload(&self.device, edition));
         }
+        reduce_meshes(&self.device, &mut meshes, &manifest.draws);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(format!("preview mesh allocation failed: {error}"));
         }
@@ -3599,6 +3600,9 @@ impl PreviewRenderer {
             }
         }
         let mut instances = Vec::with_capacity(scene.draws.len());
+        let mut details = Vec::with_capacity(scene.draws.len());
+        // Rows of the projection: right, up and forward.
+        let axes = [0, 1, 3].map(|row| std::array::from_fn(|c| view.projection[c][row]));
         for ((draw, appearance), alpha) in scene
             .draws
             .iter()
@@ -3612,6 +3616,7 @@ impl PreviewRenderer {
             let mut instance = instance(matrix, camera.eye, draw, mesh.extent, &view)?;
             instance.info[1] = *appearance;
             instance.info[2] = *alpha;
+            details.push(mesh.detail(&instance.world, &axes, height));
             instances.push(instance);
         }
         let scene = self.scene.as_ref().unwrap();
@@ -3903,8 +3908,12 @@ impl PreviewRenderer {
                 pass.set_vertex_buffer(1, buffer.slice(..));
             }
             for (i, draw) in scene.draws.iter().enumerate() {
-                let mesh = &scene.meshes[&draw.mesh_id];
-                if !opaque_lit(i) || mesh.triangle_count == 0 {
+                let Some((vertices, triangles, count)) =
+                    scene.meshes[&draw.mesh_id].geometry(details[i])
+                else {
+                    continue;
+                };
+                if !opaque_lit(i) {
                     continue;
                 }
                 pass.set_pipeline(if scene.lit.alpha_of.get(i).is_some_and(|a| *a != 0) {
@@ -3912,9 +3921,9 @@ impl PreviewRenderer {
                 } else {
                     &self.prez_pipeline
                 });
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.triangle_count, 0, i as u32..i as u32 + 1);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
             }
         }
         if lit_mode && !debug_albedo {
@@ -4052,18 +4061,16 @@ impl PreviewRenderer {
                     continue;
                 }
                 let mesh = &scene.meshes[&draw.mesh_id];
-                let (count, indices) = if wire {
-                    match &mesh.lines {
-                        Some(lines) => (mesh.line_count, lines),
-                        None => continue,
-                    }
-                } else {
-                    (mesh.triangle_count, &mesh.triangles)
-                };
-                if count == 0 {
+                let Some((mut vertices, mut indices, mut count)) = mesh.geometry(details[i]) else {
                     continue;
+                };
+                if wire {
+                    let Some(lines) = &mesh.lines else {
+                        continue;
+                    };
+                    (vertices, indices, count) = (&mesh.vertices, lines, mesh.line_count);
                 }
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
             }
@@ -4076,29 +4083,31 @@ impl PreviewRenderer {
                                 && lobe.mtoon_outline_width[1] != lit::OUTLINE_NONE
                         });
                     let mesh = &scene.meshes[&scene.draws[i].mesh_id];
-                    if !outlined || mesh.triangle_count == 0 {
+                    let Some((vertices, triangles, count)) =
+                        mesh.geometry(details[i]).filter(|_| outlined)
+                    else {
                         continue;
-                    }
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.triangle_count, 0, i as u32..i as u32 + 1);
+                    };
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
                 }
             }
             if lit_mode {
                 // Glass, far to near: object-level ordering (no OIT).
                 for i in glass_far_to_near(scene, camera.eye, time_index) {
                     let mesh = &scene.meshes[&scene.draws[i].mesh_id];
-                    if mesh.triangle_count == 0 {
+                    let Some((vertices, triangles, count)) = mesh.geometry(details[i]) else {
                         continue;
-                    }
+                    };
                     pass.set_pipeline(if is_mix(scene, i) {
                         &self.lit_mix_pipeline
                     } else {
                         &self.lit_transparent_pipeline
                     });
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.triangle_count, 0, i as u32..i as u32 + 1);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
                 }
             }
         }
@@ -4152,12 +4161,12 @@ impl PreviewRenderer {
                 .filter(|(_, draw)| draw.interface)
             {
                 let mesh = &scene.meshes[&draw.mesh_id];
-                if mesh.triangle_count == 0 {
+                let Some((vertices, triangles, count)) = mesh.geometry(details[i]) else {
                     continue;
-                }
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.triangles.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.triangle_count, 0, i as u32..i as u32 + 1);
+                };
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..count, 0, i as u32..i as u32 + 1);
             }
         }
         if lit_mode {
@@ -4317,6 +4326,44 @@ fn is_mix(scene: &Scene, draw: usize) -> bool {
 /// Glass draws ordered far to near by the eye's distance to each mesh's
 /// center placed at the rendered time sample (animated glass reorders as it
 /// moves); ties keep draw order.
+/// Give the meshes reduced copies when the scene draws too many triangles.
+fn reduce_meshes(device: &wgpu::Device, meshes: &mut BTreeMap<u64, Mesh>, draws: &[DrawRecord]) {
+    let triangles = |draw: &DrawRecord| u64::from(meshes[&draw.mesh_id].triangle_count / 3);
+    if draws.iter().map(triangles).sum::<u64>() <= super::reduced::HEAVY_SCENE_TRIANGLES {
+        return;
+    }
+    let mut waiting = meshes
+        .values_mut()
+        .filter(|mesh| mesh.needs_reduced())
+        .collect::<Vec<_>>();
+    // Each worker takes the next mesh: a few of them hold most triangles.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let made = std::thread::scope(|scope| {
+        let workers = (0..workers.min(waiting.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut made = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(mesh) = waiting.get(index) else {
+                            return made;
+                        };
+                        made.push((index, mesh.reduce()));
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("mesh reduction does not panic"))
+            .collect::<Vec<_>>()
+    });
+    for (index, levels) in made {
+        waiting[index].set_reduced(device, levels);
+    }
+}
+
 fn glass_far_to_near(scene: &Scene, eye: [f64; 3], time_index: usize) -> Vec<usize> {
     let mut glass = (0..scene.draws.len())
         .filter(|i| is_glass(scene, *i))

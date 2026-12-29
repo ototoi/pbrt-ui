@@ -27,10 +27,11 @@ fn debug_preview_progress() -> bool {
     debug_flag_enabled(std::env::var_os("PBRT_UI_DEBUG").as_deref())
 }
 
-/// The top-right "Updating preview…" badge is debug-only; errors and stale
-/// frame warnings are not progress and stay visible.
-fn preview_progress_visible(debug: bool, pending: bool) -> bool {
-    debug && pending
+/// The top-right "Updating preview…" badge is debug-only while a frame is
+/// shown; before the first frame of a scene it is the only sign of life. Errors
+/// and stale frame warnings are not progress and stay visible.
+fn preview_progress_visible(debug: bool, has_image: bool, pending: bool) -> bool {
+    pending && (debug || !has_image)
 }
 
 /// A stale frame is only a failure once no preview update is in flight.
@@ -186,6 +187,7 @@ impl EditorPanel {
         let updating = model.preview_update.pending();
         let show_progress = preview_progress_visible(
             debug_preview_progress(),
+            image.is_some(),
             model.preview_update.show_progress(),
         );
         let stale_frame = model.stale_frame;
@@ -1070,10 +1072,11 @@ mod tests {
                 "{value:?} must not enable debug"
             );
         }
-        assert!(preview_progress_visible(true, true));
-        assert!(!preview_progress_visible(false, true));
-        assert!(!preview_progress_visible(true, false));
-        assert!(!preview_progress_visible(false, false));
+        assert!(preview_progress_visible(true, true, true));
+        assert!(!preview_progress_visible(false, true, true));
+        assert!(preview_progress_visible(false, false, true));
+        assert!(!preview_progress_visible(true, true, false));
+        assert!(!preview_progress_visible(false, false, false));
     }
 
     #[test]

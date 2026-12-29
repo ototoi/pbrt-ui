@@ -37,6 +37,20 @@ pub(super) fn project_nodes_page(
     )
 }
 
+/// The page of `parent`'s children that holds `child`.
+pub(super) fn project_nodes_around(
+    core: &CoreHandle,
+    project: &Value,
+    parent: &str,
+    child: &str,
+) -> Result<Value, String> {
+    request(
+        core,
+        Method::ProjectListNodes,
+        json!({"project":project,"parent":parent,"around":child,"limit":1000,"view":"scene_graph"}),
+    )
+}
+
 /// Label search across the whole project. `path` on each hit is parent-first so
 /// the lazy hierarchy can expand to it without walking the tree again.
 pub(super) fn project_search(
@@ -207,6 +221,22 @@ pub(super) fn project_descendants(
     }
     Ok(ids)
 }
+/// The same project's newest reference when `project` is an older revision of
+/// it: a node picked right after an edit may be asked for by the revision that
+/// was still on screen.
+pub(super) fn newer_revision(core: &CoreHandle, project: &Value, node_id: &str) -> Option<Value> {
+    let error = request_error(
+        core,
+        Method::ProjectGetNode,
+        json!({"project":project,"node_id":node_id}),
+    )
+    .err()?;
+    if error.code != protocol::ErrorCode::RevisionConflict {
+        return None;
+    }
+    error.details?.get("current").cloned()
+}
+
 pub(super) fn project_node_details(
     core: &CoreHandle,
     project: &Value,

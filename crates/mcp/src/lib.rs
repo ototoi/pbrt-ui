@@ -139,7 +139,7 @@ fn describe(method: &str) -> String {
             "Finds which project node (shape or instance placement) appears at normalized_xy ([0,1] x [0,1], origin top-left) in a project_capture-style view. Result node_id is null for background or unmapped pixels; result.node summarizes it (kind, label, entity/implementation, current=false if the project changed since); pass node_id to project_get_node. Runs as a job; read result from job_get."
         }
         "project.list_nodes" => {
-            "Pages through the project hierarchy. view \"directives\" (default) lists every node in PBRT order; view \"scene_graph\" lists objects (groups, shapes, lights, cameras, instances) under a Scene root whose node_id is the scene ID. The World scope is hidden and its objects appear directly under Scene; a Camera row lists the groups attached to it, and dropping onto that row attaches a group (move_node onto the camera). Read-only; use returned node IDs with project_get_node."
+            "Pages through the project hierarchy. view \"directives\" (default) lists every node in PBRT order; view \"scene_graph\" lists objects (groups, shapes, lights, cameras, instances) under a Scene root whose node_id is the scene ID. The World scope is hidden and its objects appear directly under Scene; a Camera row lists the groups attached to it, and dropping onto that row attaches a group (move_node onto the camera). around pages the children around one child of parent, for example one found by project_search_nodes; the result's offset tells where the page starts. Read-only; use returned node IDs with project_get_node."
         }
         "project.list_scenes" => {
             "Lists project scenes with their locations, default/active state, and node counts. Read-only."

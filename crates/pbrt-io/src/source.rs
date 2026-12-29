@@ -3,12 +3,7 @@ use crate::*;
 use project::*;
 use scene_parse::{Directive, lexer::Lexer, params::DirectiveReader};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::Read,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, fs::File, io::Read, path::PathBuf};
 
 pub(crate) struct Declaration {
     pub directive: Directive,
@@ -105,40 +100,25 @@ impl<'a, F: Fn() -> bool> Sources<'a, F> {
         if stack.contains(&path) {
             return Err(invalid("include cycle"));
         }
-        if fs::metadata(&path)?.len() > self.options.max_source_bytes {
-            return Err(invalid(format!(
-                "source file larger than {} bytes (import limit)",
-                self.options.max_source_bytes
-            )));
-        }
         let original = self.copy(&path)?;
         let bytes = self.store.open_object(&original)?;
         let mut source = String::new();
+        let remaining = self.options.max_expanded_bytes - self.expanded_total;
         if path.extension().is_some_and(|ext| ext == "gz") {
             flate2::read::GzDecoder::new(bytes)
-                .take(self.options.max_source_bytes + 1)
+                .take(remaining + 1)
                 .read_to_string(&mut source)?;
         } else {
-            bytes
-                .take(self.options.max_source_bytes + 1)
-                .read_to_string(&mut source)?;
+            bytes.take(remaining + 1).read_to_string(&mut source)?;
         }
-        if source.len() as u64 > self.options.max_source_bytes {
+        if source.len() as u64 > remaining {
             return Err(invalid(format!(
-                "expanded source larger than {} bytes (import limit)",
-                self.options.max_source_bytes
-            )));
-        }
-        self.expanded_total = self
-            .expanded_total
-            .checked_add(source.len() as u64)
-            .ok_or_else(|| invalid("expanded byte count overflow"))?;
-        if self.expanded_total > self.options.max_expanded_bytes {
-            return Err(invalid(format!(
-                "includes expand to more than {} bytes in total (import limit)",
+                "{} expands the scene to more than {} bytes of source text (import limit)",
+                path.display(),
                 self.options.max_expanded_bytes
             )));
         }
+        self.expanded_total += source.len() as u64;
         let source_id = if let Some(id) = self.paths.get(&path) {
             *id
         } else {
@@ -176,10 +156,10 @@ impl<'a, F: Fn() -> bool> Sources<'a, F> {
                 callsite,
             },
         );
-        if self.record.occurrences.len() > self.options.max_nodes {
+        if self.record.occurrences.len() > self.options.max_sources {
             return Err(invalid(format!(
                 "more than {} source files (import limit)",
-                self.options.max_nodes
+                self.options.max_sources
             )));
         }
         stack.push(path.clone());
@@ -281,12 +261,6 @@ impl<'a, F: Fn() -> bool> Sources<'a, F> {
                     Err(error) => return Err(error),
                 }
             } else {
-                if self.declarations.len() >= self.options.max_nodes {
-                    return Err(invalid(format!(
-                        "more than {} directives (import limit)",
-                        self.options.max_nodes
-                    )));
-                }
                 self.declarations.push(Declaration {
                     directive,
                     origin,

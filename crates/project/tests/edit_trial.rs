@@ -143,3 +143,24 @@ fn opening_another_scene_does_not_reuse_the_evaluation() {
     session.open_scene(first).unwrap();
     assert_evaluated(&session);
 }
+
+/// Parent links are kept with the document: an edit and its undo replace them.
+#[test]
+fn parents_follow_the_document() {
+    let (document, state, shape) = native_scene();
+    let mut session = ProjectSession::new(document).unwrap();
+    let holder = |session: &ProjectSession| {
+        let scene = scene(session.document());
+        let held = |node: &&Node| match &node.data {
+            NodeKind::Scope { children, .. } => children.contains(&shape),
+            _ => false,
+        };
+        scene.nodes.values().find(held).map(|node| node.id)
+    };
+    let before = session.parents();
+    assert_eq!(before.get(&shape).copied(), holder(&session));
+    assert!(std::sync::Arc::ptr_eq(&before, &session.parents()));
+    apply(&mut session, &moved(state, 3.));
+    assert!(!std::sync::Arc::ptr_eq(&before, &session.parents()));
+    assert_eq!(session.parents(), before);
+}

@@ -2426,9 +2426,8 @@ impl Session {
                                 }
                                 Update::Created {
                                     node,
-                                    wrapper,
                                     parent,
-                                } => this.reveal_created = Some((node, wrapper, parent)),
+                                } => this.reveal_created = Some((node, parent)),
                                 Update::RevealPicked(node, path) => {
                                     this.reveal_picked = Some((node, path))
                                 }

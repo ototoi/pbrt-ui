@@ -24,7 +24,7 @@ impl Default for ReadOptions {
         Self {
             include_depth: 64,
             expand_imports: true,
-            max_expanded_source_bytes: 128 * 1024 * 1024,
+            max_expanded_source_bytes: 256 * 1024 * 1024,
         }
     }
 }

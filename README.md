@@ -278,9 +278,10 @@ the control socket works.
   - bilinear patches, curves, NURBS and height fields;
   - spheres, cylinders, disks, cones, paraboloids and hyperboloids;
   - object instances.
-- **Size limits.** A PBRT source file is limited to 128 MiB, and a mesh or image shown in the
-  preview to 512 MiB. Past 512 MiB of geometry, meshes are shown as boxes or left out. Past 1 GiB
-  of images, Lit shows them at a lower resolution.
+- **Size limits.** A project has no limit on its size or its number of objects beyond the memory
+  of the computer. An imported PBRT scene is limited to 256 MiB of text in all, and a mesh or image
+  shown in the preview to 512 MiB. Past 512 MiB of geometry, meshes are shown as boxes or left out.
+  Past 1 GiB of images, Lit shows them at a lower resolution.
 - **Vertex colors.** glTF vertex colors are kept in the project, but not drawn or rendered: PBRT has
   no vertex colors.
 - **VRM.** Only VRM 1.0 is supported, not VRM 0.x. Spring bones and constraints move only after

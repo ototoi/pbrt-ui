@@ -1023,7 +1023,7 @@ fn import_failures_and_cancellation_never_publish_or_replace_a_project() {
     ));
     assert!(!dest.exists());
     let options = ImportOptions {
-        max_source_bytes: 4,
+        max_expanded_bytes: 4,
         ..Default::default()
     };
     assert!(import_project(&source, &dest, &options, || false).is_err());
@@ -1294,18 +1294,6 @@ fn unknown_dependencies_added_by_editing_block_export() {
         Err(pbrt_io::Error::Unsupported(_))
     ));
     assert!(!bundle.exists());
-}
-
-#[test]
-fn expansion_budget_failures_stop_the_import() {
-    let temp = tempfile::tempdir().unwrap();
-    let source = temp.path().join("scene.pbrt");
-    write(&source, "WorldBegin\nShape \"sphere\"\n");
-    let options = ImportOptions {
-        max_expanded_bytes: 4,
-        ..Default::default()
-    };
-    assert!(import_project(&source, &temp.path().join("project"), &options, || false).is_err());
 }
 
 /// Unnamed AttributeBegin/TransformBegin scopes import as "Group", the
