@@ -1,6 +1,7 @@
 //! GPU: accumulated paths against closed-form answers.
 use protocol::view::{Camera, Projection};
 use scene_trace::{FrameKind, TraceRenderer};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 const SIZE: u32 = 16;
@@ -355,7 +356,7 @@ fn a_failed_load_keeps_the_accumulation() {
     let broken = load("", &world);
     assert!(
         renderer
-            .set_scene(&broken.manifest, &Default::default())
+            .set_scene(&broken.manifest, &BTreeMap::<String, Vec<u8>>::new())
             .is_err()
     );
     assert!(renderer.set_view(&front(), [0, 0]).is_err());
@@ -982,4 +983,104 @@ fn a_coat_looks_the_same_however_its_light_is_found() {
     let actual = see("\"string filename\" \"white.png\"");
     assert!((0.5..0.7).contains(&expected), "{expected}");
     assert_grey([actual; 3], expected, 0.01, "coat");
+}
+
+/// The accumulated sums of `samples` steps.
+fn traced(renderer: &mut TraceRenderer, samples: u32) -> Vec<f32> {
+    renderer.set_view(&front_wide(), [SIZE, SIZE]).unwrap();
+    for _ in 0..samples {
+        renderer.step().unwrap();
+    }
+    renderer.radiance().unwrap().rgb
+}
+
+fn front_wide() -> Camera {
+    camera([0., 0., 5.], [0.; 3], 60.)
+}
+
+/// A lit quad that a second one, moved along, partly hides.
+fn two_quads(offset: &str) -> String {
+    format!(
+        "LightSource \"infinite\"\n{QUAD}AttributeBegin\nTranslate {offset} 1\nScale 0.5 0.5 0.5\n\
+         Material \"diffuse\" \"rgb reflectance\" [0.1 0.6 0.2]\n{QUAD}AttributeEnd\n"
+    )
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn moved_shapes_look_as_if_loaded_there() {
+    let (before, after) = (load("", &two_quads("-1 0")), load("", &two_quads("1 0.5")));
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&before.manifest, &before.blobs).unwrap();
+    let first = traced(&mut renderer, 4);
+    // The records of the lights name the file they were read from.
+    let lights = &before.manifest.lights;
+    let moved = renderer.update_placements(&after.manifest.draws, lights);
+    assert!(moved.unwrap());
+    let moved = traced(&mut renderer, 4);
+    assert_ne!(first, moved);
+
+    let mut fresh = TraceRenderer::new().unwrap();
+    fresh.set_scene(&after.manifest, &after.blobs).unwrap();
+    assert_eq!(moved, traced(&mut fresh, 4));
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn only_moved_shapes_are_updated_in_place() {
+    let world = format!("{}{GLOWING}{QUAD}", two_quads("0 0"));
+    let scene = load("", &world);
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let (draws, lights) = (&scene.manifest.draws, &scene.manifest.lights);
+    assert!(renderer.update_placements(draws, lights).unwrap());
+
+    assert!(!renderer.update_placements(&draws[1..], lights).unwrap());
+    assert!(!renderer.update_placements(draws, &[]).unwrap());
+    let mut glowing = draws.clone();
+    glowing[2].world_from_object[0][3] += 1.;
+    assert!(!renderer.update_placements(&glowing, lights).unwrap());
+    let mut flat = draws.clone();
+    flat[1].world_from_object[0][10] = 0.;
+    assert!(!renderer.update_placements(&flat, lights).unwrap());
+    let mut other = draws.clone();
+    other[1].material_id = None;
+    assert!(!renderer.update_placements(&other, lights).unwrap());
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray queries"]
+fn deformed_meshes_replace_the_loaded_vertices() {
+    let light = "LightSource \"infinite\"\n";
+    let bent = QUAD.replace("1 1 0  -1 1 0", "1 2 1  -1 2 1");
+    let (flat, bent) = (
+        load("", &format!("{light}{QUAD}")),
+        load("", &format!("{light}{bent}")),
+    );
+    let positions = |scene: &scene_parse::PreviewGeometry| {
+        let mesh = &scene.manifest.meshes[0];
+        protocol::geometry::read_f32x3_array(&scene.blobs[&mesh.blob], &mesh.positions).unwrap()
+    };
+    let mut mesh = protocol::preview_update::DeformedMesh {
+        positions: positions(&bent),
+        normals: vec![[0.; 3]; 4],
+        bounds: flat.manifest.meshes[0].bounds.clone(),
+    };
+    let id = flat.manifest.meshes[0].mesh_id;
+    let mut renderer = TraceRenderer::new().unwrap();
+    let deformed = [(id, mesh.clone())].into();
+    renderer
+        .set_posed_scene(&flat.manifest, &flat.blobs, &deformed)
+        .unwrap();
+    let posed = traced(&mut renderer, 2);
+    renderer.set_scene(&bent.manifest, &bent.blobs).unwrap();
+    assert_eq!(posed, traced(&mut renderer, 2));
+
+    mesh.positions.pop();
+    let deformed = [(id, mesh)].into();
+    assert!(
+        renderer
+            .set_posed_scene(&flat.manifest, &flat.blobs, &deformed)
+            .is_err()
+    );
 }

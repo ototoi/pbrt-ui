@@ -20,6 +20,7 @@ project = { workspace = true }
 mesh = { workspace = true }
 app-core = { package = "core", path = "../core" }
 scene-view = { path = "../scene-view" }
+scene-trace = { path = "../scene-trace" }
 scene-parse = { workspace = true }
 spectrum = { workspace = true }
 serde_json = { workspace = true }

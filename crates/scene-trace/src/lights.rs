@@ -3,10 +3,9 @@
 use crate::camera::cross;
 use crate::environment::{self, SkyCell};
 use crate::images::{Image, ImageLimits};
-use crate::scene::{PreparedScene, TraceNote, columns, dot};
+use crate::scene::{Blobs, PreparedScene, TraceNote, columns, dot};
 use crate::spectra::{Curves, Spectrum};
 use protocol::geometry::{AreaLightRecord, DrawRecord, LightRecord, PreviewParameter};
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 const IDENTITY: [f64; 16] = [
@@ -197,7 +196,7 @@ impl Light {
 pub(crate) fn add_others(
     scene: &mut PreparedScene,
     records: &[LightRecord],
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &Blobs,
     limits: &mut ImageLimits,
 ) -> Vec<Image> {
     let mut images = Vec::new();
@@ -207,7 +206,7 @@ pub(crate) fn add_others(
             let cells = &mut scene.sky_cells;
             read_sky(
                 record,
-                blobs.get(&format!("light/{index}")),
+                blobs.get(format!("light/{index}").as_str()),
                 limits,
                 cells,
                 notes,
@@ -248,7 +247,7 @@ struct SkyImage {
 /// `None` with a note for an image that cannot be read.
 fn read_sky(
     record: &LightRecord,
-    bytes: Option<&Vec<u8>>,
+    bytes: Option<&&[u8]>,
     limits: &mut ImageLimits,
     cells: &mut Vec<SkyCell>,
     notes: &mut Vec<String>,

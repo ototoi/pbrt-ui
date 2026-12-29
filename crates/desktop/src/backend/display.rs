@@ -5,6 +5,7 @@ pub(super) fn run(
     rx: mpsc::Receiver<Command>,
     tx: mpsc::Sender<Update>,
     frames: Arc<Mutex<Option<FrameUpdate>>>,
+    painted_frame: Arc<AtomicU64>,
     thumbnail_mailbox: Arc<Mutex<ThumbnailMailbox>>,
     initial: Option<Startup>,
 ) {
@@ -41,11 +42,19 @@ pub(super) fn run(
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame,
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -134,6 +143,8 @@ pub(super) fn run(
         // period promptly; an idle desktop keeps the low-power timeout.
         let timeout = if display.animation_playing {
             Duration::from_millis(4)
+        } else if display.awaits_path_trace() {
+            Duration::from_millis(8)
         } else {
             Duration::from_millis(100)
         };
@@ -156,6 +167,7 @@ pub(super) fn run(
         display.poll_cleanup();
         display.poll_results();
         display.poll_gpu();
+        display.request_normal_maps();
         display.issue_gpu();
         display.poll_ipr_submit();
         display.poll_view_sync();

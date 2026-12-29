@@ -2,6 +2,7 @@
 use protocol::geometry::GeometryManifest;
 use protocol::view::{Camera, Projection};
 use scene_trace::{Frame, FrameKind, TraceRenderer};
+use std::collections::BTreeMap;
 
 const SIZE: u32 = 65;
 const QUAD: &str = "Shape \"trianglemesh\" \"point3 P\" [-1 -1 0  1 -1 0  1 1 0  -1 1 0] \"integer indices\" [0 1 2 0 2 3]\n";
@@ -144,7 +145,7 @@ fn a_failed_load_keeps_the_previous_scene() {
     let before = frame(&mut renderer).unwrap();
     assert!(
         renderer
-            .set_scene(&scene.manifest, &Default::default())
+            .set_scene(&scene.manifest, &BTreeMap::<String, Vec<u8>>::new())
             .is_err()
     );
     assert_eq!(frame(&mut renderer).unwrap().rgba, before.rgba);
@@ -167,7 +168,10 @@ fn a_frame_without_a_view_is_refused() {
 fn an_empty_scene_draws_the_background() {
     let mut renderer = renderer(QUAD);
     renderer
-        .set_scene(&GeometryManifest::new(), &Default::default())
+        .set_scene(
+            &GeometryManifest::new(),
+            &BTreeMap::<String, Vec<u8>>::new(),
+        )
         .unwrap();
     let frame = renderer.frame(FrameKind::Normal).unwrap();
     assert!(frame.pick_ids.iter().all(|pick| *pick == 0));

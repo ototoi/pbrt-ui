@@ -4,7 +4,7 @@ use super::contents_thumbnails::ThumbnailId;
 use crate::backend::{self, Backend, Command, PreviewKind, Update};
 use gpui_kit::*;
 use protocol::Method;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 use serde_json::json;
 use std::{
     sync::Arc,
@@ -1915,6 +1915,9 @@ impl Session {
                                     }
                                 }
                                 Update::Mode(mode) => this.preview_mode = mode,
+                                Update::PathTraceUnavailable(reason) => {
+                                    this.path_trace_unavailable = Some(reason);
+                                }
                                 Update::Status(status) => {
                                     if status.starts_with("Preview:") {
                                         this.preview_update = PreviewUpdate::Idle;
@@ -3031,6 +3034,7 @@ impl Session {
                             id,
                             frame,
                             camera,
+                            samples,
                             ..
                         }) = this.backend.take_frame(&this.scene_key)
                         {
@@ -3051,6 +3055,7 @@ impl Session {
                                     let _ = window.drop_image(old);
                                 }
                                 this.frame_id = id;
+                                this.trace_samples = samples;
                                 this.preview_update = PreviewUpdate::Idle;
                                 this.stale_frame = false;
                                 this.preview_error = None;
@@ -3100,6 +3105,8 @@ impl Session {
             open_failure: None,
             image: None,
             frame_id: 0,
+            trace_samples: None,
+            path_trace_unavailable: None,
             image_size: [1280, 720],
             view_camera: None,
             preview_update: PreviewUpdate::Idle,
@@ -3108,7 +3115,7 @@ impl Session {
             stale_frame: false,
             preview_error: None,
             gizmo_reset: false,
-            preview_mode: PreviewMode::Solid,
+            preview_mode: DisplayMode::Solid,
             project: super::document::empty_project_state(),
             animation_state: None,
             animation_dropped_frames: 0,
@@ -3392,7 +3399,8 @@ mod preview_lifetime_tests {
         let navigation = PreviewUpdate::Idle.after_command(&orbit);
         assert!(navigation.pending());
         assert!(!navigation.show_progress());
-        let scene_update = navigation.after_command(&Command::Mode(scene_view::PreviewMode::Lit));
+        let scene_update =
+            navigation.after_command(&Command::Mode(protocol::view::DisplayMode::Lit));
         assert!(scene_update.show_progress());
         assert!(scene_update.after_command(&orbit).show_progress());
     }

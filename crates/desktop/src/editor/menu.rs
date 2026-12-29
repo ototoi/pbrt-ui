@@ -8,7 +8,7 @@ use super::{PanelKind, editor_panels::EditorKind};
 use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::*;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 
 actions!(
     pbrt_editor,
@@ -43,6 +43,7 @@ actions!(
         NormalMode,
         WireframeMode,
         LitMode,
+        PathTraceMode,
         PreviewClippingDialog,
         UnsavedSave,
         UnsavedDiscard,
@@ -235,7 +236,7 @@ pub struct MenuState {
     pub gpu: bool,
     pub render_starting: bool,
     pub rendering: bool,
-    pub mode: PreviewMode,
+    pub mode: DisplayMode,
     /// Stable identities drive Window toggles; labels are presentation only.
     pub panels: Vec<WindowMenuItem>,
     pub recent: Vec<RecentItem>,
@@ -255,6 +256,8 @@ pub struct MenuState {
     pub animation_timeline_selected: bool,
     /// Render with Lit: sequences are PNG only.
     pub lit_renderer: bool,
+    /// This machine can show Path Trace.
+    pub path_trace: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,7 +275,7 @@ impl MenuState {
         gpu: bool,
         render_starting: bool,
         jobs: &serde_json::Value,
-        mode: PreviewMode,
+        mode: DisplayMode,
     ) -> Self {
         Self {
             empty: matches!(document, DocumentState::Empty),
@@ -295,6 +298,7 @@ impl MenuState {
             follow_camera: false,
             animation_timeline_selected: false,
             lit_renderer: false,
+            path_trace: true,
         }
     }
 
@@ -388,10 +392,13 @@ fn rendering(jobs: &serde_json::Value) -> bool {
 /// stay visible so the menu shows what the document can do.
 pub fn build_menus(state: &MenuState) -> Vec<Menu> {
     let modes = Menu::new("Display Mode").items([
-        MenuItem::action("Solid", SolidMode).checked(state.mode == PreviewMode::Solid),
-        MenuItem::action("Normal", NormalMode).checked(state.mode == PreviewMode::Normal),
-        MenuItem::action("Wireframe", WireframeMode).checked(state.mode == PreviewMode::Wireframe),
-        MenuItem::action("Lit", LitMode).checked(state.mode == PreviewMode::Lit),
+        MenuItem::action("Solid", SolidMode).checked(state.mode == DisplayMode::Solid),
+        MenuItem::action("Normal", NormalMode).checked(state.mode == DisplayMode::Normal),
+        MenuItem::action("Wireframe", WireframeMode).checked(state.mode == DisplayMode::Wireframe),
+        MenuItem::action("Lit", LitMode).checked(state.mode == DisplayMode::Lit),
+        MenuItem::action("Path Trace", PathTraceMode)
+            .checked(state.mode == DisplayMode::PathTrace)
+            .disabled(!state.path_trace),
     ]);
     let recent = Menu::new("Open Recent").items(if state.recent.is_empty() {
         vec![MenuItem::action("No Recent Items", OpenRecent { index: usize::MAX }).disabled(true)]
@@ -737,7 +744,7 @@ mod tests {
     use gpui_kit::MenuItem;
     use protocol::ids::Revision;
     use protocol::project::ProjectRef;
-    use scene_view::PreviewMode;
+    use protocol::view::DisplayMode;
     use std::path::PathBuf;
 
     #[test]
@@ -762,7 +769,7 @@ mod tests {
             false,
             false,
             &serde_json::json!({"jobs": []}),
-            PreviewMode::Solid,
+            DisplayMode::Solid,
         )
     }
 
@@ -849,7 +856,7 @@ mod tests {
             false,
             false,
             &serde_json::json!({"jobs": []}),
-            PreviewMode::Solid,
+            DisplayMode::Solid,
         );
         assert!(flags.undo());
         assert!(!flags.redo());
@@ -898,7 +905,7 @@ mod tests {
             false,
             false,
             &jobs,
-            PreviewMode::Solid,
+            DisplayMode::Solid,
         );
         assert!(state.rendering);
         assert!(state.cancel_render());
@@ -909,7 +916,7 @@ mod tests {
             false,
             false,
             &serde_json::json!({"jobs": [{"kind": "render", "state": "succeeded"}]}),
-            PreviewMode::Solid,
+            DisplayMode::Solid,
         );
         assert!(!idle.cancel_render());
     }
@@ -1024,7 +1031,7 @@ mod tests {
     #[test]
     fn menus_check_the_current_display_mode() {
         let mut state = state(&project_document(false));
-        state.mode = PreviewMode::Wireframe;
+        state.mode = DisplayMode::Wireframe;
         let menus = build_menus(&state);
         let view = menus.iter().find(|menu| menu.name == "View").unwrap();
         let modes = view

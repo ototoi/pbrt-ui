@@ -3,7 +3,7 @@
 //! Pure formatting lives here so it can be tested without a window.
 use super::document::DocumentState;
 use protocol::project::ProjectRef;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 
 /// A window title uses the format `<title> — Viewer — pbrt-ui`,
 /// `<project> / <scene> ● — pbrt-ui`, or `pbrt-ui` when empty.
@@ -58,7 +58,7 @@ pub struct StatusBar {
     pub dirty: bool,
     pub job: Option<String>,
     pub warnings: usize,
-    pub mode: &'static str,
+    pub mode: String,
 }
 
 pub fn status_bar(
@@ -67,7 +67,8 @@ pub fn status_bar(
     jobs: &serde_json::Value,
     project: Option<&ProjectRef>,
     warnings: usize,
-    mode: PreviewMode,
+    mode: DisplayMode,
+    samples: Option<u32>,
 ) -> StatusBar {
     StatusBar {
         badge: match document {
@@ -80,7 +81,14 @@ pub fn status_bar(
         dirty: matches!(document, DocumentState::Project { dirty: true, .. }),
         job: active_job(jobs, project),
         warnings,
-        mode: mode_label(mode),
+        mode: match samples.filter(|_| mode == DisplayMode::PathTrace) {
+            Some(samples) => format!(
+                "{} {samples} / {} spp",
+                mode_label(mode),
+                crate::backend::path_trace::MAX_SAMPLES
+            ),
+            None => mode_label(mode).to_owned(),
+        },
     }
 }
 
@@ -128,12 +136,13 @@ fn job_belongs_to(job: &serde_json::Value, project: Option<&ProjectRef>) -> bool
     }
 }
 
-pub fn mode_label(mode: PreviewMode) -> &'static str {
+pub fn mode_label(mode: DisplayMode) -> &'static str {
     match mode {
-        PreviewMode::Solid => "Solid",
-        PreviewMode::Normal => "Normal",
-        PreviewMode::Wireframe => "Wireframe",
-        PreviewMode::Lit => "Lit",
+        DisplayMode::Solid => "Solid",
+        DisplayMode::Normal => "Normal",
+        DisplayMode::Wireframe => "Wireframe",
+        DisplayMode::Lit => "Lit",
+        DisplayMode::PathTrace => "Path Trace",
     }
 }
 
@@ -198,7 +207,8 @@ mod tests {
             &serde_json::json!({"jobs": []}),
             Some(&project()),
             2,
-            PreviewMode::Wireframe,
+            DisplayMode::Wireframe,
+            Some(3),
         );
         assert_eq!(bar.badge, Some("PROJECT"));
         assert_eq!(bar.title, "MyRoom / Kitchen");
@@ -213,8 +223,10 @@ mod tests {
             &serde_json::json!({"jobs": []}),
             Some(&project()),
             0,
-            PreviewMode::Solid,
+            DisplayMode::PathTrace,
+            Some(37),
         );
+        assert_eq!(viewer_bar.mode, "Path Trace 37 / 1024 spp");
         assert_eq!(viewer_bar.badge, Some("VIEWER"));
         assert!(!viewer_bar.dirty);
     }
@@ -253,9 +265,9 @@ mod tests {
 
     #[test]
     fn mode_labels_match_the_toolbar() {
-        assert_eq!(mode_label(PreviewMode::Solid), "Solid");
-        assert_eq!(mode_label(PreviewMode::Normal), "Normal");
-        assert_eq!(mode_label(PreviewMode::Wireframe), "Wireframe");
-        assert_eq!(mode_label(PreviewMode::Lit), "Lit");
+        assert_eq!(mode_label(DisplayMode::Solid), "Solid");
+        assert_eq!(mode_label(DisplayMode::Normal), "Normal");
+        assert_eq!(mode_label(DisplayMode::Wireframe), "Wireframe");
+        assert_eq!(mode_label(DisplayMode::Lit), "Lit");
     }
 }

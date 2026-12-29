@@ -115,8 +115,8 @@ host remembers the last 100,000 changes; an older one runs as a new request.
       shapes each note is about.
     - It has no time limit; `cancel ID` stops it.
     - It does not combine with `--supersample`, `--debug-albedo` or `--debug-ao`.
-    - The desktop viewport cannot show this mode yet. It keeps its own mode when the shared
-      view asks for `path_trace`, and sets that back when it next moves the view.
+    - The desktop viewport shows this mode too, adding samples up to 1,024 per pixel. When it
+      cannot, it says why and does not switch to another mode.
 - **`project pick X Y`** (MCP `project_pick`) takes a normalized pixel (origin top-left) in the
   same view.
   - It returns the shape or instance node there, or `null` for the background.

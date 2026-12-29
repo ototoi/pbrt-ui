@@ -9,10 +9,12 @@
 // The frame's channel swap runs on the worker thread; nothing here needs
 // the interim allow anymore.
 use super::frame::outline_selection;
+use super::path_trace::PathTrace;
 use super::*;
 use crate::project_preview::{MeshBounds, MeshEditions};
 use protocol::geometry::{DrawRecord, GeometryManifest};
 use protocol::preview_update::{AppliedIds, PreviewUpdate};
+use scene_view::PreviewMode;
 use scene_view::preview::update::ApplyResult;
 
 /// What the coordinator loop hands to the GPU thread.
@@ -67,7 +69,7 @@ pub(super) enum GpuRequest {
         key: String,
         camera: ViewerCamera,
         size: [u32; 2],
-        mode: PreviewMode,
+        mode: DisplayMode,
         highlight: BTreeSet<u32>,
     },
     Shutdown,
@@ -128,9 +130,22 @@ pub(super) enum GpuResult {
         key: String,
         frame: PreviewFrame,
         camera: ViewerCamera,
+        /// Samples per pixel, of a path trace.
+        samples: Option<u32>,
     },
     RenderFailed {
         message: String,
+    },
+    TraceFailed {
+        message: String,
+    },
+    TraceNotes {
+        key: String,
+        lines: Vec<String>,
+    },
+    /// Sent once, with the first scene.
+    PathTraceUnavailable {
+        reason: String,
     },
     RenderSkipped {
         key: String,
@@ -212,7 +227,15 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
     let mut editions = MeshEditions::default();
     let mut mesh_bounds = MeshBounds::default();
     let mut installed_key: Option<String> = None;
+    let mut path_trace = PathTrace::default();
+    let mut checked_path_trace = false;
     for request in requests {
+        if renderer.is_some() && !checked_path_trace {
+            checked_path_trace = true;
+            if let Err(reason) = scene_trace::TraceRenderer::support() {
+                let _ = results.send(GpuResult::PathTraceUnavailable { reason });
+            }
+        }
         match request {
             GpuRequest::Shutdown => break,
             GpuRequest::Clear => {
@@ -222,6 +245,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 editions = MeshEditions::default();
                 mesh_bounds = MeshBounds::default();
                 installed_key = None;
+                path_trace.clear();
             }
             GpuRequest::UpdateDraws { key, draws, adopt } => {
                 // A gizmo delta computed against the previous geometry must
@@ -231,6 +255,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 {
                     match renderer.update_draws(&draws) {
                         Ok(()) => {
+                            path_trace.place(draws, None);
                             if let Some(adopted) = adopt {
                                 installed_key = Some(adopted);
                             }
@@ -244,9 +269,11 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
             GpuRequest::MoveDraws { key, moved } => {
                 if installed_key.as_deref() == Some(key.as_str())
                     && let Some(renderer) = renderer.as_mut()
-                    && let Err(message) = renderer.move_draws(moved)
                 {
-                    let _ = results.send(GpuResult::PlacementFailed { message });
+                    path_trace.move_draws(&moved);
+                    if let Err(message) = renderer.move_draws(moved) {
+                        let _ = results.send(GpuResult::PlacementFailed { message });
+                    }
                 }
             }
             GpuRequest::UpdatePlacements {
@@ -259,7 +286,10 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                     && let Some(renderer) = renderer.as_mut()
                 {
                     match renderer.update_placements(&draws, Some(&lights)) {
-                        Ok(()) => installed_key = Some(adopt),
+                        Ok(()) => {
+                            path_trace.place(draws, Some(lights));
+                            installed_key = Some(adopt);
+                        }
                         Err(message) => {
                             let _ = results.send(GpuResult::PlacementFailed { message });
                         }
@@ -306,6 +336,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 preview_timing::record("update_gpu", started, None, &adopt, None);
                 match result {
                     Ok((ids, bounds)) => {
+                        path_trace.apply(*update);
                         installed_key = Some(adopt.clone());
                         let _ = results.send(GpuResult::PreviewApplied {
                             key: adopt.clone(),
@@ -346,6 +377,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 ) {
                     Ok(data) => {
                         installed_key = Some(key);
+                        path_trace.install(data.manifest.clone(), data.slot.clone());
                         let _ = results.send(GpuResult::Installed(Box::new(data)));
                     }
                     Err((stage, message)) => {
@@ -373,6 +405,31 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                     continue;
                 };
                 let started = Instant::now();
+                let Some(mode) = raster_mode(mode) else {
+                    let result = match path_trace.render(camera, size) {
+                        Ok(traced) => {
+                            preview_timing::record("path_trace", started, None, &key, Some(id));
+                            if let Some(lines) = traced.notes {
+                                let key = key.clone();
+                                let _ = results.send(GpuResult::TraceNotes { key, lines });
+                            }
+                            let mut frame = traced.frame;
+                            // `finish_frame` takes the raster renderer's order.
+                            swap_bgra_to_rgba(&mut frame.rgba);
+                            GpuResult::RenderedOk {
+                                id,
+                                key,
+                                frame: finish_frame(frame, &highlight, PreviewMode::Lit),
+                                camera,
+                                samples: Some(traced.samples),
+                            }
+                        }
+                        Err(message) => GpuResult::TraceFailed { message },
+                    };
+                    let _ = results.send(result);
+                    continue;
+                };
+                path_trace.leave();
                 match renderer.render(camera, size[0], size[1], mode, 0.0) {
                     Ok(frame) => {
                         // Design order: render → outline → rgb-a conversion,
@@ -406,6 +463,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                             key,
                             frame,
                             camera,
+                            samples: None,
                         });
                     }
                     Err(message) => {
@@ -414,6 +472,17 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 }
             }
         }
+    }
+}
+
+/// The raster renderer's mode, or `None` for the path tracer.
+fn raster_mode(mode: DisplayMode) -> Option<PreviewMode> {
+    match mode {
+        DisplayMode::Solid => Some(PreviewMode::Solid),
+        DisplayMode::Normal => Some(PreviewMode::Normal),
+        DisplayMode::Wireframe => Some(PreviewMode::Wireframe),
+        DisplayMode::Lit => Some(PreviewMode::Lit),
+        DisplayMode::PathTrace => None,
     }
 }
 
@@ -706,7 +775,7 @@ mod tests {
                 key: "stale".into(),
                 camera: ViewerCamera::frame(None, 16. / 9.),
                 size: [8, 8],
-                mode: PreviewMode::Solid,
+                mode: DisplayMode::Solid,
                 highlight: BTreeSet::new(),
             })
             .unwrap();
