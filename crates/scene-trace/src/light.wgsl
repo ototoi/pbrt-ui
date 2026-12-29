@@ -41,6 +41,14 @@ const LIGHT_EVEN_SKY = 3u;
 const LIGHT_SKY_IMAGE = 4u;
 const PI_4 = 0.78539816339;
 
+// What light sampling picked: an entry of `light_triangles`, and where on it.
+// The same numbers mean the same point for every surface.
+struct LightSample {
+    entry: u32,
+    // Of an image, on its square.
+    place: vec2<f32>,
+}
+
 struct Candidate {
     direction: vec3<f32>,
     // The point to reach, unless `far`.
@@ -91,6 +99,14 @@ fn sky_texel(light: u32, square: vec2<f32>, wavelengths: vec4<f32>) -> vec4<f32>
         * evaluate(lights[light].radiance, wavelengths);
 }
 
+// How likely light sampling picks this direction, over solid angle.
+fn sky_pdf(light: u32, square: vec2<f32>) -> f32 {
+    let size = lights[light].cells;
+    let cell = min(vec2<u32>(square * vec2<f32>(size)), size - 1u);
+    let share = sky_cells[lights[light].first_cell + cell.y * size.x + cell.x].share;
+    return lights[light].choice * share / (16.0 * PI_4);
+}
+
 // All that a ray sees which leaves the scene. `bsdf_pdf` is 0 where light
 // sampling cannot find it.
 fn sky(direction: vec3<f32>, bsdf_pdf: f32, wavelengths: vec4<f32>) -> vec4<f32> {
@@ -103,18 +119,15 @@ fn sky(direction: vec3<f32>, bsdf_pdf: f32, wavelengths: vec4<f32>) -> vec4<f32>
         let square = sphere_to_square(towards_light(i, direction));
         var weight = 1.0;
         if bsdf_pdf > 0.0 && lights[i].choice > 0.0 {
-            let size = lights[i].cells;
-            let cell = min(vec2<u32>(square * vec2<f32>(size)), size - 1u);
-            let share = sky_cells[lights[i].first_cell + cell.y * size.x + cell.x].share;
-            let pdf = lights[i].choice * share / (16.0 * PI_4);
-            weight = power_heuristic(f32(CANDIDATES) * pdf / bsdf_pdf);
+            weight = power_heuristic(f32(CANDIDATES) * sky_pdf(i, square) / bsdf_pdf);
         }
         sum += weight * sky_texel(i, square, wavelengths);
     }
     return sum;
 }
 
-fn sky_candidate(light: u32, u: vec2<f32>, wavelengths: vec4<f32>) -> Candidate {
+// A place on the square of the sky `light`.
+fn draw_sky(light: u32, u: vec2<f32>) -> vec2<f32> {
     let size = lights[light].cells;
     let count = size.x * size.y;
     // `random` has 24 bits: enough for the cell, so take the place in it anew.
@@ -122,26 +135,40 @@ fn sky_candidate(light: u32, u: vec2<f32>, wavelengths: vec4<f32>) -> Candidate 
     var cell = min(u32(u.x * f32(count)), count - 1u);
     let first = lights[light].first_cell;
     if u.y >= sky_cells[first + cell].threshold { cell = sky_cells[first + cell].alias_index; }
-    let square = (vec2(f32(cell % size.x), f32(cell / size.x)) + v.xy) / vec2<f32>(size);
+    return (vec2(f32(cell % size.x), f32(cell / size.x)) + v.xy) / vec2<f32>(size);
+}
+
+fn draw_light() -> LightSample {
+    let u = random();
+    var at = min(u32(u.x * f32(params.lights)), params.lights - 1u);
+    if u.y >= light_triangles[at].threshold { at = light_triangles[at].alias_index; }
+    var place = u.zw;
+    if USES_LIGHTS && light_triangles[at].draw == OTHER_LIGHT {
+        let light = light_triangles[at].primitive;
+        if lights[light].kind == LIGHT_SKY_IMAGE { place = draw_sky(light, place); }
+    }
+    return LightSample(at, place);
+}
+
+fn sky_candidate(light: u32, square: vec2<f32>, wavelengths: vec4<f32>) -> Candidate {
     let m = lights[light].light_from_world;
     let local = square_to_sphere(square);
     // Only turned, mirrored and evenly scaled skies are sampled: the
     // transpose is the inverse, but for the length.
     let direction = normalize(local.x * m[0].xyz + local.y * m[1].xyz + local.z * m[2].xyz);
-    let pdf = lights[light].choice * sky_cells[first + cell].share / (16.0 * PI_4);
-    return Candidate(direction, vec3(0.0), true, sky_texel(light, square, wavelengths), pdf, false);
+    return Candidate(direction, vec3(0.0), true, sky_texel(light, square, wavelengths), sky_pdf(light, square), false);
 }
 
-fn other_candidate(light: u32, s: Surface, u: vec2<f32>, wavelengths: vec4<f32>) -> Candidate {
+fn other_candidate(light: u32, position: vec3<f32>, place: vec2<f32>, wavelengths: vec4<f32>) -> Candidate {
     let kind = lights[light].kind;
-    if kind == LIGHT_SKY_IMAGE { return sky_candidate(light, u, wavelengths); }
+    if kind == LIGHT_SKY_IMAGE { return sky_candidate(light, place, wavelengths); }
     let choice = lights[light].choice;
     let strength = evaluate(lights[light].radiance, wavelengths);
     if kind == LIGHT_DISTANT {
         return Candidate(lights[light].position, vec3(0.0), true, strength, choice, true);
     }
     let end = lights[light].position;
-    let to_light = end - s.position;
+    let to_light = end - position;
     let distance2 = dot(to_light, to_light);
     if !(distance2 > 0.0) { return Candidate(); }
     let direction = to_light / sqrt(distance2);
@@ -157,17 +184,16 @@ fn other_candidate(light: u32, s: Surface, u: vec2<f32>, wavelengths: vec4<f32>)
     return out;
 }
 
-fn light_candidate(s: Surface, wavelengths: vec4<f32>) -> Candidate {
-    let u = random();
-    let at = min(u32(u.x * f32(params.lights)), params.lights - 1u);
-    var light = light_triangles[at];
-    if u.y >= light.threshold { light = light_triangles[light.alias_index]; }
+// The light of `sample` as it arrives at `position`.
+fn light_candidate(sample: LightSample, position: vec3<f32>, wavelengths: vec4<f32>) -> Candidate {
+    let light = light_triangles[sample.entry];
     if USES_LIGHTS && light.draw == OTHER_LIGHT {
-        return other_candidate(light.primitive, s, u.zw, wavelengths);
+        return other_candidate(light.primitive, position, sample.place, wavelengths);
     }
-    let root = sqrt(u.z);
-    let point = surface(light.draw, light.primitive, vec3(1.0 - root, root * (1.0 - u.w), root * u.w));
-    let to_light = point.position - s.position;
+    let root = sqrt(sample.place.x);
+    let weights = vec3(1.0 - root, root * (1.0 - sample.place.y), root * sample.place.y);
+    let point = surface(light.draw, light.primitive, weights);
+    let to_light = point.position - position;
     let distance2 = dot(to_light, to_light);
     if !(distance2 > 0.0) { return Candidate(); }
     let direction = to_light / sqrt(distance2);
@@ -179,53 +205,81 @@ fn light_candidate(s: Surface, wavelengths: vec4<f32>) -> Candidate {
     return Candidate(direction, leave(point, -direction), false, light_out.radiance, pdf, hidden);
 }
 
-// Light arriving at `s`, times f and the cosine: resampled importance
-// sampling. Of all candidates one is kept, in proportion to what it would
-// give unshadowed, and only that one needs a shadow ray.
-fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
-    if params.lights == 0u { return vec4(0.0); }
-    var sum = 0.0;
-    var kept: Candidate;
-    // What the kept one gives, over its mean.
-    var value = vec4(0.0);
-    var kept_size = 1.0;
+// What `candidate` gives if nothing is in its way: f, the cosine and the
+// light over its density, times the weight a ray that scatters there leaves
+// over. A guess for coats.
+fn unshadowed(candidate: Candidate, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>) -> vec4<f32> {
+    if !(candidate.pdf > 0.0) { return vec4(0.0); }
+    let wi = candidate.direction * frame;
+    var scattered: BsdfValue;
+    if is_coated(bsdf) { scattered = coat_guess(bsdf, wo, wi); } else { scattered = bsdf_evaluate(bsdf, wo, wi); }
+    if !(scattered.pdf > 0.0) { return vec4(0.0); }
+    var weight = 1.0;
+    if !candidate.only_here {
+        weight = power_heuristic(scattered.pdf / (f32(CANDIDATES) * candidate.pdf));
+    }
+    return scattered.f * abs(wi.z) * candidate.radiance * (weight / candidate.pdf);
+}
+
+fn hidden(origin: vec3<f32>, candidate: Candidate) -> bool {
+    if candidate.far { return blocked(origin, candidate.direction, 1e30); }
+    return blocked(origin, candidate.end - origin, 0.9999);
+}
+
+// The one kept of several samples, in proportion to what each would give
+// unshadowed.
+struct Choice {
+    sample: LightSample,
+    candidate: Candidate,
+    // What it gives unshadowed, and the mean of that.
+    value: vec4<f32>,
+    size: f32,
+    // Of the sizes of all, over their number; 0 when none gives anything.
+    sum: f32,
+}
+
+// Resampled importance sampling: only the kept one needs a shadow ray.
+fn choose_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavelengths: vec4<f32>) -> Choice {
+    var out: Choice;
     for (var i = 0u; i < CANDIDATES; i += 1u) {
-        let candidate = light_candidate(s, wavelengths);
-        if !(candidate.pdf > 0.0) { continue; }
-        let wi = candidate.direction * frame;
-        var scattered: BsdfValue;
-        if is_coated(bsdf) { scattered = coat_guess(bsdf, wo, wi); } else { scattered = bsdf_evaluate(bsdf, wo, wi); }
-        if !(scattered.pdf > 0.0) { continue; }
-        var arriving = scattered.f * abs(wi.z) * candidate.radiance;
-        if !candidate.only_here {
-            // The weight a ray that scatters there leaves over.
-            arriving *= power_heuristic(scattered.pdf / (f32(CANDIDATES) * candidate.pdf));
-        }
-        let size = 0.25 * dot(arriving, vec4(1.0));
-        let share = size / candidate.pdf;
-        if !(share > 0.0) { continue; }
-        sum += share;
-        if random().x * sum < share {
-            kept = candidate;
-            value = arriving / size;
-            kept_size = size;
+        let sample = draw_light();
+        let candidate = light_candidate(sample, s.position, wavelengths);
+        let value = unshadowed(candidate, frame, bsdf, wo);
+        let size = 0.25 * dot(value, vec4(1.0));
+        if !(size > 0.0) { continue; }
+        out.sum += size;
+        if random().x * out.sum < size {
+            out.sample = sample;
+            out.candidate = candidate;
+            out.value = value;
+            out.size = size;
         }
     }
-    if !(sum > 0.0) { return vec4(0.0); }
-    let origin = leave(s, kept.direction);
-    if kept.far {
-        if blocked(origin, kept.direction, 1e30) { return vec4(0.0); }
-    } else if blocked(origin, kept.end - origin, 0.9999) {
-        return vec4(0.0);
+    out.sum /= f32(CANDIDATES);
+    return out;
+}
+
+// The light of the kept sample, which nothing is in the way of.
+fn shaded(choice: Choice, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>) -> vec4<f32> {
+    if !is_coated(bsdf) { return choice.value; }
+    // The guess has chosen; the light it stands for is the walk's.
+    let kept = choice.candidate;
+    let wi = kept.direction * frame;
+    var weight = 1.0;
+    if !kept.only_here {
+        weight = power_heuristic(coat_pdf(bsdf, wo, wi) / (f32(CANDIDATES) * kept.pdf));
     }
-    if is_coated(bsdf) {
-        // The guess has chosen; the light it stands for is the walk's.
-        let wi = kept.direction * frame;
-        var weight = 1.0;
-        if !kept.only_here {
-            weight = power_heuristic(coat_pdf(bsdf, wo, wi) / (f32(CANDIDATES) * kept.pdf));
-        }
-        value = coat_value(bsdf, wo, wi) * abs(wi.z) * kept.radiance * weight / kept_size;
-    }
-    return value * sum / f32(CANDIDATES);
+    return coat_value(bsdf, wo, wi) * abs(wi.z) * kept.radiance * (weight / kept.pdf);
+}
+
+// Light arriving at `s`, times f and the cosine. `reuses` for the first
+// surface of a pixel, where the frame before may help.
+fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavelengths: vec4<f32>, reuses: bool) -> vec4<f32> {
+    if params.lights == 0u { return vec4(0.0); }
+    var choice = choose_light(s, frame, bsdf, wo, wavelengths);
+    if REUSES && reuses { reuse(&choice, s, frame, bsdf, wo, wavelengths); }
+    if !(choice.sum > 0.0) || hidden(leave(s, choice.candidate.direction), choice.candidate) { return vec4(0.0); }
+    let weight = choice.sum / choice.size;
+    if REUSES && reuses { reservoirs[reservoir_index()].weight = weight; }
+    return shaded(choice, frame, bsdf, wo) * weight;
 }

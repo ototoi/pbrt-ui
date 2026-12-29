@@ -17,9 +17,15 @@ struct Params {
     skies: u32,
     // Of the band of the image to trace now.
     first_row: u32,
+    // Starts the random numbers of this pass.
+    seed: u32,
+    // For reuse.wgsl: how many samples the frame before may stand for at
+    // most, or 0 when there is none; its view; and what to add to a position
+    // to have it relative to its eye.
+    history_cap: f32,
     pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    previous: View,
+    eye_moved: vec4<f32>,
 }
 struct LightTriangle {
     draw: u32,
@@ -90,7 +96,7 @@ var<private> pixel: vec2<u32>;
 // Jarzynski and Olano, "Hash Functions for GPU Rendering": four numbers in
 // [0, 1) that differ for every pixel, sample and call.
 fn random() -> vec4<f32> {
-    var v = vec4(pixel, params.sample, counter) * 1664525u + 1013904223u;
+    var v = vec4(pixel, params.seed, counter) * 1664525u + 1013904223u;
     counter += 1u;
     v.x += v.y * v.w;
     v.y += v.z * v.x;
@@ -394,7 +400,10 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         }
         let wo = -direction * frame;
         if !bsdf_is_specular(bsdf) {
-            light += beta * sample_light(s, frame, bsdf, wo, wavelengths);
+            // Which light rough glass could have kept also depends on where it
+            // was seen from.
+            let reuses = depth == 1u && bsdf.kind != KIND_DIELECTRIC;
+            light += beta * sample_light(s, frame, bsdf, wo, wavelengths, reuses);
         }
         let u = random();
         var bounce: BsdfSample;
@@ -467,6 +476,7 @@ fn main(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let size = params.view.size;
     if any(id.xy >= size) { return; }
     pixel = id.xy;
+    if REUSES { reservoirs[reservoir_index()].confidence = 0.0; }
     let u = random();
     let at = (vec2<f32>(id.xy) + 0.5 + filter_offset(u.xy)) / vec2<f32>(size) * 2.0 - 1.0;
     let direction = normalize(params.view.forward.xyz + at.x * params.view.right.xyz - at.y * params.view.up.xyz);

@@ -226,7 +226,12 @@ impl PathTrace {
         let started = Instant::now();
         while self.samples < MAX_SAMPLES {
             let step = Instant::now();
-            self.samples = tracer.step()?.samples;
+            let progress = if fresh {
+                tracer.step_moving()?
+            } else {
+                tracer.step()?
+            };
+            self.samples = progress.samples;
             if fresh || started.elapsed() + step.elapsed() > BATCH {
                 break;
             }

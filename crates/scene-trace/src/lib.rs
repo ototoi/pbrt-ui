@@ -40,6 +40,7 @@ const TRACE_WGSL: &str = concat!(
     include_str!("bsdf.wgsl"),
     include_str!("coat.wgsl"),
     include_str!("light.wgsl"),
+    include_str!("reuse.wgsl"),
     include_str!("trace.wgsl")
 );
 
@@ -117,7 +118,21 @@ struct TraceParams {
     flags: u32,
     skies: u32,
     first_row: u32,
-    pad: [u32; 3],
+    seed: u32,
+    history_cap: f32,
+    pad: u32,
+    previous: camera::Params,
+    eye_moved: [f32; 4],
+}
+
+/// `Reservoir` in reuse.wgsl.
+const RESERVOIR_BYTES: u64 = 48;
+
+/// The light samples `step_moving` kept, one per pixel.
+struct History {
+    reservoirs: wgpu::Buffer,
+    eye: [f64; 3],
+    view: camera::Params,
 }
 
 /// The draws as seen from one eye.
@@ -166,8 +181,16 @@ pub struct TraceRenderer {
     gpu: Gpu,
     primary: wgpu::ComputePipeline,
     trace_layout: wgpu::PipelineLayout,
-    /// Made when a scene first needs it.
-    trace: BTreeMap<Uses, wgpu::ComputePipeline>,
+    /// Made when a scene first needs it; the second key is whether it takes
+    /// over the light samples of the frame before.
+    trace: BTreeMap<(Uses, bool), wgpu::ComputePipeline>,
+    /// Bound where a step has no reservoirs to read or write.
+    no_reservoirs: [wgpu::Buffer; 2],
+    history: Option<History>,
+    /// A buffer to write the next history to.
+    spare: Option<wgpu::Buffer>,
+    /// Steps while moving so far, for their random numbers.
+    moves: u32,
     texture_layout: wgpu::BindGroupLayout,
     rgb_table: wgpu::Buffer,
     scene: Option<Scene>,
@@ -217,19 +240,32 @@ impl TraceRenderer {
         let label = "scene-trace-primary";
         let primary_layout = pipeline_layout(label, &[input, input, input, output])?;
         let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
-        let mut buffers = [input; 11];
-        // The image.
+        let mut buffers = [input; 13];
+        // The image and the new reservoirs.
         buffers[7] = output;
+        buffers[12] = output;
         let trace_layout = pipeline_layout("scene-trace-paths", &buffers)?;
         let rgb_table = gpu.checked(|| {
             let usage = wgpu::BufferUsages::STORAGE;
             gpu.buffer("rgb-table", spectra::COEFFICIENTS, usage)
         })?;
+        let none = || {
+            Ok(self::output(
+                &gpu,
+                "scene-trace-no-reservoirs",
+                RESERVOIR_BYTES,
+            ))
+        };
+        let no_reservoirs = [gpu.checked(none)?, gpu.checked(none)?];
         Ok(Self {
             gpu,
             primary,
             trace_layout,
             trace: BTreeMap::new(),
+            no_reservoirs,
+            history: None,
+            spare: None,
+            moves: 0,
             texture_layout,
             rgb_table,
             scene: None,
@@ -261,17 +297,7 @@ impl TraceRenderer {
         let mut prepared = scene::prepare_posed(manifest, &blobs, deformed, &capacity)?;
         let settings = settings::settings(manifest, &mut prepared.notes);
         let uses = prepared.uses();
-        if let Entry::Vacant(missing) = self.trace.entry(uses) {
-            let constants = [
-                ("USES_ALPHA", f64::from(uses.alpha)),
-                ("USES_TEXTURES", f64::from(uses.textures)),
-                ("USES_LIGHTS", f64::from(uses.lights)),
-                ("USES_COATS", f64::from(uses.coats)),
-            ];
-            let layout = Some(&self.trace_layout);
-            let label = "scene-trace-paths";
-            missing.insert(pipeline(gpu, label, TRACE_WGSL, layout, &constants)?);
-        }
+        trace_pipeline(gpu, &mut self.trace, &self.trace_layout, uses, false)?;
         let filter_cdf = match &settings.filter {
             Filter::Gaussian { cdf, .. } => cdf.concat(),
             _ => Vec::new(),
@@ -335,6 +361,8 @@ impl TraceRenderer {
             })
         })?;
         self.scene = Some(scene);
+        // It names lights by their place in the old scene's table.
+        self.history = None;
         self.restart();
         Ok(())
     }
@@ -363,6 +391,8 @@ impl TraceRenderer {
         scene.draws = moved;
         scene.records = draws.to_vec();
         scene.placed = None;
+        // Their old shadows would stay for a while.
+        self.history = None;
         self.restart();
         Ok(true)
     }
@@ -396,6 +426,18 @@ impl TraceRenderer {
 
     /// Add one sample to every pixel.
     pub fn step(&mut self) -> Result<Progress, String> {
+        self.sample(false)
+    }
+
+    /// `step` for a view that changes with every frame: direct light has less
+    /// noise, since each pixel also chooses from the light samples of the
+    /// frame before. Of a still view many such samples have more noise than
+    /// as many of `step`, because they depend on each other.
+    pub fn step_moving(&mut self) -> Result<Progress, String> {
+        self.sample(true)
+    }
+
+    fn sample(&mut self, moving: bool) -> Result<Progress, String> {
         let gpu = &self.gpu;
         let scene = self.scene.as_mut().ok_or("no scene uploaded")?;
         let (eye, view) = self.view.ok_or("no view set")?;
@@ -410,6 +452,15 @@ impl TraceRenderer {
             },
         };
         let accumulation = self.accumulation.insert(accumulation);
+        trace_pipeline(gpu, &mut self.trace, &self.trace_layout, scene.uses, moving)?;
+        let pipeline = &self.trace[&(scene.uses, moving)];
+        let kept = u64::from(view.size[0]) * u64::from(view.size[1]) * RESERVOIR_BYTES;
+        let reservoirs = match self.spare.take() {
+            _ if !moving => None,
+            Some(spare) if spare.size() == kept => Some(spare),
+            _ => Some(gpu.checked(|| Ok(output(gpu, "scene-trace-reservoirs", kept)))?),
+        };
+        let history = self.history.as_ref().filter(|_| moving);
         let settings = &scene.settings;
         let (filter_kind, filter_radius, filter_steps) = match &settings.filter {
             Filter::Box { radius } => (0, *radius, [0; 2]),
@@ -432,8 +483,23 @@ impl TraceRenderer {
             flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
             skies: scene.skies,
             first_row: 0,
-            pad: [0; 3],
+            // Never those of `step`.
+            seed: if moving {
+                1 << 31 | self.moves
+            } else {
+                accumulation.samples
+            },
+            history_cap: if history.is_some() { 20. } else { 0. },
+            pad: 0,
+            previous: history.map_or(view, |history| history.view),
+            eye_moved: history.map_or([0.; 4], |history| {
+                let [x, y, z] = std::array::from_fn(|i| (eye[i] - history.eye[i]) as f32);
+                [x, y, z, 0.]
+            }),
         };
+        let [none, nowhere] = &self.no_reservoirs;
+        let old = history.map_or(none, |history| &history.reservoirs);
+        let new = reservoirs.as_ref().unwrap_or(nowhere);
         let started = std::time::Instant::now();
         let [width, height] = view.size;
         let rows = band_rows(self.pixel_cost, view.size);
@@ -450,7 +516,7 @@ impl TraceRenderer {
                 )?;
                 let encoder = dispatch(
                     gpu,
-                    &self.trace[&scene.uses],
+                    pipeline,
                     [width, rows.min(height - first_row)],
                     &[
                         uniform.as_entire_binding(),
@@ -466,6 +532,8 @@ impl TraceRenderer {
                         scene.materials.as_entire_binding(),
                         placed.lights.as_entire_binding(),
                         scene.sky_cells.as_entire_binding(),
+                        old.as_entire_binding(),
+                        new.as_entire_binding(),
                     ],
                     Some(&scene.textures),
                 );
@@ -476,6 +544,15 @@ impl TraceRenderer {
         let pixels = f64::from(width) * f64::from(height);
         self.pixel_cost = started.elapsed().as_secs_f64() * 1000. / pixels;
         accumulation.samples += 1;
+        if let Some(reservoirs) = reservoirs {
+            let new = History {
+                reservoirs,
+                eye,
+                view,
+            };
+            self.spare = self.history.replace(new).map(|old| old.reservoirs);
+            self.moves = (self.moves + 1) & 0x7fff_ffff;
+        }
         Ok(Progress {
             samples: accumulation.samples,
         })
@@ -679,6 +756,28 @@ fn pipeline(
     })
 }
 
+/// Make the pipeline for `uses` in `made`, unless it is there.
+fn trace_pipeline(
+    gpu: &Gpu,
+    made: &mut BTreeMap<(Uses, bool), wgpu::ComputePipeline>,
+    layout: &wgpu::PipelineLayout,
+    uses: Uses,
+    reuses: bool,
+) -> Result<(), String> {
+    if let Entry::Vacant(missing) = made.entry((uses, reuses)) {
+        let constants = [
+            ("USES_ALPHA", f64::from(uses.alpha)),
+            ("USES_TEXTURES", f64::from(uses.textures)),
+            ("USES_LIGHTS", f64::from(uses.lights)),
+            ("USES_COATS", f64::from(uses.coats)),
+            ("REUSES", f64::from(reuses)),
+        ];
+        let label = "scene-trace-paths";
+        missing.insert(pipeline(gpu, label, TRACE_WGSL, Some(layout), &constants)?);
+    }
+    Ok(())
+}
+
 fn gpu_draws(draws: &[Draw], meshes: &[MeshRange]) -> Vec<GpuDraw> {
     draws
         .iter()
@@ -876,6 +975,7 @@ mod tests {
         }
         let sizes = sizes(TRACE_WGSL);
         assert_eq!(sizes["Params"], std::mem::size_of::<TraceParams>());
+        assert_eq!(sizes["Reservoir"], RESERVOIR_BYTES as usize);
         let material = std::mem::size_of::<materials::Material>();
         assert_eq!(sizes["Material"], material);
         let light = std::mem::size_of::<lights::LightTriangle>();

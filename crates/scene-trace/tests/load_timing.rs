@@ -100,3 +100,67 @@ fn noise_for_the_time() {
         variance * milliseconds
     );
 }
+
+/// The error of what is shown while the camera turns around its target, with
+/// `step` and with `step_moving`.
+#[test]
+#[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
+fn error_while_moving() {
+    let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let last = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {
+        protocol::view::framing_camera(scene.manifest.bounds.as_ref(), 16. / 9.)
+    });
+    let size = [960, 540];
+    renderer.set_view(&last, size).unwrap();
+    let started = Instant::now();
+    while started.elapsed().as_secs() < 12 {
+        renderer.step().unwrap();
+    }
+    let truth = renderer.radiance().unwrap().rgb;
+    let shown = |v: f32| f64::from(v.clamp(0., 1.));
+    for moving in [false, true, false, true] {
+        let mut time = 0.;
+        const FRAMES: u32 = 24;
+        for frame in (0..FRAMES).rev() {
+            // Half a degree per frame.
+            let (sin, cos) = (f64::from(frame) * 0.5).to_radians().sin_cos();
+            let mut camera = last.clone();
+            let d: [f64; 3] = std::array::from_fn(|i| last.eye[i] - last.target[i]);
+            let up = last.up;
+            let length = up.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let up = up.map(|v| v / length);
+            let along = (0..3).map(|i| up[i] * d[i]).sum::<f64>();
+            for i in 0..3 {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                let side = up[j] * d[k] - up[k] * d[j];
+                camera.eye[i] =
+                    last.target[i] + d[i] * cos + side * sin + up[i] * along * (1. - cos);
+            }
+            renderer.set_view(&camera, size).unwrap();
+            renderer.restart();
+            let started = Instant::now();
+            if moving {
+                renderer.step_moving().unwrap();
+            } else {
+                renderer.step().unwrap();
+            }
+            if frame < FRAMES / 2 {
+                time += started.elapsed().as_secs_f64() * 2e3 / f64::from(FRAMES);
+            }
+        }
+        let rgb = renderer.radiance().unwrap().rgb;
+        let squares = rgb.iter().zip(&truth);
+        let squares = squares.map(|(a, b)| (shown(*a) - shown(*b)).powi(2));
+        let error = squares.sum::<f64>() / rgb.len() as f64;
+        let mean = |rgb: &[f32]| rgb.iter().map(|v| shown(*v)).sum::<f64>() / rgb.len() as f64;
+        println!(
+            "moving {moving}: squared error {error:.5}, {time:.2} ms, together {:.4}, mean {:.4} of {:.4}",
+            error * time,
+            mean(&rgb),
+            mean(&truth)
+        );
+    }
+}

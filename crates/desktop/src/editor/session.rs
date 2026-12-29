@@ -3042,7 +3042,7 @@ impl Session {
                             let started = std::time::Instant::now();
                             this.image_size = [frame.width, frame.height];
                             this.view_camera = Some(camera);
-                            // The GPU worker delivers rgba (outline and the
+                            // The GPU worker delivers BGRA (outline and the
                             // channel conversion both moved there), so this
                             // measures only the RenderImage construction and
                             // the image swap below.
