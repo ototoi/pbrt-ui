@@ -9,6 +9,7 @@ use std::io::BufReader;
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::time::Duration;
 
+#[track_caller]
 fn hello(stream: &mut UnixStream) -> Response {
     let request = Request {
         protocol: protocol::PROTOCOL_VERSION.into(),
@@ -47,6 +48,11 @@ fn test_socket_keeps_serving_after_running_out_of_file_descriptors() {
     std::thread::sleep(Duration::from_millis(200));
     drop(held);
 
-    assert!(hello(&mut old).error.is_none());
-    assert!(hello(&mut new).error.is_none());
+    assert!(hello(&mut old).error.is_none(), "the old connection");
+    // macOS closes a connection it has no descriptor for; the client connects again.
+    if cfg!(target_os = "macos") {
+        new = UnixStream::connect(&endpoint).unwrap();
+        new.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    }
+    assert!(hello(&mut new).error.is_none(), "the new connection");
 }
