@@ -361,7 +361,13 @@ fn coated(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves)
     let (mut material, albedo) = diffuse(record, textures, curves)?;
     material.kind = COATED;
     material.read_roughness(record, textures, curves)?;
-    material.b = curves.index_of_refraction(find(record, "eta"))?;
+    let eta = find(record, "eta");
+    // Unlike glass, for which pbrt falls back to 1.5.
+    material.b = if eta.is_some_and(|p| p.floats == [0.]) {
+        Spectrum::constant(1.)
+    } else {
+        curves.index_of_refraction(eta)?
+    };
     if !material.b.is_constant() {
         material.flags |= DISPERSIVE;
     }
@@ -562,6 +568,8 @@ mod tests {
             (coat.alpha, coat.amount, coat.children[0]),
             ([0.5; 2], 0.2, 3)
         );
+        let (_, coat, _) = plain("Material \"coateddiffuse\" \"float eta\" 0");
+        assert_eq!(coat.b, Spectrum::constant(1.));
         let (_, coat, _) = plain("Material \"coateddiffuse\" \"spectrum eta\" \"glass-BK7\"");
         assert_eq!(coat.flags, DISPERSIVE);
         let texture = "Texture \"t\" \"float\" \"constant\" \"float value\" .3\n";
