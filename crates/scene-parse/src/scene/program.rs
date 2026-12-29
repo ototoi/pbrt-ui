@@ -250,14 +250,7 @@ pub(super) fn analyze(
         }
     }
     manifest.camera = camera;
-    let appearance_keys = appearance_keys(&manifest);
-    let structure_key = resolved_key(
-        &manifest
-            .draws
-            .iter()
-            .map(|draw| (draw_identity(draw), draw.reverse_orientation))
-            .collect::<Vec<_>>(),
-    );
+    let (appearance_keys, structure_key) = preview_keys(&manifest);
     Ok(ResolvedPreview {
         manifest,
         blobs,
@@ -398,7 +391,7 @@ pub(super) fn resolve_referenced_asset(
 
 /// Prepared preview data and the input keys used to compare resources across
 /// project revisions. Package export uses the same prepared records.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ResolvedPreview {
     pub manifest: protocol::geometry::GeometryManifest,
     pub blobs: BTreeMap<String, Vec<u8>>,
@@ -436,6 +429,18 @@ impl ResolvedPreview {
 fn resolved_key<T: serde::Serialize>(value: &T) -> String {
     let json = serde_json::to_vec(value).expect("preview key values are JSON serializable");
     format!("{:x}", sha2::Sha256::digest(json))
+}
+
+/// The `appearance_keys` and `structure_key` of a manifest.
+pub fn preview_keys(
+    manifest: &protocol::geometry::GeometryManifest,
+) -> (BTreeMap<String, String>, String) {
+    let structure = manifest
+        .draws
+        .iter()
+        .map(|draw| (draw_identity(draw), draw.reverse_orientation))
+        .collect::<Vec<_>>();
+    (appearance_keys(manifest), resolved_key(&structure))
 }
 
 fn draw_identity(

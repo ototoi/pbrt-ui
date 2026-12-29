@@ -18,6 +18,7 @@ pub(crate) struct PreviewBase {
     pub(crate) mesh_keys: BTreeMap<u64, String>,
     pub(crate) appearance_key: String,
     pub(crate) structure_key: String,
+    pub(crate) diagnostics: Vec<scene_parse::Diagnostic>,
     /// The preview has skins, morphs or bones, which need more than matrices.
     pub(crate) deforms: bool,
     pub(crate) placements: OnceLock<Option<Placements>>,

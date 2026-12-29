@@ -698,7 +698,7 @@ impl ProjectSession {
             io_leases: Default::default(),
             history: History::default(),
             reference_cache: Default::default(),
-            evaluated: Default::default(),
+            evaluated: self.evaluated.clone(),
             parents: Default::default(),
         }
     }
@@ -3190,9 +3190,16 @@ impl ProjectSession {
                     // The view is in world space; the body inherits the CTM at
                     // its insertion point, so place it in that local space.
                     let mut inherited = crate::math::Mat4::identity();
+                    let placement_state = |document: &ProjectDocument| {
+                        // No edit has changed the document yet.
+                        if edit_index == 0 {
+                            return self.evaluated();
+                        }
+                        crate::evaluate(&document.scene_view(active)?).map(Arc::new)
+                    };
                     let view = match view {
                         Some(view) if parent_location == NodeLocation::Scene(active) => {
-                            let evaluated = crate::evaluate(&document.scene_view(active)?)?;
+                            let evaluated = placement_state(&document)?;
                             let NodeKind::Scope { children, .. } =
                                 &node(&document, parent_location, parent)
                                     .ok_or_else(|| invalid("missing preset parent"))?
@@ -3215,7 +3222,7 @@ impl ProjectSession {
                             })
                         }
                         Some(view) if parent_location == NodeLocation::Definition => {
-                            let evaluated = crate::evaluate(&document.scene_view(active)?)?;
+                            let evaluated = placement_state(&document)?;
                             let NodeKind::Scope { children, .. } =
                                 &node(&document, parent_location, parent)
                                     .ok_or_else(|| invalid("missing preset parent"))?

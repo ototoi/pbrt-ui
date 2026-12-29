@@ -120,9 +120,10 @@ pub(crate) enum Work {
         snapshot: ProjectSnapshot,
         geometry_cache: Option<std::sync::Arc<std::sync::Mutex<scene_parse::GeometryCache>>>,
         stored_blobs: std::collections::BTreeMap<String, u64>,
-        /// The last full build; a snapshot that only moves nodes answers
-        /// `IoOutput::PreviewRetargeted` from it.
-        base: Option<Arc<crate::preview_retarget::PreviewBase>>,
+        /// The preview on screen. A snapshot that only moves nodes answers
+        /// `IoOutput::PreviewRetargeted` from its base, and one that only adds
+        /// or removes shapes reuses the rest of it.
+        shown: Option<crate::preview_patch::Shown>,
     },
 }
 pub(crate) enum AddImportKind {
