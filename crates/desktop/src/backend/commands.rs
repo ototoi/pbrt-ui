@@ -2,19 +2,13 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn frame_request_is_fresh(
-    requested: u64,
-    current_frame: u64,
-    dirty: bool,
-    render_in_flight: bool,
+/// Whether the kept pick buffers show the project's current state.
+fn preview_is_current(
     preview_ready: bool,
     preview_key: Option<&str>,
     current_state: Result<Value, String>,
 ) -> bool {
-    requested == current_frame
-        && !dirty
-        && !render_in_flight
-        && preview_ready
+    preview_ready
         && current_state.is_ok_and(|state| {
             Some(project_preview_key(
                 &state["context"]["project"],
@@ -120,8 +114,8 @@ impl Display {
                 Command::Orbit(x,y) => if self.project_geometry.is_some() { self.camera.orbit(x,y).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
                 Command::RetargetAt { frame_id: requested, xy } => {
                     let current = request(&self.core, Method::ProjectGetState, json!({}));
-                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
-                        && let Some(frame) = &self.last_frame
+                    if preview_is_current(self.preview_ready, self.project_preview_key.as_deref(), current)
+                        && let Some(frame) = self.pick_frames.get(&requested)
                     {
                         if let Ok(pick) = frame.pick_at(xy) {
                             if let Some(node) = self.project_pick_nodes.get(&pick) {
@@ -222,8 +216,8 @@ impl Display {
                 },
                 Command::Pick { frame_id: requested, xy }=>{
                     let current = request(&self.core,Method::ProjectGetState,json!({}));
-                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
-                        && let Some(frame) = &self.last_frame
+                    if preview_is_current(self.preview_ready, self.project_preview_key.as_deref(), current)
+                        && let Some(frame) = self.pick_frames.get(&requested)
                     {
                             match frame.pick_at(xy) {
                                 Ok(pick) => {
@@ -1619,46 +1613,12 @@ mod freshness_tests {
     use super::*;
 
     #[test]
-    fn frame_request_requires_the_displayed_clean_preview() {
+    fn frame_request_requires_the_current_preview() {
         let state = json!({"context":{"project":{}},"active_scene":null});
         let key = project_preview_key(&state["context"]["project"], &state["active_scene"]);
-        let current_state = || Ok(state.clone());
-
-        assert!(frame_request_is_fresh(
-            7,
-            7,
-            false,
-            false,
-            true,
-            Some(&key),
-            current_state(),
-        ));
-        assert!(!frame_request_is_fresh(
-            6,
-            7,
-            false,
-            false,
-            true,
-            Some(&key),
-            current_state(),
-        ));
-        assert!(!frame_request_is_fresh(
-            7,
-            7,
-            true,
-            false,
-            true,
-            Some(&key),
-            current_state(),
-        ));
-        assert!(!frame_request_is_fresh(
-            7,
-            7,
-            false,
-            true,
-            true,
-            Some(&key),
-            current_state(),
-        ));
+        let fresh = |ready, key: &str| preview_is_current(ready, Some(key), Ok(state.clone()));
+        assert!(fresh(true, &key));
+        assert!(!fresh(false, &key));
+        assert!(!fresh(true, "another revision"));
     }
 }
