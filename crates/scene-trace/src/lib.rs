@@ -243,7 +243,6 @@ impl TraceRenderer {
                 ("USES_ALPHA", f64::from(uses.alpha)),
                 ("USES_TEXTURES", f64::from(uses.textures)),
                 ("USES_LIGHTS", f64::from(uses.lights)),
-                ("CANDIDATES", f64::from(candidates())),
             ];
             let layout = Some(&self.trace_layout);
             let label = "scene-trace-paths";
@@ -635,11 +634,6 @@ fn pipeline(
                 cache: None,
             }))
     })
-}
-
-fn candidates() -> u32 {
-    let chosen = std::env::var("SCENE_TRACE_CANDIDATES").ok();
-    chosen.map_or(1, |v| v.parse().unwrap())
 }
 
 /// Make sure `scene.placed` is for `eye`.

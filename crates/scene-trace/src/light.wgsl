@@ -28,8 +28,9 @@ struct SkyCell {
 @group(0) @binding(12) var<storage, read> sky_cells: array<SkyCell>;
 
 override USES_LIGHTS: bool;
-// How many lights to weigh against each other for one shadow ray.
-override CANDIDATES: u32;
+// How many lights to weigh against each other for one shadow ray. In three
+// scenes, 4 gave the least noise for the time, or as little as any other.
+const CANDIDATES = 4u;
 
 // In LightTriangle::draw: `primitive` is an index into `lights`.
 const OTHER_LIGHT = 0xffffffffu;
@@ -201,7 +202,7 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
         let share = size / candidate.pdf;
         if !(share > 0.0) { continue; }
         sum += share;
-        if CANDIDATES == 1u || random().x * sum < share {
+        if random().x * sum < share {
             kept = candidate;
             value = arriving / size;
         }

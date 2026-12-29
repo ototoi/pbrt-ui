@@ -915,7 +915,7 @@ fn a_white_sky_lights_like_a_furnace() {
             1.,
         ),
     ] {
-        let see = |shape: &str| average(&depth(20), &format!("{sky}{shape}"), &front(), 1024);
+        let see = |shape: &str| average(&depth(100), &format!("{sky}{shape}"), &front(), 1024);
         assert_grey(
             see("Translate 0 0 99\nShape \"sphere\"\n"),
             light,
@@ -923,7 +923,12 @@ fn a_white_sky_lights_like_a_furnace() {
             sky,
         );
         assert_grey(see(&format!("{grey}{QUAD}")), 0.5 * light, 0.01, sky);
-        assert_grey(see(&format!("{glass}{BOX}")), light, 0.02, sky);
+        assert_grey(
+            see(&format!("{glass}Rotate 30 .2 1 .1\n{CUBE}")),
+            light,
+            0.02,
+            sky,
+        );
     }
 }
 
@@ -938,4 +943,27 @@ fn a_small_sun_casts_a_shadow() {
     assert_grey(actual, expected, 0.02, "sun");
     let roof = "\nAttributeBegin\nTranslate 0 0 .5\nScale .1 .1 1\nShape \"disk\"\nAttributeEnd";
     assert_eq!(lit_by_at(&format!("{sun}{roof}"), 0., 256), [0.; 3]);
+}
+
+/// Half of the light is below the floor. Weighing several lights before
+/// tracing a shadow, few samples end there.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_light_that_gives_nothing_adds_little_noise() {
+    let lights = "LightSource \"point\" \"point3 from\" [0 0 2]\n\
+                  LightSource \"point\" \"point3 from\" [0 0 -2]\n";
+    let world = format!("{lights}Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
+    let mut renderer = renderer(&depth(1), &world, &camera([0., 0., 1.], [0.; 3], 0.2));
+    renderer.step().unwrap();
+    let rgb = renderer.radiance().unwrap().rgb;
+    let dark = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|v| **v == [0.; 3])
+        .count();
+    let share = dark as f64 / f64::from(SIZE * SIZE);
+    println!("dark: {share}");
+    // A sixteenth, not half.
+    assert!((0.02..0.12).contains(&share), "{share}");
 }
