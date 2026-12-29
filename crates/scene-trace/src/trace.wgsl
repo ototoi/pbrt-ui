@@ -231,11 +231,6 @@ fn emitted(draw: u32, s: Surface, direction: vec3<f32>, wavelengths: vec4<f32>) 
     return Emitted(radiance, share * draws[draw].area_pdf);
 }
 
-// The power heuristic's weight for a sample of density `a`, given `b / a`.
-fn power_heuristic(ratio: f32) -> f32 {
-    return 1.0 / (1.0 + ratio * ratio);
-}
-
 // Columns: tangent, bitangent and the shading normal.
 fn shading_frame(draw: u32, primitive: u32, s: Surface, tangent_matters: bool) -> mat3x3<f32> {
     let n = s.shading;
@@ -312,6 +307,13 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     }
     if kind == KIND_DIFFUSE {
         out.a = clamp(out.a, vec4(0.0), vec4(1.0));
+    } else if USES_COATS && kind == KIND_COATED {
+        out.a = clamp(out.a, vec4(0.0), vec4(1.0));
+        out.eta = evaluate(materials[index].b, wavelengths).x;
+        var thickness = materials[index].amount;
+        let program = materials[index].amount_program;
+        if USES_TEXTURES && program != 0u { thickness = texture_float(program, uv); }
+        out.b = vec4(max(thickness, 0.0), f32(materials[index].children.x), 0.0, 0.0);
     } else if kind == KIND_DIELECTRIC || kind == KIND_THIN {
         out.eta = out.a.x;
     } else if kind == KIND_CONDUCTOR {
@@ -375,7 +377,8 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         let material = choose_material(draw, s.uv);
         if (materials[material].flags & DISPERSIVE) != 0u { one_wavelength = true; }
         var bsdf = scattering(material, s.uv, wavelengths);
-        if met_rough && (params.flags & REGULARIZE) != 0u {
+        // pbrt leaves coats as they are.
+        if met_rough && (params.flags & REGULARIZE) != 0u && !is_coated(bsdf) {
             bsdf.alpha = select(bsdf.alpha, clamp(2.0 * bsdf.alpha, vec2(0.1), vec2(0.3)), bsdf.alpha < vec2(0.3));
         }
         let normal_map = materials[material].normal_map;
@@ -389,10 +392,12 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             light += beta * sample_light(s, frame, bsdf, wo, wavelengths);
         }
         let u = random();
-        let bounce = bsdf_sample(bsdf, wo, u.xyz);
+        var bounce: BsdfSample;
+        if is_coated(bsdf) { bounce = coat_sample(bsdf, wo, u.xyz); } else { bounce = bsdf_sample(bsdf, wo, u.xyz); }
         if !(bounce.pdf > 0.0) { break; }
         beta *= bounce.f * abs(bounce.wi.z) / bounce.pdf;
         bsdf_pdf = bounce.pdf;
+        if is_coated(bsdf) && !bounce.specular { bsdf_pdf = coat_pdf(bsdf, wo, bounce.wi); }
         specular = bounce.specular;
         met_rough |= !specular;
         // 1 for a reflection.

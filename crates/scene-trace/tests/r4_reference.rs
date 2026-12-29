@@ -78,6 +78,8 @@ fn the_picture_matches_r4() {
         ("delta-5", 16_384),
         ("sky-5", 65_536),
         ("lights-5", 65_536),
+        ("coated-5", 65_536),
+        ("coated-sky-5", 65_536),
     ] {
         if !scene.starts_with(&only) {
             continue;

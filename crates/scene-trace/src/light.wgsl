@@ -188,11 +188,13 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
     var kept: Candidate;
     // What the kept one gives, over its mean.
     var value = vec4(0.0);
+    var kept_size = 1.0;
     for (var i = 0u; i < CANDIDATES; i += 1u) {
         let candidate = light_candidate(s, wavelengths);
         if !(candidate.pdf > 0.0) { continue; }
         let wi = candidate.direction * frame;
-        let scattered = bsdf_evaluate(bsdf, wo, wi);
+        var scattered: BsdfValue;
+        if is_coated(bsdf) { scattered = coat_guess(bsdf, wo, wi); } else { scattered = bsdf_evaluate(bsdf, wo, wi); }
         if !(scattered.pdf > 0.0) { continue; }
         var arriving = scattered.f * abs(wi.z) * candidate.radiance;
         if !candidate.only_here {
@@ -206,6 +208,7 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
         if random().x * sum < share {
             kept = candidate;
             value = arriving / size;
+            kept_size = size;
         }
     }
     if !(sum > 0.0) { return vec4(0.0); }
@@ -214,6 +217,15 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
         if blocked(origin, kept.direction, 1e30) { return vec4(0.0); }
     } else if blocked(origin, kept.end - origin, 0.9999) {
         return vec4(0.0);
+    }
+    if is_coated(bsdf) {
+        // The guess has chosen; the light it stands for is the walk's.
+        let wi = kept.direction * frame;
+        var weight = 1.0;
+        if !kept.only_here {
+            weight = power_heuristic(coat_pdf(bsdf, wo, wi) / (f32(CANDIDATES) * kept.pdf));
+        }
+        value = coat_value(bsdf, wo, wi) * abs(wi.z) * kept.radiance * weight / kept_size;
     }
     return value * sum / f32(CANDIDATES);
 }
