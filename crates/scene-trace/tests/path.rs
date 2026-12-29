@@ -236,7 +236,7 @@ fn the_film_scales_after_clamping() {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn a_scene_without_lights_is_black() {
-    let world = format!("LightSource \"point\"\n{QUAD}");
+    let world = format!("LightSource \"projection\"\n{QUAD}");
     assert_eq!(average("", &world, &front(), 8), [0.; 3]);
     assert_eq!(renderer("", &world, &front()).notes().len(), 1);
     assert_eq!(average("", "", &front(), 2), [0.; 3]);
@@ -761,14 +761,15 @@ fn alpha_dims_a_light_twice() {
 
 /// pbrt dims rays that sample the light once and rays that find it twice, so
 /// the result depends on how the two are weighted. This is the integral for
-/// picking points by area and the power heuristic. pbrt-r4 picks directions
-/// and uses the balance heuristic, which gives 0.1135.
+/// picking points by area and the power heuristic with four candidates; with
+/// one it is 0.1166. pbrt-r4 picks directions and uses the balance heuristic,
+/// which gives 0.1135.
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn alpha_dims_what_a_light_gives() {
     assert_grey([lit_floor("", ""); 3], 0.2770, 0.01, "opaque");
     let half = lit_floor("", "\"float alpha\" .5");
-    assert_grey([half; 3], 0.1166, 0.01, "half");
+    assert_grey([half; 3], 0.1362, 0.01, "half");
 }
 
 #[test]

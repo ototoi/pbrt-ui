@@ -28,8 +28,9 @@ struct SkyCell {
 @group(0) @binding(12) var<storage, read> sky_cells: array<SkyCell>;
 
 override USES_LIGHTS: bool;
-// How many lights to weigh against each other for one shadow ray. In three
-// scenes, 4 gave the least noise for the time, or as little as any other.
+// How many lights to weigh against each other for one shadow ray. Of 1,
+// 2, 4, 8 and 16, 4 was the best for the time over three scenes together;
+// where the noise comes from later bounces, 1 was 10% better.
 const CANDIDATES = 4u;
 
 // In LightTriangle::draw: `primitive` is an index into `lights`.

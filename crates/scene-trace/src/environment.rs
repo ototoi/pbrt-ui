@@ -152,7 +152,7 @@ pub(crate) fn has_foreign_colors(bytes: &[u8]) -> bool {
                 .0
                 .iter()
                 .map(|v| f32::from_le_bytes(*v));
-            values.zip(SRGB).any(|(v, srgb)| !((v - srgb).abs() < 2e-3))
+            values.zip(SRGB).any(|(v, srgb)| (v - srgb).abs() >= 2e-3)
         })
 }
 

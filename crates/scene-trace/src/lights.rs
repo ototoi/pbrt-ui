@@ -487,15 +487,16 @@ pub(crate) fn finish(scene: &mut PreparedScene, mut weights: Vec<f64>, limit: u6
             others.push((index, if all > 0. { all } else { 1. }));
         }
     }
+    let room = limit.saturating_sub(weights.len() as u64);
+    if others.len() as u64 > room {
+        others.truncate(room as usize);
+        scene.notes.push(TraceNote {
+            pick_id: None,
+            message: "a light exceeds the GPU limit and is left out".into(),
+        });
+    }
     let total: f64 = weights.iter().chain(others.iter().map(|(_, w)| w)).sum();
     for (index, weight) in others {
-        if weights.len() as u64 >= limit {
-            scene.notes.push(TraceNote {
-                pick_id: None,
-                message: "a light exceeds the GPU limit and is left out".into(),
-            });
-            break;
-        }
         scene.lights[index].gpu.choice = (weight / total) as f32;
         weights.push(weight);
         scene.light_triangles.push(LightTriangle {
@@ -829,6 +830,19 @@ mod tests {
         }
         let plain = format!("Material \"diffuse\" \"string normalmap\" \"\"\n{QUAD}");
         assert!(prepared(&plain).notes.is_empty());
+    }
+
+    #[test]
+    fn lights_left_out_do_not_change_the_odds_of_the_others() {
+        let capacity = Capacity {
+            light_triangles: 1,
+            ..ROOM
+        };
+        let scene = prepared_with(&"LightSource \"point\"\n".repeat(2), &capacity);
+        assert_eq!(scene.light_triangles.len(), 1);
+        assert_eq!(scene.lights[0].gpu.choice, 1.);
+        assert_eq!(scene.lights[1].gpu.choice, 0.);
+        assert_eq!(scene.notes.len(), 1);
     }
 
     #[test]
