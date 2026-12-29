@@ -20,7 +20,7 @@ pub const GEOMETRY_BLOB_VERSION: u32 = 1;
 pub const GEOMETRY_MANIFEST_VERSION: u32 = 2;
 /// Transfer limits for appearance parameters: the preview
 /// renderer consumes compact shading values, not full r4 parameter payloads.
-pub const MAX_PREVIEW_PARAMETERS: usize = 32;
+pub const MAX_PREVIEW_PARAMETERS: usize = 64;
 pub const MAX_PREVIEW_PARAMETER_VALUES: usize = 64;
 pub const MAX_PREVIEW_PARAMETER_TEXT_CHARS: usize = 256;
 /// u32 written after the version; always zero.

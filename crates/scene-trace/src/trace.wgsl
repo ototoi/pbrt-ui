@@ -74,6 +74,8 @@ struct Features {
 // though it never runs.
 override USES_ALPHA: bool;
 override USES_TEXTURES: bool;
+// Materials that shine, and normal maps that follow v.
+override USES_GLTF: bool;
 
 const CURVE_SAMPLES = 471;
 const MASK_SURFACE = 1u;
@@ -352,7 +354,7 @@ fn color_of(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
 }
 
 fn metal(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
-    var out = Bsdf(KIND_CONDUCTOR, 1.0, alpha_of(index, uv), color_of(index, uv, wavelengths), vec4(0.0), vec4(0.0));
+    var out = Bsdf(KIND_CONDUCTOR, 1.0, alpha_of(index, uv), color_of(index, uv, wavelengths), vec4(0.0));
     if (materials[index].flags & REFLECTANCE) != 0u {
         let r = clamp(out.a, vec4(0.0), vec4(0.9999));
         out.a = vec4(1.0);
@@ -366,18 +368,17 @@ fn metal(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
 fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     let kind = materials[index].kind;
     if kind == KIND_CONDUCTOR { return metal(index, uv, wavelengths); }
-    var out = Bsdf(kind, 1.0, alpha_of(index, uv), vec4(0.0), vec4(0.0), vec4(0.0));
-    if USES_COATS && (kind == KIND_COATED || kind == KIND_COATED_METAL) {
+    var out = Bsdf(kind, 1.0, alpha_of(index, uv), vec4(0.0), vec4(0.0));
+    if is_coated(out) {
         out.eta = evaluate(materials[index].b, wavelengths).x;
         var thickness = materials[index].amount;
         let program = materials[index].amount_program;
         if USES_TEXTURES && program != 0u { thickness = texture_float(program, uv); }
         out.b = vec4(max(thickness, 0.0), f32(materials[index].children.x), 0.0, 0.0);
-        if kind == KIND_COATED_METAL {
-            let base = metal(materials[index].children.y, uv, wavelengths);
-            out.a = base.a / out.eta;
-            out.b = vec4(out.b.xy, base.alpha);
-            out.c = base.b / out.eta;
+        if USES_METAL_COATS && kind == KIND_COATED_METAL {
+            metal_below = metal(materials[index].children.y, uv, wavelengths);
+            metal_below.a /= out.eta;
+            metal_below.b /= out.eta;
             return out;
         }
     }
@@ -437,7 +438,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             }
             light += beta * glow.radiance * weight;
         }
-        if USES_TEXTURES && (draws[draw].flags & FLAG_GLOWS) != 0u && dot(s.geometric, direction) < 0.0 {
+        if USES_GLTF && USES_TEXTURES && (draws[draw].flags & FLAG_GLOWS) != 0u && dot(s.geometric, direction) < 0.0 {
             path_wavelengths = wavelengths;
             light += beta * texture_value(materials[draws[draw].material].emission, s.uv);
         }
@@ -456,13 +457,13 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         // pbrt leaves coats as they are, but not the metal below one.
         if met_rough && (params.flags & REGULARIZE) != 0u {
             if !is_coated(bsdf) { bsdf.alpha = regularized(bsdf.alpha); }
-            else if bsdf.kind == KIND_COATED_METAL { bsdf.b = vec4(bsdf.b.xy, regularized(bsdf.b.zw)); }
+            else if USES_METAL_COATS { metal_below.alpha = regularized(metal_below.alpha); }
         }
         let normal_map = materials[material].normal_map;
         let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y;
         var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
         if USES_TEXTURES && normal_map != 0u {
-            let flipped = (materials[material].flags & FOLLOWS_V) != 0u
+            let flipped = USES_GLTF && (materials[material].flags & FOLLOWS_V) != 0u
                 && !follows_v(draw, hit.primitive_index, frame[1]);
             frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric, flipped);
         }

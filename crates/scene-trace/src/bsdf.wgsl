@@ -16,13 +16,14 @@ struct Bsdf {
     // Of glass, relative to the side z leaves to.
     eta: f32,
     alpha: vec2<f32>,
-    // The reflectance, or a metal's eta and k. Of a coat, b is its thickness,
-    // the most steps of a walk inside it, and the alpha of a metal below.
+    // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
+    // and the most steps of a walk inside it.
     a: vec4<f32>,
     b: vec4<f32>,
-    // The k of a metal below a coat.
-    c: vec4<f32>,
 }
+// Under the coat of the surface at hand. Not in `Bsdf`, whose size costs every
+// path time.
+var<private> metal_below: Bsdf;
 struct BsdfValue {
     f: vec4<f32>,
     pdf: f32,
@@ -47,7 +48,8 @@ fn bsdf_is_specular(b: Bsdf) -> bool {
         case KIND_THIN: { return true; }
         // Light only leaves by mirroring.
         case KIND_COATED_METAL: {
-            return (b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3) && max(b.b.z, b.b.w) < 1e-3;
+            return (b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3)
+                && max(metal_below.alpha.x, metal_below.alpha.y) < 1e-3;
         }
         case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }

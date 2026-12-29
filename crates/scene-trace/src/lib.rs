@@ -827,6 +827,8 @@ fn trace_pipeline(
             ("USES_TEXTURES", f64::from(uses.textures)),
             ("USES_LIGHTS", f64::from(uses.lights)),
             ("USES_COATS", f64::from(uses.coats)),
+            ("USES_METAL_COATS", f64::from(uses.metal_coats)),
+            ("USES_GLTF", f64::from(uses.gltf)),
             ("REUSES", f64::from(reuses)),
         ];
         let label = "scene-trace-paths";

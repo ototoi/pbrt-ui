@@ -3,7 +3,9 @@ use crate::camera::cross;
 use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images};
 use crate::lights::{self, Emission, Light, LightTriangle};
-use crate::materials::{COATED, COATED_METAL, Material, Materials, coverage, emitter, is_gltf};
+use crate::materials::{
+    COATED, COATED_METAL, FOLLOWS_V, Material, Materials, coverage, emitter, is_gltf,
+};
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
 use protocol::geometry::{
@@ -110,7 +112,11 @@ pub(crate) struct Uses {
     pub textures: bool,
     /// Any that are not shapes.
     pub lights: bool,
+    /// Over a diffuse base, and over a metal.
     pub coats: bool,
+    pub metal_coats: bool,
+    /// Materials that shine, and normal maps that follow v.
+    pub gltf: bool,
 }
 
 impl PreparedScene {
@@ -120,10 +126,12 @@ impl PreparedScene {
             alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
             textures: self.materials.iter().any(Material::is_textured),
             lights: !self.lights.is_empty(),
-            coats: self
+            coats: self.materials.iter().any(|m| m.kind == COATED),
+            metal_coats: self.materials.iter().any(|m| m.kind == COATED_METAL),
+            gltf: self
                 .materials
                 .iter()
-                .any(|m| [COATED, COATED_METAL].contains(&m.kind)),
+                .any(|m| m.emission != 0 || m.flags & FOLLOWS_V != 0),
         }
     }
 }

@@ -40,9 +40,12 @@ fn random() -> vec4<f32> { return vec4(next(), next().x); }
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     state = vec4(id.xy, 7u, 0u);
     let c = test_case;
-    var b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b), vec4(0.0));
+    var b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b));
     // The metal below has the eta and k of `a` and 2, and its alpha is `base`.
-    if USES_COATS { b.b = vec4(c.b, 10.0, c.base, c.base); b.c = vec4(2.0); }
+    if USES_COATS {
+        b.b.y = 10.0;
+        metal_below = Bsdf(KIND_CONDUCTOR, 1.0, vec2(c.base), vec4(c.a), vec4(2.0));
+    }
     let sine = sqrt(1.0 - c.cosine * c.cosine);
     let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
     var out: Sums;
@@ -166,7 +169,10 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
         "bsdf-test",
         &source,
         None,
-        &[("USES_COATS", f64::from(coats))],
+        &[
+            ("USES_COATS", f64::from(coats)),
+            ("USES_METAL_COATS", f64::from(coats)),
+        ],
     )
     .unwrap();
     (gpu, pipeline)

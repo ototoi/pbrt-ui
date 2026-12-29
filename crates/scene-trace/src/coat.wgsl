@@ -5,21 +5,20 @@
 
 // Code for coats costs scenes without them time.
 override USES_COATS: bool;
+override USES_METAL_COATS: bool;
 
 fn is_coated(b: Bsdf) -> bool {
-    return USES_COATS && (b.kind == KIND_COATED || b.kind == KIND_COATED_METAL);
+    return (USES_COATS && b.kind == KIND_COATED) || (USES_METAL_COATS && b.kind == KIND_COATED_METAL);
 }
 
 fn coat_surface(b: Bsdf) -> Bsdf {
-    return Bsdf(KIND_DIELECTRIC, b.eta, b.alpha, vec4(0.0), vec4(0.0), vec4(0.0));
+    return Bsdf(KIND_DIELECTRIC, b.eta, b.alpha, vec4(0.0), vec4(0.0));
 }
 
 // What is under the layer. It only reflects.
 fn coat_base(b: Bsdf) -> Bsdf {
-    if b.kind == KIND_COATED_METAL {
-        return Bsdf(KIND_CONDUCTOR, 1.0, b.b.zw, b.a, b.c, vec4(0.0));
-    }
-    return Bsdf(KIND_DIFFUSE, 1.0, vec2(0.0), b.a, vec4(0.0), vec4(0.0));
+    if USES_METAL_COATS && b.kind == KIND_COATED_METAL { return metal_below; }
+    return Bsdf(KIND_DIFFUSE, 1.0, vec2(0.0), b.a, vec4(0.0));
 }
 
 // The share of light that crosses the layer once.
@@ -141,12 +140,12 @@ fn coat_guess(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
     let up = sign(wo.z);
     let top = bsdf_evaluate(coat_surface(b), wo * up, wi * up);
     var below = BsdfValue(b.a / PI, abs(wi.z) / PI, 1.0);
-    if b.kind == KIND_COATED_METAL {
+    if USES_METAL_COATS && b.kind == KIND_COATED_METAL {
         // About as wide as both sides together, and a little everywhere.
-        var metal = coat_base(b);
+        var metal = metal_below;
         metal.alpha = clamp(sqrt(metal.alpha * metal.alpha + b.alpha * b.alpha), vec2(0.05), vec2(1.0));
         let lobe = bsdf_evaluate(metal, wo * up, wi * up);
-        let wide = 0.05 * fresnel_conductor(1.0, b.a, b.c);
+        let wide = 0.05 * fresnel_conductor(1.0, metal.a, metal.b);
         below = BsdfValue(lobe.f + wide / PI, lobe.pdf + 0.05 * below.pdf, 1.0);
     }
     let pdf = mix(0.25 / PI, top.pdf + below.pdf, 0.9);

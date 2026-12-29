@@ -2765,3 +2765,47 @@ fn only_a_traced_program_names_the_materials_that_render_gets() {
     let text = format!("{:?}", program_directives(&traced));
     assert!(text.contains("channel") && text.contains("export_alpha"));
 }
+
+#[test]
+fn a_full_mtoon_material_fits_the_preview_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut document = ProjectDocument::new("full mtoon");
+    let mut value = material("Toon", 0.);
+    value.implementation = "mtoon".into();
+    let image = image(&mut document, "Textures/all.png");
+    for key in [
+        "base_color_map",
+        "normal_map",
+        "emissive_map",
+        "shade_multiply_map",
+        "shading_shift_map",
+        "matcap_map",
+        "rim_multiply_map",
+        "outline_width_multiply_map",
+        "uv_animation_mask_map",
+    ] {
+        set(&mut value, map(key, image));
+    }
+    document.resources.insert(value.id, value);
+    let folder = FolderStore::create(
+        &temp.path().join("project"),
+        document.id,
+        &document.title,
+        Revision::initial(),
+    )
+    .unwrap();
+    let store = ProjectStore::Folder(folder);
+    let snapshot = ProjectSession::new(document).unwrap().snapshot();
+    let assets = [(image, "all.png".to_owned())].into();
+    let program =
+        pbrt_io::traced_program_from_project(&snapshot, &store, &assets, || false).unwrap();
+    let toon = program.directives.last().unwrap();
+    assert_eq!(toon.positional_tokens[0], "\"Toon\"");
+    let names: Vec<_> = toon.parameters.iter().map(|p| p.name.as_str()).collect();
+    assert!(names.contains(&"materials"), "{names:?}");
+    assert!(
+        names.len() <= protocol::MAX_PREVIEW_PARAMETERS,
+        "{} parameters: {names:?}",
+        names.len()
+    );
+}
