@@ -1,9 +1,10 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
 use crate::lights::{self, Emission, LightTriangle};
-use crate::spectra::{Curves, Spectrum};
+use crate::materials::{Material, Materials};
+use crate::spectra::Curves;
 use protocol::geometry::{
-    DrawRecord, GeometryManifest, MaterialRecord, MeshRecord, PreviewParameter, check_blob_header,
+    DrawRecord, GeometryManifest, MeshRecord, PreviewParameter, check_blob_header,
     read_f32x2_array, read_f32x3_array, read_indices,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +34,7 @@ pub(crate) struct MeshRange {
     pub vertex_count: u32,
     pub first_index: u32,
     pub index_count: u32,
+    pub has_uv: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -44,7 +46,10 @@ pub(crate) struct Draw {
     pub normal: [[f32; 4]; 3],
     /// Linear RGB, for `FrameKind::Albedo`.
     pub albedo: [f32; 3],
-    pub reflectance: Spectrum,
+    /// Index into `PreparedScene::materials`.
+    pub material: u32,
+    /// 1 when the front of the surface is where `normal` points, else -1.
+    pub side: f32,
     pub emission: Option<Emission>,
     pub pick_id: u32,
     pub interface: bool,
@@ -59,6 +64,7 @@ pub(crate) struct PreparedScene {
     pub notes: Vec<TraceNote>,
     pub curves: Curves,
     pub light_triangles: Vec<LightTriangle>,
+    pub materials: Vec<Material>,
 }
 
 /// What the device can hold.
@@ -91,8 +97,7 @@ pub(crate) fn prepare(
         .map(|mesh| mesh.mesh_id)
         .collect();
     let mut picks = BTreeSet::new();
-    // What each material looks like; it is noted once.
-    let mut materials = BTreeMap::new();
+    let mut materials = Materials::new();
     let mut light_weights = Vec::new();
     for record in &manifest.draws {
         let mesh = *mesh_of
@@ -127,42 +132,23 @@ pub(crate) fn prepare(
             leave_out("placement has no volume");
             continue;
         };
-        let (albedo, reflectance) = match material(manifest, record)? {
-            Some((id, material)) if !record.interface => {
-                *materials.entry(id).or_insert_with(|| {
-                    let bumpy = material.parameters.iter().any(|p| {
-                        (p.matches("normalmap") || p.matches("displacement"))
-                            && p.texts.iter().any(|name| !name.is_empty())
-                    });
-                    if bumpy {
-                        scene.notes.push(TraceNote {
-                            pick_id: None,
-                            message: format!(
-                                "the bumps of material \"{}\" are not traced yet",
-                                material.implementation
-                            ),
-                        });
-                    }
-                    diffuse(material, &mut scene.curves).unwrap_or_else(|reason| {
-                        scene.notes.push(TraceNote {
-                            pick_id: None,
-                            message: format!(
-                                "material \"{}\" is shown as grey diffuse{reason}",
-                                material.implementation
-                            ),
-                        });
-                        grey()
-                    })
-                })
+        let material = match record.material_id {
+            Some(id) if id >= manifest.materials.len() as u64 => {
+                return Err(format!("draw references unknown material {id}"));
             }
-            _ => grey(),
+            Some(id) if !record.interface => {
+                let (curves, notes) = (&mut scene.curves, &mut scene.notes);
+                materials.add(&manifest.materials, id, curves, notes)
+            }
+            _ => 0,
         };
         scene.draws.push(Draw {
             mesh,
             world_from_object: matrix,
             normal,
-            albedo,
-            reflectance,
+            albedo: materials.albedos[material as usize],
+            material,
+            side: side(record, &matrix),
             emission: None,
             pick_id: record.pick_id,
             interface: record.interface,
@@ -182,6 +168,7 @@ pub(crate) fn prepare(
         }
     }
     lights::finish(&mut scene, &light_weights);
+    scene.materials = materials.table;
     let mut kinds = BTreeSet::new();
     for light in &manifest.lights {
         if kinds.insert(&light.implementation) {
@@ -268,6 +255,7 @@ fn pack_mesh(
         vertex_count: positions.len() as u32,
         first_index: scene.indices.len() as u32,
         index_count: indices.len() as u32,
+        has_uv: record.uv.is_some(),
     });
     scene.indices.extend(indices);
     scene
@@ -286,50 +274,26 @@ fn pack_mesh(
     Ok(Some(scene.meshes.len() - 1))
 }
 
-/// pbrt's default `diffuse` reflectance.
-const DEFAULT_ALBEDO: [f32; 3] = [0.5; 3];
-
-fn material<'a>(
-    manifest: &'a GeometryManifest,
-    draw: &DrawRecord,
-) -> Result<Option<(u64, &'a MaterialRecord)>, String> {
-    draw.material_id
-        .map(|id| {
-            manifest
-                .materials
-                .get(id as usize)
-                .map(|material| (id, material))
-                .ok_or_else(|| format!("draw references unknown material {id}"))
-        })
-        .transpose()
-}
-
-fn grey() -> ([f32; 3], Spectrum) {
-    let value = f64::from(DEFAULT_ALBEDO[0]);
-    (DEFAULT_ALBEDO, Spectrum::constant(value))
-}
-
-/// The color and reflectance of a `diffuse`, or why they are not known.
-fn diffuse(material: &MaterialRecord, curves: &mut Curves) -> Result<([f32; 3], Spectrum), String> {
-    if material.implementation != "diffuse" {
-        return Err(String::new());
+/// 1 when pbrt's surface normal is on the side of `normal_rows`, else -1. It
+/// decides where a light shines and which side of a glass is the inside.
+fn side(record: &DrawRecord, matrix: &[f64; 16]) -> f32 {
+    // The rows turn over under a mirror, which is right for the own transform
+    // of pbrt's quadrics, not for that of an instance; its meshes keep the side
+    // they were made on. That is the back for `loopsubdiv`, whose computed
+    // normals point there.
+    let [x, y, z] = columns(matrix);
+    let mirrored = dot(x, cross(y, z)) < 0.;
+    let kind = record.shape_type.as_str();
+    let turned = if lights::is_quadric(kind) {
+        record.instance_source.as_ref().is_some_and(|i| i.mirrored)
+    } else {
+        mirrored
+    };
+    if turned != (kind == "loopsubdiv") {
+        -1.
+    } else {
+        1.
     }
-    let Some(parameter) = material
-        .parameters
-        .iter()
-        .find(|p| p.matches("reflectance"))
-    else {
-        return Ok(grey());
-    };
-    let reflectance = curves
-        .reflectance(parameter)
-        .map_err(|reason| format!(": {reason}"))?;
-    let color = match parameter.floats[..] {
-        // As declared, like the viewport shows it.
-        [r, g, b] if parameter.value_type == "rgb" => [r, g, b].map(|v| v as f32),
-        _ => curves.color(&reflectance),
-    };
-    Ok((color, reflectance))
 }
 
 /// The linear part's columns.
@@ -613,7 +577,8 @@ pub(crate) mod tests {
             ),
             ("diffuse", vec![], [0.5; 3], 0),
             ("diffuse", vec![parameter("texture", &[])], [0.5; 3], 1),
-            ("conductor", vec![], [0.5; 3], 1),
+            ("coateddiffuse", vec![], [0.5; 3], 1),
+            ("dielectric", vec![], [1.; 3], 0),
         ];
         for (implementation, parameters, albedo, notes) in cases {
             let (mut manifest, blobs) = triangle();

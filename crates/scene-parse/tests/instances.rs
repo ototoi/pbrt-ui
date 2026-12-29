@@ -29,6 +29,22 @@ fn multiple_placements_share_meshes_and_compose_definition_and_use_transforms() 
     assert_eq!(sphere[1].instance_source.as_ref().unwrap().source.line, 13);
 }
 #[test]
+fn a_use_tells_whether_its_own_transform_is_a_mirror() {
+    for (inside, outside, mirrored) in [
+        ("", "", false),
+        ("Scale -1 1 1", "", false),
+        ("", "Scale -1 1 1", true),
+        ("Scale -1 1 1", "Scale -1 1 1", true),
+        ("", "Scale -1 -1 1", false),
+    ] {
+        let result = preview(&format!(
+            "WorldBegin\nObjectBegin \"part\"\n{inside}\nShape \"disk\"\nObjectEnd\n{outside}\nObjectInstance \"part\"\n"
+        ));
+        let draw = &result.manifest.draws[0];
+        assert_eq!(draw.instance_source.as_ref().unwrap().mirrored, mirrored);
+    }
+}
+#[test]
 fn definition_orientation_is_retained_and_use_orientation_does_not_override_it() {
     let result = preview(
         "WorldBegin\nObjectBegin \"part\"\nReverseOrientation\nShape \"sphere\"\nObjectEnd\nReverseOrientation\nObjectInstance \"part\"\n",

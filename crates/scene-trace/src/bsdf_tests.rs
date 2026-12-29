@@ -1,0 +1,228 @@
+//! GPU: the BxDFs of bsdf.wgsl on their own, sampled against evaluated.
+use crate::device::Gpu;
+
+const SIDE: u32 = 256;
+const PER_INVOCATION: u32 = 1024;
+const DIFFUSE: u32 = 0;
+const CONDUCTOR: u32 = 1;
+const DIELECTRIC: u32 = 2;
+const THIN: u32 = 3;
+
+const MAIN: &str = r#"
+struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, pad: f32 }
+struct Sums {
+    // Samples, reflected ones, and those unlike their own evaluation.
+    samples: f32, reflected: f32, wrong: f32,
+    // The mean of f |cos| / pdf, and of each side of it.
+    albedo: f32,
+    // Integrals over uniform directions.
+    density: f32, integral: f32,
+    // From the last samples: eta after transmission, and how far wi is from -wo.
+    eta: f32, bend: f32,
+}
+@group(0) @binding(0) var<uniform> test_case: Case;
+@group(0) @binding(1) var<storage, read_write> sums: array<Sums>;
+
+var<private> state: vec4<u32>;
+fn next() -> vec3<f32> {
+    state.w += 1u;
+    var v = state * 1664525u + 1013904223u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    v ^= v >> vec4(16u);
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    return vec3<f32>(v.xyz >> vec3(8u)) / 16777216.0;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    state = vec4(id.xy, 7u, 0u);
+    let c = test_case;
+    let b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b));
+    let sine = sqrt(1.0 - c.cosine * c.cosine);
+    let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
+    var out: Sums;
+    for (var i = 0u; i < 1024u; i += 1u) {
+        let s = bsdf_sample(b, wo, next());
+        if s.pdf > 0.0 {
+            out.samples += 1.0;
+            let weight = s.f.x * abs(s.wi.z) / s.pdf;
+            out.albedo += weight;
+            if s.wi.z * wo.z > 0.0 { out.reflected += 1.0; }
+            else { out.eta = s.eta; out.bend = length(s.wi + wo); }
+            let again = bsdf_evaluate(b, wo, s.wi);
+            if s.specular != bsdf_is_specular(b)
+                || (!s.specular && (abs(again.pdf - s.pdf) > 0.01 * s.pdf || abs(again.f.x - s.f.x) > 0.01 * s.f.x))
+                || (s.specular && (again.pdf != 0.0 || again.f.x != 0.0)) {
+                out.wrong += 1.0;
+            }
+        }
+        let u = next();
+        let z = 2.0 * u.x - 1.0;
+        let angle = 6.2831853 * u.y;
+        let wi = vec3(sqrt(1.0 - z * z) * vec2(cos(angle), sin(angle)), z);
+        let value = bsdf_evaluate(b, wo, wi);
+        out.density += value.pdf * 12.566371;
+        out.integral += value.f.x * abs(z) * 12.566371;
+    }
+    sums[id.y * 256u + id.x] = out;
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Case {
+    kind: u32,
+    eta: f32,
+    alpha: [f32; 2],
+    a: f32,
+    b: f32,
+    cosine: f32,
+    pad: f32,
+}
+
+/// Means over all samples, except `eta` and `bend`.
+#[derive(Debug)]
+struct Means {
+    samples: f64,
+    reflected: f64,
+    wrong: f64,
+    albedo: f64,
+    density: f64,
+    integral: f64,
+    eta: f64,
+    bend: f64,
+}
+
+fn case(kind: u32, eta: f32, alpha: [f32; 2], cosine: f32) -> Case {
+    let (a, b) = match kind {
+        CONDUCTOR => (0.2, 3.),
+        _ => (0.5, 0.),
+    };
+    Case {
+        kind,
+        eta,
+        alpha,
+        a,
+        b,
+        cosine,
+        pad: 0.,
+    }
+}
+
+fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
+    let bytes = gpu
+        .checked(|| {
+            let bytes = bytemuck::bytes_of(&case);
+            let uniform = gpu.buffer("case", bytes, wgpu::BufferUsages::UNIFORM)?;
+            let sums = crate::output(gpu, "sums", u64::from(SIDE * SIDE) * 32);
+            let resources = [uniform.as_entire_binding(), sums.as_entire_binding()];
+            let encoder = crate::dispatch(gpu, pipeline, [SIDE; 2], &resources);
+            gpu.read(encoder, &sums)
+        })
+        .unwrap();
+    let mut total = [0f64; 8];
+    let mut last = [0f64; 2];
+    for sums in bytes.as_chunks::<32>().0 {
+        let sums: [f32; 8] = bytemuck::pod_read_unaligned(sums);
+        assert!(sums.iter().all(|v| v.is_finite()), "{case:?}: {sums:?}");
+        for (total, v) in total.iter_mut().zip(sums) {
+            *total += f64::from(v) / f64::from(SIDE * SIDE * PER_INVOCATION);
+        }
+        if sums[6] != 0. {
+            last = [sums[6], sums[7]].map(f64::from);
+        }
+    }
+    let [samples, reflected, wrong, albedo, density, integral, ..] = total;
+    Means {
+        samples,
+        reflected,
+        wrong,
+        albedo,
+        density,
+        integral,
+        eta: last[0],
+        bend: last[1],
+    }
+}
+
+fn setup() -> (Gpu, wgpu::ComputePipeline) {
+    let gpu = Gpu::new().unwrap();
+    let source = format!("{}{MAIN}", crate::BSDF_WGSL);
+    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source).unwrap();
+    (gpu, pipeline)
+}
+
+fn rough() -> Vec<Case> {
+    let mut cases = Vec::new();
+    // From above, along the surface, and from below.
+    for cosine in [0.8, 0.05, -0.6] {
+        cases.extend([
+            case(DIFFUSE, 0., [0.; 2], cosine),
+            case(CONDUCTOR, 0., [0.3; 2], cosine),
+            case(CONDUCTOR, 0., [0.2, 0.5], cosine),
+            case(DIELECTRIC, 1.5, [0.3; 2], cosine),
+            case(DIELECTRIC, 1. / 1.5, [0.3; 2], cosine),
+            case(DIELECTRIC, 1.33, [0.2, 0.5], cosine),
+        ]);
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn rough_samples_agree_with_the_evaluation() {
+    let (gpu, pipeline) = setup();
+    for case in rough() {
+        let means = measure(&gpu, &pipeline, case);
+        println!("{case:?}: {means:?}");
+        assert!(means.samples > 0.3, "{case:?}: {means:?}");
+        assert!(means.wrong < 1e-3, "{case:?}: {means:?}");
+        assert!(
+            (means.density - means.samples).abs() < 0.01,
+            "{case:?}: {means:?}"
+        );
+        assert!(
+            (means.integral / means.albedo - 1.).abs() < 0.02,
+            "{case:?}: {means:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn smooth_surfaces_split_the_light() {
+    let (gpu, pipeline) = setup();
+    let smooth = |kind, eta, cosine| {
+        let means = measure(&gpu, &pipeline, case(kind, eta, [0.; 2], cosine));
+        assert_eq!(means.wrong, 0., "{means:?}");
+        assert!((means.samples - 1.).abs() < 1e-6, "{means:?}");
+        means
+    };
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 0.002, "{a} is not {b}");
+    for (cosine, eta) in [(1., 1.5), (-1., 1. / 1.5)] {
+        let glass = smooth(DIELECTRIC, 1.5, cosine);
+        close(glass.reflected, 0.04);
+        close(glass.eta, eta);
+        close(glass.albedo, 0.04 + 0.96 / (eta * eta));
+    }
+    let pane = smooth(THIN, 1.5, 1.);
+    close(pane.reflected, 0.0769);
+    close(pane.albedo, 1.);
+    close(pane.bend, 0.);
+    // No surface at all.
+    let air = smooth(DIELECTRIC, 1., 0.3);
+    assert!(air.reflected < 1e-6, "{air:?}");
+    close(air.bend, 0.);
+    // Normal incidence on a metal: ((η - 1)² + k²) / ((η + 1)² + k²).
+    let metal = smooth(CONDUCTOR, 0., 1.);
+    close(metal.albedo, 9.64 / 10.44);
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn total_reflection_never_transmits() {
+    let (gpu, pipeline) = setup();
+    let inside = measure(&gpu, &pipeline, case(DIELECTRIC, 1.5, [0.; 2], -0.5));
+    assert_eq!(inside.reflected, inside.samples, "{inside:?}");
+    assert!((inside.albedo - 1.).abs() < 1e-4, "{inside:?}");
+}

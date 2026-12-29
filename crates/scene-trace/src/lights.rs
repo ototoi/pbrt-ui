@@ -17,8 +17,6 @@ const PATCH_VERTICES: [u32; 2] = [4, 81];
 pub(crate) struct Emission {
     pub radiance: Spectrum,
     pub two_sided: bool,
-    /// 1 when the light shines to the side of the draw's normal, else -1.
-    pub side: f32,
     /// The density per area with which light sampling picks a point here.
     pub area_pdf: f32,
     /// Divide `radiance` and `area_pdf` by the world area of the triangle.
@@ -72,10 +70,7 @@ pub(crate) fn add(
     if is_curve {
         note("the area light on a curve is approximate".into());
     }
-    let quadric = matches!(
-        kind,
-        "sphere" | "cylinder" | "disk" | "cone" | "paraboloid" | "hyperboloid"
-    );
+    let quadric = is_quadric(kind);
     let two_sided = find("twosided").is_some_and(is_true);
     let faces = if two_sided { 2. } else { 1. };
     let power = number("power").filter(|power| *power > 0.);
@@ -113,19 +108,9 @@ pub(crate) fn add(
     if !(brightness > 0. && brightness.is_finite()) {
         return;
     }
-    // The normal's rows turn over under a mirror, which is right for pbrt's
-    // quadrics; its meshes keep shining to the side they were made on. That
-    // is the back for `loopsubdiv`, whose computed normals point there.
-    let [x, y, z] = columns(&draw.world_from_object);
-    let mirrored = dot(x, cross(y, z)) < 0.;
     scene.draws[index].emission = Some(Emission {
         radiance,
         two_sided,
-        side: if (mirrored && !quadric) != (kind == "loopsubdiv") {
-            -1.
-        } else {
-            1.
-        },
         // `finish` divides by the sum of the weights.
         area_pdf: brightness as f32,
         per_triangle,
@@ -164,7 +149,14 @@ pub(crate) fn finish(scene: &mut PreparedScene, weights: &[f64]) {
     }
 }
 
-fn is_true(parameter: &PreviewParameter) -> bool {
+pub(crate) fn is_quadric(kind: &str) -> bool {
+    matches!(
+        kind,
+        "sphere" | "cylinder" | "disk" | "cone" | "paraboloid" | "hyperboloid"
+    )
+}
+
+pub(crate) fn is_true(parameter: &PreviewParameter) -> bool {
     parameter.floats.first().is_some_and(|v| *v != 0.)
         || parameter.texts.first().is_some_and(|v| v == "true")
 }
@@ -249,7 +241,7 @@ mod tests {
 
     /// Where the light shines, for a shape whose own normal is +Z.
     fn facing(scene: &PreparedScene) -> f32 {
-        only(scene).side * scene.draws[0].normal[2][2]
+        scene.draws[0].side * scene.draws[0].normal[2][2]
     }
 
     /// The probability of each entry that `alias_table` gives.
@@ -386,6 +378,9 @@ mod tests {
         ] {
             let scene = prepared(&format!("{transform}\n{}", light("", shape)));
             assert_eq!(facing(&scene), expected, "{transform} {shape}");
+            // Glass needs it too.
+            let unlit = prepared(&format!("{transform}\n{shape}"));
+            assert_eq!(facing(&unlit), expected, "{transform} {shape}");
         }
     }
 

@@ -12,14 +12,25 @@ struct Params {
     filter_steps: vec2<u32>,
     imaging_ratio: f32,
     max_component: f32,
+    flags: u32,
     pad0: u32,
-    pad1: u32,
 }
 struct LightTriangle {
     draw: u32,
     primitive: u32,
     threshold: f32,
     alias_index: u32,
+}
+struct Material {
+    kind: u32,
+    flags: u32,
+    alpha: vec2<f32>,
+    // A mix's materials, and how likely the second one is.
+    children: vec2<u32>,
+    amount: f32,
+    pad0: u32,
+    a: Spectrum,
+    b: Spectrum,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 // Three rows of world from object per draw, relative to the eye.
@@ -29,16 +40,25 @@ struct LightTriangle {
 @group(0) @binding(8) var<storage, read> filter_cdf: array<f32>;
 // Sensor RGB, and the number of samples in w.
 @group(0) @binding(9) var<storage, read_write> image: array<vec4<f32>>;
+@group(0) @binding(10) var<storage, read> materials: array<Material>;
 
 const CURVE_SAMPLES = 471;
-const PI = 3.14159265358979;
 const MASK_SURFACE = 1u;
 // Surfaces, and interface shapes that shine.
 const MASK_PATH = 5u;
+const MASK_ALL = 7u;
+const MASK_BLOCKING = 3u;
 const FLAG_EMISSIVE = 1u;
 const FLAG_TWO_SIDED = 2u;
 const FLAG_PER_TRIANGLE = 4u;
 const FLAG_INTERFACE = 8u;
+const FLAG_UV = 16u;
+const INTERFACES_BLOCK = 1u;
+const REGULARIZE = 2u;
+const KIND_MIX = 4u;
+const DISPERSIVE = 1u;
+const REFLECTANCE = 2u;
+const MAX_MIXES = 16u;
 const FILTER_TRIANGLE = 1u;
 const FILTER_GAUSSIAN = 2u;
 const HALF_ULP = 5.9604645e-8;
@@ -84,7 +104,7 @@ struct Surface {
     position: vec3<f32>,
     // How far off `position` can be along each axis.
     error: vec3<f32>,
-    // On the side of the mesh's normals, like pbrt's.
+    // On the front of the surface, like pbrt's.
     geometric: vec3<f32>,
     shading: vec3<f32>,
     area: f32,
@@ -116,6 +136,8 @@ fn surface(draw: u32, primitive: u32, weights: vec3<f32>) -> Surface {
     } else {
         out.shading = out.geometric;
     }
+    out.geometric *= draws[draw].side;
+    out.shading *= draws[draw].side;
     return out;
 }
 
@@ -126,16 +148,18 @@ fn leave(s: Surface, direction: vec3<f32>) -> vec3<f32> {
 }
 
 fn nearest(origin: vec3<f32>, direction: vec3<f32>) -> RayIntersection {
+    let mask = select(MASK_PATH, MASK_ALL, (params.flags & INTERFACES_BLOCK) != 0u);
     var query: ray_query;
-    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, MASK_PATH, 0.0, 1e30, origin, direction));
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.0, 1e30, origin, direction));
     while rayQueryProceed(&query) {}
     return rayQueryGetCommittedIntersection(&query);
 }
 
 fn blocked(origin: vec3<f32>, target_point: vec3<f32>) -> bool {
     var query: ray_query;
+    let mask = select(MASK_SURFACE, MASK_BLOCKING, (params.flags & INTERFACES_BLOCK) != 0u);
     let flags = RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
-    rayQueryInitialize(&query, scene, RayDesc(flags, MASK_SURFACE, 0.0, 0.9999, origin, target_point - origin));
+    rayQueryInitialize(&query, scene, RayDesc(flags, mask, 0.0, 0.9999, origin, target_point - origin));
     while rayQueryProceed(&query) {}
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
@@ -149,7 +173,7 @@ struct Emitted {
 
 fn emitted(draw: u32, s: Surface, direction: vec3<f32>, wavelengths: vec4<f32>) -> Emitted {
     let flags = draws[draw].flags;
-    let front = dot(s.geometric, direction) * draws[draw].side > 0.0;
+    let front = dot(s.geometric, direction) > 0.0;
     if (flags & FLAG_EMISSIVE) == 0u || !(front || (flags & FLAG_TWO_SIDED) != 0u) {
         return Emitted(vec4(0.0), 0.0);
     }
@@ -167,7 +191,7 @@ fn power_heuristic(ratio: f32) -> f32 {
 }
 
 // Light arriving at `s` from one sampled point, times f and the cosine.
-fn sample_light(s: Surface, normal: vec3<f32>, reflectance: vec4<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
+fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     if params.lights == 0u { return vec4(0.0); }
     let u = random();
     let at = min(u32(u.x * f32(params.lights)), params.lights - 1u);
@@ -179,29 +203,83 @@ fn sample_light(s: Surface, normal: vec3<f32>, reflectance: vec4<f32>, wavelengt
     let distance2 = dot(to_light, to_light);
     if !(distance2 > 0.0) { return vec4(0.0); }
     let direction = to_light / sqrt(distance2);
-    // `normal` is on the side the path came from.
-    let cosine = dot(normal, direction);
     let light_cosine = abs(dot(point.geometric, direction));
-    if !(cosine > 0.0) || !(light_cosine > 0.0) { return vec4(0.0); }
+    if !(light_cosine > 0.0) { return vec4(0.0); }
+    let wi = direction * frame;
+    let scattered = bsdf_evaluate(bsdf, wo, wi);
+    if !(scattered.pdf > 0.0) { return vec4(0.0); }
     let light_out = emitted(light.draw, point, -direction, wavelengths);
     let light_pdf = light_out.area_pdf * distance2 / light_cosine;
     if !(light_pdf > 0.0) || all(light_out.radiance == vec4(0.0)) { return vec4(0.0); }
     if blocked(leave(s, direction), leave(point, -direction)) { return vec4(0.0); }
-    let bsdf_pdf = cosine / PI;
-    return reflectance / PI * cosine * light_out.radiance / light_pdf
-        * power_heuristic(bsdf_pdf / light_pdf);
+    return scattered.f * abs(wi.z) * light_out.radiance / light_pdf
+        * power_heuristic(scattered.pdf / light_pdf);
 }
 
-fn cosine_direction(normal: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
+// Columns: tangent, bitangent and the shading normal.
+fn shading_frame(draw: u32, primitive: u32, s: Surface, tangent_matters: bool) -> mat3x3<f32> {
+    let n = s.shading;
+    if tangent_matters {
+        let v = corners(draw, primitive);
+        // pbrt's texture coordinates for a mesh without any.
+        var uv0 = vec2(0.0, 0.0);
+        var uv1 = vec2(1.0, 0.0);
+        var uv2 = vec2(1.0, 1.0);
+        if (draws[draw].flags & FLAG_UV) != 0u {
+            uv0 = vec2(v[0].uv[0], v[0].uv[1]);
+            uv1 = vec2(v[1].uv[0], v[1].uv[1]);
+            uv2 = vec2(v[2].uv[0], v[2].uv[1]);
+        }
+        let d02 = uv0 - uv2;
+        let d12 = uv1 - uv2;
+        let determinant = d02.x * d12.y - d02.y * d12.x;
+        if abs(determinant) >= 1e-9 {
+            let p2 = unpack(v[2].position);
+            let along = (d12.y * (unpack(v[0].position) - p2) - d02.y * (unpack(v[1].position) - p2))
+                * sign(determinant);
+            let rows = placements[draw];
+            let u = vec3(dot(rows[0].xyz, along), dot(rows[1].xyz, along), dot(rows[2].xyz, along));
+            let size = largest(abs(u));
+            if size > 0.0 {
+                let y = cross(n, u / size);
+                if dot(y, y) > 1e-12 { return mat3x3(normalize(cross(y, n)), normalize(y), n); }
+            }
+        }
+    }
     // Duff et al., "Building an Orthonormal Basis, Revisited".
-    let sign = select(-1.0, 1.0, normal.z >= 0.0);
-    let a = -1.0 / (sign + normal.z);
-    let b = normal.x * normal.y * a;
-    let x = vec3(1.0 + sign * normal.x * normal.x * a, sign * b, -sign * normal.x);
-    let y = vec3(b, sign + normal.y * normal.y * a, -normal.y);
-    let radius = sqrt(u.x);
-    let angle = 2.0 * PI * u.y;
-    return normalize(radius * cos(angle) * x + radius * sin(angle) * y + sqrt(1.0 - u.x) * normal);
+    let sign = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (sign + n.z);
+    let b = n.x * n.y * a;
+    let x = vec3(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
+    let y = vec3(b, sign + n.y * n.y * a, -n.y);
+    return mat3x3(x, y, n);
+}
+
+// The material of `draw`, after choosing between those a mix consists of.
+fn choose_material(draw: u32) -> u32 {
+    var index = draws[draw].material;
+    for (var i = 0u; i < MAX_MIXES && materials[index].kind == KIND_MIX; i += 1u) {
+        let second = random().x < materials[index].amount;
+        index = select(materials[index].children.x, materials[index].children.y, second);
+    }
+    return index;
+}
+
+fn scattering(index: u32, wavelengths: vec4<f32>) -> Bsdf {
+    let kind = materials[index].kind;
+    var out = Bsdf(kind, 1.0, materials[index].alpha, evaluate(materials[index].a, wavelengths), vec4(0.0));
+    if kind == KIND_DIELECTRIC || kind == KIND_THIN {
+        out.eta = out.a.x;
+    } else if kind == KIND_CONDUCTOR {
+        if (materials[index].flags & REFLECTANCE) != 0u {
+            let r = clamp(out.a, vec4(0.0), vec4(0.9999));
+            out.a = vec4(1.0);
+            out.b = 2.0 * sqrt(r / (1.0 - r));
+        } else {
+            out.b = evaluate(materials[index].b, wavelengths);
+        }
+    }
+    return out;
 }
 
 fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
@@ -209,11 +287,18 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     var beta = vec4(1.0);
     var depth = 0u;
     var bsdf_pdf = 0.0;
+    // Light sampling cannot find what the last bounce did: no weights.
+    var specular = true;
+    var met_rough = false;
+    // Dispersion: only the first wavelength still follows this path.
+    var one_wavelength = false;
+    // What crossing into glass took from beta, for russian roulette.
+    var eta_scale = 1.0;
     // The last point the path scattered at; the eye is the origin.
     var from_point = vec3(0.0);
     var origin = vec3(0.0);
     var direction = first_direction;
-    // Only interface shapes that shine go around without adding to the depth.
+    // Only interface shapes go around without adding to the depth.
     for (var passed = 0u; passed < 1024u;) {
         let hit = nearest(origin, direction);
         if hit.kind == RAY_QUERY_INTERSECTION_NONE { break; }
@@ -222,7 +307,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         let glow = emitted(draw, s, -direction, wavelengths);
         if any(glow.radiance != vec4(0.0)) {
             var weight = 1.0;
-            if depth > 0u {
+            if !specular {
                 let travelled = s.position - from_point;
                 let light_pdf = glow.area_pdf * dot(travelled, travelled) / abs(dot(s.geometric, direction));
                 weight = power_heuristic(light_pdf / bsdf_pdf);
@@ -230,30 +315,46 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             light += beta * glow.radiance * weight;
         }
         if (draws[draw].flags & FLAG_INTERFACE) != 0u {
+            // It hid what is behind from light sampling.
+            if (params.flags & INTERFACES_BLOCK) != 0u { specular = true; }
             origin = leave(s, direction);
             passed += 1u;
             continue;
         }
         if depth >= params.max_depth { break; }
         depth += 1u;
-        let reflectance = evaluate(draws[draw].reflectance, wavelengths);
-        // pbrt's diffuse reflects to the side of the shading normal it was
-        // seen from.
-        let normal = select(s.shading, -s.shading, dot(s.shading, direction) > 0.0);
-        light += beta * sample_light(s, normal, reflectance, wavelengths);
+        let material = choose_material(draw);
+        if (materials[material].flags & DISPERSIVE) != 0u { one_wavelength = true; }
+        var bsdf = scattering(material, wavelengths);
+        if met_rough && (params.flags & REGULARIZE) != 0u {
+            bsdf.alpha = select(bsdf.alpha, clamp(2.0 * bsdf.alpha, vec2(0.1), vec2(0.3)), bsdf.alpha < vec2(0.3));
+        }
+        let frame = shading_frame(draw, hit.primitive_index, s, bsdf.alpha.x != bsdf.alpha.y);
+        let wo = -direction * frame;
+        if !bsdf_is_specular(bsdf) {
+            light += beta * sample_light(s, frame, bsdf, wo, wavelengths);
+        }
         let u = random();
-        direction = cosine_direction(normal, u.xy);
-        bsdf_pdf = max(dot(normal, direction), 0.0) / PI;
-        beta *= reflectance;
+        let bounce = bsdf_sample(bsdf, wo, u.xyz);
+        if !(bounce.pdf > 0.0) { break; }
+        beta *= bounce.f * abs(bounce.wi.z) / bounce.pdf;
+        bsdf_pdf = bounce.pdf;
+        specular = bounce.specular;
+        met_rough |= !specular;
+        // 1 for a reflection.
+        eta_scale *= bounce.eta * bounce.eta;
+        direction = normalize(frame * bounce.wi);
         from_point = s.position;
         origin = leave(s, direction);
         let most = max(max(beta.x, beta.y), max(beta.z, beta.w));
-        if !(most > 0.0) || !(bsdf_pdf > 0.0) { break; }
-        if depth > 1u && most < 1.0 {
-            if u.z >= most { break; }
-            beta /= most;
+        if !(most > 0.0) { break; }
+        let keep = most * eta_scale;
+        if depth > 1u && keep < 1.0 {
+            if u.w >= keep { break; }
+            beta /= keep;
         }
     }
+    if one_wavelength { return vec4(4.0 * light.x, 0.0, 0.0, 0.0); }
     return light;
 }
 
