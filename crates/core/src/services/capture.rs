@@ -251,7 +251,9 @@ pub(super) fn execute(
                 view.clone()
                     .unwrap_or_else(|| scene_capture_view(manifest, None))
             };
-            if let Some(mode) = options.mode {
+            // A pick may draw another mode than the view it reports.
+            let mode = options.mode.unwrap_or(view.mode);
+            if pick.is_none() {
                 view.mode = mode;
             }
             let samples = options.path_trace().then(|| {
@@ -269,7 +271,7 @@ pub(super) fn execute(
                     .into(),
                 camera: view.camera.clone(),
                 size: view.size,
-                mode: view.mode,
+                mode,
                 debug_albedo: options.debug_albedo,
                 debug_ao: options.debug_ao,
                 supersample: options.supersample,

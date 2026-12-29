@@ -8837,7 +8837,10 @@ for line in sys.stdin:
     request = json.loads(line)
     spec = request['spec']
     if spec.get('samples') == 7:
+        open(sys.argv[0] + '.started', 'w').close()
         time.sleep(600)
+    if spec['mode'] == 'solid':
+        open(sys.argv[0] + '.picked', 'w').close()
     if spec.get('samples') == 13:
         print(json.dumps({'ok': False, 'error': 'no ray query here'}), flush=True)
         continue
@@ -8924,9 +8927,7 @@ for line in sys.stdin:
         .result
         .unwrap();
     let id = json!({"job_id":running["job_id"]});
-    while call(&core, Method::JobGet, id.clone())["phase"] != "capturing" {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_owner_state(&temp.path().join("capture.py.started"), true);
     call(&core, Method::JobCancel, id);
     let cancelled = wait(&core, running);
     assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
@@ -8964,5 +8965,6 @@ for line in sys.stdin:
         ),
     );
     assert_eq!(picked["state"], "succeeded", "{picked}");
-    assert_eq!(picked["result"]["view"]["mode"], "solid");
+    assert_eq!(picked["result"]["view"]["mode"], "path_trace");
+    assert!(temp.path().join("capture.py.picked").exists());
 }

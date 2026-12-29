@@ -276,7 +276,7 @@ fn read_sky(
         notes.push(format!("skies are shown at up to {SKY_EDGE} pixels"));
     }
     if environment::has_foreign_colors(bytes) {
-        notes.push(format!("the colors of \"{name}\" are read as sRGB"));
+        notes.push("a sky image with its own color space is read as sRGB".into());
     }
     let first_cell = cells.len() as u32;
     cells.extend(sky.cells);
