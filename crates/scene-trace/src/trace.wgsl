@@ -13,7 +13,8 @@ struct Params {
     imaging_ratio: f32,
     max_component: f32,
     flags: u32,
-    pad0: u32,
+    // Infinite lights.
+    skies: u32,
 }
 struct LightTriangle {
     draw: u32,
@@ -193,11 +194,11 @@ fn nearest(origin: vec3<f32>, direction: vec3<f32>) -> RayIntersection {
     return rayQueryGetCommittedIntersection(&query);
 }
 
-fn blocked(origin: vec3<f32>, target_point: vec3<f32>) -> bool {
+fn blocked(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
     var query: ray_query;
     let mask = select(MASK_SURFACE, MASK_BLOCKING, (params.flags & INTERFACES_BLOCK) != 0u);
     let flags = opaque_flag() | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
-    rayQueryInitialize(&query, scene, RayDesc(flags, mask, 0.0, 0.9999, origin, target_point - origin));
+    rayQueryInitialize(&query, scene, RayDesc(flags, mask, 0.0, reach, origin, direction));
     while rayQueryProceed(&query) {
         if USES_ALPHA && random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
             rayQueryConfirmIntersection(&query);
@@ -233,34 +234,6 @@ fn emitted(draw: u32, s: Surface, direction: vec3<f32>, wavelengths: vec4<f32>) 
 // The power heuristic's weight for a sample of density `a`, given `b / a`.
 fn power_heuristic(ratio: f32) -> f32 {
     return 1.0 / (1.0 + ratio * ratio);
-}
-
-// Light arriving at `s` from one sampled point, times f and the cosine.
-fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
-    if params.lights == 0u { return vec4(0.0); }
-    let u = random();
-    let at = min(u32(u.x * f32(params.lights)), params.lights - 1u);
-    var light = light_triangles[at];
-    if u.y >= light.threshold { light = light_triangles[light.alias_index]; }
-    let root = sqrt(u.z);
-    let point = surface(light.draw, light.primitive, vec3(1.0 - root, root * (1.0 - u.w), root * u.w));
-    let to_light = point.position - s.position;
-    let distance2 = dot(to_light, to_light);
-    if !(distance2 > 0.0) { return vec4(0.0); }
-    let direction = to_light / sqrt(distance2);
-    let light_cosine = abs(dot(point.geometric, direction));
-    if !(light_cosine > 0.0) { return vec4(0.0); }
-    let wi = direction * frame;
-    let scattered = bsdf_evaluate(bsdf, wo, wi);
-    if !(scattered.pdf > 0.0) { return vec4(0.0); }
-    let light_out = emitted(light.draw, point, -direction, wavelengths);
-    let light_pdf = light_out.area_pdf * distance2 / light_cosine;
-    if !(light_pdf > 0.0) || all(light_out.radiance == vec4(0.0)) { return vec4(0.0); }
-    if blocked(leave(s, direction), leave(point, -direction)) { return vec4(0.0); }
-    let unweighted = scattered.f * abs(wi.z) * light_out.radiance / light_pdf;
-    // No other ray can find a hidden light.
-    if (draws[light.draw].flags & FLAG_HIDDEN) != 0u { return unweighted; }
-    return unweighted * power_heuristic(scattered.pdf / light_pdf);
 }
 
 // Columns: tangent, bitangent and the shading normal.
@@ -372,7 +345,12 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     // Only interface shapes go around without adding to the depth.
     for (var passed = 0u; passed < 1024u;) {
         let hit = nearest(origin, direction);
-        if hit.kind == RAY_QUERY_INTERSECTION_NONE { break; }
+        if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+            if USES_LIGHTS {
+                light += beta * sky(direction, select(bsdf_pdf, 0.0, specular), wavelengths);
+            }
+            break;
+        }
         let draw = hit.instance_custom_data;
         let s = surface(draw, hit.primitive_index, barycentric_weights(hit.barycentrics));
         let glow = emitted(draw, s, -direction, wavelengths);
@@ -381,7 +359,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             if !specular {
                 let travelled = s.position - from_point;
                 let light_pdf = glow.area_pdf * dot(travelled, travelled) / abs(dot(s.geometric, direction));
-                weight = power_heuristic(light_pdf / bsdf_pdf);
+                weight = power_heuristic(f32(CANDIDATES) * light_pdf / bsdf_pdf);
             }
             light += beta * glow.radiance * weight;
         }

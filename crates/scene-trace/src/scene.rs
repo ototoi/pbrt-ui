@@ -1,7 +1,8 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
+use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images};
-use crate::lights::{self, Emission, LightTriangle};
+use crate::lights::{self, Emission, Light, LightTriangle};
 use crate::materials::{Material, Materials};
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
@@ -79,6 +80,11 @@ pub(crate) struct PreparedScene {
     pub notes: Vec<TraceNote>,
     pub curves: Curves,
     pub light_triangles: Vec<LightTriangle>,
+    /// Those that are not shapes, the infinite ones first.
+    pub lights: Vec<Light>,
+    /// How many of `lights` are infinite.
+    pub skies: u32,
+    pub sky_cells: Vec<SkyCell>,
     pub materials: Vec<Material>,
     pub ops: Vec<Op>,
     pub images: Vec<Image>,
@@ -89,6 +95,8 @@ pub(crate) struct PreparedScene {
 pub(crate) struct Uses {
     pub alpha: bool,
     pub textures: bool,
+    /// Any that are not shapes.
+    pub lights: bool,
 }
 
 impl PreparedScene {
@@ -97,6 +105,7 @@ impl PreparedScene {
         Uses {
             alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
             textures: self.materials.iter().any(Material::is_textured),
+            lights: !self.lights.is_empty(),
         }
     }
 }
@@ -133,7 +142,9 @@ pub(crate) fn prepare(
         .collect();
     let mut picks = BTreeSet::new();
     let mut materials = Materials::new();
-    let images = Images::new(blobs, capacity.images);
+    let mut limits = capacity.images;
+    let skies = lights::add_others(&mut scene, &manifest.lights, blobs, &mut limits);
+    let images = Images::new(blobs, limits);
     let mut textures = Textures::new(&manifest.textures, images);
     let mut light_weights = Vec::new();
     for record in &manifest.draws {
@@ -219,19 +230,15 @@ pub(crate) fn prepare(
             }
         }
     }
-    lights::finish(&mut scene, &light_weights);
+    lights::finish(&mut scene, light_weights, capacity.light_triangles);
     scene.materials = materials.table;
     scene.ops = textures.ops;
     scene.images = textures.images.finish(&mut scene.notes);
-    let mut kinds = BTreeSet::new();
-    for light in &manifest.lights {
-        if kinds.insert(&light.implementation) {
-            scene.notes.push(TraceNote {
-                pick_id: None,
-                message: format!("\"{}\" lights are not traced yet", light.implementation),
-            });
-        }
+    let images = scene.images.len() as u32;
+    for light in &mut scene.lights {
+        light.gpu.image += images;
     }
+    scene.images.extend(skies);
     if !declared.is_empty() {
         scene.notes.push(TraceNote {
             pick_id: None,

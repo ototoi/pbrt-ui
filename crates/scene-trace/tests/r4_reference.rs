@@ -75,6 +75,9 @@ fn the_picture_matches_r4() {
         ("texture-5", 65_536),
         ("alpha-5", 65_536),
         ("normalmap-5", 65_536),
+        ("delta-5", 16_384),
+        ("sky-5", 65_536),
+        ("lights-5", 65_536),
     ] {
         if !scene.starts_with(&only) {
             continue;

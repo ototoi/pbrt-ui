@@ -1,9 +1,12 @@
 //! Area lights: what each shape emits, and one table to choose a triangle
 //! from all of them.
 use crate::camera::cross;
+use crate::environment::{self, SkyCell};
+use crate::images::{Image, ImageLimits};
 use crate::scene::{PreparedScene, TraceNote, columns, dot};
 use crate::spectra::{Curves, Spectrum};
-use protocol::geometry::{AreaLightRecord, DrawRecord, PreviewParameter};
+use protocol::geometry::{AreaLightRecord, DrawRecord, LightRecord, PreviewParameter};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 const IDENTITY: [f64; 16] = [
@@ -132,14 +135,381 @@ pub(crate) fn add(
     }
 }
 
+/// `LightTriangle::draw` of the lights in `PreparedScene::lights`.
+const OTHER: u32 = u32::MAX;
+const POINT: u32 = 0;
+const SPOT: u32 = 1;
+const DISTANT: u32 = 2;
+const EVEN_SKY: u32 = 3;
+const SKY_IMAGE: u32 = 4;
+/// The longest side of a sky's image.
+const SKY_EDGE: u32 = 4096;
+
+/// `Light` in light.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuLight {
+    light_from_world: [[f32; 4]; 3],
+    /// Relative to the eye; the direction towards a distant light.
+    position: [f32; 3],
+    kind: u32,
+    radiance: Spectrum,
+    cosines: [f32; 2],
+    pub image: u32,
+    choice: f32,
+    cells: [u32; 2],
+    first_cell: u32,
+    pad: u32,
+}
+
+/// A light that is not a shape.
+#[derive(Clone, Debug)]
+pub(crate) struct Light {
+    pub gpu: GpuLight,
+    /// In the world, of a point or spot light.
+    position: Option<[f64; 3]>,
+    pick: Pick,
+}
+
+/// How often light sampling picks a light.
+#[derive(Clone, Copy, Debug)]
+enum Pick {
+    /// Rays that scatter find it as well as any sampling.
+    Never,
+    /// In the unit of the area lights' weights.
+    Weight(f64),
+    /// As often as all lights with a weight together, like pbrt's `bvh`.
+    LikeAllOthers,
+}
+
+impl Light {
+    pub(crate) fn seen_from(&self, eye: [f64; 3]) -> GpuLight {
+        let mut gpu = self.gpu;
+        if let Some(position) = self.position {
+            gpu.position = std::array::from_fn(|i| (position[i] - eye[i]) as f32);
+        }
+        gpu
+    }
+}
+
+/// Read the lights that are not shapes. Returns their images, and takes the
+/// room for those from `limits`.
+pub(crate) fn add_others(
+    scene: &mut PreparedScene,
+    records: &[LightRecord],
+    blobs: &BTreeMap<String, Vec<u8>>,
+    limits: &mut ImageLimits,
+) -> Vec<Image> {
+    let mut images = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let mut notes = Vec::new();
+        let sky = |notes: &mut Vec<String>| {
+            let cells = &mut scene.sky_cells;
+            read_sky(
+                record,
+                blobs.get(&format!("light/{index}")),
+                limits,
+                cells,
+                notes,
+            )
+        };
+        let light = other(record, &mut scene.curves, sky, &mut notes);
+        if let Some((mut light, image)) = light {
+            if let Some(image) = image {
+                light.gpu.image = images.len() as u32;
+                images.push(image);
+            }
+            scene.lights.push(light);
+        }
+        for message in notes {
+            let note = TraceNote {
+                pick_id: None,
+                message,
+            };
+            if !scene.notes.contains(&note) {
+                scene.notes.push(note);
+            }
+        }
+    }
+    let is_sky = |light: &Light| matches!(light.gpu.kind, EVEN_SKY | SKY_IMAGE);
+    scene.lights.sort_by_key(|light| !is_sky(light));
+    scene.skies = scene.lights.iter().filter(|light| is_sky(light)).count() as u32;
+    images
+}
+
+/// What the image of a sky adds to its light.
+struct SkyImage {
+    image: Image,
+    factor: f64,
+    cells: [u32; 2],
+    first_cell: u32,
+}
+
+/// `None` with a note for an image that cannot be read.
+fn read_sky(
+    record: &LightRecord,
+    bytes: Option<&Vec<u8>>,
+    limits: &mut ImageLimits,
+    cells: &mut Vec<SkyCell>,
+    notes: &mut Vec<String>,
+) -> Option<SkyImage> {
+    let name = image_name(record).unwrap_or_default();
+    let mut refuse = |reason: &str| {
+        notes.push(format!(
+            "the \"infinite\" light of \"{name}\" is left out: {reason}"
+        ));
+        None
+    };
+    let Some(bytes) = bytes else {
+        return refuse("its image could not be read");
+    };
+    if limits.count <= 1 {
+        return refuse("the scene has too many images for the GPU");
+    }
+    let sky = match environment::read(bytes, SKY_EDGE) {
+        Ok(sky) => sky,
+        Err(reason) => return refuse(&reason),
+    };
+    limits.count -= 1;
+    limits.bytes = limits.bytes.saturating_sub(sky.image.texels.len() as u64);
+    if sky.image.size.contains(&SKY_EDGE) && environment::is_larger(bytes, SKY_EDGE) {
+        notes.push(format!("skies are shown at up to {SKY_EDGE} pixels"));
+    }
+    if environment::has_foreign_colors(bytes) {
+        notes.push(format!("the colors of \"{name}\" are read as sRGB"));
+    }
+    let first_cell = cells.len() as u32;
+    cells.extend(sky.cells);
+    Some(SkyImage {
+        image: sky.image,
+        factor: sky.factor,
+        cells: sky.size,
+        first_cell,
+    })
+}
+
+/// pbrt reads `filename`, or else `mapname`.
+fn image_name(record: &LightRecord) -> Option<&str> {
+    let text = |name: &str| {
+        let parameter = record.parameters.iter().find(|p| p.matches(name))?;
+        let text = parameter.texts.first().map(String::as_str);
+        text.filter(|text| !text.is_empty())
+    };
+    text("filename").or_else(|| text("mapname"))
+}
+
+/// One light, as pbrt creates it. `None` when it gives no light.
+fn other(
+    record: &LightRecord,
+    curves: &mut Curves,
+    sky: impl FnOnce(&mut Vec<String>) -> Option<SkyImage>,
+    notes: &mut Vec<String>,
+) -> Option<(Light, Option<Image>)> {
+    let kind = match record.implementation.as_str() {
+        "point" => POINT,
+        "spot" => SPOT,
+        "distant" => DISTANT,
+        "infinite" if image_name(record).is_some() => SKY_IMAGE,
+        "infinite" => EVEN_SKY,
+        other => {
+            notes.push(format!("\"{other}\" lights are not traced yet"));
+            return None;
+        }
+    };
+    let find = |name: &str| record.parameters.iter().find(|p| p.matches(name));
+    let number = |name: &str| find(name).and_then(|p| p.floats.first().copied());
+    let positive = |name: &str| number(name).filter(|v| *v > 0.);
+    let place = |name: &str, default: [f64; 3]| {
+        let given = find(name).and_then(|p| p.floats.first_chunk::<3>());
+        given.copied().unwrap_or(default)
+    };
+    let matrix = &record.world_from_light;
+    // A light that is keyed off.
+    if matrix[..12].iter().all(|v| *v == 0.) {
+        return None;
+    }
+    let axes = columns(matrix);
+    let Some(mut rows) = inverse(axes) else {
+        notes.push(format!(
+            "a \"{}\" light is left out: its transform has no inverse",
+            record.implementation
+        ));
+        return None;
+    };
+    let to_world = |v: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| (0..3).map(|axis| axes[axis][i] * v[axis]).sum())
+    };
+    let (from, to) = (place("from", [0.; 3]), place("to", [0., 0., 1.]));
+    let mut factor = number("scale").unwrap_or(1.);
+    let mut cosines = [0.; 2];
+    let mut position = None;
+    let mut direction = [0.; 3];
+    let mut image = None;
+    // Over the luminance and pi, as for area lights.
+    let mut power = 0.;
+    match kind {
+        POINT | SPOT => {
+            let origin = to_world(from);
+            position = Some(std::array::from_fn(|i| origin[i] + matrix[4 * i + 3]));
+            power = 4.;
+            if kind == SPOT {
+                let angle = number("coneangle").unwrap_or(30.);
+                let delta = number("conedeltaangle").or_else(|| number("conedelta"));
+                cosines = [angle, angle - delta.unwrap_or(5.)].map(|v| v.to_radians().cos());
+                power = 2. * ((1. - cosines[1]) + (cosines[1] - cosines[0]) / 2.);
+                let Some(frame) = frame(std::array::from_fn(|i| to[i] - from[i])) else {
+                    notes.push("a \"spot\" light is left out: it points nowhere".into());
+                    return None;
+                };
+                rows = frame.map(|axis| {
+                    std::array::from_fn(|i| (0..3).map(|row| axis[row] * rows[row][i]).sum())
+                });
+            }
+            if let Some(watts) = positive("power") {
+                factor *= watts / (PI * power);
+            }
+        }
+        DISTANT => {
+            let towards = to_world(std::array::from_fn(|i| from[i] - to[i]));
+            let Some(unit) = unit(towards) else {
+                notes.push("a \"distant\" light is left out: it points nowhere".into());
+                return None;
+            };
+            direction = unit;
+            factor *= positive("illuminance").unwrap_or(1.);
+        }
+        _ => {
+            if find("portal").is_some() {
+                notes.push("the portal of an \"infinite\" light is not traced yet".into());
+            }
+            factor *= positive("illuminance").map_or(1., |v| v / PI);
+            if kind == SKY_IMAGE {
+                let read = sky(notes)?;
+                factor *= read.factor;
+                image = Some(read);
+            }
+        }
+    }
+    let name = if matches!(kind, POINT | SPOT) {
+        "I"
+    } else {
+        "L"
+    };
+    // An image replaces it.
+    let spectrum = find(name).filter(|_| kind != SKY_IMAGE);
+    let radiance = curves.illuminant(spectrum).unwrap_or_else(|reason| {
+        let kind = &record.implementation;
+        notes.push(format!("the \"{kind}\" light is shown as white: {reason}"));
+        Curves::white()
+    });
+    let radiance = radiance.scaled(factor);
+    let brightness = curves.luminance(&radiance);
+    if !(brightness > 0. && brightness.is_finite()) {
+        return None;
+    }
+    let pick = match kind {
+        POINT | SPOT => Pick::Weight(power * brightness),
+        // A stretched sky has another density than its table says.
+        SKY_IMAGE if !keeps_angles(axes) => Pick::Never,
+        EVEN_SKY => Pick::Never,
+        _ => Pick::LikeAllOthers,
+    };
+    // Only the direction matters, so keep the rows within f32.
+    let largest = rows.as_flattened().iter().fold(0f64, |m, v| m.max(v.abs()));
+    let gpu = GpuLight {
+        light_from_world: rows.map(|[x, y, z]| [x, y, z, 0.].map(|v: f64| (v / largest) as f32)),
+        position: direction.map(|v| v as f32),
+        kind,
+        radiance,
+        cosines: cosines.map(|v| v as f32),
+        image: 0,
+        choice: 0.,
+        cells: image.as_ref().map_or([0; 2], |sky| sky.cells),
+        first_cell: image.as_ref().map_or(0, |sky| sky.first_cell),
+        pad: 0,
+    };
+    let light = Light {
+        gpu,
+        position,
+        pick,
+    };
+    Some((light, image.map(|sky| sky.image)))
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length > 0. && length.is_finite()).then(|| v.map(|v| v / length))
+}
+
+/// Unit axes, the last one along `z`.
+fn frame(z: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let z = unit(z)?;
+    let other = if z[0].abs() < 0.5 {
+        [1., 0., 0.]
+    } else {
+        [0., 1., 0.]
+    };
+    let x = unit(cross(other, z))?;
+    Some([x, cross(z, x), z])
+}
+
+/// The rows of the inverse of the matrix with these columns.
+fn inverse([x, y, z]: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let determinant = dot(x, cross(y, z));
+    let rows = [cross(y, z), cross(z, x), cross(x, y)].map(|row| row.map(|v| v / determinant));
+    rows.as_flattened()
+        .iter()
+        .all(|v| v.is_finite())
+        .then_some(rows)
+}
+
+fn keeps_angles([x, y, z]: [[f64; 3]; 3]) -> bool {
+    let size = dot(x, x);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-4 * size;
+    near(dot(y, y), size)
+        && near(dot(z, z), size)
+        && [dot(x, y), dot(y, z), dot(z, x)]
+            .iter()
+            .all(|v| near(*v, 0.))
+}
+
 /// Fill in what depends on all lights together.
-pub(crate) fn finish(scene: &mut PreparedScene, weights: &[f64]) {
-    let table = alias_table(weights);
+pub(crate) fn finish(scene: &mut PreparedScene, mut weights: Vec<f64>, limit: u64) {
+    let mut others = Vec::new();
+    for (index, light) in scene.lights.iter().enumerate() {
+        if let Pick::Weight(weight) = light.pick {
+            others.push((index, weight));
+        }
+    }
+    let all: f64 = weights.iter().chain(others.iter().map(|(_, w)| w)).sum();
+    for (index, light) in scene.lights.iter().enumerate() {
+        if matches!(light.pick, Pick::LikeAllOthers) {
+            others.push((index, if all > 0. { all } else { 1. }));
+        }
+    }
+    let total: f64 = weights.iter().chain(others.iter().map(|(_, w)| w)).sum();
+    for (index, weight) in others {
+        if weights.len() as u64 >= limit {
+            scene.notes.push(TraceNote {
+                pick_id: None,
+                message: "a light exceeds the GPU limit and is left out".into(),
+            });
+            break;
+        }
+        scene.lights[index].gpu.choice = (weight / total) as f32;
+        weights.push(weight);
+        scene.light_triangles.push(LightTriangle {
+            draw: OTHER,
+            primitive: index as u32,
+            threshold: 0.,
+            alias: 0,
+        });
+    }
+    let table = alias_table(&weights);
     scene.light_triangles.truncate(table.len());
     for (triangle, (threshold, alias)) in scene.light_triangles.iter_mut().zip(table) {
         (triangle.threshold, triangle.alias) = (threshold, alias);
     }
-    let total: f64 = weights.iter().sum();
     for emission in scene.draws.iter_mut().filter_map(|d| d.emission.as_mut()) {
         emission.area_pdf = if total > 0. {
             (f64::from(emission.area_pdf) / total) as f32
@@ -394,8 +764,9 @@ mod tests {
 
     #[test]
     fn other_lights_are_noted_once() {
-        let scene =
-            prepared("LightSource \"point\"\nLightSource \"point\"\nLightSource \"infinite\"\n");
+        let scene = prepared(
+            "LightSource \"projection\"\nLightSource \"projection\"\nLightSource \"goniometric\"\n",
+        );
         let messages: Vec<_> = scene
             .notes
             .iter()
@@ -404,8 +775,8 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "\"point\" lights are not traced yet",
-                "\"infinite\" lights are not traced yet"
+                "\"projection\" lights are not traced yet",
+                "\"goniometric\" lights are not traced yet"
             ]
         );
     }
@@ -498,11 +869,78 @@ mod tests {
     }
 
     #[test]
+    fn light_parameters_are_read_like_pbrt() {
+        let white = f64::from(Curves::white().scale);
+        for (light, strength) in [
+            ("\"point\"", 1.),
+            ("\"point\" \"float scale\" 3", 3.),
+            (
+                "\"point\" \"float scale\" 3 \"float power\" 5",
+                15. / (4. * PI),
+            ),
+            // Cones of 60 and 90 degrees.
+            (
+                "\"spot\" \"float coneangle\" 90 \"float conedelta\" 1 \
+                 \"float conedeltaangle\" 30 \"float power\" 6",
+                6. / (2. * PI * 0.75),
+            ),
+            ("\"distant\" \"float illuminance\" 7", 7.),
+            ("\"infinite\" \"float illuminance\" 7", 7. / PI),
+        ] {
+            let scene = prepared(&format!("LightSource {light}\n"));
+            assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+            let actual = f64::from(scene.lights[0].gpu.radiance.scale) / white;
+            assert!((actual / strength - 1.).abs() < 1e-5, "{light}: {actual}");
+        }
+    }
+
+    #[test]
+    fn picks_follow_the_brightness() {
+        let distant = "LightSource \"distant\"\n";
+        let point = "LightSource \"point\" \"float scale\" 2\n";
+        let area = light("", QUAD);
+        let scene = prepared(&format!(
+            "{distant}{point}{distant}LightSource \"infinite\"\n{area}"
+        ));
+        let choices: Vec<_> = scene.lights.iter().map(|l| l.gpu.choice).collect();
+        // 16 for the quad and 8 for the point share the last third; the even
+        // sky is first and never picked.
+        for (actual, expected) in choices.iter().zip([0., 1. / 3., 1. / 9., 1. / 3.]) {
+            assert!((actual - expected).abs() < 1e-5, "{choices:?}");
+        }
+        assert_eq!((scene.skies, scene.light_triangles.len()), (1, 5));
+        assert!((only(&scene).area_pdf - 1. / 72.).abs() < 1e-6);
+        assert!(scene.uses().lights);
+        assert_eq!(prepared(distant).lights[0].gpu.choice, 1.);
+    }
+
+    #[test]
+    fn lights_without_strength_are_left_out() {
+        for (world, notes) in [
+            ("LightSource \"point\" \"float scale\" 0\n", 0),
+            ("LightSource \"point\" \"float scale\" -1\n", 0),
+            ("LightSource \"infinite\" \"rgb L\" [0 0 0]\n", 0),
+            ("Scale 0 0 0\nLightSource \"point\"\n", 0),
+            ("Scale 1 0 1\nLightSource \"point\"\n", 1),
+            ("LightSource \"spot\" \"point3 to\" [0 0 0]\n", 1),
+            ("LightSource \"projection\"\n", 1),
+            (
+                "LightSource \"infinite\" \"string filename\" \"gone.exr\"\n",
+                1,
+            ),
+        ] {
+            let scene = prepared(world);
+            assert!(scene.lights.is_empty(), "{world}");
+            assert_eq!(scene.notes.len(), notes, "{world}: {:?}", scene.notes);
+        }
+    }
+
+    #[test]
     fn a_faint_shape_uses_alpha() {
         let scene = prepared(&format!("{} \"float alpha\" .5\n", QUAD.trim_end()));
         let expected = Uses {
             alpha: true,
-            textures: false,
+            ..Uses::default()
         };
         assert_eq!(scene.uses(), expected);
     }
