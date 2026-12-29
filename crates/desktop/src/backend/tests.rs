@@ -1825,6 +1825,39 @@ fn project_search_returns_hits_with_the_lazy_reveal_path() {
     );
 }
 
+/// GPUI paints BGRA, whichever renderer drew the frame.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn red_shapes_are_red_in_lit_and_path_trace() {
+    let (_temp, host, reference) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 10\nWorldBegin\n\
+         LightSource \"infinite\"\nMaterial \"diffuse\" \"rgb reflectance\" [0.8 0.1 0.1]\n\
+         Shape \"sphere\"\n",
+    );
+    let core = host.handle();
+    let scene = request(&core, Method::ProjectGetState, json!({})).unwrap()["active_scene"].clone();
+    let key = project_preview_key(&reference, &scene);
+    let backend = Backend::start(core, None);
+    for mode in [DisplayMode::Lit, DisplayMode::PathTrace] {
+        backend.commands.send(Command::Mode(mode)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let traced = mode == DisplayMode::PathTrace;
+        let shown = loop {
+            assert!(std::time::Instant::now() < deadline, "no {mode:?} frame");
+            match backend.take_frame(&key) {
+                Some(update) if update.samples.is_some() == traced => break update.frame,
+                _ => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let sum = |channel: usize| -> u64 {
+            let pixels = shown.rgba.as_chunks::<4>().0.iter().zip(&shown.pick_ids);
+            let shape = pixels.filter(|(_, pick)| **pick != 0);
+            shape.map(|(pixel, _)| u64::from(pixel[channel])).sum()
+        };
+        assert!(sum(2) > 2 * sum(0), "{mode:?}: {} {}", sum(2), sum(0));
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn native_viewport_picks_nodes_rejects_old_frames_and_preserves_selection_after_edit() {

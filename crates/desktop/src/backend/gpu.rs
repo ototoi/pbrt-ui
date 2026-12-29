@@ -413,13 +413,10 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                                 let key = key.clone();
                                 let _ = results.send(GpuResult::TraceNotes { key, lines });
                             }
-                            let mut frame = traced.frame;
-                            // `finish_frame` takes the raster renderer's order.
-                            swap_bgra_to_rgba(&mut frame.rgba);
                             GpuResult::RenderedOk {
                                 id,
                                 key,
-                                frame: finish_frame(frame, &highlight, PreviewMode::Lit),
+                                frame: finish_frame(traced.frame, &highlight, PreviewMode::Lit),
                                 camera,
                                 samples: Some(traced.samples),
                             }
@@ -654,8 +651,8 @@ fn install(
     })
 }
 
-/// WGPU reads back BGRA while the image crate wants rgba; swap in place.
-pub(super) fn swap_bgra_to_rgba(rgba: &mut [u8]) {
+/// The renderers give RGBA, and GPUI paints BGRA.
+pub(super) fn swap_rgba_to_bgra(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -665,7 +662,7 @@ pub(super) fn swap_bgra_to_rgba(rgba: &mut [u8]) {
 /// frame the coordinator publishes paints as-is and the UI thread keeps
 /// none of the old per-frame conversion. The image is detached from the GPUI
 /// thread). The order matches the old serial pipeline exactly — the
-/// outline is painted on the BGRA readback, then the channels swap — so
+/// outline is painted on the RGBA readback, then the channels swap — so
 /// the on-screen outline color stays byte-identical to before.
 fn finish_frame(
     mut frame: PreviewFrame,
@@ -679,7 +676,7 @@ fn finish_frame(
         highlight,
         mode != PreviewMode::Lit,
     );
-    swap_bgra_to_rgba(&mut frame.rgba);
+    swap_rgba_to_bgra(&mut frame.rgba);
     frame
 }
 
@@ -698,9 +695,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swap_bgra_to_rgba_swaps_channels() {
+    fn swap_rgba_to_bgra_swaps_channels() {
         let mut rgba = [10u8, 11, 12, 255, 1, 2, 3, 255];
-        swap_bgra_to_rgba(&mut rgba);
+        swap_rgba_to_bgra(&mut rgba);
         assert_eq!(rgba, [12, 11, 10, 255, 3, 2, 1, 255]);
     }
 
