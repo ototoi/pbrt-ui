@@ -40,7 +40,8 @@ struct Draw {
     // 1 when the front is where `normal` points, else -1.
     side: f32,
     material: u32,
-    pad0: u32,
+    // The texture program that says how much of the shape is there, or 0.
+    alpha_program: u32,
 }
 @group(0) @binding(1) var scene: acceleration_structure;
 @group(0) @binding(2) var<storage, read> vertices: array<Vertex>;

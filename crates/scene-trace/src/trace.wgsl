@@ -61,8 +61,10 @@ const FLAG_EMISSIVE = 1u;
 const FLAG_TWO_SIDED = 2u;
 const FLAG_PER_TRIANGLE = 4u;
 const FLAG_INTERFACE = 8u;
+const FLAG_HIDDEN = 32u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
+const CUTS = 4u;
 const KIND_MIX = 4u;
 const DISPERSIVE = 1u;
 const REFLECTANCE = 2u;
@@ -171,20 +173,33 @@ fn leave(s: Surface, direction: vec3<f32>) -> vec3<f32> {
     return s.position + select(offset, -offset, dot(s.geometric, direction) < 0.0);
 }
 
+// Faster where no shape has an alpha.
+fn opaque_flag() -> u32 {
+    return select(RAY_FLAG_FORCE_OPAQUE, RAY_FLAG_NONE, (params.flags & CUTS) != 0u);
+}
+
 fn nearest(origin: vec3<f32>, direction: vec3<f32>) -> RayIntersection {
     let mask = select(MASK_PATH, MASK_ALL, (params.flags & INTERFACES_BLOCK) != 0u);
     var query: ray_query;
-    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.0, 1e30, origin, direction));
-    while rayQueryProceed(&query) {}
+    rayQueryInitialize(&query, scene, RayDesc(opaque_flag(), mask, 0.0, 1e30, origin, direction));
+    while rayQueryProceed(&query) {
+        if random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query);
 }
 
 fn blocked(origin: vec3<f32>, target_point: vec3<f32>) -> bool {
     var query: ray_query;
     let mask = select(MASK_SURFACE, MASK_BLOCKING, (params.flags & INTERFACES_BLOCK) != 0u);
-    let flags = RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
+    let flags = opaque_flag() | RAY_FLAG_TERMINATE_ON_FIRST_HIT;
     rayQueryInitialize(&query, scene, RayDesc(flags, mask, 0.0, 0.9999, origin, target_point - origin));
-    while rayQueryProceed(&query) {}
+    while rayQueryProceed(&query) {
+        if random().x < candidate_alpha(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
@@ -206,7 +221,9 @@ fn emitted(draw: u32, s: Surface, direction: vec3<f32>, wavelengths: vec4<f32>) 
         if s.area <= 0.0 { return Emitted(vec4(0.0), 0.0); }
         share = 1.0 / s.area;
     }
-    return Emitted(share * evaluate(draws[draw].radiance, wavelengths), share * draws[draw].area_pdf);
+    // pbrt dims the light, but not the density.
+    let radiance = share * alpha_at(draw, s.uv) * evaluate(draws[draw].radiance, wavelengths);
+    return Emitted(radiance, share * draws[draw].area_pdf);
 }
 
 // The power heuristic's weight for a sample of density `a`, given `b / a`.
@@ -236,8 +253,10 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
     let light_pdf = light_out.area_pdf * distance2 / light_cosine;
     if !(light_pdf > 0.0) || all(light_out.radiance == vec4(0.0)) { return vec4(0.0); }
     if blocked(leave(s, direction), leave(point, -direction)) { return vec4(0.0); }
-    return scattered.f * abs(wi.z) * light_out.radiance / light_pdf
-        * power_heuristic(scattered.pdf / light_pdf);
+    let unweighted = scattered.f * abs(wi.z) * light_out.radiance / light_pdf;
+    // No other ray can find a hidden light.
+    if (draws[light.draw].flags & FLAG_HIDDEN) != 0u { return unweighted; }
+    return unweighted * power_heuristic(scattered.pdf / light_pdf);
 }
 
 // Columns: tangent, bitangent and the shading normal.

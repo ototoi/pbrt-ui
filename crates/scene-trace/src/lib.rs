@@ -17,7 +17,7 @@ use device::Gpu;
 use images::ImageLimits;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
-use scene::{Capacity, Draw, Vertex};
+use scene::{Alpha, Capacity, Draw, Vertex};
 use settings::{Filter, Settings};
 use spectra::Spectrum;
 use std::collections::BTreeMap;
@@ -93,7 +93,7 @@ struct GpuDraw {
     area_pdf: f32,
     side: f32,
     material: u32,
-    pad: u32,
+    alpha_program: u32,
 }
 
 /// `Params` in trace.wgsl.
@@ -136,6 +136,8 @@ struct Scene {
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
     settings: Settings,
+    /// Some shape has an alpha.
+    cuts: bool,
     light_triangles: wgpu::Buffer,
     lights: u32,
     curves: wgpu::Buffer,
@@ -251,12 +253,16 @@ impl TraceRenderer {
                         | flag(2, emission.is_some_and(|e| e.two_sided))
                         | flag(4, emission.is_some_and(|e| e.per_triangle))
                         | flag(8, draw.interface)
-                        | flag(16, mesh.has_uv),
+                        | flag(16, mesh.has_uv)
+                        | flag(32, draw.alpha == Alpha::Hidden),
                     radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
                     area_pdf: emission.map_or(0., |e| e.area_pdf),
                     side: draw.side,
                     material: draw.material,
-                    pad: 0,
+                    alpha_program: match draw.alpha {
+                        Alpha::Program(program) => program,
+                        _ => 0,
+                    },
                 }
             })
             .collect();
@@ -299,6 +305,10 @@ impl TraceRenderer {
                 filter_cdf: storage(gpu, "filter", &filter_cdf, wgpu::BufferUsages::STORAGE)?,
                 textures,
                 blases,
+                cuts: prepared
+                    .draws
+                    .iter()
+                    .any(|draw| matches!(draw.alpha, Alpha::Program(_))),
                 draws: prepared.draws,
                 notes: prepared.notes,
                 settings,
@@ -365,8 +375,10 @@ impl TraceRenderer {
             filter_steps,
             imaging_ratio: settings.imaging_ratio,
             max_component: settings.max_component,
-            // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
-            flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
+            // `INTERFACES_BLOCK`, `REGULARIZE` and `CUTS` in trace.wgsl.
+            flags: u32::from(settings.interfaces_block)
+                | u32::from(settings.regularize) << 1
+                | u32::from(scene.cuts) << 2,
             pad: 0,
         };
         gpu.checked(|| {

@@ -112,6 +112,19 @@ fn texture_float(program: u32, uv: vec2<f32>) -> f32 {
     return texture_value(program, uv).x;
 }
 
+// How much of the shape is there, from 0 to 1.
+fn alpha_at(draw: u32, uv: vec2<f32>) -> f32 {
+    let program = draws[draw].alpha_program;
+    if program == 0u { return 1.0; }
+    return clamp(texture_float(program, uv), 0.0, 1.0);
+}
+
+fn candidate_alpha(hit: RayIntersection) -> f32 {
+    let draw = hit.instance_custom_data;
+    let v = corners(draw, hit.primitive_index);
+    return alpha_at(draw, texture_point(draw, v, barycentric_weights(hit.barycentrics)));
+}
+
 // See `coefficients` in spectra.rs; the components must not all be equal.
 fn rgb_coefficients(rgb: vec3<f32>) -> vec3<f32> {
     var largest = 2u;

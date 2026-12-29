@@ -2,6 +2,7 @@
 use crate::images::{self, Images, Use};
 use crate::lights::is_true;
 use crate::materials::declared_color;
+use crate::scene::Alpha;
 use crate::spectra::{Curves, Spectrum};
 use protocol::geometry::{PreviewParameter, TextureRecord};
 use std::collections::BTreeMap;
@@ -133,6 +134,22 @@ impl<'a> Textures<'a> {
         Ok(match ops[..] {
             [op] if op.kind == OP_FLOAT => Float::Constant(op.value),
             _ => Float::Program(self.program(ops)),
+        })
+    }
+
+    /// How much of a shape is there.
+    pub(crate) fn alpha(
+        &mut self,
+        parameter: &PreviewParameter,
+        curves: &mut Curves,
+    ) -> Result<Alpha, String> {
+        Ok(match self.float(parameter, curves)? {
+            Float::Constant(value) if value >= 1. => Alpha::Opaque,
+            Float::Constant(value) if value > 0. => {
+                Alpha::Program(self.program(vec![Op::float(value)]))
+            }
+            Float::Constant(_) => Alpha::Hidden,
+            Float::Program(program) => Alpha::Program(program),
         })
     }
 

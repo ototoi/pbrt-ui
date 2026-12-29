@@ -15,8 +15,13 @@ const MASK_INTERFACE = 2u;
 // The eye is the origin; every placement is relative to it.
 fn nearest(direction: vec3<f32>, mask: u32) -> RayIntersection {
     var query: ray_query;
-    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.0, 1e30, vec3(0.0), direction));
-    while rayQueryProceed(&query) {}
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, mask, 0.0, 1e30, vec3(0.0), direction));
+    while rayQueryProceed(&query) {
+        // As the Lit view cuts it.
+        if candidate_alpha(rayQueryGetCandidateIntersection(&query)) >= 0.5 {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query);
 }
 

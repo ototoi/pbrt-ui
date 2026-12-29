@@ -31,6 +31,14 @@ fn save_pictures(directory: &std::path::Path) {
     let flat = vec![32768u16, 32768, 65535];
     let flat = image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(1, 1, flat).unwrap();
     flat.save(directory.join("flat.png")).unwrap();
+    let cut = image::RgbaImage::from_fn(2, 2, |x, y| {
+        image::Rgba([255, 0, 0, [[255, 64], [128, 0]][y as usize][x as usize]])
+    });
+    cut.save(directory.join("cut.png")).unwrap();
+    let half = image::GrayImage::from_pixel(1, 1, image::Luma([128]));
+    half.save(directory.join("half.png")).unwrap();
+    let stripes = image::GrayImage::from_fn(16, 1, |x, _| image::Luma([255 * (x / 4 % 2) as u8]));
+    stripes.save(directory.join("stripes.png")).unwrap();
     image::RgbImage::from_fn(16, 16, |x, y| image::Rgb(corner(x / 8, y / 8)))
         .save(directory.join("quad.png"))
         .unwrap();
@@ -357,10 +365,14 @@ const BLACK: &str = "Material \"diffuse\" \"rgb reflectance\" [0 0 0]\n";
 /// `shape` between two large lights, seen from the front. The expected values
 /// of the tests that use it were rendered with pbrt-r4 4.7.0.
 fn pane(material: &str, shape: &str) -> [f64; 3] {
+    pane_with(material, shape, 1024)
+}
+
+fn pane_with(material: &str, shape: &str, samples: u32) -> [f64; 3] {
     let world = format!(
         "AttributeBegin\n{BLACK}{GLOWING}Scale 50 50 1\nTranslate 0 0 9\n{QUAD}Translate 0 0 -18\n{QUAD}AttributeEnd\n{material}\n{shape}"
     );
-    average(&depth(3), &world, &front(), 1024)
+    average(&depth(3), &world, &front(), samples)
 }
 
 fn assert_color(actual: [f64; 3], expected: [f64; 3], what: &str) {
@@ -654,4 +666,112 @@ fn a_flat_normal_map_changes_nothing() {
             assert!((a / b - 1.).abs() < 0.005, "{transform} {shape}");
         }
     }
+}
+
+/// A black pane with `alpha`. The expected values of these tests were rendered
+/// with pbrt-r4 4.7.0.
+fn holes(texture: &str, alpha: &str) -> [f64; 3] {
+    let shape = format!("{} {alpha}\n", PICTURE.trim_end());
+    pane(&format!("{texture}{BLACK}"), &shape)
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn alpha_lets_light_through() {
+    assert_color(holes("", "\"float alpha\" .3"), [0.6996; 3], "number");
+    let linear = "\"string encoding\" \"linear\"";
+    for (file, options, expected) in [
+        ("half.png", linear, 0.4981),
+        ("quad.png", linear, 0.4989),
+        ("cut.png", linear, 0.5616),
+        ("cut.png", "", 0.6829),
+    ] {
+        let texture = image_texture("a", "float", file, options);
+        let actual = holes(&texture, "\"texture alpha\" \"a\"");
+        assert_color(actual, [expected; 3], &format!("{file} {options}"));
+    }
+}
+
+/// What a square light with `alpha` gives: seen itself, and on a grey floor
+/// below it with `between` in front of it.
+fn faint_light(alpha: &str) -> f64 {
+    let world = format!("{BLACK}{GLOWING}{} {alpha}\n", PICTURE.trim_end());
+    average(&depth(3), &world, &front(), 4096)[1]
+}
+
+fn lit_floor(between: &str, alpha: &str) -> f64 {
+    let world = format!(
+        "AttributeBegin\nMaterial \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\nScale 20 20 1\n{QUAD}AttributeEnd\n\
+         {between}Translate 0 0 1\n{BLACK}{GLOWING}{} {alpha}\n",
+        PICTURE.trim_end()
+    );
+    let mut camera = camera([3., 0., 0.4], [0.; 3], 0.2);
+    camera.up = [0., 0., 1.];
+    average(&depth(1), &world, &camera, 4096)[1]
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn alpha_dims_a_light_twice() {
+    assert_grey([faint_light("\"float alpha\" .5"); 3], 0.2510, 0.01, "seen");
+}
+
+/// pbrt dims rays that sample the light once and rays that find it twice, so
+/// the result depends on how the two are weighted. This is the integral for
+/// picking points by area and the power heuristic. pbrt-r4 picks directions
+/// and uses the balance heuristic, which gives 0.1135.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn alpha_dims_what_a_light_gives() {
+    assert_grey([lit_floor("", ""); 3], 0.2770, 0.01, "opaque");
+    let half = lit_floor("", "\"float alpha\" .5");
+    assert_grey([half; 3], 0.1166, 0.01, "half");
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_hidden_light_still_shines() {
+    assert_eq!(faint_light("\"float alpha\" 0"), 0.);
+    let zero = "Texture \"z\" \"float\" \"constant\" \"float value\" 0\n";
+    for (texture, alpha) in [("", "\"float alpha\" 0"), (zero, "\"texture alpha\" \"z\"")] {
+        assert_grey([lit_floor(texture, alpha); 3], 0.2770, 0.01, alpha);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn alpha_thins_the_shadow() {
+    let between = format!(
+        "AttributeBegin\nTranslate 0 0 .5\nScale 20 20 1\n{BLACK}{} \"float alpha\" .4\nAttributeEnd\n",
+        PICTURE.trim_end()
+    );
+    assert_grey([lit_floor(&between, ""); 3], 0.1661, 0.01, "shadow");
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_texture_of_zeros_and_ones_is_exact() {
+    let texture = image_texture("a", "float", "stripes.png", "");
+    let world = format!(
+        "{texture}AttributeBegin\n{BLACK}{GLOWING}Scale 50 50 1\nTranslate 0 0 -9\n{QUAD}AttributeEnd\n\
+         {BLACK}{} \"texture alpha\" \"a\"\n",
+        PICTURE.trim_end()
+    );
+    // The middles of the four stripes; the last one is white, so opaque.
+    for (x, expected) in [(0.75, 0.), (0.25, 1.), (-0.25, 0.), (-0.75, 1.)] {
+        let camera = camera([x, 0., 5.], [x, 0., 0.], 0.1);
+        let mean = average("PixelFilter \"box\"", &world, &camera, 1024);
+        assert_grey(mean, expected, 0.005, &format!("at {x}"));
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn many_leaves_let_the_light_through() {
+    let leaf = format!(
+        "{} \"float alpha\" .1\nTranslate 0 0 -.02\n",
+        PICTURE.trim_end()
+    );
+    let actual = pane_with(BLACK, &leaf.repeat(40), 8192);
+    assert_grey(actual, 0.9f64.powi(40), 0.02, "leaves");
 }

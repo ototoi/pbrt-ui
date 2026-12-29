@@ -474,3 +474,33 @@ fn the_albedo_shows_the_image() {
     }
     assert!(compared > 300, "{compared}");
 }
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn holes_are_not_picked() {
+    let directory = tempfile::tempdir().unwrap();
+    // The left half of the picture is a hole.
+    image::GrayImage::from_fn(8, 8, |x, _| image::Luma([if x < 4 { 0 } else { 255 }]))
+        .save(directory.path().join("a.png"))
+        .unwrap();
+    let path = directory.path().join("scene.pbrt");
+    let cut = PICTURE.trim_end();
+    let world = format!(
+        "WorldBegin\nTexture \"a\" \"float\" \"imagemap\" \"string filename\" \"a.png\"\n\
+         {cut} \"texture alpha\" \"a\"\nTranslate 0 0 -1\n{cut}\nTranslate 0 0 2\n\
+         AreaLightSource \"diffuse\"\n{cut} \"float alpha\" 0\n"
+    );
+    std::fs::write(&path, world).unwrap();
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let camera = camera_at([0., 0., 5.], [0.; 3]);
+    renderer.set_view(&camera, [SIZE, SIZE]).unwrap();
+    let ids: Vec<_> = scene.manifest.draws.iter().map(|d| d.pick_id).collect();
+    for kind in [FrameKind::Normal, FrameKind::Albedo] {
+        let frame = renderer.frame(kind).unwrap();
+        // u grows to the left, so the hole is on the right.
+        assert_eq!(pixel(&frame, 24, 32).1, ids[0], "{kind:?}");
+        assert_eq!(pixel(&frame, 40, 32).1, ids[1], "{kind:?}");
+    }
+}

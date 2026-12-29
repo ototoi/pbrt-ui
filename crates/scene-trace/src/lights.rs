@@ -205,7 +205,7 @@ pub(crate) fn alias_table(weights: &[f64]) -> Vec<(f32, u32)> {
 mod tests {
     use super::*;
     use crate::scene::tests::ROOM;
-    use crate::scene::{Capacity, prepare};
+    use crate::scene::{Alpha, Capacity, prepare};
 
     const QUAD: &str = "Shape \"trianglemesh\" \"point3 P\" [-2 -2 0 2 -2 0 2 2 0 -2 2 0] \"integer indices\" [0 1 2 0 2 3]\n";
 
@@ -473,5 +473,37 @@ mod tests {
         assert_eq!((scene.draws.len(), scene.light_triangles.len()), (2, 2));
         assert!(scene.draws[1].emission.is_none());
         assert_eq!(scene.notes[0].pick_id, Some(scene.draws[1].pick_id));
+    }
+
+    #[test]
+    fn a_hidden_light_is_kept() {
+        let texture = "Texture \"z\" \"float\" \"scale\" \"float tex\" 0 \"float scale\" 3\n";
+        let quad = QUAD.trim_end();
+        for (alpha, expected) in [
+            ("\"float alpha\" 0", Alpha::Hidden),
+            ("\"float alpha\" -1", Alpha::Hidden),
+            ("\"texture alpha\" \"z\"", Alpha::Hidden),
+            ("\"float alpha\" 1", Alpha::Opaque),
+            ("\"float alpha\" 2", Alpha::Opaque),
+        ] {
+            let scene = prepared(&format!(
+                "{texture}{}",
+                light("", &format!("{quad} {alpha}\n"))
+            ));
+            assert_eq!(scene.draws[0].alpha, expected, "{alpha}");
+            assert_eq!(scene.light_triangles.len(), 2, "{alpha}");
+            assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_alpha_is_opaque_and_noted_once() {
+        let shape = format!("{} \"texture alpha\" \"missing\"\n", QUAD.trim_end());
+        let scene = prepared(&shape.repeat(2));
+        assert!(scene.draws.iter().all(|d| d.alpha == Alpha::Opaque));
+        let [note] = &scene.notes[..] else {
+            panic!("{:?}", scene.notes)
+        };
+        assert!(note.message.contains("alpha") && note.message.contains("missing"));
     }
 }
