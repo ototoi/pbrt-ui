@@ -94,6 +94,7 @@ impl Fixture {
             mesh_keys: Default::default(),
             appearance_key: String::new(),
             structure_key: String::new(),
+            diagnostics: Vec::new(),
             deforms: false,
             placements: Default::default(),
         }

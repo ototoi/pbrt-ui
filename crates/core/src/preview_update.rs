@@ -501,11 +501,13 @@ impl CoreState {
                         snapshot,
                         geometry_cache,
                         stored_blobs,
-                        base: self
-                            .projects
-                            .prepared_preview
-                            .as_ref()
-                            .map(|prepared| prepared.base.clone()),
+                        shown: self.projects.prepared_preview.as_ref().map(|prepared| {
+                            crate::preview_patch::Shown {
+                                snapshot: prepared.snapshot.clone(),
+                                resources: prepared.resources.clone(),
+                                base: prepared.base.clone(),
+                            }
+                        }),
                     },
                 },
             ));
@@ -602,6 +604,7 @@ impl CoreState {
                 mesh_keys,
                 appearance_key,
                 structure_key,
+                diagnostics: preview.diagnostics,
                 deforms: !skins.is_empty() || !base_world.is_empty(),
                 placements: Default::default(),
             }),
