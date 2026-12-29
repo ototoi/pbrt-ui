@@ -29,6 +29,8 @@ pub struct ProjectSnapshot {
     /// The document's reference index, built on first use and shared by
     /// clones: a snapshot never changes.
     pub(crate) references: Arc<std::sync::OnceLock<Arc<ReferenceIndex>>>,
+    /// The scene's evaluation, shared in the same way.
+    pub(crate) evaluated: Arc<std::sync::OnceLock<Arc<EvaluatedScene>>>,
 }
 impl ProjectSnapshot {
     /// The document's reference index, built once per snapshot.
@@ -36,6 +38,14 @@ impl ProjectSnapshot {
         self.references
             .get_or_init(|| Arc::new(self.document.reference_index()))
             .clone()
+    }
+    /// The scene's evaluation, built once per snapshot.
+    pub fn evaluated(&self) -> Result<Arc<EvaluatedScene>> {
+        if let Some(evaluated) = self.evaluated.get() {
+            return Ok(evaluated.clone());
+        }
+        let evaluated = Arc::new(crate::evaluate(&self.scene_view()?)?);
+        Ok(self.evaluated.get_or_init(|| evaluated).clone())
     }
     pub fn document(&self) -> &ProjectDocument {
         &self.document
@@ -58,6 +68,11 @@ impl ProjectSnapshot {
             scene: Some(scene),
             payloads: self.payloads.clone(),
             references: self.references.clone(),
+            evaluated: if self.scene == Some(scene) {
+                self.evaluated.clone()
+            } else {
+                Default::default()
+            },
         })
     }
 
@@ -98,6 +113,7 @@ impl ProjectSnapshot {
             scene: self.scene,
             payloads: self.payloads.clone(),
             references: Default::default(),
+            evaluated: Default::default(),
         })
     }
 
@@ -110,6 +126,7 @@ impl ProjectSnapshot {
             scene: self.scene,
             payloads: self.payloads.clone(),
             references: Default::default(),
+            evaluated: Default::default(),
         }
     }
 
@@ -540,7 +557,16 @@ pub struct ProjectSession {
     /// check the working document through `ReferenceIndex::build` directly
     /// and never read this.
     reference_cache: std::cell::RefCell<Option<(u64, Arc<crate::ReferenceIndex>)>>,
+    evaluated: std::cell::RefCell<EvaluatedCache>,
 }
+
+/// The last evaluated scene. The document is held weakly, so an edit frees
+/// the old one and a reused address cannot match.
+type EvaluatedCache = Option<(
+    std::sync::Weak<ProjectDocument>,
+    SceneId,
+    Arc<EvaluatedScene>,
+)>;
 
 type StagedAsset = (Arc<PayloadLease>, Option<SourceStamp>);
 
@@ -640,6 +666,7 @@ impl ProjectSession {
             io_leases: Default::default(),
             history: History::default(),
             reference_cache: Default::default(),
+            evaluated: Default::default(),
         }
     }
     pub fn from_saved_snapshot(snapshot: ProjectSnapshot) -> Result<Self> {
@@ -667,6 +694,7 @@ impl ProjectSession {
             io_leases: Default::default(),
             history: History::default(),
             reference_cache: Default::default(),
+            evaluated: Default::default(),
         })
     }
     pub(crate) fn loaded(document: ProjectDocument, revision: u64) -> Result<Self> {
@@ -695,6 +723,7 @@ impl ProjectSession {
             io_leases: Default::default(),
             history: History::default(),
             reference_cache: Default::default(),
+            evaluated: Default::default(),
         })
     }
     /// install the grounds deleted assets stage
@@ -1063,10 +1092,88 @@ impl ProjectSession {
             scene: self.active_scene,
             payloads: payloads.into_values().collect(),
             references: Arc::new(references),
+            evaluated: Arc::new(
+                self.cached_evaluation()
+                    .map(std::sync::OnceLock::from)
+                    .unwrap_or_default(),
+            ),
         }
     }
     pub fn document(&self) -> &ProjectDocument {
         &self.document
+    }
+    /// The active scene's evaluation, kept until the document or the active
+    /// scene changes. An edit leaves the one it was checked with.
+    pub fn evaluated(&self) -> Result<Arc<EvaluatedScene>> {
+        if let Some(evaluated) = self.cached_evaluation() {
+            return Ok(evaluated);
+        }
+        let view = self.document.scene_view(self.active_scene)?;
+        let evaluated = Arc::new(crate::evaluate(&view)?);
+        *self.evaluated.borrow_mut() = Some((
+            Arc::downgrade(&self.document),
+            view.scene.id,
+            evaluated.clone(),
+        ));
+        Ok(evaluated)
+    }
+    fn cached_evaluation(&self) -> Option<Arc<EvaluatedScene>> {
+        let cache = self.evaluated.borrow();
+        let (document, scene, evaluated) = cache.as_ref()?;
+        (std::ptr::eq(document.as_ptr(), Arc::as_ptr(&self.document))
+            && Some(*scene) == self.active_scene)
+            .then(|| evaluated.clone())
+    }
+    /// Validate a changed document and every scene's evaluation; answers the
+    /// active scene's.
+    fn check_document(&self, document: &ProjectDocument) -> Result<Option<EvaluatedScene>> {
+        document.validate()?;
+        let mut active = None;
+        for scene in document.scenes.values() {
+            let view = document.scene_view(scene.id)?;
+            let evaluated = crate::evaluator::evaluate_validated(&view)?;
+            if self.active_scene == Some(scene.id) {
+                active = Some(evaluated);
+            }
+        }
+        Ok(active)
+    }
+    /// Install a changed document that `check_document` accepted.
+    fn install(&mut self, document: ProjectDocument, next: u64, active: Option<EvaluatedScene>) {
+        self.document = Arc::new(document);
+        self.repair_active_scene();
+        self.revision = next;
+        self.current_content = Default::default();
+        *self.evaluated.get_mut() = self
+            .active_scene
+            .zip(active)
+            .map(|(scene, active)| (Arc::downgrade(&self.document), scene, Arc::new(active)));
+    }
+    /// Commit the one edit transaction that `trial`, a `trial_copy` of this
+    /// session, has applied, instead of applying it a second time. Answers
+    /// false and changes nothing when it has to be applied here: it touched
+    /// assets, whose bytes this session stages, or is not a single one.
+    pub fn adopt_trial(&mut self, trial: &mut Self) -> bool {
+        if Arc::ptr_eq(&self.document, &trial.document) {
+            return true;
+        }
+        if Some(trial.revision) != self.revision.checked_add(1)
+            || trial.document.id != self.document.id
+            || !trial
+                .history
+                .undo_peek()
+                .is_some_and(|entry| entry.payloads.is_empty() && entry.delta.assets.is_empty())
+        {
+            return false;
+        }
+        self.document = trial.document.clone();
+        self.active_scene = trial.active_scene;
+        self.revision = trial.revision;
+        self.current_content = Default::default();
+        *self.evaluated.get_mut() = trial.evaluated.take();
+        self.reconcile_live_payloads(&[]);
+        self.history.record(trial.history.shift_to_redo());
+        true
     }
     /// The document's reference index, built once per revision. The
     /// cache keys on the revision counter: reference-relevant fields only
@@ -5716,10 +5823,7 @@ impl ProjectSession {
         document.default_scene = document
             .default_scene
             .filter(|id| document.scenes.contains_key(id));
-        document.validate()?;
-        for scene in document.scenes.values() {
-            crate::evaluate(&document.scene_view(scene.id)?)?;
-        }
+        let evaluated = self.check_document(&document)?;
         let delta = Delta {
             nodes: node_ids
                 .iter()
@@ -5794,10 +5898,7 @@ impl ProjectSession {
             .map(|(_, node)| node.id)
             .collect::<Vec<_>>();
         let created_items = created_items.clone();
-        self.document = Arc::new(document);
-        self.repair_active_scene();
-        self.revision = next;
-        self.current_content = Default::default();
+        self.install(document, next, evaluated);
         self.reconcile_live_payloads(&staged_payloads);
         self.history.record(HistoryEntry::new(
             OperationLabel::of_edits(edits),
@@ -5814,7 +5915,11 @@ impl ProjectSession {
         })
     }
 
-    fn restore(&self, delta: &Delta, forward: bool) -> Result<(ProjectDocument, u64)> {
+    fn restore(
+        &self,
+        delta: &Delta,
+        forward: bool,
+    ) -> Result<(ProjectDocument, u64, Option<EvaluatedScene>)> {
         let mut document = (*self.document).clone();
         for (location, id, before, after) in &delta.nodes {
             let owner = match location {
@@ -5938,15 +6043,13 @@ impl ProjectSession {
         document.default_scene = document
             .default_scene
             .filter(|id| document.scenes.contains_key(id));
-        document.validate()?;
-        for scene in document.scenes.values() {
-            crate::evaluate(&document.scene_view(scene.id)?)?;
-        }
+        let evaluated = self.check_document(&document)?;
         Ok((
             document,
             self.revision
                 .checked_add(1)
                 .ok_or_else(|| invalid("project revision overflow"))?,
+            evaluated,
         ))
     }
     pub fn undo(&mut self, expected: &Revision) -> Result<ChangeSet> {
@@ -5956,13 +6059,10 @@ impl ProjectSession {
             .undo_peek()
             .cloned()
             .ok_or_else(|| invalid("nothing to undo"))?;
-        let (document, next) = self.restore(&entry.delta, false)?;
+        let (document, next, evaluated) = self.restore(&entry.delta, false)?;
         let result = changes(&entry.delta, next, false);
         self.history.shift_to_redo();
-        self.document = Arc::new(document);
-        self.repair_active_scene();
-        self.revision = next;
-        self.current_content = Default::default();
+        self.install(document, next, evaluated);
         self.reconcile_live_payloads(&entry.payloads);
         Ok(result)
     }
@@ -5973,13 +6073,10 @@ impl ProjectSession {
             .redo_peek()
             .cloned()
             .ok_or_else(|| invalid("nothing to redo"))?;
-        let (document, next) = self.restore(&entry.delta, true)?;
+        let (document, next, evaluated) = self.restore(&entry.delta, true)?;
         let result = changes(&entry.delta, next, true);
         self.history.shift_to_undo();
-        self.document = Arc::new(document);
-        self.repair_active_scene();
-        self.revision = next;
-        self.current_content = Default::default();
+        self.install(document, next, evaluated);
         self.reconcile_live_payloads(&entry.payloads);
         Ok(result)
     }

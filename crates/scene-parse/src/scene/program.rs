@@ -263,37 +263,8 @@ pub(super) fn analyze(
         if let Some([eye, target, up]) = record.look_at {
             record.look_at = Some([eye, target, world_up(sub3(target, eye), up)]);
         }
-        // Choose a target on the camera's forward ray at the scene's depth.
-        // This preserves the parsed pose while giving navigation/clipping a
-        // useful distance even for matrix-only camera declarations. The
-        // depth is that of the scene's center, not its size: a huge floor
-        // must not push the pivot far past what the camera looks at.
-        if let (Some([eye, target, up]), Some(bounds)) = (record.look_at, scene_bounds.as_ref()) {
-            let forward = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
-            let length = forward.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if length > 0. && length.is_finite() {
-                let forward = forward.map(|v| v / length);
-                let center = bounds.center();
-                let depth = (0..3)
-                    .map(|i| (center[i] - eye[i]) * forward[i])
-                    .sum::<f64>();
-                // Behind or at the eye: fall back to the scene's size.
-                let distance = if depth > bounds.half_diagonal() * 1e-3 {
-                    depth
-                } else {
-                    bounds.half_diagonal()
-                }
-                .max(1e-3);
-                record.look_at = Some([
-                    eye,
-                    [
-                        eye[0] + forward[0] * distance,
-                        eye[1] + forward[1] * distance,
-                        eye[2] + forward[2] * distance,
-                    ],
-                    up,
-                ]);
-            }
+        if let Some(bounds) = &scene_bounds {
+            aim_camera(record, bounds);
         }
     }
     manifest.film = film;
@@ -315,6 +286,41 @@ pub(super) fn analyze(
         appearance_keys,
         structure_key,
     })
+}
+
+/// Choose a target on the camera's forward ray at the scene's depth.
+/// This preserves the parsed pose while giving navigation/clipping a
+/// useful distance even for matrix-only camera declarations. The
+/// depth is that of the scene's center, not its size: a huge floor
+/// must not push the pivot far past what the camera looks at.
+pub fn aim_camera(record: &mut protocol::geometry::CameraRecord, bounds: &protocol::Bounds) {
+    if let Some([eye, target, up]) = record.look_at {
+        let forward = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+        let length = forward.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if length > 0. && length.is_finite() {
+            let forward = forward.map(|v| v / length);
+            let center = bounds.center();
+            let depth = (0..3)
+                .map(|i| (center[i] - eye[i]) * forward[i])
+                .sum::<f64>();
+            // Behind or at the eye: fall back to the scene's size.
+            let distance = if depth > bounds.half_diagonal() * 1e-3 {
+                depth
+            } else {
+                bounds.half_diagonal()
+            }
+            .max(1e-3);
+            record.look_at = Some([
+                eye,
+                [
+                    eye[0] + forward[0] * distance,
+                    eye[1] + forward[1] * distance,
+                    eye[2] + forward[2] * distance,
+                ],
+                up,
+            ]);
+        }
+    }
 }
 
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

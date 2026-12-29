@@ -230,13 +230,9 @@ pub(super) fn parents(view: &SceneView) -> BTreeMap<NodeId, NodeId> {
     parents
 }
 
-fn evaluated(view: &SceneView) -> Result<EvaluatedScene, ErrorPayload> {
-    project::evaluate(view).map_err(|error| invalid(error.to_string()))
-}
-
 pub(super) struct Components<'a> {
     view: SceneView<'a>,
-    evaluated: EvaluatedScene,
+    evaluated: Arc<EvaluatedScene>,
     parents: BTreeMap<NodeId, NodeId>,
     /// Where `Assets/` lives on disk: plymesh statistics read the PLY
     /// header. None leaves them null.
@@ -244,9 +240,12 @@ pub(super) struct Components<'a> {
 }
 
 impl<'a> Components<'a> {
-    pub(super) fn new(view: SceneView<'a>) -> Result<Self, ErrorPayload> {
+    pub(super) fn new(active: &ActiveProject, view: SceneView<'a>) -> Result<Self, ErrorPayload> {
         Ok(Self {
-            evaluated: evaluated(&view)?,
+            evaluated: active
+                .session
+                .evaluated()
+                .map_err(|error| invalid(error.to_string()))?,
             parents: parents(&view),
             view,
             asset_root: None,

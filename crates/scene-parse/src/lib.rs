@@ -38,7 +38,8 @@ pub use export::{
 };
 pub use params::{Directive, Parameter, Params, Value};
 pub use scene::program::{
-    PREVIEW_PATH, PreviewProgram, ResolvedPreview, preview_from_program, resolve_preview,
+    PREVIEW_PATH, PreviewProgram, ResolvedPreview, aim_camera, preview_from_program,
+    resolve_preview,
 };
 pub use scene::{
     CachedGeometry, GeometryCache, GeometryCacheStats, ParseOptions, PreviewGeometry, parse_scene,
