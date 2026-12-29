@@ -32,11 +32,12 @@ const PRIMARY_WGSL: &str = concat!(
 #[cfg(test)]
 const TEXTURE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("texture.wgsl"));
 #[cfg(test)]
-const BSDF_WGSL: &str = include_str!("bsdf.wgsl");
+const BSDF_WGSL: &str = concat!(include_str!("bsdf.wgsl"), include_str!("coat.wgsl"));
 const TRACE_WGSL: &str = concat!(
     include_str!("common.wgsl"),
     include_str!("texture.wgsl"),
     include_str!("bsdf.wgsl"),
+    include_str!("coat.wgsl"),
     include_str!("light.wgsl"),
     include_str!("trace.wgsl")
 );
@@ -243,6 +244,7 @@ impl TraceRenderer {
                 ("USES_ALPHA", f64::from(uses.alpha)),
                 ("USES_TEXTURES", f64::from(uses.textures)),
                 ("USES_LIGHTS", f64::from(uses.lights)),
+                ("USES_COATS", f64::from(uses.coats)),
             ];
             let layout = Some(&self.trace_layout);
             let label = "scene-trace-paths";

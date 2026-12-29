@@ -7,6 +7,7 @@ const DIFFUSE: u32 = 0;
 const CONDUCTOR: u32 = 1;
 const DIELECTRIC: u32 = 2;
 const THIN: u32 = 3;
+const COATED: u32 = 5;
 
 const MAIN: &str = r#"
 struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, pad: f32 }
@@ -32,23 +33,29 @@ fn next() -> vec3<f32> {
     v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
     return vec3<f32>(v.xyz >> vec3(8u)) / 16777216.0;
 }
+fn random() -> vec4<f32> { return vec4(next(), next().x); }
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     state = vec4(id.xy, 7u, 0u);
     let c = test_case;
-    let b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b));
+    var b = Bsdf(c.kind, c.eta, c.alpha, vec4(c.a), vec4(c.b));
+    if USES_COATS { b.b.y = 10.0; }
     let sine = sqrt(1.0 - c.cosine * c.cosine);
     let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
     var out: Sums;
     for (var i = 0u; i < 1024u; i += 1u) {
-        let s = bsdf_sample(b, wo, next());
+        var s: BsdfSample;
+        if USES_COATS { s = coat_sample(b, wo, next()); } else { s = bsdf_sample(b, wo, next()); }
         if s.pdf > 0.0 {
             out.samples += 1.0;
             let weight = s.f.x * abs(s.wi.z) / s.pdf;
             out.albedo += weight;
             if s.wi.z * wo.z > 0.0 { out.reflected += 1.0; }
             else { out.eta = s.eta; out.bend = length(s.wi + wo); }
+            if USES_COATS {
+                continue;
+            }
             let again = bsdf_evaluate(b, wo, s.wi);
             if s.specular != bsdf_is_specular(b)
                 || (!s.specular && (abs(again.pdf - s.pdf) > 0.01 * s.pdf || abs(again.f.x - s.f.x) > 0.01 * s.f.x))
@@ -56,11 +63,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 out.wrong += 1.0;
             }
         }
+    }
+    for (var i = 0u; i < 1024u; i += 1u) {
         let u = next();
         let z = 2.0 * u.x - 1.0;
         let angle = 6.2831853 * u.y;
         let wi = vec3(sqrt(1.0 - z * z) * vec2(cos(angle), sin(angle)), z);
-        let value = bsdf_evaluate(b, wo, wi);
+        var value: BsdfValue;
+        if USES_COATS { value = BsdfValue(coat_value(b, wo, wi), coat_pdf(b, wo, wi), 1.0); }
+        else { value = bsdf_evaluate(b, wo, wi); }
         out.density += value.pdf * 12.566371;
         out.integral += value.f.x * abs(z) * 12.566371;
     }
@@ -145,10 +156,17 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
     }
 }
 
-fn setup() -> (Gpu, wgpu::ComputePipeline) {
+fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
     let gpu = Gpu::new().unwrap();
     let source = format!("{}{MAIN}", crate::BSDF_WGSL);
-    let pipeline = crate::pipeline(&gpu, "bsdf-test", &source, None, &[]).unwrap();
+    let pipeline = crate::pipeline(
+        &gpu,
+        "bsdf-test",
+        &source,
+        None,
+        &[("USES_COATS", f64::from(coats))],
+    )
+    .unwrap();
     (gpu, pipeline)
 }
 
@@ -171,7 +189,7 @@ fn rough() -> Vec<Case> {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn rough_samples_agree_with_the_evaluation() {
-    let (gpu, pipeline) = setup();
+    let (gpu, pipeline) = setup(false);
     for case in rough() {
         let means = measure(&gpu, &pipeline, case);
         println!("{case:?}: {means:?}");
@@ -191,7 +209,7 @@ fn rough_samples_agree_with_the_evaluation() {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn smooth_surfaces_split_the_light() {
-    let (gpu, pipeline) = setup();
+    let (gpu, pipeline) = setup(false);
     let smooth = |kind, eta, cosine| {
         let means = measure(&gpu, &pipeline, case(kind, eta, [0.; 2], cosine));
         assert_eq!(means.wrong, 0., "{means:?}");
@@ -221,8 +239,59 @@ fn smooth_surfaces_split_the_light() {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn total_reflection_never_transmits() {
-    let (gpu, pipeline) = setup();
+    let (gpu, pipeline) = setup(false);
     let inside = measure(&gpu, &pipeline, case(DIELECTRIC, 1.5, [0.; 2], -0.5));
     assert_eq!(inside.reflected, inside.samples, "{inside:?}");
     assert!((inside.albedo - 1.).abs() < 1e-4, "{inside:?}");
+}
+
+/// pbrt walks through the layer once to sample and once to evaluate. Its
+/// density is a rough estimate whose integral is not 1.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_coat_samples_what_it_evaluates() {
+    let (gpu, pipeline) = setup(true);
+    for (eta, alpha, thickness) in [
+        (1.5, [0.; 2], 0.01),
+        (1.5, [0.3; 2], 0.01),
+        (1.33, [0.2, 0.6], 0.5),
+        (1., [0.3; 2], 0.1),
+    ] {
+        for cosine in [0.9, 0.3, -0.6] {
+            let mut case = case(COATED, eta, alpha, cosine);
+            case.b = thickness;
+            case.a = 0.8;
+            let means = measure(&gpu, &pipeline, case);
+            // The evaluation leaves mirror reflections out.
+            let specular = if alpha == [0.; 2] {
+                f64::from(fresnel(cosine.abs(), eta))
+            } else {
+                0.
+            };
+            println!("{case:?}: specular {specular}, {means:?}");
+            let scattered = means.albedo - specular;
+            // Under a rough coat pbrt weighs the two ways out by densities of
+            // different directions, so its evaluation is up to a tenth off.
+            let tolerance = if alpha == [0.; 2] || eta == 1. {
+                0.01
+            } else {
+                0.12
+            };
+            assert!(
+                (means.integral / scattered - 1.).abs() < tolerance,
+                "{case:?}: {means:?}"
+            );
+            assert!((0.1..1.).contains(&means.albedo), "{case:?}: {means:?}");
+            assert!((0.2..1.8).contains(&means.density), "{case:?}: {means:?}");
+        }
+    }
+}
+
+fn fresnel(cosine: f32, eta: f32) -> f32 {
+    let t = (1. - (1. - cosine * cosine) / (eta * eta)).sqrt();
+    let parts = [
+        (eta * cosine - t) / (eta * cosine + t),
+        (cosine - eta * t) / (cosine + eta * t),
+    ];
+    parts.iter().map(|v| v * v / 2.).sum()
 }

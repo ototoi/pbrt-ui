@@ -8,19 +8,23 @@ const KIND_DIFFUSE = 0u;
 const KIND_CONDUCTOR = 1u;
 const KIND_DIELECTRIC = 2u;
 const KIND_THIN = 3u;
+const KIND_COATED = 5u;
 
 struct Bsdf {
     kind: u32,
     // Of glass, relative to the side z leaves to.
     eta: f32,
     alpha: vec2<f32>,
-    // The reflectance, or a metal's eta and k.
+    // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
+    // and the most steps of a walk inside it.
     a: vec4<f32>,
     b: vec4<f32>,
 }
 struct BsdfValue {
     f: vec4<f32>,
     pdf: f32,
+    // Of `pdf`, what choosing reflection or transmission of glass is.
+    share: f32,
 }
 struct BsdfSample {
     f: vec4<f32>,
@@ -30,11 +34,13 @@ struct BsdfSample {
     // Across the surface, or 1 when reflected.
     eta: f32,
     specular: bool,
+    // As in BsdfValue.
+    share: f32,
 }
 
 fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
-        case KIND_DIFFUSE: { return false; }
+        case KIND_DIFFUSE, KIND_COATED: { return false; }
         case KIND_THIN: { return true; }
         case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }
@@ -118,27 +124,27 @@ fn facet_value(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>, wm: vec3<f32>, eta: f32) -
     let cosines = abs(wo.z * wi.z);
     if b.kind == KIND_CONDUCTOR {
         let fresnel = fresnel_conductor(abs(o), b.a, b.b);
-        return BsdfValue(fresnel * dg / (4.0 * cosines), visible / (4.0 * abs(o)));
+        return BsdfValue(fresnel * dg / (4.0 * cosines), visible / (4.0 * abs(o)), 1.0);
     }
     let fresnel = fresnel_dielectric(o, b.eta);
     if wo.z * wi.z > 0.0 {
-        return BsdfValue(vec4(fresnel * dg / (4.0 * cosines)), fresnel * visible / (4.0 * abs(o)));
+        return BsdfValue(vec4(fresnel * dg / (4.0 * cosines)), fresnel * visible / (4.0 * abs(o)), fresnel);
     }
     let root = i + o / eta;
     let spread = abs(i) / (root * root);
     // Radiance shrinks with the square of eta when it spreads out.
     let f = (1.0 - fresnel) * dg * spread * abs(o) / (cosines * eta * eta);
-    return BsdfValue(vec4(f), (1.0 - fresnel) * visible * spread);
+    return BsdfValue(vec4(f), (1.0 - fresnel) * visible * spread, 1.0 - fresnel);
 }
 
 // 0 for the directions of a specular surface.
 fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
-    let nothing = BsdfValue(vec4(0.0), 0.0);
+    let nothing = BsdfValue(vec4(0.0), 0.0, 1.0);
     let reflects = wo.z * wi.z > 0.0;
     if wo.z == 0.0 || wi.z == 0.0 || bsdf_is_specular(b) { return nothing; }
     if b.kind == KIND_DIFFUSE {
         if !reflects { return nothing; }
-        return BsdfValue(b.a / PI, abs(wi.z) / PI);
+        return BsdfValue(b.a / PI, abs(wi.z) / PI, 1.0);
     }
     if b.kind == KIND_CONDUCTOR && !reflects { return nothing; }
     var eta = 1.0;
@@ -154,14 +160,14 @@ fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
 
 // `u.x` chooses between reflection and transmission.
 fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
-    let nothing = BsdfSample(vec4(0.0), vec3(0.0), 0.0, 1.0, false);
+    let nothing = BsdfSample(vec4(0.0), vec3(0.0), 0.0, 1.0, false, 1.0);
     if wo.z == 0.0 { return nothing; }
     if b.kind == KIND_DIFFUSE {
         let radius = sqrt(u.y);
         let angle = 2.0 * PI * u.z;
         let z = sqrt(1.0 - u.y);
         let wi = vec3(radius * cos(angle), radius * sin(angle), select(z, -z, wo.z < 0.0));
-        return BsdfSample(b.a / PI, wi, z / PI, 1.0, false);
+        return BsdfSample(b.a / PI, wi, z / PI, 1.0, false, 1.0);
     }
     let specular = bsdf_is_specular(b);
     var wm = vec3(0.0, 0.0, 1.0);
@@ -179,15 +185,15 @@ fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
         if specular {
             var f = vec4(reflected);
             if b.kind == KIND_CONDUCTOR { f = fresnel_conductor(abs(o), b.a, b.b); }
-            return BsdfSample(f / abs(wi.z), wi, reflected, 1.0, true);
+            return BsdfSample(f / abs(wi.z), wi, reflected, 1.0, true, reflected);
         }
         if !(wi.z * wo.z > 0.0) { return nothing; }
         let value = facet_value(b, wo, wi, wm, 1.0);
-        return BsdfSample(value.f, wi, value.pdf, 1.0, false);
+        return BsdfSample(value.f, wi, value.pdf, 1.0, false, value.share);
     }
     let transmitted = 1.0 - reflected;
     if b.kind == KIND_THIN {
-        return BsdfSample(vec4(transmitted / abs(wo.z)), -wo, transmitted, 1.0, true);
+        return BsdfSample(vec4(transmitted / abs(wo.z)), -wo, transmitted, 1.0, true, transmitted);
     }
     // Refract, on the side of the facet that `wo` is on.
     let eta = select(b.eta, 1.0 / b.eta, o < 0.0);
@@ -197,8 +203,13 @@ fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
     let wi = -wo / eta + (abs(o) / eta - sqrt(1.0 - sine2)) * normal;
     if !(wi.z * wo.z < 0.0) { return nothing; }
     if specular {
-        return BsdfSample(vec4(transmitted / (abs(wi.z) * eta * eta)), wi, transmitted, eta, true);
+        return BsdfSample(vec4(transmitted / (abs(wi.z) * eta * eta)), wi, transmitted, eta, true, transmitted);
     }
     let value = facet_value(b, wo, wi, wm, eta);
-    return BsdfSample(value.f, wi, value.pdf, eta, false);
+    return BsdfSample(value.f, wi, value.pdf, eta, false, value.share);
+}
+
+// The power heuristic's weight for a sample of density `a`, given `b / a`.
+fn power_heuristic(ratio: f32) -> f32 {
+    return 1.0 / (1.0 + ratio * ratio);
 }

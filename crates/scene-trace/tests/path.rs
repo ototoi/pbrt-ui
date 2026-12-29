@@ -968,3 +968,18 @@ fn a_light_that_gives_nothing_adds_little_noise() {
     // A sixteenth, not half.
     assert!((0.02..0.12).contains(&share), "{share}");
 }
+
+/// Only the image is found by light sampling too; both skies are as bright.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_coat_looks_the_same_however_its_light_is_found() {
+    let coat = "Material \"coateddiffuse\" \"rgb reflectance\" [.8 .8 .8]";
+    let see = |sky: &str| {
+        let world = format!("LightSource \"infinite\" {sky}\n{coat}\n{QUAD}");
+        average(&depth(1), &world, &front(), 4096)[1]
+    };
+    let expected = see("");
+    let actual = see("\"string filename\" \"white.png\"");
+    assert!((0.5..0.7).contains(&expected), "{expected}");
+    assert_grey([actual; 3], expected, 0.01, "coat");
+}

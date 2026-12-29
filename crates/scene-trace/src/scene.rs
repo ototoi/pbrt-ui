@@ -3,7 +3,7 @@ use crate::camera::cross;
 use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images};
 use crate::lights::{self, Emission, Light, LightTriangle};
-use crate::materials::{Material, Materials};
+use crate::materials::{COATED, Material, Materials};
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
 use protocol::geometry::{
@@ -97,6 +97,7 @@ pub(crate) struct Uses {
     pub textures: bool,
     /// Any that are not shapes.
     pub lights: bool,
+    pub coats: bool,
 }
 
 impl PreparedScene {
@@ -106,6 +107,7 @@ impl PreparedScene {
             alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
             textures: self.materials.iter().any(Material::is_textured),
             lights: !self.lights.is_empty(),
+            coats: self.materials.iter().any(|m| m.kind == COATED),
         }
     }
 }
@@ -632,7 +634,8 @@ pub(crate) mod tests {
             ),
             ("diffuse", vec![], [0.5; 3], 0),
             ("diffuse", vec![parameter("texture", &[])], [0.5; 3], 1),
-            ("coateddiffuse", vec![], [0.5; 3], 1),
+            ("coateddiffuse", vec![], [0.5; 3], 0),
+            ("coatedconductor", vec![], [0.5; 3], 1),
             ("dielectric", vec![], [1.; 3], 0),
         ];
         for (implementation, parameters, albedo, notes) in cases {

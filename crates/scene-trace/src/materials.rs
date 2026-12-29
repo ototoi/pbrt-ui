@@ -13,6 +13,7 @@ pub(crate) const CONDUCTOR: u32 = 1;
 pub(crate) const DIELECTRIC: u32 = 2;
 pub(crate) const THIN: u32 = 3;
 pub(crate) const MIX: u32 = 4;
+pub(crate) const COATED: u32 = 5;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
 /// `a` is a conductor's reflectance, not its eta.
@@ -30,11 +31,12 @@ pub(crate) struct Material {
     pub kind: u32,
     pub flags: u32,
     pub alpha: [f32; 2],
-    /// A mix's materials, and how likely the second one is.
+    /// A mix's materials, and how likely the second one is. Of a coat, the most
+    /// steps of a walk inside it, and its thickness.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
-    /// The reflectance or eta, and a conductor's k.
+    /// The reflectance or eta, and a conductor's k or a coat's eta.
     pub a: Spectrum,
     pub b: Spectrum,
     /// Programs that replace `a`, each `alpha` and `amount`; 0 for none.
@@ -138,6 +140,15 @@ impl Materials {
             "conductor" => conductor(record, textures, curves),
             "dielectric" => glass(record, DIELECTRIC, textures, curves),
             "thindielectric" => glass(record, THIN, textures, curves),
+            "coateddiffuse" => {
+                if scatters_inside(record) {
+                    note(
+                        notes,
+                        format!("the haze inside material \"{name}\" is not traced yet"),
+                    );
+                }
+                coated(record, textures, curves)
+            }
             // Inside a mix, pbrt makes this glass that bends nothing.
             "interface" => {
                 let mut air = Material::new(DIELECTRIC);
@@ -340,6 +351,36 @@ fn glass(record: &MaterialRecord, kind: u32, textures: &mut Textures, curves: &m
     Ok((material, [1.; 3]))
 }
 
+/// Whether a coat has an `albedo` other than black.
+fn scatters_inside(record: &MaterialRecord) -> bool {
+    let albedo = find(record, "albedo");
+    albedo.is_some_and(|p| p.floats.is_empty() || p.floats.iter().any(|v| *v != 0.))
+}
+
+fn coated(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
+    let (mut material, albedo) = diffuse(record, textures, curves)?;
+    material.kind = COATED;
+    material.read_roughness(record, textures, curves)?;
+    let eta = find(record, "eta");
+    // Unlike glass, for which pbrt falls back to 1.5.
+    material.b = if eta.is_some_and(|p| p.floats == [0.]) {
+        Spectrum::constant(1.)
+    } else {
+        curves.index_of_refraction(eta)?
+    };
+    if !material.b.is_constant() {
+        material.flags |= DISPERSIVE;
+    }
+    match float(record, "thickness", textures, curves)?.unwrap_or(Float::Constant(0.01)) {
+        Float::Constant(value) => material.amount = value,
+        Float::Program(program) => material.amount_program = program,
+    }
+    // `nsamples` only changes the noise.
+    let steps = find(record, "maxdepth").and_then(|p| p.floats.first());
+    material.children[0] = steps.map_or(10, |v| (*v as u32).max(1));
+    Ok((material, albedo))
+}
+
 /// The materials a mix names, as ids of `records`.
 fn mix_children(records: &[MaterialRecord], id: u64) -> Result<[u64; 2], String> {
     let names = find(&records[id as usize], "materials").map(|p| &p.texts[..]);
@@ -507,6 +548,45 @@ mod tests {
     }
 
     #[test]
+    fn a_coat_reads_its_parameters_like_pbrt() {
+        let (_, coat, _) = plain("Material \"coateddiffuse\"");
+        assert_eq!((coat.kind, coat.flags), (COATED, 0));
+        assert_eq!(
+            (coat.a, coat.b),
+            (Spectrum::constant(0.5), Spectrum::constant(1.5))
+        );
+        assert_eq!(
+            (coat.alpha, coat.amount, coat.children[0]),
+            ([0.; 2], 0.01, 10)
+        );
+        let (_, coat, _) = plain(
+            "Material \"coateddiffuse\" \"float roughness\" .25 \"float eta\" 1.3 \"float thickness\" .2 \
+             \"integer maxdepth\" 3 \"integer nsamples\" 4 \"rgb albedo\" [0 0 0]",
+        );
+        assert_eq!(coat.b, Spectrum::constant(1.3));
+        assert_eq!(
+            (coat.alpha, coat.amount, coat.children[0]),
+            ([0.5; 2], 0.2, 3)
+        );
+        let (_, coat, _) = plain("Material \"coateddiffuse\" \"float eta\" 0");
+        assert_eq!(coat.b, Spectrum::constant(1.));
+        let (_, coat, _) = plain("Material \"coateddiffuse\" \"spectrum eta\" \"glass-BK7\"");
+        assert_eq!(coat.flags, DISPERSIVE);
+        let texture = "Texture \"t\" \"float\" \"constant\" \"float value\" .3\n";
+        let (_, coat, _) = plain(&format!(
+            "{texture}Material \"coateddiffuse\" \"texture thickness\" \"t\""
+        ));
+        assert!(coat.amount == 0.3 || coat.amount_program != 0);
+        let hazy = "Material \"coateddiffuse\" \"rgb albedo\" [.1 0 0]";
+        let (materials, index, notes, _) = read(hazy);
+        assert_eq!(materials.table[index as usize].kind, COATED);
+        assert!(
+            notes.len() == 1 && notes[0].message.contains("haze"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn only_a_pane_reads_index() {
         for (name, eta) in [("thindielectric", 1.33), ("dielectric", 1.5)] {
             let (_, glass, _) = plain(&format!("Material \"{name}\" \"float index\" 1.33"));
@@ -633,7 +713,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
                 "amount",
             ),
             (long.as_str(), "eta"),
-            ("Material \"coateddiffuse\"", "coateddiffuse"),
+            ("Material \"coatedconductor\"", "coatedconductor"),
         ] {
             let (materials, index, notes, _) = read(&format!("{NAMED}{texture}{material}"));
             assert_eq!((index, notes.len()), (0, 1), "{material}: {notes:?}");
@@ -646,7 +726,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
 
     #[test]
     fn an_unsupported_child_keeps_the_mix() {
-        let world = "MakeNamedMaterial \"a\" \"string type\" \"coateddiffuse\"\n\
+        let world = "MakeNamedMaterial \"a\" \"string type\" \"coatedconductor\"\n\
 MakeNamedMaterial \"b\" \"string type\" \"conductor\"\n\
 Material \"mix\" \"string materials\" [\"a\" \"b\"]";
         let (materials, index, notes, _) = read(world);
