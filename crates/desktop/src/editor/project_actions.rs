@@ -352,15 +352,14 @@ impl Workspace {
 
     /// Edit > Duplicate: copy the object after itself, then select the copy.
     pub(super) fn duplicate_node(&mut self, cx: &mut Context<Self>) {
-        let Some((node, _)) = self.selected_object(cx) else {
+        let Some((node, object)) = self.selected_object(cx) else {
             return;
         };
         let parent =
             super::node_edits::duplicate_parent(&self.session.read(cx).project_tree, &node);
-        let follow = match parent {
-            Some(parent) => Follow::Reveal { parent },
-            None => Follow::Nothing,
-        };
+        let follow = parent.map_or(Follow::Nothing, |parent| {
+            super::node_edits::duplicate_follow(&object, parent)
+        });
         self.apply(vec![super::node_edits::duplicate_edit(&node)], follow, cx);
     }
 
