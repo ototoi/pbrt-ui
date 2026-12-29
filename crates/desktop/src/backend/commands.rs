@@ -26,6 +26,21 @@ fn frame_request_is_fresh(
 }
 
 impl Display {
+    /// Whether `requested` still shows what `last_frame` can pick from. The
+    /// frames of a path trace that only gets less noisy are interchangeable.
+    fn shows_current_frame(&self, requested: u64, state: Result<Value, String>) -> bool {
+        let same_view = (self.first_frame_id..=self.frame_id).contains(&requested);
+        frame_request_is_fresh(
+            if same_view { self.frame_id } else { requested },
+            self.frame_id,
+            self.dirty,
+            self.render_in_flight && !self.refining,
+            self.preview_ready,
+            self.project_preview_key.as_deref(),
+            state,
+        )
+    }
+
     pub(super) fn handle_commands(&mut self, commands: impl IntoIterator<Item = Command>) {
         for command in commands {
             let render_request = matches!(&command, Command::Render(_));
@@ -86,10 +101,8 @@ impl Display {
                 Command::Export(id,path)=>request(&self.core,Method::ArtifactExport,json!({"artifact_id":id,"absolute_path":path.to_str().ok_or("non UTF-8 export path").unwrap_or(""),"overwrite":false})).map(|_|()),
                 Command::Stop=>{self.stopping=true;return;},
                 Command::Mode(value) => {
-                    self.mode = value;
-                    self.dirty = true;
+                    self.set_mode(value);
                     self.view_due = Some(Instant::now() + Duration::from_millis(300));
-                    let _ = self.tx.send(Update::Mode(value));
                     Ok(())
                 }
                 Command::Overlays(visible) => {
@@ -120,7 +133,7 @@ impl Display {
                 Command::Orbit(x,y) => if self.project_geometry.is_some() { self.camera.orbit(x,y).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
                 Command::RetargetAt { frame_id: requested, xy } => {
                     let current = request(&self.core, Method::ProjectGetState, json!({}));
-                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
+                    if self.shows_current_frame(requested, current)
                         && let Some(frame) = &self.last_frame
                     {
                         if let Ok(pick) = frame.pick_at(xy) {
@@ -222,7 +235,7 @@ impl Display {
                 },
                 Command::Pick { frame_id: requested, xy }=>{
                     let current = request(&self.core,Method::ProjectGetState,json!({}));
-                    if frame_request_is_fresh(requested, self.frame_id, self.dirty, self.render_in_flight, self.preview_ready, self.project_preview_key.as_deref(), current)
+                    if self.shows_current_frame(requested, current)
                         && let Some(frame) = &self.last_frame
                     {
                             match frame.pick_at(xy) {

@@ -18,6 +18,8 @@ pub(crate) struct PreviewBase {
     pub(crate) mesh_keys: BTreeMap<u64, String>,
     pub(crate) appearance_key: String,
     pub(crate) structure_key: String,
+    /// Built with the materials' normal maps.
+    pub(crate) normal_maps: bool,
     /// The preview has skins, morphs or bones, which need more than matrices.
     pub(crate) deforms: bool,
     pub(crate) placements: OnceLock<Option<Placements>>,
@@ -70,6 +72,15 @@ impl Placements {
 }
 
 impl PreviewBase {
+    /// Whether it will do for a request that wants the normal maps, or not.
+    pub(crate) fn has_normal_maps(&self, wanted: bool) -> bool {
+        !wanted
+            || self.normal_maps
+            || !(self.resources.manifest.materials.iter())
+                .flat_map(|material| &material.parameters)
+                .any(|parameter| parameter.matches("normalmap"))
+    }
+
     /// The manifest of `snapshot` when it differs from this base only by
     /// moved nodes, or `None` when the preview has to be built in full.
     pub(crate) fn retarget(&self, snapshot: &ProjectSnapshot) -> Option<GeometryManifest> {

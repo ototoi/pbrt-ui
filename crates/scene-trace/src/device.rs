@@ -71,8 +71,7 @@ impl Gpu {
         Ok(buffer)
     }
 
-    /// shortcut: wgpu ends the process when the device is lost here; recover
-    /// from it once the desktop uses this crate.
+    /// wgpu panics here when the device is lost.
     pub(crate) fn wait(&self) -> Result<(), String> {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())

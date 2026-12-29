@@ -10,6 +10,7 @@ use protocol::geometry::{
     DrawRecord, GeometryManifest, MeshRecord, check_blob_header, read_f32x2_array,
     read_f32x3_array, read_indices,
 };
+use protocol::preview_update::DeformedMesh;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why part of the scene is missing or stands in for something else.
@@ -38,6 +39,16 @@ pub(crate) struct MeshRange {
     pub first_index: u32,
     pub index_count: u32,
     pub has_uv: bool,
+}
+
+/// The files of the scene package by name.
+pub(crate) type Blobs<'a> = BTreeMap<&'a str, &'a [u8]>;
+
+pub(crate) fn borrowed<B: AsRef<[u8]>>(blobs: &BTreeMap<String, B>) -> Blobs<'_> {
+    blobs
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_ref()))
+        .collect()
 }
 
 /// How much of a shape is there.
@@ -123,16 +134,33 @@ pub(crate) struct Capacity {
     pub images: ImageLimits,
 }
 
+#[cfg(test)]
 pub(crate) fn prepare(
     manifest: &GeometryManifest,
     blobs: &BTreeMap<String, Vec<u8>>,
+    capacity: &Capacity,
+) -> Result<PreparedScene, String> {
+    prepare_posed(manifest, &borrowed(blobs), &BTreeMap::new(), capacity)
+}
+
+/// `deformed` replaces the vertices of the meshes it names.
+pub(crate) fn prepare_posed(
+    manifest: &GeometryManifest,
+    blobs: &Blobs,
+    deformed: &BTreeMap<u64, DeformedMesh>,
     capacity: &Capacity,
 ) -> Result<PreparedScene, String> {
     let mut scene = PreparedScene::default();
     // `None`: the mesh does not fit the GPU.
     let mut mesh_of = BTreeMap::new();
     for record in &manifest.meshes {
-        let packed = pack_mesh(&mut scene, record, blobs, capacity)?;
+        let packed = pack_mesh(
+            &mut scene,
+            record,
+            blobs,
+            deformed.get(&record.mesh_id),
+            capacity,
+        )?;
         mesh_of.insert(record.mesh_id, packed);
     }
     // Meshes whose own normals the parser replaces with an estimate.
@@ -254,7 +282,8 @@ pub(crate) fn prepare(
 fn pack_mesh(
     scene: &mut PreparedScene,
     record: &MeshRecord,
-    blobs: &BTreeMap<String, Vec<u8>>,
+    blobs: &Blobs,
+    deformed: Option<&DeformedMesh>,
     capacity: &Capacity,
 ) -> Result<Option<usize>, String> {
     let fits = |used: usize, count: u64, limit: u64| {
@@ -273,17 +302,25 @@ fn pack_mesh(
     }
     let id = record.mesh_id;
     let blob = blobs
-        .get(&record.blob)
+        .get(record.blob.as_str())
         .ok_or_else(|| format!("missing geometry blob {}", record.blob))?;
     check_blob_header(blob)?;
     let positions = read_f32x3_array(blob, &record.positions)?;
+    let positions = match deformed {
+        Some(mesh) if mesh.positions.len() != positions.len() => {
+            return Err(format!("mesh {id} is deformed to another vertex count"));
+        }
+        Some(mesh) => mesh.positions.clone(),
+        None => positions,
+    };
     let indices = read_indices(blob, &record.indices)?;
     if indices.len() % 3 != 0 || indices.iter().any(|i| *i as usize >= positions.len()) {
         return Err(format!("mesh {id} has invalid triangle indices"));
     }
-    let normals = match &record.normals {
-        Some(normals) => read_f32x3_array(blob, normals)?,
-        None => vec![[0.; 3]; positions.len()],
+    let normals = match (deformed, &record.normals) {
+        (Some(mesh), _) => mesh.normals.clone(),
+        (None, Some(normals)) => read_f32x3_array(blob, normals)?,
+        (None, None) => vec![[0.; 3]; positions.len()],
     };
     let uvs = match &record.uv {
         Some(uvs) => read_f32x2_array(blob, uvs)?,
@@ -324,6 +361,45 @@ fn pack_mesh(
                 }),
         );
     Ok(Some(scene.meshes.len() - 1))
+}
+
+/// Move `draws`, which `prepare` made from `before`, to where `after` has them.
+/// `None` when `after` differs in more than the placement of shapes that do not
+/// shine: the scene has to be prepared again.
+pub(crate) fn moved(
+    draws: &[Draw],
+    before: &[DrawRecord],
+    after: &[DrawRecord],
+) -> Option<Vec<Draw>> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut draws = draws.to_vec();
+    // They are in the order of the records, without those left out.
+    let mut rest = draws.iter_mut().peekable();
+    for (before, after) in before.iter().zip(after) {
+        let draw = rest.next_if(|draw| draw.pick_id == before.pick_id);
+        if before == after {
+            continue;
+        }
+        let same = DrawRecord {
+            world_from_object: before.world_from_object.clone(),
+            source: before.source.clone(),
+            bounds: before.bounds.clone(),
+            ..after.clone()
+        };
+        if same != *before || before.area_light.is_some() {
+            return None;
+        }
+        let (draw, matrix) = (draw?, after.matrix_at(0)?);
+        if matrix.iter().any(|v| !v.is_finite()) || matrix[12..] != [0., 0., 0., 1.] {
+            return None;
+        }
+        draw.normal = normal_rows(&matrix, after.reverse_orientation)?;
+        draw.side = side(after, &matrix);
+        draw.world_from_object = matrix;
+    }
+    Some(draws)
 }
 
 /// 1 when pbrt's surface normal is on the side of `normal_rows`, else -1. It

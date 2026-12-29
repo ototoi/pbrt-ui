@@ -445,7 +445,8 @@ mod tests {
         let id = manifest.draws[0].material_id.unwrap();
         let (mut materials, mut curves) = (Materials::new(), Curves::new());
         let mut notes = Vec::new();
-        let images = Images::new(&scene.blobs, ROOM.images);
+        let blobs = crate::scene::borrowed(&scene.blobs);
+        let images = Images::new(&blobs, ROOM.images);
         let mut textures = Textures::new(&manifest.textures, images);
         let mut add = |notes: &mut Vec<TraceNote>| {
             materials.add(&manifest.materials, id, &mut textures, &mut curves, notes)

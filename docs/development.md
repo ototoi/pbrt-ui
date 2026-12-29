@@ -18,7 +18,7 @@ This repository is one Cargo workspace (`Cargo.toml`):
 | `crates/core/` | The host state machine and runtime (`pbrt-ui-host`): previews, jobs and the socket server |
 | `crates/scene-parse/` | PBRT parsing, the preview manifest, tone mapping and HDR decoding |
 | `crates/scene-view/` | The wgpu viewport and Lit preview. The WGSL shaders are in `src/preview/` |
-| `crates/scene-trace/` | The ray query path tracer behind the planned Path Trace view; so far only captures use it |
+| `crates/scene-trace/` | The ray query path tracer behind the Path Trace view and captures |
 | `crates/capture/` | `pbrt-ui-capture`: draws one view of a scene package to a PNG, for the host's captures |
 | `crates/desktop/` | The GPUI desktop app (`pbrt-ui`). `src/editor/` holds the panels, `src/backend/` the display thread and the core bridge |
 | `crates/cli/`, `crates/mcp/` | `pbrt-ui-ctl` and `pbrt-ui-mcp` |

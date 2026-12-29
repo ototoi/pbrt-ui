@@ -8329,6 +8329,7 @@ with open(sys.argv[3], 'w') as output:
             project: serde_json::from_value(reference.clone()).unwrap(),
             request_id,
             applied,
+            normal_maps: false,
         })
         .unwrap()
     };
@@ -8413,6 +8414,66 @@ with open(sys.argv[3], 'w') as output:
     );
 }
 
+#[test]
+fn preview_adds_normal_maps_only_when_they_are_wanted() {
+    use core::preview_update::PreviewUpdateRequest;
+    use protocol::preview_update::{AppliedIds, PreviewUpdate};
+    let temp = tempfile::tempdir().unwrap();
+    image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255]))
+        .save(temp.path().join("bumps.png"))
+        .unwrap();
+    let host = CoreHost::start(Limits::default());
+    let core = host.handle();
+    let mut resolve = |world: &str, name: &str, wanted: &[bool]| {
+        let source = temp.path().join(format!("{name}.pbrt"));
+        fs::write(&source, format!("WorldBegin\n{world}\nShape \"sphere\"\n")).unwrap();
+        import(&core, &source, &temp.path().join(name));
+        let project = state(&core)["context"]["project"].clone();
+        let mut applied = AppliedIds::default();
+        let mut seen = Vec::new();
+        for (request_id, normal_maps) in (1..).zip(wanted) {
+            let update = core
+                .preview_update(PreviewUpdateRequest {
+                    project: serde_json::from_value(project.clone()).unwrap(),
+                    request_id,
+                    applied,
+                    normal_maps: *normal_maps,
+                })
+                .unwrap();
+            let (ids, step, resources) = match update {
+                PreviewUpdate::InstallBase { ids, resources, .. } => (ids, "base", Some(resources)),
+                PreviewUpdate::UpdateAppearance { ids, resources, .. } => {
+                    (ids, "appearance", Some(resources))
+                }
+                PreviewUpdate::ApplyFrame { ids, .. } => (ids, "frame", None),
+                _ => panic!("expected an update"),
+            };
+            applied = ids;
+            let maps = resources.is_some_and(|resources| {
+                let mut names = resources.blobs.keys();
+                names.any(|name| name.starts_with("normalmap/"))
+            });
+            seen.push((step, maps));
+        }
+        seen
+    };
+    let bumpy = "Material \"diffuse\" \"string normalmap\" \"bumps.png\"";
+    assert_eq!(
+        resolve(bumpy, "bumpy", &[false, false, true, true, false]),
+        [
+            ("base", false),
+            ("frame", false),
+            ("appearance", true),
+            ("frame", false),
+            ("frame", false)
+        ]
+    );
+    assert_eq!(
+        resolve("Material \"diffuse\"", "plain", &[false, true]),
+        [("base", false), ("frame", false)]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn capture_keeps_the_texture_it_was_accepted_with() {
@@ -8474,6 +8535,7 @@ with open(sys.argv[3], 'w') as output:
             project: serde_json::from_value(reference.clone()).unwrap(),
             request_id,
             applied,
+            normal_maps: false,
         })
         .unwrap()
     };
@@ -8605,6 +8667,7 @@ fn material_edits_and_their_undo_redo_keep_the_base_and_meshes() {
             project: serde_json::from_value(reference()).unwrap(),
             request_id,
             applied,
+            normal_maps: false,
         })
         .unwrap()
     };
@@ -8748,6 +8811,7 @@ fn moves_and_their_undo_reuse_the_installed_base() {
             project: serde_json::from_value(reference()).unwrap(),
             request_id,
             applied,
+            normal_maps: false,
         })
         .unwrap()
     };

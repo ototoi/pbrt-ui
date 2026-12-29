@@ -1406,6 +1406,7 @@ dependencies = [
  "project",
  "protocol",
  "scene-parse",
+ "scene-trace",
  "scene-view",
  "serde",
  "serde_json",

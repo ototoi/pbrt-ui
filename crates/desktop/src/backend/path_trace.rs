@@ -1,0 +1,378 @@
+//! The Path Trace display mode on the GPU worker.
+use super::*;
+use protocol::geometry::{DrawRecord, GeometryManifest, LightRecord};
+use protocol::preview_update::{PreviewFrame as PosedFrame, PreviewUpdate};
+use protocol::view::Camera;
+use scene_trace::{FrameKind, TraceNote, TraceRenderer};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// The picture is good enough by then; the GPU rests.
+pub(crate) const MAX_SAMPLES: u32 = 1024;
+/// How long one frame may take while the view or the scene changes.
+const INTERACTIVE_MILLISECONDS: f64 = 40.;
+/// How long to accumulate before showing the result and looking at requests.
+const BATCH: Duration = Duration::from_millis(100);
+
+enum Files {
+    Resident(Arc<BTreeMap<String, Arc<[u8]>>>),
+    /// The directory of the preview package, read when it is needed.
+    Package(PathBuf),
+}
+
+/// The scene the worker shows, kept in every mode so that this one can start.
+struct Source {
+    manifest: Arc<GeometryManifest>,
+    files: Files,
+    /// What changed since `manifest`, but for the two below.
+    posed: Option<PosedFrame>,
+    draws: Vec<DrawRecord>,
+    lights: Vec<LightRecord>,
+}
+
+/// What the tracer has not seen yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    #[default]
+    Nothing,
+    Placements,
+    Scene,
+}
+
+pub(super) struct Traced {
+    pub frame: PreviewFrame,
+    pub samples: u32,
+    /// For the Console, when the scene was loaded.
+    pub notes: Option<Vec<String>>,
+}
+
+#[derive(Default)]
+pub(super) struct PathTrace {
+    source: Option<Source>,
+    change: Change,
+    tracer: Option<TraceRenderer>,
+    view: Option<(Camera, [u32; 2])>,
+    /// The tracer draws at the view's size divided by this.
+    divisor: u32,
+    samples: u32,
+    /// Why it stopped; it stays so until the scene or the mode changes.
+    failed: Option<String>,
+}
+
+impl PathTrace {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Another mode is shown: free the GPU memory.
+    pub(super) fn leave(&mut self) {
+        self.release();
+        self.failed = None;
+    }
+
+    pub(super) fn install(&mut self, manifest: GeometryManifest, slot: PathBuf) {
+        self.source = Some(Source {
+            draws: manifest.draws.clone(),
+            lights: manifest.lights.clone(),
+            manifest: Arc::new(manifest),
+            files: Files::Package(slot),
+            posed: None,
+        });
+        self.changed(Change::Scene);
+    }
+
+    /// Follow an update the raster renderer has applied.
+    pub(super) fn apply(&mut self, update: PreviewUpdate) {
+        let (resources, mut frame) = match update {
+            PreviewUpdate::InstallBase {
+                resources, frame, ..
+            }
+            | PreviewUpdate::UpdateAppearance {
+                resources, frame, ..
+            } => (Some(resources), frame),
+            PreviewUpdate::ApplyFrame { frame, .. } => (None, frame),
+            PreviewUpdate::UpToDate { .. } | PreviewUpdate::Waiting { .. } => return,
+        };
+        let draws = std::mem::take(&mut frame.draws);
+        let lights = std::mem::take(&mut frame.lights);
+        if let Some(resources) = resources {
+            self.source = Some(Source {
+                manifest: resources.manifest.clone(),
+                files: Files::Resident(resources.blobs.clone()),
+                posed: Some(frame),
+                draws,
+                lights,
+            });
+            self.changed(Change::Scene);
+        } else if let Some(source) = &mut self.source {
+            let before = source.posed.as_ref().map(|posed| &posed.deformed_meshes);
+            let same_shapes = match before {
+                Some(before) => *before == frame.deformed_meshes,
+                None => frame.deformed_meshes.is_empty(),
+            };
+            source.posed = Some(frame);
+            source.draws = draws;
+            source.lights = lights;
+            // shortcut: a deformed mesh loads the whole scene again; update
+            // its BLAS alone when characters play too slowly.
+            self.changed(if same_shapes {
+                Change::Placements
+            } else {
+                Change::Scene
+            });
+        }
+    }
+
+    pub(super) fn place(&mut self, draws: Vec<DrawRecord>, lights: Option<Vec<LightRecord>>) {
+        if let Some(source) = &mut self.source {
+            source.draws = draws;
+            if let Some(lights) = lights {
+                source.lights = lights;
+            }
+            self.changed(Change::Placements);
+        }
+    }
+
+    pub(super) fn move_draws(&mut self, moved: &[(usize, Vec<[f64; 16]>)]) {
+        if let Some(source) = &mut self.source {
+            for (index, matrices) in moved {
+                if let Some(draw) = source.draws.get_mut(*index) {
+                    draw.world_from_object.clone_from(matrices);
+                }
+            }
+            self.changed(Change::Placements);
+        }
+    }
+
+    fn changed(&mut self, change: Change) {
+        self.change = self.change.max(change);
+        self.failed = None;
+    }
+
+    /// Trace the next samples. The first ones of a view or scene come alone,
+    /// and smaller when that is what it takes to follow the mouse.
+    pub(super) fn render(
+        &mut self,
+        camera: ViewerCamera,
+        size: [u32; 2],
+    ) -> Result<Traced, String> {
+        if let Some(reason) = &self.failed {
+            return Err(reason.clone());
+        }
+        let camera = camera.to_protocol();
+        let again = self.tracer.is_some();
+        let mut result = self.attempt(&camera, size);
+        if result.is_err() {
+            self.release();
+            // The device may have been lost; a new one gets one chance.
+            if again {
+                result = self.attempt(&camera, size);
+            }
+        }
+        if let Err(reason) = &result {
+            self.release();
+            self.failed = Some(reason.clone());
+        }
+        result
+    }
+
+    /// wgpu panics on some errors, such as a lost device. The worker thread
+    /// has to survive them.
+    fn attempt(&mut self, camera: &Camera, size: [u32; 2]) -> Result<Traced, String> {
+        catch_unwind(AssertUnwindSafe(|| self.trace(camera, size))).unwrap_or_else(|panic| {
+            let reason = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown error");
+            Err(format!("the path tracer stopped: {reason}"))
+        })
+    }
+
+    fn release(&mut self) {
+        let tracer = self.tracer.take();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(tracer)));
+        self.view = None;
+        self.change = Change::Scene;
+    }
+
+    fn trace(&mut self, camera: &Camera, size: [u32; 2]) -> Result<Traced, String> {
+        let source = self.source.as_ref().ok_or("no scene is loaded")?;
+        let tracer = match &mut self.tracer {
+            Some(tracer) => tracer,
+            None => {
+                self.change = Change::Scene;
+                self.tracer.insert(TraceRenderer::new()?)
+            }
+        };
+        let mut notes = None;
+        let moved = self.change == Change::Placements
+            && tracer.update_placements(&source.draws, &source.lights)?;
+        if self.change != Change::Nothing && !moved {
+            source.load(tracer)?;
+            notes = Some(note_lines(tracer.notes()));
+        }
+        let view = Some((camera.clone(), size));
+        let fresh = self.change != Change::Nothing || self.view != view;
+        self.change = Change::Nothing;
+        let divisor = if fresh {
+            divisor(tracer.pixel_cost(), size)
+        } else {
+            1
+        };
+        if fresh || divisor != self.divisor {
+            tracer.set_view(camera, size.map(|side| side.div_ceil(divisor)))?;
+            (self.view, self.divisor, self.samples) = (view, divisor, 0);
+        }
+        let started = Instant::now();
+        while self.samples < MAX_SAMPLES {
+            let step = Instant::now();
+            self.samples = tracer.step()?.samples;
+            if fresh || started.elapsed() + step.elapsed() > BATCH {
+                break;
+            }
+        }
+        let frame = tracer.frame(FrameKind::Raw)?;
+        Ok(Traced {
+            frame: enlarged(frame, size),
+            samples: self.samples,
+            notes,
+        })
+    }
+}
+
+impl Source {
+    fn load(&self, tracer: &mut TraceRenderer) -> Result<(), String> {
+        let mut manifest = self.manifest.as_ref().clone();
+        let mut deformed = &BTreeMap::new();
+        if let Some(posed) = &self.posed {
+            posed.apply_to(&mut manifest);
+            deformed = &posed.deformed_meshes;
+        }
+        manifest.draws.clone_from(&self.draws);
+        manifest.lights.clone_from(&self.lights);
+        match &self.files {
+            Files::Resident(files) => tracer.set_posed_scene(&manifest, files, deformed),
+            Files::Package(slot) => {
+                let names = self.manifest.blobs.keys().cloned().collect();
+                let files = scene_parse::read_preview_blobs(slot, &self.manifest, &names)
+                    .map_err(|error| error.to_string())?;
+                tracer.set_posed_scene(&manifest, &files, deformed)
+            }
+        }
+    }
+}
+
+/// How much smaller each side has to be for a frame that is quick enough.
+fn divisor(pixel_cost: f64, [width, height]: [u32; 2]) -> u32 {
+    let full = pixel_cost * f64::from(width) * f64::from(height);
+    [1, 2]
+        .into_iter()
+        .find(|divisor| full / f64::from(divisor * divisor) <= INTERACTIVE_MILLISECONDS)
+        .unwrap_or(4)
+}
+
+/// `frame` at `size`, each pixel repeated.
+fn enlarged(frame: scene_trace::Frame, size: [u32; 2]) -> PreviewFrame {
+    let [width, height] = size;
+    let (mut rgba, mut pick_ids) = (frame.rgba, frame.pick_ids);
+    if [frame.width, frame.height] != size {
+        let row = |y: u32| {
+            let y = u64::from(y) * u64::from(frame.height) / u64::from(height);
+            (0..width).map(move |x| {
+                let x = u64::from(x) * u64::from(frame.width) / u64::from(width);
+                (y * u64::from(frame.width) + x) as usize
+            })
+        };
+        let pixels = rgba.as_chunks::<4>().0;
+        rgba = (0..height)
+            .flat_map(|y| row(y).flat_map(|at| pixels[at]))
+            .collect();
+        pick_ids = (0..height)
+            .flat_map(|y| row(y).map(|at| pick_ids[at]))
+            .collect();
+    }
+    PreviewFrame {
+        rgba,
+        pick_ids,
+        width,
+        height,
+        backend: "vulkan".into(),
+    }
+}
+
+/// Each message once, with the number of shapes it is about.
+fn note_lines(notes: &[TraceNote]) -> Vec<String> {
+    let mut shapes = BTreeMap::<&str, usize>::new();
+    for note in notes {
+        *shapes.entry(&note.message).or_default() += usize::from(note.pick_id.is_some());
+    }
+    let line = |(message, shapes): (&str, usize)| match shapes {
+        0 => format!("Path Trace: {message}"),
+        1 => format!("Path Trace: {message} (1 shape)"),
+        _ => format!("Path Trace: {message} ({shapes} shapes)"),
+    };
+    shapes.into_iter().map(line).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_scenes_are_drawn_smaller_while_they_change() {
+        let size = [1000, 1000];
+        assert_eq!(divisor(0., size), 1);
+        assert_eq!(divisor(40e-6, size), 1);
+        assert_eq!(divisor(41e-6, size), 2);
+        assert_eq!(divisor(161e-6, size), 4);
+        assert_eq!(divisor(1., size), 4);
+    }
+
+    #[test]
+    fn a_small_frame_is_enlarged_with_its_pick_ids() {
+        let frame = scene_trace::Frame {
+            width: 2,
+            height: 1,
+            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            pick_ids: vec![7, 9],
+        };
+        let large = enlarged(frame, [3, 2]);
+        assert_eq!((large.width, large.height), (3, 2));
+        assert_eq!(large.pick_ids, [7, 7, 9, 7, 7, 9]);
+        assert_eq!(large.rgba[..12], [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(large.rgba.len(), 24);
+    }
+
+    #[test]
+    fn a_note_is_logged_once_with_its_shapes() {
+        let note = |pick_id, message: &str| TraceNote {
+            pick_id,
+            message: message.into(),
+        };
+        let notes = [
+            note(Some(1), "gray"),
+            note(None, "sky"),
+            note(Some(2), "gray"),
+            note(Some(2), "flat"),
+        ];
+        assert_eq!(
+            note_lines(&notes),
+            [
+                "Path Trace: flat (1 shape)",
+                "Path Trace: gray (2 shapes)",
+                "Path Trace: sky"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_is_kept_until_the_scene_changes() {
+        let mut path = PathTrace::default();
+        let camera = ViewerCamera::frame(None, 1.);
+        let reason = path.render(camera, [8, 8]).err().unwrap();
+        assert_eq!(path.failed.as_ref(), Some(&reason));
+        path.install(GeometryManifest::default(), PathBuf::new());
+        assert_eq!(path.failed, None);
+        assert_eq!(path.change, Change::Scene);
+    }
+}

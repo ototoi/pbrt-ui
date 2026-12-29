@@ -4,16 +4,18 @@ use super::coordinates::{film_frame, image_coordinates_for_size, image_placement
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
-use crate::editor::menu::{LitMode, NormalMode, PreviewClippingDialog, SolidMode, WireframeMode};
+use crate::editor::menu::{
+    LitMode, NormalMode, PathTraceMode, PreviewClippingDialog, SolidMode, WireframeMode,
+};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
-    Sizable,
+    Disableable as _, Sizable,
     button::{Button, ButtonVariants},
     spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 use scene_view::preview::gizmo::{Projector, Tool};
 use scene_view::preview::light_gizmo::LightKind;
 use std::time::Instant;
@@ -184,6 +186,7 @@ impl EditorPanel {
                 .into_any_element();
         }
         let image = model.image.clone();
+        model.backend.frame_painted(model.frame_id);
         let updating = model.preview_update.pending();
         let show_progress = preview_progress_visible(
             debug_preview_progress(),
@@ -229,32 +232,44 @@ impl EditorPanel {
         // adding reflection shading — a direct-light approximation
         // whose metals stay darker than a render.
         const LIT_TOOLTIP: &str = "Lit: approximate direct lighting, no reflections — metals look darker than in a render";
+        const PATH_TRACE_TOOLTIP: &str = "Path Trace: the scene's light and materials as in a render, getting less noisy over time";
         for (id, icon, label, value) in [
             (
                 "mode-solid",
                 assets::IconName::Box,
                 "Solid",
-                PreviewMode::Solid,
+                DisplayMode::Solid,
             ),
             (
                 "mode-normal",
                 assets::IconName::ScanSearch,
                 "Normal",
-                PreviewMode::Normal,
+                DisplayMode::Normal,
             ),
             (
                 "mode-wire",
                 assets::IconName::Triangle,
                 "Wireframe",
-                PreviewMode::Wireframe,
+                DisplayMode::Wireframe,
             ),
-            ("mode-lit", assets::IconName::Sun, "Lit", PreviewMode::Lit),
+            ("mode-lit", assets::IconName::Sun, "Lit", DisplayMode::Lit),
+            (
+                "mode-path-trace",
+                assets::IconName::Aperture,
+                "Path Trace",
+                DisplayMode::PathTrace,
+            ),
         ] {
+            let unavailable = model
+                .path_trace_unavailable
+                .as_ref()
+                .filter(|_| value == DisplayMode::PathTrace);
             let action: Box<dyn Action> = match value {
-                PreviewMode::Solid => Box::new(SolidMode),
-                PreviewMode::Normal => Box::new(NormalMode),
-                PreviewMode::Wireframe => Box::new(WireframeMode),
-                PreviewMode::Lit => Box::new(LitMode),
+                DisplayMode::Solid => Box::new(SolidMode),
+                DisplayMode::Normal => Box::new(NormalMode),
+                DisplayMode::Wireframe => Box::new(WireframeMode),
+                DisplayMode::Lit => Box::new(LitMode),
+                DisplayMode::PathTrace => Box::new(PathTraceMode),
             };
             toolbar = toolbar.child(
                 Button::new(id)
@@ -263,14 +278,16 @@ impl EditorPanel {
                     // `toggled` is the accessible pressed state. The dark
                     // theme's selected fill matches the toolbar, so the
                     // current mode is painted as a primary button.
-                    // All four are icon-only, like the gizmo tools; the
+                    // All are icon-only, like the gizmo tools; the
                     // hover tooltip names the mode.
                     .when(model.preview_mode == value, |button| button.primary())
                     .toggled(model.preview_mode == value)
-                    .tooltip(if value == PreviewMode::Lit {
-                        LIT_TOOLTIP
-                    } else {
-                        label
+                    .disabled(unavailable.is_some())
+                    .tooltip(match (value, unavailable) {
+                        (_, Some(reason)) => format!("Path Trace is not available: {reason}"),
+                        (DisplayMode::Lit, _) => LIT_TOOLTIP.to_owned(),
+                        (DisplayMode::PathTrace, _) => PATH_TRACE_TOOLTIP.to_owned(),
+                        _ => label.to_owned(),
                     })
                     .accessibility_label(label)
                     .on_click(move |_, window, cx| {

@@ -397,6 +397,7 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
                 project,
                 request_id,
                 applied: AppliedIds::default(),
+                normal_maps: false,
             })
             .unwrap()
     };
@@ -461,6 +462,7 @@ fn seeking_deforms_the_skinned_draw_and_sends_nothing_for_the_static_draw() {
             project,
             request_id: 3,
             applied: ids,
+            normal_maps: false,
         })
         .unwrap()
     else {
@@ -541,6 +543,7 @@ fn capture_uses_the_posed_skinned_geometry() {
             project,
             request_id: 1,
             applied: AppliedIds::default(),
+            normal_maps: false,
         })
         .unwrap();
     let frame = match update {

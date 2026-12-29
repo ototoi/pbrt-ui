@@ -19,8 +19,10 @@ The screenshots show the Contemporary Bathroom scene from
 - **Unity-style editor.** It has a Hierarchy (scene graph), a Scene viewport, an Inspector
   (transform, shape, light, material and medium parameters), Contents (the project's assets)
   and a Render panel. Panels can be docked, split and combined.
-- **Preview and render.** The viewport shows Solid, Normal, Wireframe and Lit previews. Render
-  Scene and Render View run pbrt-r4 in the background, with live intermediate images.
+- **Preview and render.** The viewport shows Solid, Normal, Wireframe and Lit previews, and on
+  a GPU with Vulkan ray query a Path Trace of the scene's light and materials that gets less
+  noisy over time. Render Scene and Render View run pbrt-r4 in the background, with live
+  intermediate images.
 - **glTF and VRM.** Import `.gltf`, `.glb` and VRM 1.0 models, with their materials, skins,
   morph targets and animations. VRM models keep MToon shading, expressions, spring bones and
   constraints (baked into a track), and VRMA motions play on them.

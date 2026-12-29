@@ -2021,6 +2021,7 @@ fn completed_frames_keep_only_the_latest_and_wait_for_the_matching_scene() {
         commands,
         updates,
         latest_frame: Arc::new(Mutex::new(None)),
+        painted_frame: Default::default(),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         thread: None,
     };
@@ -2036,6 +2037,7 @@ fn completed_frames_keep_only_the_latest_and_wait_for_the_matching_scene() {
                 backend: "test".into(),
             },
             camera: ViewerCamera::frame(None, 1.),
+            samples: None,
         });
     }
     assert!(backend.take_frame("old-scene").is_none());
@@ -2428,11 +2430,19 @@ fn an_export_puts_its_warnings_in_the_console() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2555,11 +2565,19 @@ fn a_settled_save_logs_one_console_line() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2715,11 +2733,19 @@ fn a_refused_job_submission_settles_its_form() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2836,11 +2862,19 @@ fn parallel_imports_each_deliver_their_reports() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -3072,11 +3106,19 @@ pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiv
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -3742,11 +3784,11 @@ fn an_idle_display_adopts_camera_and_mode_without_overwriting_the_callers_view()
     display.view_watch_due = Some(Instant::now() - Duration::from_millis(1));
     display.poll_view_sync();
     assert_eq!(display.camera.to_protocol().eye, remote_camera.eye);
-    assert_eq!(display.mode, PreviewMode::Lit);
+    assert_eq!(display.mode, DisplayMode::Lit);
     assert!(
         updates
             .try_iter()
-            .any(|update| matches!(update, Update::Mode(PreviewMode::Lit)))
+            .any(|update| matches!(update, Update::Mode(DisplayMode::Lit)))
     );
     let after = request(
         &display.core,
@@ -3919,6 +3961,7 @@ fn rendered_applies_pick_state_and_publishes_frame() {
                 ..tiny_frame()
             },
             camera,
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -3951,6 +3994,7 @@ fn stale_rendered_result_is_dropped_and_in_flight_clears() {
             key: "other".into(),
             frame: tiny_frame(),
             camera: ViewerCamera::frame(None, 16. / 9.),
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -4017,6 +4061,87 @@ fn install_failed_maps_stage_to_message() {
     );
 }
 
+fn rendered(id: u64, samples: Option<u32>) -> gpu::GpuResult {
+    gpu::GpuResult::RenderedOk {
+        id,
+        key: "k".into(),
+        frame: tiny_frame(),
+        camera: ViewerCamera::frame(None, 16. / 9.),
+        samples,
+    }
+}
+
+#[test]
+fn a_path_trace_continues_while_it_is_seen_and_unfinished() {
+    let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let (mut display, _updates, results, requests) = display_with_gpu_channels(host.handle());
+    display.project_preview_key = Some("k".into());
+    display.preview_ready = true;
+    display.set_mode(DisplayMode::PathTrace);
+    let next = |display: &mut Display| {
+        display.issue_gpu();
+        match requests.try_recv() {
+            Ok(gpu::GpuRequest::Render { id, .. }) => Some(id),
+            _ => None,
+        }
+    };
+    let finish = |display: &mut Display, id, samples| {
+        results.send(rendered(id, Some(samples))).unwrap();
+        display.poll_gpu();
+    };
+    assert_eq!(next(&mut display), Some(1));
+    finish(&mut display, 1, 1);
+    // The window has not painted the frame.
+    assert_eq!(next(&mut display), None);
+    display.painted_frame.store(1, Ordering::Relaxed);
+    assert_eq!(next(&mut display), Some(2));
+    finish(&mut display, 2, 40);
+    assert_eq!((display.first_frame_id, display.frame_id), (1, 2));
+    // A moved camera starts over.
+    display.painted_frame.store(2, Ordering::Relaxed);
+    display.dirty = true;
+    assert_eq!(next(&mut display), Some(3));
+    finish(&mut display, 3, path_trace::MAX_SAMPLES);
+    assert_eq!(display.first_frame_id, 3);
+    // Good enough.
+    display.painted_frame.store(3, Ordering::Relaxed);
+    assert_eq!(next(&mut display), None);
+    // Another mode does not go on by itself.
+    finish(&mut display, 4, 8);
+    display.painted_frame.store(4, Ordering::Relaxed);
+    display.set_mode(DisplayMode::Lit);
+    assert_eq!(next(&mut display), Some(5));
+    results.send(rendered(5, None)).unwrap();
+    display.poll_gpu();
+    display.painted_frame.store(5, Ordering::Relaxed);
+    assert_eq!(next(&mut display), None);
+}
+
+#[test]
+fn a_failed_path_trace_is_shown_once_and_not_repeated() {
+    let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let (mut display, updates, results, requests) = display_with_gpu_channels(host.handle());
+    display.project_preview_key = Some("k".into());
+    display.preview_ready = true;
+    display.set_mode(DisplayMode::PathTrace);
+    for _ in 0..2 {
+        display.dirty = true;
+        display.issue_gpu();
+        assert!(requests.try_recv().is_ok());
+        let message = "no ray queries".into();
+        results
+            .send(gpu::GpuResult::TraceFailed { message })
+            .unwrap();
+        display.poll_gpu();
+        display.issue_gpu();
+        assert!(requests.try_recv().is_err());
+    }
+    let errors = updates
+        .try_iter()
+        .filter(|update| matches!(update, Update::PreviewUnavailable(Some(text)) if text == "Path Trace: no ray queries"));
+    assert_eq!(errors.count(), 1);
+}
+
 #[test]
 fn issue_gpu_renders_when_dirty_and_ready() {
     let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
@@ -4062,6 +4187,7 @@ fn issue_gpu_renders_when_dirty_and_ready() {
             key: "k".into(),
             frame: tiny_frame(),
             camera: ViewerCamera::frame(None, 16. / 9.),
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -4521,11 +4647,19 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         last_frame: None,
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -4996,6 +5130,7 @@ fn publish_animation_render(animation: &mut AnimationDisplay) {
             key,
             frame: tiny_frame(),
             camera: animation.display.camera,
+            samples: None,
         })
         .unwrap();
     animation.display.poll_gpu();

@@ -17,9 +17,10 @@ mod textures;
 use device::Gpu;
 use images::ImageLimits;
 use lights::Light;
-use protocol::geometry::GeometryManifest;
+use protocol::geometry::{DrawRecord, GeometryManifest, LightRecord};
+use protocol::preview_update::DeformedMesh;
 pub use scene::TraceNote;
-use scene::{Alpha, Capacity, Draw, Uses, Vertex};
+use scene::{Alpha, Capacity, Draw, MeshRange, Uses, Vertex};
 use settings::{Filter, Settings};
 use spectra::Spectrum;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -115,6 +116,8 @@ struct TraceParams {
     max_component: f32,
     flags: u32,
     skies: u32,
+    first_row: u32,
+    pad: [u32; 3],
 }
 
 /// The draws as seen from one eye.
@@ -133,6 +136,10 @@ struct Accumulation {
 }
 
 struct Scene {
+    /// What it was made from, to tell what a later update changes.
+    records: Vec<DrawRecord>,
+    light_records: Vec<LightRecord>,
+    meshes: Vec<MeshRange>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     gpu_draws: wgpu::Buffer,
@@ -167,6 +174,8 @@ pub struct TraceRenderer {
     /// The eye, and the rays from it.
     view: Option<([f64; 3], camera::Params)>,
     accumulation: Option<Accumulation>,
+    /// Milliseconds the last step took per pixel; 0 before the first.
+    pixel_cost: f64,
 }
 
 impl TraceRenderer {
@@ -226,17 +235,30 @@ impl TraceRenderer {
             scene: None,
             view: None,
             accumulation: None,
+            pixel_cost: 0.,
         })
     }
 
     /// Replace the scene. On an error the previous one stays.
-    pub fn set_scene(
+    pub fn set_scene<B: AsRef<[u8]>>(
         &mut self,
         manifest: &GeometryManifest,
-        blobs: &BTreeMap<String, Vec<u8>>,
+        blobs: &BTreeMap<String, B>,
+    ) -> Result<(), String> {
+        self.set_posed_scene(manifest, blobs, &BTreeMap::new())
+    }
+
+    /// `set_scene` with other vertices for the meshes in `deformed`.
+    pub fn set_posed_scene<B: AsRef<[u8]>>(
+        &mut self,
+        manifest: &GeometryManifest,
+        blobs: &BTreeMap<String, B>,
+        deformed: &BTreeMap<u64, DeformedMesh>,
     ) -> Result<(), String> {
         let gpu = &self.gpu;
-        let mut prepared = scene::prepare(manifest, blobs, &capacity(&gpu.device.limits()))?;
+        let capacity = capacity(&gpu.device.limits());
+        let blobs = scene::borrowed(blobs);
+        let mut prepared = scene::prepare_posed(manifest, &blobs, deformed, &capacity)?;
         let settings = settings::settings(manifest, &mut prepared.notes);
         let uses = prepared.uses();
         if let Entry::Vacant(missing) = self.trace.entry(uses) {
@@ -254,38 +276,7 @@ impl TraceRenderer {
             Filter::Gaussian { cdf, .. } => cdf.concat(),
             _ => Vec::new(),
         };
-        let gpu_draws: Vec<_> = prepared
-            .draws
-            .iter()
-            .map(|draw| {
-                let mesh = prepared.meshes[draw.mesh];
-                let emission = draw.emission.as_ref();
-                let flag = |bit: u32, set: bool| if set { bit } else { 0 };
-                GpuDraw {
-                    normal: draw.normal,
-                    albedo: draw.albedo,
-                    albedo_program: draw.albedo_program,
-                    first_index: mesh.first_index,
-                    first_vertex: mesh.first_vertex,
-                    pick_id: draw.pick_id,
-                    // `FLAG_*` in the shaders.
-                    flags: flag(1, emission.is_some())
-                        | flag(2, emission.is_some_and(|e| e.two_sided))
-                        | flag(4, emission.is_some_and(|e| e.per_triangle))
-                        | flag(8, draw.interface)
-                        | flag(16, mesh.has_uv)
-                        | flag(32, draw.alpha == Alpha::Hidden),
-                    radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
-                    area_pdf: emission.map_or(0., |e| e.area_pdf),
-                    side: draw.side,
-                    material: draw.material,
-                    alpha_program: match draw.alpha {
-                        Alpha::Program(program) => program,
-                        _ => 0,
-                    },
-                }
-            })
-            .collect();
+        let gpu_draws = gpu_draws(&prepared.draws, &prepared.meshes);
         let scene = gpu.checked(|| {
             let geometry = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT;
             let vertices = storage(gpu, "vertices", &prepared.vertices, geometry)?;
@@ -334,6 +325,9 @@ impl TraceRenderer {
                 textures,
                 blases,
                 uses,
+                records: manifest.draws.clone(),
+                light_records: manifest.lights.clone(),
+                meshes: prepared.meshes,
                 draws: prepared.draws,
                 notes: prepared.notes,
                 settings,
@@ -343,6 +337,39 @@ impl TraceRenderer {
         self.scene = Some(scene);
         self.restart();
         Ok(())
+    }
+
+    /// Move the shapes of the scene to where `draws` has them. False when more
+    /// than that changed and `set_scene` has to be called instead; the scene
+    /// then stays as it was.
+    pub fn update_placements(
+        &mut self,
+        draws: &[DrawRecord],
+        lights: &[LightRecord],
+    ) -> Result<bool, String> {
+        let gpu = &self.gpu;
+        let Some(scene) = &mut self.scene else {
+            return Ok(false);
+        };
+        if scene.light_records != lights {
+            return Ok(false);
+        }
+        let Some(moved) = scene::moved(&scene.draws, &scene.records, draws) else {
+            return Ok(false);
+        };
+        let gpu_draws = gpu_draws(&moved, &scene.meshes);
+        let usage = wgpu::BufferUsages::STORAGE;
+        scene.gpu_draws = gpu.checked(|| storage(gpu, "draws", &gpu_draws, usage))?;
+        scene.draws = moved;
+        scene.records = draws.to_vec();
+        scene.placed = None;
+        self.restart();
+        Ok(true)
+    }
+
+    /// Milliseconds a step takes per pixel, from the last one.
+    pub fn pixel_cost(&self) -> f64 {
+        self.pixel_cost
     }
 
     /// Look from `camera`; its near and far are not used. A different view
@@ -404,37 +431,50 @@ impl TraceRenderer {
             // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
             flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
             skies: scene.skies,
+            first_row: 0,
+            pad: [0; 3],
         };
+        let started = std::time::Instant::now();
+        let [width, height] = view.size;
+        let rows = band_rows(self.pixel_cost, view.size);
         gpu.checked(|| {
-            let uniform = gpu.buffer(
-                "scene-trace-params",
-                bytemuck::bytes_of(&params),
-                wgpu::BufferUsages::UNIFORM,
-            )?;
-            let encoder = dispatch(
-                gpu,
-                &self.trace[&scene.uses],
-                view.size,
-                &[
-                    uniform.as_entire_binding(),
-                    placed.tlas.as_binding(),
-                    scene.vertices.as_entire_binding(),
-                    scene.indices.as_entire_binding(),
-                    scene.gpu_draws.as_entire_binding(),
-                    placed.placements.as_entire_binding(),
-                    scene.light_triangles.as_entire_binding(),
-                    scene.curves.as_entire_binding(),
-                    scene.filter_cdf.as_entire_binding(),
-                    accumulation.pixels.as_entire_binding(),
-                    scene.materials.as_entire_binding(),
-                    placed.lights.as_entire_binding(),
-                    scene.sky_cells.as_entire_binding(),
-                ],
-                Some(&scene.textures),
-            );
-            gpu.queue.submit([encoder.finish()]);
+            for first_row in (0..height).step_by(rows as usize) {
+                let params = TraceParams {
+                    first_row,
+                    ..params
+                };
+                let uniform = gpu.buffer(
+                    "scene-trace-params",
+                    bytemuck::bytes_of(&params),
+                    wgpu::BufferUsages::UNIFORM,
+                )?;
+                let encoder = dispatch(
+                    gpu,
+                    &self.trace[&scene.uses],
+                    [width, rows.min(height - first_row)],
+                    &[
+                        uniform.as_entire_binding(),
+                        placed.tlas.as_binding(),
+                        scene.vertices.as_entire_binding(),
+                        scene.indices.as_entire_binding(),
+                        scene.gpu_draws.as_entire_binding(),
+                        placed.placements.as_entire_binding(),
+                        scene.light_triangles.as_entire_binding(),
+                        scene.curves.as_entire_binding(),
+                        scene.filter_cdf.as_entire_binding(),
+                        accumulation.pixels.as_entire_binding(),
+                        scene.materials.as_entire_binding(),
+                        placed.lights.as_entire_binding(),
+                        scene.sky_cells.as_entire_binding(),
+                    ],
+                    Some(&scene.textures),
+                );
+                gpu.queue.submit([encoder.finish()]);
+            }
             gpu.wait()
         })?;
+        let pixels = f64::from(width) * f64::from(height);
+        self.pixel_cost = started.elapsed().as_secs_f64() * 1000. / pixels;
         accumulation.samples += 1;
         Ok(Progress {
             samples: accumulation.samples,
@@ -639,6 +679,51 @@ fn pipeline(
     })
 }
 
+fn gpu_draws(draws: &[Draw], meshes: &[MeshRange]) -> Vec<GpuDraw> {
+    draws
+        .iter()
+        .map(|draw| {
+            let mesh = meshes[draw.mesh];
+            let emission = draw.emission.as_ref();
+            let flag = |bit: u32, set: bool| if set { bit } else { 0 };
+            GpuDraw {
+                normal: draw.normal,
+                albedo: draw.albedo,
+                albedo_program: draw.albedo_program,
+                first_index: mesh.first_index,
+                first_vertex: mesh.first_vertex,
+                pick_id: draw.pick_id,
+                // `FLAG_*` in the shaders.
+                flags: flag(1, emission.is_some())
+                    | flag(2, emission.is_some_and(|e| e.two_sided))
+                    | flag(4, emission.is_some_and(|e| e.per_triangle))
+                    | flag(8, draw.interface)
+                    | flag(16, mesh.has_uv)
+                    | flag(32, draw.alpha == Alpha::Hidden),
+                radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
+                area_pdf: emission.map_or(0., |e| e.area_pdf),
+                side: draw.side,
+                material: draw.material,
+                alpha_program: match draw.alpha {
+                    Alpha::Program(program) => program,
+                    _ => 0,
+                },
+            }
+        })
+        .collect()
+}
+
+/// How many rows to trace per submit. The window is drawn between submits, so
+/// each should be over within a few milliseconds.
+fn band_rows(pixel_cost: f64, [width, height]: [u32; 2]) -> u32 {
+    const MILLISECONDS: f64 = 12.;
+    let bands = (pixel_cost * f64::from(width) * f64::from(height) / MILLISECONDS).ceil();
+    // Whole workgroups.
+    height
+        .div_ceil((bands as u32).clamp(1, 64))
+        .next_multiple_of(8)
+}
+
 /// Make sure `scene.placed` is for `eye`.
 fn place(gpu: &Gpu, scene: &mut Scene, eye: [f64; 3]) -> Result<(), String> {
     if scene
@@ -802,4 +887,13 @@ mod tests {
         );
         assert!(TRACE_WGSL.contains(&format!("CURVE_SAMPLES = {};", spectra::SAMPLES)));
     }
+}
+
+#[test]
+fn slow_images_are_traced_in_bands_of_whole_workgroups() {
+    assert_eq!(band_rows(0., [1920, 1080]), 1080);
+    // 24 ms in all: two bands.
+    assert_eq!(band_rows(24. / (100. * 80.), [100, 80]), 40);
+    assert_eq!(band_rows(1., [1920, 1080]), 24);
+    assert_eq!(band_rows(1., [3, 1]), 8);
 }

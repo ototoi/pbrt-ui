@@ -15,6 +15,11 @@ struct Params {
     flags: u32,
     // Infinite lights.
     skies: u32,
+    // Of the band of the image to trace now.
+    first_row: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 struct LightTriangle {
     draw: u32,
@@ -457,7 +462,8 @@ fn finite(v: vec3<f32>) -> bool {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+fn main(@builtin(global_invocation_id) invocation: vec3<u32>) {
+    let id = invocation + vec3(0u, params.first_row, 0u);
     let size = params.view.size;
     if any(id.xy >= size) { return; }
     pixel = id.xy;

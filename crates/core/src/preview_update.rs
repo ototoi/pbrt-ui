@@ -237,6 +237,9 @@ pub struct PreviewUpdateRequest {
     pub project: protocol::project::ProjectRef,
     pub request_id: u64,
     pub applied: AppliedIds,
+    /// Also carry the materials' normal maps, which only the path tracer
+    /// shows.
+    pub normal_maps: bool,
 }
 
 pub(crate) struct PreparedPreview {
@@ -434,6 +437,7 @@ impl CoreState {
         if let Some(prepared) = self.projects.prepared_preview.as_ref()
             && prepared.reference == reference
             && std::ptr::eq(prepared.snapshot.document(), active.session.document())
+            && prepared.base.has_normal_maps(request.normal_maps)
         {
             let update = self.preview_update_from_resources(&request, prepared);
             let _ = reply.send(Ok(update));
@@ -455,6 +459,7 @@ impl CoreState {
             }
         };
         let store_id = active.store_id;
+        let normal_maps = request.normal_maps;
         let stored_blobs = self
             .projects
             .prepared_preview
@@ -503,12 +508,13 @@ impl CoreState {
                         snapshot,
                         geometry_cache,
                         stored_blobs,
-                        normal_maps: false,
+                        normal_maps,
                         base: self
                             .projects
                             .prepared_preview
                             .as_ref()
-                            .map(|prepared| prepared.base.clone()),
+                            .map(|prepared| prepared.base.clone())
+                            .filter(|base| base.has_normal_maps(normal_maps)),
                     },
                 },
             ));
@@ -542,7 +548,9 @@ impl CoreState {
         let same_geometry = prior.is_some_and(|p| {
             p.base.structure_key == structure_key && p.base.mesh_keys == mesh_keys
         });
-        let same_appearance = prior.is_some_and(|p| p.base.appearance_key == appearance_key);
+        let same_appearance = prior.is_some_and(|p| {
+            p.base.appearance_key == appearance_key && p.base.has_normal_maps(request.normal_maps)
+        });
         self.projects.preview_resource_generation += 1;
         let generation = self.projects.preview_resource_generation;
         let base = prior
@@ -605,6 +613,7 @@ impl CoreState {
                 mesh_keys,
                 appearance_key,
                 structure_key,
+                normal_maps: request.normal_maps,
                 deforms: !skins.is_empty() || !base_world.is_empty(),
                 placements: Default::default(),
             }),

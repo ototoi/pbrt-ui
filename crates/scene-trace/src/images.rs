@@ -1,10 +1,9 @@
 //! Texture images, decoded the way pbrt reads them and sized to fit the GPU.
 use crate::device::Gpu;
 use crate::lights::is_true;
-use crate::scene::TraceNote;
+use crate::scene::{Blobs, TraceNote};
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, codecs};
 use protocol::geometry::TextureRecord;
-use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -117,13 +116,13 @@ struct Source<'a> {
 
 /// The images asked for so far, decoded only by `finish`.
 pub(crate) struct Images<'a> {
-    blobs: &'a BTreeMap<String, Vec<u8>>,
+    blobs: &'a Blobs<'a>,
     limits: ImageLimits,
     sources: Vec<Source<'a>>,
 }
 
 impl<'a> Images<'a> {
-    pub(crate) fn new(blobs: &'a BTreeMap<String, Vec<u8>>, limits: ImageLimits) -> Self {
+    pub(crate) fn new(blobs: &'a Blobs<'a>, limits: ImageLimits) -> Self {
         Self {
             blobs,
             limits,
@@ -144,7 +143,7 @@ impl<'a> Images<'a> {
         let known = self.sources.iter().position(|s| {
             s.encoding == encoding
                 && s.usage == usage
-                && (std::ptr::eq(s.bytes, &bytes[..]) || s.bytes == bytes)
+                && (std::ptr::eq(s.bytes, &bytes[..]) || s.bytes == *bytes)
         });
         if let Some(index) = known {
             return Ok(index as u32);
@@ -475,7 +474,9 @@ fn unreadable(error: image::ImageError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::borrowed;
     use protocol::geometry::PreviewParameter;
+    use std::collections::BTreeMap;
 
     const ROOM: ImageLimits = ImageLimits {
         count: 100,
@@ -501,6 +502,7 @@ mod tests {
     /// `picture` read alone, without notes.
     fn read(picture: Vec<u8>, encoding: Encoding, usage: Use) -> Result<Image, String> {
         let blobs = BTreeMap::from([("a".to_owned(), picture)]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ROOM);
         assert_eq!(images.add("a", encoding, usage)?, 0);
         let mut notes = Vec::new();
@@ -700,6 +702,7 @@ mod tests {
             encoded(DynamicImage::ImageRgb32F(picture), ImageFormat::OpenExr)
         };
         let blobs = BTreeMap::from([("a".to_owned(), picture(4, 4.))]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ImageLimits { edge: 2, ..ROOM });
         for usage in [Use::Color, Use::Float] {
             images.add("a", Encoding::Linear, usage).unwrap();
@@ -721,6 +724,7 @@ mod tests {
             ("wide".to_owned(), rgba([3, 1], &row)),
             ("high".to_owned(), rgba([1, 3], &row)),
         ]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ImageLimits { edge: 2, ..ROOM });
         for name in ["wide", "high"] {
             images.add(name, Encoding::Linear, Use::Float).unwrap();
@@ -746,6 +750,7 @@ mod tests {
         let mut cut = plain([64, 64]);
         cut.truncate(60);
         let blobs = BTreeMap::from([("cut".to_owned(), cut)]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ROOM);
         images.add("cut", Encoding::Linear, Use::Float).unwrap();
         let mut notes = Vec::new();
@@ -784,6 +789,7 @@ mod tests {
             ("b".to_owned(), rgba([1, 1], &[[2; 4]])),
             ("a again".to_owned(), rgba([1, 1], &[[1; 4]])),
         ]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ROOM);
         let mut add = |name, encoding, usage| images.add(name, encoding, usage).unwrap();
         assert_eq!(add("a", Encoding::Srgb, Use::Color), 0);
@@ -809,6 +815,7 @@ mod tests {
             ("b".to_owned(), [plain([64, 64]), vec![0]].concat()),
             ("c".to_owned(), plain([33, 1])),
         ]);
+        let blobs = borrowed(&blobs);
         let sizes = |bytes: u64| {
             let limits = ImageLimits {
                 edge: 64,
@@ -850,6 +857,7 @@ mod tests {
             ("a".to_owned(), plain([1, 1])),
             ("b".to_owned(), plain([2, 1])),
         ]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ImageLimits { count: 1, ..ROOM });
         assert_eq!(images.add("a", Encoding::Srgb, Use::Color), Ok(0));
         let reason = images.add("b", Encoding::Srgb, Use::Color).unwrap_err();
@@ -866,6 +874,7 @@ mod tests {
             ("cut".to_owned(), cut),
             ("good".to_owned(), plain([2, 1])),
         ]);
+        let blobs = borrowed(&blobs);
         let mut images = Images::new(&blobs, ROOM);
         for name in ["empty", "missing"] {
             assert!(images.add(name, Encoding::Srgb, Use::Color).is_err());
