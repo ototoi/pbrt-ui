@@ -65,3 +65,38 @@ fn a_scene_loads_and_traces() {
     assert!(radiance.rgb.iter().all(|v| v.is_finite()));
     assert!(frame.pick_ids.iter().any(|pick| *pick != 0));
 }
+
+/// The noise of a sample times the time it takes: of two ways to sample, the
+/// one with less gets a clean picture first.
+#[test]
+#[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
+fn noise_for_the_time() {
+    let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let camera = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {
+        protocol::view::framing_camera(scene.manifest.bounds.as_ref(), 16. / 9.)
+    });
+    renderer.set_view(&camera, [960, 540]).unwrap();
+    renderer.step().unwrap();
+    let mut until = |samples| {
+        let started = Instant::now();
+        while renderer.step().unwrap().samples < samples {}
+        (started.elapsed(), renderer.radiance().unwrap().rgb)
+    };
+    let (_, first) = until(64);
+    let (time, both) = until(128);
+    // As shown, so that a few bright dots do not decide.
+    let shown = |v: f32| f64::from(v.clamp(0., 1.));
+    let squares = first.iter().zip(&both).map(|(first, both)| {
+        let second = 2. * both - first;
+        (shown(*first) - shown(second)).powi(2) / 2.
+    });
+    let variance = 64. * squares.sum::<f64>() / first.len() as f64;
+    let milliseconds = time.as_secs_f64() * 1e3 / 64.;
+    println!(
+        "variance {variance:.5}, {milliseconds:.2} ms, together {:.5}",
+        variance * milliseconds
+    );
+}

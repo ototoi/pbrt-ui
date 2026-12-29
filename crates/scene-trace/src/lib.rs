@@ -5,6 +5,7 @@ mod accel;
 mod bsdf_tests;
 mod camera;
 mod device;
+mod environment;
 mod images;
 mod lights;
 mod materials;
@@ -15,6 +16,7 @@ mod textures;
 
 use device::Gpu;
 use images::ImageLimits;
+use lights::Light;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
 use scene::{Alpha, Capacity, Draw, Uses, Vertex};
@@ -35,6 +37,7 @@ const TRACE_WGSL: &str = concat!(
     include_str!("common.wgsl"),
     include_str!("texture.wgsl"),
     include_str!("bsdf.wgsl"),
+    include_str!("light.wgsl"),
     include_str!("trace.wgsl")
 );
 
@@ -110,7 +113,7 @@ struct TraceParams {
     imaging_ratio: f32,
     max_component: f32,
     flags: u32,
-    pad: u32,
+    skies: u32,
 }
 
 /// The draws as seen from one eye.
@@ -118,6 +121,7 @@ struct Placed {
     eye: [f64; 3],
     tlas: wgpu::Tlas,
     placements: wgpu::Buffer,
+    lights: wgpu::Buffer,
 }
 
 /// The image being accumulated.
@@ -139,6 +143,10 @@ struct Scene {
     uses: Uses,
     light_triangles: wgpu::Buffer,
     lights: u32,
+    /// Those that are not shapes, the infinite ones first.
+    other_lights: Vec<Light>,
+    skies: u32,
+    sky_cells: wgpu::Buffer,
     curves: wgpu::Buffer,
     filter_cdf: wgpu::Buffer,
     /// The images and the programs that read them; group 1 of the shaders.
@@ -199,7 +207,7 @@ impl TraceRenderer {
         let label = "scene-trace-primary";
         let primary_layout = pipeline_layout(label, &[input, input, input, output])?;
         let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
-        let mut buffers = [input; 9];
+        let mut buffers = [input; 11];
         // The image.
         buffers[7] = output;
         let trace_layout = pipeline_layout("scene-trace-paths", &buffers)?;
@@ -234,6 +242,7 @@ impl TraceRenderer {
             let constants = [
                 ("USES_ALPHA", f64::from(uses.alpha)),
                 ("USES_TEXTURES", f64::from(uses.textures)),
+                ("USES_LIGHTS", f64::from(uses.lights)),
             ];
             let layout = Some(&self.trace_layout);
             let label = "scene-trace-paths";
@@ -305,6 +314,14 @@ impl TraceRenderer {
                     wgpu::BufferUsages::STORAGE,
                 )?,
                 lights: prepared.light_triangles.len() as u32,
+                other_lights: prepared.lights,
+                skies: prepared.skies,
+                sky_cells: storage(
+                    gpu,
+                    "sky-cells",
+                    &prepared.sky_cells,
+                    wgpu::BufferUsages::STORAGE,
+                )?,
                 curves: storage(
                     gpu,
                     "curves",
@@ -383,7 +400,7 @@ impl TraceRenderer {
             max_component: settings.max_component,
             // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
             flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
-            pad: 0,
+            skies: scene.skies,
         };
         gpu.checked(|| {
             let uniform = gpu.buffer(
@@ -407,6 +424,8 @@ impl TraceRenderer {
                     scene.filter_cdf.as_entire_binding(),
                     accumulation.pixels.as_entire_binding(),
                     scene.materials.as_entire_binding(),
+                    placed.lights.as_entire_binding(),
+                    scene.sky_cells.as_entire_binding(),
                 ],
                 Some(&scene.textures),
             );
@@ -629,11 +648,17 @@ fn place(gpu: &Gpu, scene: &mut Scene, eye: [f64; 3]) -> Result<(), String> {
     // Free the old one before making the new.
     scene.placed = None;
     let placements = accel::placements(&scene.draws, eye);
+    let lights: Vec<_> = scene
+        .other_lights
+        .iter()
+        .map(|l| l.seen_from(eye))
+        .collect();
     scene.placed = Some(gpu.checked(|| {
         Ok(Placed {
             eye,
             tlas: accel::build_tlas(gpu, &scene.blases, &scene.draws, &placements),
             placements: storage(gpu, "placements", &placements, wgpu::BufferUsages::STORAGE)?,
+            lights: storage(gpu, "other-lights", &lights, wgpu::BufferUsages::STORAGE)?,
         })
     })?);
     Ok(())
@@ -767,6 +792,11 @@ mod tests {
         assert_eq!(sizes["Material"], material);
         let light = std::mem::size_of::<lights::LightTriangle>();
         assert_eq!(sizes["LightTriangle"], light);
+        assert_eq!(sizes["Light"], std::mem::size_of::<lights::GpuLight>());
+        assert_eq!(
+            sizes["SkyCell"],
+            std::mem::size_of::<environment::SkyCell>()
+        );
         assert!(TRACE_WGSL.contains(&format!("CURVE_SAMPLES = {};", spectra::SAMPLES)));
     }
 }

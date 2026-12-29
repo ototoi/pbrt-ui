@@ -26,7 +26,7 @@ pub(crate) enum Encoding {
 }
 
 impl Encoding {
-    fn linear(self, encoded: f32) -> f32 {
+    pub(crate) fn linear(self, encoded: f32) -> f32 {
         match self {
             Self::Linear => encoded,
             Self::Srgb if encoded <= 0.04045 => encoded / 12.92,
@@ -322,7 +322,7 @@ fn decoders(threads: usize, bytes: u64) -> usize {
 
 /// The pixels, out of `target`, that pixel `at` of `source` falls on, and how
 /// much of each it covers. `target` is at most `source`.
-fn shares(at: u32, source: u32, target: u32) -> impl Iterator<Item = (usize, f32)> {
+pub(crate) fn shares(at: u32, source: u32, target: u32) -> impl Iterator<Item = (usize, f32)> {
     let [at, source, target] = [at, source, target].map(u64::from);
     // In units of 1 / (source * target) of the whole side.
     let start = at * target;
@@ -335,14 +335,14 @@ fn shares(at: u32, source: u32, target: u32) -> impl Iterator<Item = (usize, f32
         .map(move |(index, covered)| (index as usize, covered as f32 / source as f32))
 }
 
-fn add(sum: &mut [f32; 4], share: f32, value: [f32; 4]) {
+pub(crate) fn add(sum: &mut [f32; 4], share: f32, value: [f32; 4]) {
     for (sum, value) in sum.iter_mut().zip(value) {
         *sum += share * value;
     }
 }
 
 /// `size` with its longer side at most `edge`.
-fn capped(size: [u32; 2], edge: u32) -> [u32; 2] {
+pub(crate) fn capped(size: [u32; 2], edge: u32) -> [u32; 2] {
     let longest = size[0].max(size[1]);
     if longest <= edge {
         return size;
@@ -423,7 +423,7 @@ fn format_of(bytes: &[u8]) -> ImageFormat {
 }
 
 /// The size and channels, without decoding the pixels.
-fn header(bytes: &[u8]) -> Result<([u32; 2], ColorType), String> {
+pub(crate) fn header(bytes: &[u8]) -> Result<([u32; 2], ColorType), String> {
     fn read<'a, D: ImageDecoder<'a>>(
         decoder: image::ImageResult<D>,
     ) -> Result<([u32; 2], ColorType), String> {
@@ -455,7 +455,7 @@ fn header(bytes: &[u8]) -> Result<([u32; 2], ColorType), String> {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<DynamicImage, String> {
     if !is_radiance(bytes) {
         return image::load_from_memory_with_format(bytes, format_of(bytes)).map_err(unreadable);
     }

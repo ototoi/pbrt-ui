@@ -21,6 +21,11 @@ fn save_pictures(directory: &std::path::Path) {
         picture.save(directory.join(name)).unwrap();
     };
     rgb("color.png", [51, 102, 204]);
+    rgb("white.png", [255; 3]);
+    let sun = image::Rgb32FImage::from_fn(64, 64, |x, y| {
+        image::Rgb([if (x, y) == (32, 32) { 1e4 } else { 0. }; 3])
+    });
+    sun.save(directory.join("sun.exr")).unwrap();
     // Leaning towards +X and +Y.
     rgb("tilt.png", [178, 128, 218]);
     rgb("tilt-y.png", [128, 178, 218]);
@@ -231,7 +236,7 @@ fn the_film_scales_after_clamping() {
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn a_scene_without_lights_is_black() {
-    let world = format!("LightSource \"point\"\n{QUAD}");
+    let world = format!("LightSource \"projection\"\n{QUAD}");
     assert_eq!(average("", &world, &front(), 8), [0.; 3]);
     assert_eq!(renderer("", &world, &front()).notes().len(), 1);
     assert_eq!(average("", "", &front(), 2), [0.; 3]);
@@ -316,6 +321,7 @@ fn a_scene_looks_the_same_whatever_came_before() {
         format!("{GLOWING}{quad} \"float alpha\" .5\n"),
         format!("{textured}{QUAD}"),
         format!("{textured}{quad} \"float alpha\" .5\n"),
+        format!("LightSource \"point\" \"point3 from\" [0 0 9]\n{QUAD}"),
     ];
     let trace = |renderer: &mut TraceRenderer| {
         for _ in 0..4 {
@@ -331,7 +337,7 @@ fn a_scene_looks_the_same_whatever_came_before() {
         assert!(!alone[..i].contains(image), "world {i} is not new");
     }
     let mut shared = renderer("", &worlds[3], &front());
-    for i in [0, 3, 1, 2, 0, 1] {
+    for i in [0, 3, 4, 1, 2, 0, 4, 1] {
         let scene = load("", &worlds[i]);
         shared.set_scene(&scene.manifest, &scene.blobs).unwrap();
         assert!(trace(&mut shared) == alone[i], "world {i}");
@@ -755,14 +761,15 @@ fn alpha_dims_a_light_twice() {
 
 /// pbrt dims rays that sample the light once and rays that find it twice, so
 /// the result depends on how the two are weighted. This is the integral for
-/// picking points by area and the power heuristic. pbrt-r4 picks directions
-/// and uses the balance heuristic, which gives 0.1135.
+/// picking points by area and the power heuristic with four candidates; with
+/// one it is 0.1166. pbrt-r4 picks directions and uses the balance heuristic,
+/// which gives 0.1135.
 #[test]
 #[ignore = "requires a Vulkan adapter with ray query"]
 fn alpha_dims_what_a_light_gives() {
     assert_grey([lit_floor("", ""); 3], 0.2770, 0.01, "opaque");
     let half = lit_floor("", "\"float alpha\" .5");
-    assert_grey([half; 3], 0.1166, 0.01, "half");
+    assert_grey([half; 3], 0.1362, 0.01, "half");
 }
 
 #[test]
@@ -811,4 +818,153 @@ fn many_leaves_let_the_light_through() {
     );
     let actual = pane_with(BLACK, &leaf.repeat(40), 8192);
     assert_grey(actual, 0.9f64.powi(40), 0.02, "leaves");
+}
+
+/// A grey floor facing +Z, seen from the side at its middle.
+fn lit_by(light: &str) -> [f64; 3] {
+    lit_by_at(light, 0., 1024)
+}
+
+fn lit_by_at(light: &str, x: f64, samples: u32) -> [f64; 3] {
+    let world = format!(
+        "Translate {x} 0 0\n{light}\nMaterial \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n\
+         Scale 9 9 1\n{QUAD}"
+    );
+    let mut camera = camera([x + 3., 0., 1.], [x, 0., 0.], 0.2);
+    camera.up = [0., 0., 1.];
+    average(&depth(1), &world, &camera, samples)
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn points_spots_and_distant_lights_match_pbrt() {
+    let grey = 0.5 / PI;
+    let spot = "LightSource \"spot\" \"point3 from\" [0 0 2] \"float coneangle\" 60 \"float conedelta\" 30";
+    // Halfway between the cosines of 30 and 60 degrees.
+    let middle = (30f64.to_radians().cos() + 0.5) / 2.;
+    let aside = 2. * (1. - middle * middle).sqrt() / middle;
+    for (light, expected) in [
+        (
+            "LightSource \"point\" \"point3 from\" [0 0 2]".to_owned(),
+            grey / 4.,
+        ),
+        (
+            "LightSource \"point\" \"point3 from\" [0 0 -2]".to_owned(),
+            0.,
+        ),
+        (format!("{spot} \"point3 to\" [0 0 0]"), grey / 4.),
+        (format!("{spot} \"point3 to\" [4 0 0]"), 0.),
+        // The light turned instead of its target.
+        (
+            format!(
+                "AttributeBegin\nTranslate {aside} 0 0\n{spot} \"point3 to\" [0 0 -5]\nAttributeEnd"
+            ),
+            0.5 * grey * middle.powi(3) / 4.,
+        ),
+        (
+            "LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0]".to_owned(),
+            grey,
+        ),
+        (
+            "AttributeBegin\nRotate 60 1 0 0\nLightSource \"distant\" \"point3 from\" [0 0 3] \
+             \"point3 to\" [0 0 0]\nAttributeEnd"
+                .to_owned(),
+            0.5 * grey,
+        ),
+        ("LightSource \"distant\"".to_owned(), 0.),
+    ] {
+        assert_grey(lit_by(&light), expected, 0.01, &light);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_far_point_light_keeps_its_brightness() {
+    let light = "LightSource \"point\" \"point3 from\" [0 0 2]";
+    let expected = 0.5 / PI / 4.;
+    assert_grey(lit_by_at(light, 1e5, 256), expected, 0.01, "far");
+    let world = format!("{light}\nMaterial \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
+    let mut renderer = renderer(&depth(1), &world, &front());
+    renderer.step().unwrap();
+    renderer
+        .set_view(&camera([0., 0., 1.], [0.; 3], 0.2), [SIZE, SIZE])
+        .unwrap();
+    while renderer.step().unwrap().samples < 256 {}
+    let rgb = renderer.radiance().unwrap().rgb;
+    let mean = rgb.iter().map(|v| f64::from(*v)).sum::<f64>() / rgb.len() as f64;
+    assert_grey([mean; 3], expected, 0.01, "after moving");
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_white_sky_lights_like_a_furnace() {
+    let grey = "Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n";
+    let glass = "Material \"dielectric\"\n";
+    for (sky, light) in [
+        ("LightSource \"infinite\"\n", 1.),
+        (
+            "LightSource \"infinite\" \"string filename\" \"white.png\"\n",
+            1.,
+        ),
+        (
+            "LightSource \"infinite\" \"float illuminance\" 3\n",
+            3. / PI,
+        ),
+        (
+            "LightSource \"infinite\" \"string filename\" \"white.png\" \"float scale\" .5\n\
+             LightSource \"infinite\" \"float scale\" .5\n",
+            1.,
+        ),
+    ] {
+        let see = |shape: &str| average(&depth(100), &format!("{sky}{shape}"), &front(), 1024);
+        assert_grey(
+            see("Translate 0 0 99\nShape \"sphere\"\n"),
+            light,
+            0.01,
+            sky,
+        );
+        assert_grey(see(&format!("{grey}{QUAD}")), 0.5 * light, 0.01, sky);
+        assert_grey(
+            see(&format!("{glass}Rotate 30 .2 1 .1\n{CUBE}")),
+            light,
+            0.02,
+            sky,
+        );
+    }
+}
+
+/// A single bright pixel, which only light sampling finds.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_small_sun_casts_a_shadow() {
+    let sun = "LightSource \"infinite\" \"string filename\" \"sun.exr\"";
+    // One of 64 x 64 equal parts of the sphere, almost at the zenith.
+    let expected = 0.5 / PI * 1e4 * 4. * PI / 4096.;
+    let actual = lit_by_at(sun, 0., 4096);
+    assert_grey(actual, expected, 0.02, "sun");
+    let roof = "\nAttributeBegin\nTranslate 0 0 .5\nScale .1 .1 1\nShape \"disk\"\nAttributeEnd";
+    assert_eq!(lit_by_at(&format!("{sun}{roof}"), 0., 256), [0.; 3]);
+}
+
+/// Half of the light is below the floor. Weighing several lights before
+/// tracing a shadow, few samples end there.
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn a_light_that_gives_nothing_adds_little_noise() {
+    let lights = "LightSource \"point\" \"point3 from\" [0 0 2]\n\
+                  LightSource \"point\" \"point3 from\" [0 0 -2]\n";
+    let world = format!("{lights}Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
+    let mut renderer = renderer(&depth(1), &world, &camera([0., 0., 1.], [0.; 3], 0.2));
+    renderer.step().unwrap();
+    let rgb = renderer.radiance().unwrap().rgb;
+    let dark = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|v| **v == [0.; 3])
+        .count();
+    let share = dark as f64 / f64::from(SIZE * SIZE);
+    println!("dark: {share}");
+    // A sixteenth, not half.
+    assert!((0.02..0.12).contains(&share), "{share}");
 }
