@@ -315,3 +315,192 @@ fn normals_and_picks_match_the_viewport() {
         }
     }
 }
+
+/// `QUAD` with the texture coordinates of an upright picture.
+const PICTURE: &str = "Shape \"trianglemesh\" \"point3 P\" [-1 -1 0  1 -1 0  1 1 0  -1 1 0] \"point2 uv\" [0 0 1 0 1 1 0 1] \"integer indices\" [0 1 2 0 2 3]\n";
+
+/// The albedo of `PICTURE` under `transform`, showing `picture` as "t".
+fn albedo_of(picture: &image::RgbImage, options: &str, transform: &str) -> Frame {
+    let directory = tempfile::tempdir().unwrap();
+    picture.save(directory.path().join("t.png")).unwrap();
+    let path = directory.path().join("scene.pbrt");
+    let world = format!(
+        "WorldBegin\nTexture \"t\" \"spectrum\" \"imagemap\" \"string filename\" \"t.png\" {options}\n\
+         Material \"diffuse\" \"texture reflectance\" \"t\"\n{transform}\n{PICTURE}"
+    );
+    std::fs::write(&path, world).unwrap();
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    assert!(renderer.notes().is_empty(), "{:?}", renderer.notes());
+    let camera = camera_at([0., 0., 5.], [0.; 3]);
+    renderer.set_view(&camera, [SIZE, SIZE]).unwrap();
+    renderer.frame(FrameKind::Albedo).unwrap()
+}
+
+/// Every pixel that shows the quad, with its texture coordinates.
+fn on_the_picture() -> impl Iterator<Item = (u32, u32, [f64; 2])> {
+    let half = 5. * 22.5f64.to_radians().tan();
+    let place = move |pixel: u32| ((f64::from(pixel) + 0.5) / f64::from(SIZE) * 2. - 1.) * half;
+    let inside = move |v: f64| v.abs() < 0.999;
+    (0..SIZE * SIZE).filter_map(move |i| {
+        let (x, y) = (i % SIZE, i / SIZE);
+        // As in pbrt, +X is on the left when looking along -Z.
+        let (at_x, at_y) = (-place(x), -place(y));
+        (inside(at_x) && inside(at_y)).then(|| (x, y, [at_x, at_y].map(|v| v * 0.5 + 0.5)))
+    })
+}
+
+/// pbrt's bilinear lookup, by its definition. `None` is what is outside of a
+/// black image.
+fn lookup(picture: &image::RgbImage, [u, v]: [f64; 2], wrap: &str) -> [f64; 3] {
+    let size = [picture.width(), picture.height()].map(i64::from);
+    let texel = |at: [i64; 2]| {
+        let mut inside = [0; 2];
+        for axis in 0..2 {
+            inside[axis] = match wrap {
+                "repeat" => at[axis].rem_euclid(size[axis]),
+                "clamp" => at[axis].clamp(0, size[axis] - 1),
+                _ if (0..size[axis]).contains(&at[axis]) => at[axis],
+                _ => return [0.; 3],
+            };
+        }
+        picture
+            .get_pixel(inside[0] as u32, inside[1] as u32)
+            .0
+            .map(|v| f64::from(v) / 255.)
+    };
+    let p = [u * size[0] as f64 - 0.5, (1. - v) * size[1] as f64 - 0.5];
+    let first = p.map(|v| v.floor() as i64);
+    let mut sum = [0.; 3];
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let weight = |axis: usize, offset: i64| {
+            let after = p[axis] - first[axis] as f64;
+            if offset == 1 { after } else { 1. - after }
+        };
+        let color = texel([first[0] + x, first[1] + y]);
+        for (sum, color) in sum.iter_mut().zip(color) {
+            *sum += weight(0, x) * weight(1, y) * color;
+        }
+    }
+    sum
+}
+
+fn srgb(linear: f64) -> f64 {
+    if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1. / 2.4) - 0.055
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn images_wrap_like_pbrt() {
+    // Odd and not square, so that a power of two cannot hide a mistake.
+    let picture = image::RgbImage::from_fn(3, 2, |x, y| {
+        image::Rgb([
+            60 + 70 * x as u8,
+            250 - 100 * y as u8,
+            40 * (x + 3 * y) as u8,
+        ])
+    });
+    let mut compared = 0;
+    for wrap in ["repeat", "clamp", "black"] {
+        let options = format!(
+            "\"string encoding\" \"linear\" \"string wrap\" \"{wrap}\" \"float uscale\" 3 \"float udelta\" -1.2 \"float vscale\" 2 \"float vdelta\" -.5"
+        );
+        let frame = albedo_of(&picture, &options, "");
+        for (x, y, [u, v]) in on_the_picture() {
+            let expected = lookup(&picture, [3. * u - 1.2, 2. * v - 0.5], wrap);
+            let (actual, _) = pixel(&frame, x, y);
+            for (a, e) in actual.iter().zip(expected) {
+                let off = (f64::from(*a) - srgb(e) * 255.).abs();
+                // Steep near black.
+                let near = off <= if e < 0.05 { 3. } else { 1.5 };
+                assert!(near, "{wrap} at {x} {y}: {actual:?} is not {expected:?}");
+            }
+            compared += 1;
+        }
+    }
+    assert!(compared > 1000);
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn images_stand_upright() {
+    let mut picture = image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]));
+    for (x, y) in (0..4).flat_map(|x| (0..4).map(move |y| (x, y))) {
+        picture.put_pixel(x, y, image::Rgb([255, 0, 0]));
+    }
+    let near = |frame: &Frame, x: u32, y: u32| pixel(frame, x, y).0;
+    // Seen from +Z, where u grows to the left.
+    for (transform, red) in [("", 44), ("Scale -1 1 1", 20)] {
+        let frame = albedo_of(&picture, "", transform);
+        assert_eq!(near(&frame, red, 20), [255, 0, 0], "{transform}");
+        for (x, y) in [(64 - red, 20), (20, 44), (44, 44)] {
+            assert_eq!(near(&frame, x, y), [0, 0, 255], "{transform} {x} {y}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn the_albedo_shows_the_image() {
+    let colors = [
+        [[204, 51, 26], [51, 179, 51]],
+        [[26, 51, 204], [230, 230, 230]],
+    ];
+    let of = |x: u32, y: u32| colors[y as usize / 8][x as usize / 8];
+    let picture = image::RgbImage::from_fn(16, 16, |x, y| image::Rgb(of(x, y)));
+    let frame = albedo_of(&picture, "", "");
+    let mut compared = 0;
+    for (x, y, [u, v]) in on_the_picture() {
+        let place = [u * 16., (1. - v) * 16.];
+        // Away from where two colors blend.
+        if place
+            .iter()
+            .any(|v| (v - 8.).abs() < 0.6 || *v < 0.6 || *v > 15.4)
+        {
+            continue;
+        }
+        let expected = of(place[0] as u32, place[1] as u32);
+        let (actual, _) = pixel(&frame, x, y);
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "{x} {y}: {actual:?} is not {expected:?}"
+        );
+        compared += 1;
+    }
+    assert!(compared > 300, "{compared}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with ray query"]
+fn holes_are_not_picked() {
+    let directory = tempfile::tempdir().unwrap();
+    // The left half of the picture is a hole.
+    image::GrayImage::from_fn(8, 8, |x, _| image::Luma([if x < 4 { 0 } else { 255 }]))
+        .save(directory.path().join("a.png"))
+        .unwrap();
+    let path = directory.path().join("scene.pbrt");
+    let cut = PICTURE.trim_end();
+    let world = format!(
+        "WorldBegin\nTexture \"a\" \"float\" \"imagemap\" \"string filename\" \"a.png\"\n\
+         {cut} \"texture alpha\" \"a\"\nTranslate 0 0 -1\n{cut}\nTranslate 0 0 2\n\
+         AreaLightSource \"diffuse\"\n{cut} \"float alpha\" 0\n"
+    );
+    std::fs::write(&path, world).unwrap();
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    let camera = camera_at([0., 0., 5.], [0.; 3]);
+    renderer.set_view(&camera, [SIZE, SIZE]).unwrap();
+    let ids: Vec<_> = scene.manifest.draws.iter().map(|d| d.pick_id).collect();
+    for kind in [FrameKind::Normal, FrameKind::Albedo] {
+        let frame = renderer.frame(kind).unwrap();
+        // u grows to the left, so the hole is on the right.
+        assert_eq!(pixel(&frame, 24, 32).1, ids[0], "{kind:?}");
+        assert_eq!(pixel(&frame, 40, 32).1, ids[1], "{kind:?}");
+    }
+}

@@ -1,11 +1,13 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
+use crate::images::{Image, ImageLimits, Images};
 use crate::lights::{self, Emission, LightTriangle};
 use crate::materials::{Material, Materials};
 use crate::spectra::Curves;
+use crate::textures::{Op, Textures};
 use protocol::geometry::{
-    DrawRecord, GeometryManifest, MeshRecord, PreviewParameter, check_blob_header,
-    read_f32x2_array, read_f32x3_array, read_indices,
+    DrawRecord, GeometryManifest, MeshRecord, check_blob_header, read_f32x2_array,
+    read_f32x3_array, read_indices,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +39,16 @@ pub(crate) struct MeshRange {
     pub has_uv: bool,
 }
 
+/// How much of a shape is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alpha {
+    Opaque,
+    /// Rays never meet it; if it is a light, it still shines.
+    Hidden,
+    /// The program in `PreparedScene::ops` that says it.
+    Program(u32),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Draw {
     /// Index into `PreparedScene::meshes`.
@@ -46,6 +58,8 @@ pub(crate) struct Draw {
     pub normal: [[f32; 4]; 3],
     /// Linear RGB, for `FrameKind::Albedo`.
     pub albedo: [f32; 3],
+    /// The program in `PreparedScene::ops` that replaces it, or 0.
+    pub albedo_program: u32,
     /// Index into `PreparedScene::materials`.
     pub material: u32,
     /// 1 when the front of the surface is where `normal` points, else -1.
@@ -53,6 +67,7 @@ pub(crate) struct Draw {
     pub emission: Option<Emission>,
     pub pick_id: u32,
     pub interface: bool,
+    pub alpha: Alpha,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +80,25 @@ pub(crate) struct PreparedScene {
     pub curves: Curves,
     pub light_triangles: Vec<LightTriangle>,
     pub materials: Vec<Material>,
+    pub ops: Vec<Op>,
+    pub images: Vec<Image>,
+}
+
+/// What the path tracer needs code for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Uses {
+    pub alpha: bool,
+    pub textures: bool,
+}
+
+impl PreparedScene {
+    pub(crate) fn uses(&self) -> Uses {
+        let mut draws = self.draws.iter();
+        Uses {
+            alpha: draws.any(|draw| matches!(draw.alpha, Alpha::Program(_))),
+            textures: self.materials.iter().any(Material::is_textured),
+        }
+    }
 }
 
 /// What the device can hold.
@@ -75,6 +109,7 @@ pub(crate) struct Capacity {
     pub triangles_per_mesh: u64,
     pub draws: u64,
     pub light_triangles: u64,
+    pub images: ImageLimits,
 }
 
 pub(crate) fn prepare(
@@ -98,6 +133,8 @@ pub(crate) fn prepare(
         .collect();
     let mut picks = BTreeSet::new();
     let mut materials = Materials::new();
+    let images = Images::new(blobs, capacity.images);
+    let mut textures = Textures::new(&manifest.textures, images);
     let mut light_weights = Vec::new();
     for record in &manifest.draws {
         let mesh = *mesh_of
@@ -138,20 +175,35 @@ pub(crate) fn prepare(
             }
             Some(id) if !record.interface => {
                 let (curves, notes) = (&mut scene.curves, &mut scene.notes);
-                materials.add(&manifest.materials, id, curves, notes)
+                materials.add(&manifest.materials, id, &mut textures, curves, notes)
             }
             _ => 0,
         };
+        let alpha = record.alpha.as_ref().map_or(Ok(Alpha::Opaque), |alpha| {
+            textures.alpha(alpha, &mut scene.curves)
+        });
+        let alpha = alpha.unwrap_or_else(|reason| {
+            let note = TraceNote {
+                pick_id: None,
+                message: format!("shapes are opaque where the alpha could not be read: {reason}"),
+            };
+            if !scene.notes.contains(&note) {
+                scene.notes.push(note);
+            }
+            Alpha::Opaque
+        });
         scene.draws.push(Draw {
             mesh,
             world_from_object: matrix,
             normal,
             albedo: materials.albedos[material as usize],
+            albedo_program: materials.albedo_programs[material as usize],
             material,
             side: side(record, &matrix),
             emission: None,
             pick_id: record.pick_id,
             interface: record.interface,
+            alpha,
         });
         if let Some(light) = &record.area_light {
             let limit = capacity.light_triangles;
@@ -169,6 +221,8 @@ pub(crate) fn prepare(
     }
     lights::finish(&mut scene, &light_weights);
     scene.materials = materials.table;
+    scene.ops = textures.ops;
+    scene.images = textures.images.finish(&mut scene.notes);
     let mut kinds = BTreeSet::new();
     for light in &manifest.lights {
         if kinds.insert(&light.implementation) {
@@ -182,17 +236,6 @@ pub(crate) fn prepare(
         scene.notes.push(TraceNote {
             pick_id: None,
             message: "declared vertex normals are estimated from the shape".into(),
-        });
-    }
-    let opaque = |alpha: &PreviewParameter| alpha.texts.is_empty() && alpha.floats == [1.];
-    if manifest
-        .draws
-        .iter()
-        .any(|d| d.alpha.as_ref().is_some_and(|a| !opaque(a)))
-    {
-        scene.notes.push(TraceNote {
-            pick_id: None,
-            message: "alpha is not traced yet; shapes are opaque".into(),
         });
     }
     Ok(scene)
@@ -362,6 +405,11 @@ pub(crate) mod tests {
         triangles_per_mesh: 1000,
         draws: 1000,
         light_triangles: 1000,
+        images: ImageLimits {
+            count: 100,
+            edge: 2048,
+            bytes: 1 << 30,
+        },
     };
     const IDENTITY: [f64; 16] = [
         1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,

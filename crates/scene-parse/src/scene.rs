@@ -35,6 +35,9 @@ pub struct ParseOptions {
     /// Entity ids (skinned or morphed nodes) whose shapes keep a mesh of their
     /// own instead of sharing one with shapes of the same tessellation.
     pub unshared: std::collections::BTreeSet<String>,
+    /// Also carry the materials' normal maps, as `normalmap/{filename}` blobs.
+    /// Only the path tracer draws them.
+    pub normal_maps: bool,
 }
 impl Default for ParseOptions {
     fn default() -> Self {
@@ -46,6 +49,7 @@ impl Default for ParseOptions {
             asset_sha256: BTreeMap::new(),
             stored_blobs: BTreeMap::new(),
             unshared: Default::default(),
+            normal_maps: false,
         }
     }
 }

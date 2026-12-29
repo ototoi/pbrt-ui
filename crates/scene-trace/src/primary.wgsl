@@ -15,8 +15,13 @@ const MASK_INTERFACE = 2u;
 // The eye is the origin; every placement is relative to it.
 fn nearest(direction: vec3<f32>, mask: u32) -> RayIntersection {
     var query: ray_query;
-    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.0, 1e30, vec3(0.0), direction));
-    while rayQueryProceed(&query) {}
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, mask, 0.0, 1e30, vec3(0.0), direction));
+    while rayQueryProceed(&query) {
+        // As the Lit view cuts it.
+        if candidate_alpha(rayQueryGetCandidateIntersection(&query)) >= 0.5 {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query);
 }
 
@@ -28,6 +33,22 @@ fn shading_normal(hit: RayIntersection) -> vec3<f32> {
     // Without normals pbrt shades the triangle flat.
     if any(smooth_one != vec3(0.0)) { return smooth_one; }
     return flat_normal(draw, v);
+}
+
+fn constant_color(op: u32) -> vec4<f32> {
+    return texture_ops[op].color;
+}
+
+fn image_color(rgb: vec3<f32>, flags: u32) -> vec4<f32> {
+    return vec4(rgb, 0.0);
+}
+
+fn albedo(hit: RayIntersection) -> vec3<f32> {
+    let draw = hit.instance_custom_data;
+    let program = draws[draw].albedo_program;
+    if program == 0u { return draws[draw].albedo; }
+    let v = corners(draw, hit.primitive_index);
+    return texture_value(program, texture_point(draw, v, barycentric_weights(hit.barycentrics))).rgb;
 }
 
 fn srgb(linear: vec3<f32>) -> vec3<f32> {
@@ -49,7 +70,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         if params.kind == KIND_NORMAL {
             color = shading_normal(hit) * 0.5 + 0.5;
         } else {
-            color = draws[hit.instance_custom_data].albedo.rgb;
+            color = albedo(hit);
         }
     }
     if params.interfaces != 0u {

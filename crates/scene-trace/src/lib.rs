@@ -5,28 +5,41 @@ mod accel;
 mod bsdf_tests;
 mod camera;
 mod device;
+mod images;
 mod lights;
 mod materials;
 mod scene;
 mod settings;
 mod spectra;
+mod textures;
 
 use device::Gpu;
+use images::ImageLimits;
 use protocol::geometry::GeometryManifest;
 pub use scene::TraceNote;
-use scene::{Capacity, Draw, Vertex};
+use scene::{Alpha, Capacity, Draw, Uses, Vertex};
 use settings::{Filter, Settings};
 use spectra::Spectrum;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
-const PRIMARY_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("primary.wgsl"));
+const PRIMARY_WGSL: &str = concat!(
+    include_str!("common.wgsl"),
+    include_str!("texture.wgsl"),
+    include_str!("primary.wgsl")
+);
+#[cfg(test)]
+const TEXTURE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("texture.wgsl"));
 #[cfg(test)]
 const BSDF_WGSL: &str = include_str!("bsdf.wgsl");
 const TRACE_WGSL: &str = concat!(
     include_str!("common.wgsl"),
+    include_str!("texture.wgsl"),
     include_str!("bsdf.wgsl"),
     include_str!("trace.wgsl")
 );
+
+/// The most textures a scene may have; any GPU with ray queries takes more.
+const MAX_IMAGES: u32 = 4096;
 
 /// What a frame shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +83,8 @@ pub struct Frame {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuDraw {
     normal: [[f32; 4]; 3],
-    albedo: [f32; 4],
+    albedo: [f32; 3],
+    albedo_program: u32,
     first_index: u32,
     first_vertex: u32,
     pick_id: u32,
@@ -79,7 +93,7 @@ struct GpuDraw {
     area_pdf: f32,
     side: f32,
     material: u32,
-    pad: u32,
+    alpha_program: u32,
 }
 
 /// `Params` in trace.wgsl.
@@ -122,17 +136,24 @@ struct Scene {
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
     settings: Settings,
+    uses: Uses,
     light_triangles: wgpu::Buffer,
     lights: u32,
     curves: wgpu::Buffer,
     filter_cdf: wgpu::Buffer,
+    /// The images and the programs that read them; group 1 of the shaders.
+    textures: wgpu::BindGroup,
     placed: Option<Placed>,
 }
 
 pub struct TraceRenderer {
     gpu: Gpu,
     primary: wgpu::ComputePipeline,
-    trace: wgpu::ComputePipeline,
+    trace_layout: wgpu::PipelineLayout,
+    /// Made when a scene first needs it.
+    trace: BTreeMap<Uses, wgpu::ComputePipeline>,
+    texture_layout: wgpu::BindGroupLayout,
+    rgb_table: wgpu::Buffer,
     scene: Option<Scene>,
     /// The eye, and the rays from it.
     view: Option<([f64; 3], camera::Params)>,
@@ -147,12 +168,52 @@ impl TraceRenderer {
 
     pub fn new() -> Result<Self, String> {
         let gpu = Gpu::new()?;
-        let primary = pipeline(&gpu, "scene-trace-primary", PRIMARY_WGSL)?;
-        let trace = pipeline(&gpu, "scene-trace-paths", TRACE_WGSL)?;
+        let texture_layout = gpu.checked(|| Ok(texture_layout(&gpu)))?;
+        let read = |read_only| wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let first = [
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            },
+        ];
+        let pipeline_layout = |label, buffers: &[wgpu::BindingType]| {
+            gpu.checked(|| {
+                let own = layout(&gpu, &[&first, buffers].concat());
+                let descriptor = wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(&own), Some(&texture_layout)],
+                    ..Default::default()
+                };
+                Ok(gpu.device.create_pipeline_layout(&descriptor))
+            })
+        };
+        let (input, output) = (read(true), read(false));
+        let label = "scene-trace-primary";
+        let primary_layout = pipeline_layout(label, &[input, input, input, output])?;
+        let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
+        let mut buffers = [input; 9];
+        // The image.
+        buffers[7] = output;
+        let trace_layout = pipeline_layout("scene-trace-paths", &buffers)?;
+        let rgb_table = gpu.checked(|| {
+            let usage = wgpu::BufferUsages::STORAGE;
+            gpu.buffer("rgb-table", spectra::COEFFICIENTS, usage)
+        })?;
         Ok(Self {
             gpu,
             primary,
-            trace,
+            trace_layout,
+            trace: BTreeMap::new(),
+            texture_layout,
+            rgb_table,
             scene: None,
             view: None,
             accumulation: None,
@@ -168,6 +229,16 @@ impl TraceRenderer {
         let gpu = &self.gpu;
         let mut prepared = scene::prepare(manifest, blobs, &capacity(&gpu.device.limits()))?;
         let settings = settings::settings(manifest, &mut prepared.notes);
+        let uses = prepared.uses();
+        if let Entry::Vacant(missing) = self.trace.entry(uses) {
+            let constants = [
+                ("USES_ALPHA", f64::from(uses.alpha)),
+                ("USES_TEXTURES", f64::from(uses.textures)),
+            ];
+            let layout = Some(&self.trace_layout);
+            let label = "scene-trace-paths";
+            missing.insert(pipeline(gpu, label, TRACE_WGSL, layout, &constants)?);
+        }
         let filter_cdf = match &settings.filter {
             Filter::Gaussian { cdf, .. } => cdf.concat(),
             _ => Vec::new(),
@@ -177,26 +248,30 @@ impl TraceRenderer {
             .iter()
             .map(|draw| {
                 let mesh = prepared.meshes[draw.mesh];
-                let [r, g, b] = draw.albedo;
                 let emission = draw.emission.as_ref();
                 let flag = |bit: u32, set: bool| if set { bit } else { 0 };
                 GpuDraw {
                     normal: draw.normal,
-                    albedo: [r, g, b, 1.],
+                    albedo: draw.albedo,
+                    albedo_program: draw.albedo_program,
                     first_index: mesh.first_index,
                     first_vertex: mesh.first_vertex,
                     pick_id: draw.pick_id,
-                    // `FLAG_*` in trace.wgsl.
+                    // `FLAG_*` in the shaders.
                     flags: flag(1, emission.is_some())
                         | flag(2, emission.is_some_and(|e| e.two_sided))
                         | flag(4, emission.is_some_and(|e| e.per_triangle))
                         | flag(8, draw.interface)
-                        | flag(16, mesh.has_uv),
+                        | flag(16, mesh.has_uv)
+                        | flag(32, draw.alpha == Alpha::Hidden),
                     radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
                     area_pdf: emission.map_or(0., |e| e.area_pdf),
                     side: draw.side,
                     material: draw.material,
-                    pad: 0,
+                    alpha_program: match draw.alpha {
+                        Alpha::Program(program) => program,
+                        _ => 0,
+                    },
                 }
             })
             .collect();
@@ -204,6 +279,14 @@ impl TraceRenderer {
             let geometry = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT;
             let vertices = storage(gpu, "vertices", &prepared.vertices, geometry)?;
             let indices = storage(gpu, "indices", &prepared.indices, geometry)?;
+            let ops = storage(
+                gpu,
+                "texture-ops",
+                &prepared.ops,
+                wgpu::BufferUsages::STORAGE,
+            )?;
+            let views = images::upload(gpu, &prepared.images)?;
+            let textures = texture_group(gpu, &self.texture_layout, &views, &ops, &self.rgb_table);
             let blases = accel::build_blases(gpu, &vertices, &indices, &prepared.meshes)?;
             Ok(Scene {
                 vertices,
@@ -229,7 +312,9 @@ impl TraceRenderer {
                     wgpu::BufferUsages::STORAGE,
                 )?,
                 filter_cdf: storage(gpu, "filter", &filter_cdf, wgpu::BufferUsages::STORAGE)?,
+                textures,
                 blases,
+                uses,
                 draws: prepared.draws,
                 notes: prepared.notes,
                 settings,
@@ -308,7 +393,7 @@ impl TraceRenderer {
             )?;
             let encoder = dispatch(
                 gpu,
-                &self.trace,
+                &self.trace[&scene.uses],
                 view.size,
                 &[
                     uniform.as_entire_binding(),
@@ -323,6 +408,7 @@ impl TraceRenderer {
                     accumulation.pixels.as_entire_binding(),
                     scene.materials.as_entire_binding(),
                 ],
+                Some(&scene.textures),
             );
             gpu.queue.submit([encoder.finish()]);
             gpu.wait()
@@ -405,6 +491,7 @@ impl TraceRenderer {
                     scene.gpu_draws.as_entire_binding(),
                     pixels.as_entire_binding(),
                 ],
+                Some(&scene.textures),
             );
             gpu.read(encoder, &pixels)
         })?;
@@ -432,7 +519,81 @@ fn srgb_byte(linear: f32) -> u8 {
     (encoded * 255.).round() as u8
 }
 
-fn pipeline(gpu: &Gpu, label: &str, source: &str) -> Result<wgpu::ComputePipeline, String> {
+/// A layout with `types` bound in order.
+fn layout(gpu: &Gpu, types: &[wgpu::BindingType]) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = (0..)
+        .zip(types)
+        .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: *ty,
+            count: None,
+        })
+        .collect();
+    let descriptor = wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene-trace"),
+        entries: &entries,
+    };
+    gpu.device.create_bind_group_layout(&descriptor)
+}
+
+/// Group 1 in texture.wgsl. Written out because wgpu cannot tell the length of
+/// the array from the shader.
+fn texture_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty, count| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty,
+        count,
+    };
+    let buffer = wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only: true },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let images = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    let slots = std::num::NonZeroU32::new(image_slots(&gpu.device.limits()));
+    let descriptor = wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene-trace-textures"),
+        entries: &[
+            entry(0, images, slots),
+            entry(1, buffer, None),
+            entry(2, buffer, None),
+        ],
+    };
+    gpu.device.create_bind_group_layout(&descriptor)
+}
+
+fn texture_group(
+    gpu: &Gpu,
+    layout: &wgpu::BindGroupLayout,
+    views: &[wgpu::TextureView],
+    ops: &wgpu::Buffer,
+    rgb_table: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    // Every slot needs a texture, so the first one fills the rest.
+    let slots = image_slots(&gpu.device.limits()) as usize;
+    let filler = views.iter().chain(std::iter::repeat(&views[0]));
+    let slots: Vec<_> = filler.take(slots).collect();
+    let resources = [
+        wgpu::BindingResource::TextureViewArray(&slots),
+        ops.as_entire_binding(),
+        rgb_table.as_entire_binding(),
+    ];
+    bind_group(gpu, layout, &resources)
+}
+
+fn pipeline(
+    gpu: &Gpu,
+    label: &str,
+    source: &str,
+    layout: Option<&wgpu::PipelineLayout>,
+    constants: &[(&str, f64)],
+) -> Result<wgpu::ComputePipeline, String> {
     gpu.checked(|| {
         let module = gpu
             .device
@@ -444,10 +605,13 @@ fn pipeline(gpu: &Gpu, label: &str, source: &str) -> Result<wgpu::ComputePipelin
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
-                layout: None,
+                layout,
                 module: &module,
                 entry_point: Some("main"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
                 cache: None,
             }))
     })
@@ -475,13 +639,11 @@ fn place(gpu: &Gpu, scene: &mut Scene, eye: [f64; 3]) -> Result<(), String> {
     Ok(())
 }
 
-/// Run `pipeline` once per pixel, with `resources` bound in order.
-fn dispatch(
+fn bind_group(
     gpu: &Gpu,
-    pipeline: &wgpu::ComputePipeline,
-    [width, height]: [u32; 2],
+    layout: &wgpu::BindGroupLayout,
     resources: &[wgpu::BindingResource],
-) -> wgpu::CommandEncoder {
+) -> wgpu::BindGroup {
     let entries: Vec<_> = (0..)
         .zip(resources)
         .map(|(binding, resource)| wgpu::BindGroupEntry {
@@ -489,16 +651,31 @@ fn dispatch(
             resource: resource.clone(),
         })
         .collect();
-    let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene-trace"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout,
         entries: &entries,
-    });
+    })
+}
+
+/// Run `pipeline` once per pixel, with `resources` bound in order, and
+/// `textures` as group 1.
+fn dispatch(
+    gpu: &Gpu,
+    pipeline: &wgpu::ComputePipeline,
+    [width, height]: [u32; 2],
+    resources: &[wgpu::BindingResource],
+    textures: Option<&wgpu::BindGroup>,
+) -> wgpu::CommandEncoder {
+    let bind_group = bind_group(gpu, &pipeline.get_bind_group_layout(0), resources);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
+        if textures.is_some() {
+            pass.set_bind_group(1, textures, &[]);
+        }
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
     encoder
@@ -527,6 +704,13 @@ fn storage<T: bytemuck::Pod>(
     gpu.buffer(label, bytemuck::cast_slice(data), usage)
 }
 
+/// The length of the shaders' array of textures.
+fn image_slots(limits: &wgpu::Limits) -> u32 {
+    MAX_IMAGES
+        .min(limits.max_binding_array_elements_per_shader_stage)
+        .min(limits.max_sampled_textures_per_shader_stage)
+}
+
 fn capacity(limits: &wgpu::Limits) -> Capacity {
     let bytes = limits
         .max_storage_buffer_binding_size
@@ -538,6 +722,12 @@ fn capacity(limits: &wgpu::Limits) -> Capacity {
         triangles_per_mesh: limits.max_blas_primitive_count.into(),
         draws: elements(std::mem::size_of::<GpuDraw>()).min(limits.max_tlas_instance_count.into()),
         light_triangles: elements(std::mem::size_of::<lights::LightTriangle>()),
+        images: ImageLimits {
+            count: image_slots(limits),
+            edge: limits.max_texture_dimension_2d.min(2048),
+            // As much as the Lit view takes.
+            bytes: 1 << 30,
+        },
     }
 }
 
@@ -569,6 +759,7 @@ mod tests {
             assert_eq!(sizes["Draw"], std::mem::size_of::<GpuDraw>());
             assert_eq!(sizes["Vertex"], std::mem::size_of::<Vertex>());
             assert_eq!(sizes["Spectrum"], std::mem::size_of::<Spectrum>());
+            assert_eq!(sizes["TextureOp"], std::mem::size_of::<textures::Op>());
         }
         let sizes = sizes(TRACE_WGSL);
         assert_eq!(sizes["Params"], std::mem::size_of::<TraceParams>());

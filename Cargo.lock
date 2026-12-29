@@ -6319,6 +6319,7 @@ name = "scene-trace"
 version = "0.6.0"
 dependencies = [
  "bytemuck",
+ "half",
  "image 0.24.9",
  "naga",
  "pollster 0.4.0",

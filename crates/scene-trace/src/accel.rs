@@ -1,6 +1,6 @@
 //! Acceleration structures: one BLAS per mesh, one TLAS instance per draw.
 use crate::device::Gpu;
-use crate::scene::{Draw, MeshRange, Vertex};
+use crate::scene::{Alpha, Draw, MeshRange, Vertex};
 use wgpu::{
     AccelerationStructureFlags as Flags, AccelerationStructureGeometryFlags as GeometryFlags,
     AccelerationStructureInstanceFlags as InstanceFlags, AccelerationStructureUpdateMode as Mode,
@@ -58,7 +58,7 @@ fn build_batch(
                         vertex_count: mesh.vertex_count,
                         index_format: Some(wgpu::IndexFormat::Uint32),
                         index_count: Some(mesh.index_count),
-                        flags: GeometryFlags::OPAQUE,
+                        flags: GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION,
                     };
                     let blas = gpu.device.create_blas(
                         &wgpu::CreateBlasDescriptor {
@@ -152,6 +152,11 @@ pub(crate) fn build_tlas(
         update_mode: Mode::Build,
     });
     for (index, (draw, &transform)) in draws.iter().zip(placements).enumerate() {
+        let flags = match draw.alpha {
+            Alpha::Opaque => InstanceFlags::FORCE_OPAQUE,
+            Alpha::Hidden => continue,
+            Alpha::Program(_) => InstanceFlags::FORCE_NO_OPAQUE,
+        };
         // Beyond f32 (3e38) the shape is beyond any ray as well; no scene
         // reaches this, so there is no note.
         if transform.iter().any(|v| !v.is_finite()) {
@@ -162,16 +167,9 @@ pub(crate) fn build_tlas(
             (true, None) => MASK_INTERFACE,
             (true, Some(_)) => MASK_INTERFACE | MASK_GLOWING_INTERFACE,
         };
-        tlas[index] = blases[draw.mesh].as_ref().map(|blas| {
-            wgpu::TlasInstance::new(
-                blas,
-                transform,
-                index as u32,
-                mask,
-                0,
-                InstanceFlags::empty(),
-            )
-        });
+        tlas[index] = blases[draw.mesh]
+            .as_ref()
+            .map(|blas| wgpu::TlasInstance::new(blas, transform, index as u32, mask, 0, flags));
     }
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));

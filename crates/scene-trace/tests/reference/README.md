@@ -6,6 +6,11 @@ EXR. `tests/r4_reference.rs` compares `scene-trace` with them. Every scene must
 stay within what `scene-trace` supports: a note fails the test. Curved metal and
 glass are `loopsubdiv`, because pbrt's spheres are not triangles.
 
+The images were drawn for these scenes with a short script. An image must not
+look much smaller than it is where it changes a roughness: pbrt averages it
+first, and `scene-trace` does not. Lights have an alpha of 0 or 1 only: in
+between, pbrt's result depends on how it samples lights.
+
 To make them again, run in this directory:
 
 ```

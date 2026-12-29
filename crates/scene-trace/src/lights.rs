@@ -205,7 +205,7 @@ pub(crate) fn alias_table(weights: &[f64]) -> Vec<(f32, u32)> {
 mod tests {
     use super::*;
     use crate::scene::tests::ROOM;
-    use crate::scene::{Capacity, prepare};
+    use crate::scene::{Alpha, Capacity, Uses, prepare};
 
     const QUAD: &str = "Shape \"trianglemesh\" \"point3 P\" [-2 -2 0 2 -2 0 2 2 0 -2 2 0] \"integer indices\" [0 1 2 0 2 3]\n";
 
@@ -445,16 +445,16 @@ mod tests {
 
     #[test]
     fn a_materials_bumps_are_noted_once() {
-        for bumps in [
-            "\"string normalmap\" \"n.png\"",
-            "\"texture displacement\" \"bumps\"",
+        for (bumps, what) in [
+            ("\"string normalmap\" \"n.png\"", "normal map"),
+            ("\"texture displacement\" \"bumps\"", "bumps"),
         ] {
             let texture = "Texture \"bumps\" \"float\" \"constant\" \"float value\" 1\n";
             let scene = prepared(&format!(
                 "{texture}Material \"diffuse\" {bumps}\n{QUAD}{QUAD}"
             ));
             assert_eq!(scene.notes.len(), 1, "{bumps}: {:?}", scene.notes);
-            assert!(scene.notes[0].message.contains("bumps"));
+            assert!(scene.notes[0].message.contains(what));
         }
         let plain = format!("Material \"diffuse\" \"string normalmap\" \"\"\n{QUAD}");
         assert!(prepared(&plain).notes.is_empty());
@@ -473,5 +473,48 @@ mod tests {
         assert_eq!((scene.draws.len(), scene.light_triangles.len()), (2, 2));
         assert!(scene.draws[1].emission.is_none());
         assert_eq!(scene.notes[0].pick_id, Some(scene.draws[1].pick_id));
+    }
+
+    #[test]
+    fn a_hidden_light_is_kept() {
+        let texture = "Texture \"z\" \"float\" \"scale\" \"float tex\" 0 \"float scale\" 3\n";
+        let quad = QUAD.trim_end();
+        for (alpha, expected) in [
+            ("\"float alpha\" 0", Alpha::Hidden),
+            ("\"float alpha\" -1", Alpha::Hidden),
+            ("\"texture alpha\" \"z\"", Alpha::Hidden),
+            ("\"float alpha\" 1", Alpha::Opaque),
+            ("\"float alpha\" 2", Alpha::Opaque),
+        ] {
+            let scene = prepared(&format!(
+                "{texture}{}",
+                light("", &format!("{quad} {alpha}\n"))
+            ));
+            assert_eq!(scene.draws[0].alpha, expected, "{alpha}");
+            assert_eq!(scene.uses(), Uses::default(), "{alpha}");
+            assert_eq!(scene.light_triangles.len(), 2, "{alpha}");
+            assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+        }
+    }
+
+    #[test]
+    fn a_faint_shape_uses_alpha() {
+        let scene = prepared(&format!("{} \"float alpha\" .5\n", QUAD.trim_end()));
+        let expected = Uses {
+            alpha: true,
+            textures: false,
+        };
+        assert_eq!(scene.uses(), expected);
+    }
+
+    #[test]
+    fn an_unreadable_alpha_is_opaque_and_noted_once() {
+        let shape = format!("{} \"texture alpha\" \"missing\"\n", QUAD.trim_end());
+        let scene = prepared(&shape.repeat(2));
+        assert!(scene.draws.iter().all(|d| d.alpha == Alpha::Opaque));
+        let [note] = &scene.notes[..] else {
+            panic!("{:?}", scene.notes)
+        };
+        assert!(note.message.contains("alpha") && note.message.contains("missing"));
     }
 }
