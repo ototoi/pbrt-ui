@@ -56,7 +56,7 @@ fn center(frame: &Frame) -> ([u8; 3], u32) {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_supported_adapter_opens_a_device() {
     TraceRenderer::support().unwrap();
     TraceRenderer::new().unwrap();
@@ -65,7 +65,7 @@ fn a_supported_adapter_opens_a_device() {
 /// The NVIDIA driver vanishes from the process after about 12 rounds of
 /// loading and unloading it, which leaving the view would do each time.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_adapter_stays_available_after_many_openings() {
     for round in 0..20 {
         TraceRenderer::support().unwrap_or_else(|error| panic!("round {round}: {error}"));
@@ -73,7 +73,7 @@ fn the_adapter_stays_available_after_many_openings() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn normal_albedo_and_pick_at_the_center() {
     let world = format!("Material \"diffuse\" \"rgb reflectance\" [1 0 0.2122307]\n{QUAD}");
     let normal = render(&world, FrameKind::Normal);
@@ -87,7 +87,7 @@ fn normal_albedo_and_pick_at_the_center() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn an_interface_is_seen_through_but_picked() {
     let world = format!(
         "{QUAD}AttributeBegin\nMaterial \"interface\"\nTranslate 0 0 1\nRotate 30 0 1 0\nScale 0.2 0.2 1\n{QUAD}AttributeEnd\n"
@@ -106,7 +106,7 @@ fn an_interface_is_seen_through_but_picked() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_scene_far_from_the_origin_looks_the_same() {
     let draw = |x: f64| {
         let scene = load(&format!(
@@ -132,7 +132,7 @@ fn a_scene_far_from_the_origin_looks_the_same() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_failed_load_keeps_the_previous_scene() {
     let scene = load(QUAD);
     let mut renderer = TraceRenderer::new().unwrap();
@@ -152,7 +152,7 @@ fn a_failed_load_keeps_the_previous_scene() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_frame_without_a_view_is_refused() {
     let scene = load(QUAD);
     let mut renderer = TraceRenderer::new().unwrap();
@@ -164,7 +164,7 @@ fn a_frame_without_a_view_is_refused() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn an_empty_scene_draws_the_background() {
     let mut renderer = renderer(QUAD);
     renderer
@@ -179,7 +179,7 @@ fn an_empty_scene_draws_the_background() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_flattened_shape_does_not_hide_the_rest() {
     let mut renderer = renderer(&format!(
         "AttributeBegin\nScale 1 1 0\n{QUAD}AttributeEnd\n{QUAD}"
@@ -191,7 +191,7 @@ fn a_flattened_shape_does_not_hide_the_rest() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn moving_the_camera_moves_the_picture() {
     let mut renderer = renderer(QUAD);
     let before = renderer.frame(FrameKind::Normal).unwrap();
@@ -207,7 +207,7 @@ fn moving_the_camera_moves_the_picture() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn invalid_views_are_refused() {
     let mut renderer = renderer(QUAD);
     let good = camera_at([0., 0., 5.], [0.; 3]);
@@ -253,9 +253,10 @@ fn comparison_scenes() -> Vec<(&'static str, scene_parse::PreviewGeometry)> {
     placements += &format!(
         "AttributeBegin\nMaterial \"interface\"\nTranslate 0.75 0 1\nScale 0.3 0.3 1\n{QUAD}AttributeEnd\n"
     );
-    // In the same place the visible wall is picked, whichever comes first.
+    // In the same place the visible wall is picked, whichever comes first. The
+    // two walls must not overlap: which of them is picked depends on the GPU.
     let coincident = format!(
-        "AttributeBegin\nMaterial \"interface\"\n{QUAD}AttributeEnd\n{QUAD}Translate 1.5 0 0\n{QUAD}Material \"interface\"\n{QUAD}"
+        "AttributeBegin\nMaterial \"interface\"\n{QUAD}AttributeEnd\n{QUAD}Translate 2.1 0 0\n{QUAD}Material \"interface\"\n{QUAD}"
     );
     vec![
         ("coincident interface", load(&coincident)),
@@ -268,7 +269,7 @@ fn comparison_scenes() -> Vec<(&'static str, scene_parse::PreviewGeometry)> {
 /// scene-view rasterises the same pixel centers, so apart from edges both
 /// agree. Never widen the limits to make this pass.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn normals_and_picks_match_the_viewport() {
     let [width, height] = [320, 240];
     let total = (width * height) as usize;
@@ -399,7 +400,7 @@ fn srgb(linear: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn images_wrap_like_pbrt() {
     // Odd and not square, so that a power of two cannot hide a mistake.
     let picture = image::RgbImage::from_fn(3, 2, |x, y| {
@@ -431,7 +432,7 @@ fn images_wrap_like_pbrt() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn images_stand_upright() {
     let mut picture = image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]));
     for (x, y) in (0..4).flat_map(|x| (0..4).map(move |y| (x, y))) {
@@ -449,7 +450,7 @@ fn images_stand_upright() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_albedo_shows_the_image() {
     let colors = [
         [[204, 51, 26], [51, 179, 51]],
@@ -480,7 +481,7 @@ fn the_albedo_shows_the_image() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn holes_are_not_picked() {
     let directory = tempfile::tempdir().unwrap();
     // The left half of the picture is a hole.

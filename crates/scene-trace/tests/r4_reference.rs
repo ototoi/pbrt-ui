@@ -285,7 +285,7 @@ fn blocks(rgb: &[f32], width: usize) -> Vec<[f64; 3]> {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_picture_matches_r4() {
     // To compare only one scene.
     let only = std::env::var("SCENE_TRACE_ONLY").unwrap_or_default();
@@ -367,7 +367,7 @@ fn the_picture_matches_r4() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn four_times_the_samples_halve_the_error() {
     let mut renderer = renderer("cornell-box-5", 32);
     let few = accumulate(&mut renderer, 256);

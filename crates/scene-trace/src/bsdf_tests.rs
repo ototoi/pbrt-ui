@@ -195,7 +195,7 @@ fn rough() -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn rough_samples_agree_with_the_evaluation() {
     let (gpu, pipeline) = setup(false);
     for case in rough() {
@@ -215,7 +215,7 @@ fn rough_samples_agree_with_the_evaluation() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn smooth_surfaces_split_the_light() {
     let (gpu, pipeline) = setup(false);
     let smooth = |kind, eta, cosine| {
@@ -245,7 +245,7 @@ fn smooth_surfaces_split_the_light() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn total_reflection_never_transmits() {
     let (gpu, pipeline) = setup(false);
     let inside = measure(&gpu, &pipeline, case(DIELECTRIC, 1.5, [0.; 2], -0.5));
@@ -256,7 +256,7 @@ fn total_reflection_never_transmits() {
 /// pbrt walks through the layer once to sample and once to evaluate. Its
 /// density is a rough estimate whose integral is not 1.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_coat_samples_what_it_evaluates() {
     let (gpu, pipeline) = setup(true);
     for (eta, alpha, thickness) in [
@@ -297,7 +297,7 @@ fn a_coat_samples_what_it_evaluates() {
 
 /// Both sides smooth is a mirror, which the evaluation leaves out.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_coated_metal_samples_what_it_evaluates() {
     let (gpu, pipeline) = setup(true);
     for (alpha, base) in [(0., 0.), (0., 0.3), (0.3, 0.), (0.3, 0.3), (0.1, 0.6)] {

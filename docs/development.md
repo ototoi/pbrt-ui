@@ -59,7 +59,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p scene-view -- --ignored --test-threads=1     # GPU tests, run serially
-cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1   # needs Vulkan ray query
+cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1   # needs Vulkan or Metal ray query
 python3 scripts/generate-control-schema.py --check         # after protocol changes
 ```
 

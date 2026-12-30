@@ -111,7 +111,7 @@ host remembers the last 100,000 changes; an older one runs as a new request.
     paths per pixel (1 to 65,536, default 64); more is less noisy and slower.
     A denoiser then removes the noise that is left; `--no-denoise` keeps the samples as
     they are, for measuring.
-    - It needs a GPU with Vulkan ray query and otherwise fails with the reason. It never
+    - It needs a GPU with Vulkan or Metal ray query and otherwise fails with the reason. It never
       falls back to Lit.
     - The result's `trace_notes` list what is missing or approximated, with the number of
       shapes each note is about.
