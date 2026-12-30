@@ -10,6 +10,9 @@ const THIN: u32 = 3;
 const COATED: u32 = 5;
 const COATED_METAL: u32 = 6;
 const LEAF: u32 = 7;
+const MEASURED: u32 = 8;
+/// How long brushed.bsdf is.
+const BRUSHED_BLOCKS: f32 = 158.;
 
 const MAIN: &str = r#"
 struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, base: f32 }
@@ -37,6 +40,11 @@ fn next() -> vec3<f32> {
 }
 fn random() -> vec4<f32> { return vec4(next(), next().x); }
 
+fn value_of(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
+    if b.kind == KIND_MEASURED { return measured_value(wo, wi); }
+    return bsdf_evaluate(b, wo, wi);
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     state = vec4(id.xy, 7u, 0u);
@@ -49,6 +57,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let sine = sqrt(1.0 - c.cosine * c.cosine);
     let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
+    if b.kind == KIND_MEASURED { measured_open(b, wo); }
     var out: Sums;
     for (var i = 0u; i < 1024u; i += 1u) {
         var s: BsdfSample;
@@ -62,7 +71,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if USES_COATS {
                 continue;
             }
-            let again = bsdf_evaluate(b, wo, s.wi);
+            let again = value_of(b, wo, s.wi);
             if s.specular != bsdf_is_specular(b)
                 || (!s.specular && (abs(again.pdf - s.pdf) > 0.01 * s.pdf || abs(again.f.x - s.f.x) > 0.01 * s.f.x))
                 || (s.specular && (again.pdf != 0.0 || again.f.x != 0.0)) {
@@ -77,7 +86,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let wi = vec3(sqrt(1.0 - z * z) * vec2(cos(angle), sin(angle)), z);
         var value: BsdfValue;
         if USES_COATS { value = BsdfValue(coat_value(b, wo, wi), coat_pdf(b, wo, wi), 1.0); }
-        else { value = bsdf_evaluate(b, wo, wi); }
+        else { value = value_of(b, wo, wi); }
         out.density += value.pdf * 12.566371;
         out.integral += value.f.x * abs(z) * 12.566371;
     }
@@ -127,13 +136,29 @@ fn case(kind: u32, eta: f32, alpha: [f32; 2], cosine: f32) -> Case {
     }
 }
 
+/// The material whose file starts at block `first`, for 540 nm.
+fn measured(first: f32, cosine: f32) -> Case {
+    Case {
+        a: first,
+        b: 540.,
+        ..case(MEASURED, 0., [0.; 2], cosine)
+    }
+}
+
 fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
     let bytes = gpu
         .checked(|| {
             let bytes = bytemuck::bytes_of(&case);
             let uniform = gpu.buffer("case", bytes, wgpu::BufferUsages::UNIFORM)?;
             let sums = crate::output(gpu, "sums", u64::from(SIDE * SIDE) * 32);
-            let resources = [uniform.as_entire_binding(), sums.as_entire_binding()];
+            let mut measured = crate::measured::Measured::default();
+            for name in ["brushed", "satin"] {
+                let file = format!("{}/tests/reference/{name}.bsdf", env!("CARGO_MANIFEST_DIR"));
+                measured.add(name, Some(&std::fs::read(file).unwrap()))?;
+            }
+            let usage = wgpu::BufferUsages::STORAGE;
+            let measured = crate::storage(gpu, "measured", &measured.words, usage)?;
+            let resources = [&uniform, &sums, &measured].map(|b| b.as_entire_binding());
             let encoder = crate::dispatch(gpu, pipeline, [SIDE; 2], &resources, None);
             gpu.read(encoder, &sums)
         })
@@ -165,7 +190,7 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
 
 fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
     let gpu = Gpu::new().unwrap();
-    let source = format!("{}{MAIN}", crate::BSDF_WGSL);
+    let source = format!("{}{MAIN}", crate::BSDF_WGSL).replace("@binding(16)", "@binding(2)");
     let pipeline = crate::pipeline(
         &gpu,
         "bsdf-test",
@@ -175,6 +200,7 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
             ("USES_COATS", f64::from(coats)),
             ("USES_METAL_COATS", f64::from(coats)),
             ("USES_LEAVES", 1.),
+            ("USES_MEASURED", 1.),
         ],
     )
     .unwrap();
@@ -188,6 +214,9 @@ fn rough() -> Vec<Case> {
         cases.extend([
             case(DIFFUSE, 0., [0.; 2], cosine),
             case(LEAF, 0., [0.; 2], cosine),
+            // brushed.bsdf and satin.bsdf.
+            measured(0., cosine),
+            measured(BRUSHED_BLOCKS, cosine),
             case(CONDUCTOR, 0., [0.3; 2], cosine),
             case(CONDUCTOR, 0., [0.2, 0.5], cosine),
             case(DIELECTRIC, 1.5, [0.3; 2], cosine),

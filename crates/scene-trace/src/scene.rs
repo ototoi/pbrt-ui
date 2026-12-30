@@ -101,6 +101,8 @@ pub(crate) struct PreparedScene {
     pub skies: u32,
     pub sky_cells: Vec<SkyCell>,
     pub materials: Vec<Material>,
+    /// The tables of the measured ones.
+    pub measured: Vec<u32>,
     pub ops: Vec<Op>,
     pub images: Vec<Image>,
 }
@@ -119,6 +121,7 @@ pub(crate) struct Uses {
     pub gltf: bool,
     /// `diffusetransmission`.
     pub leaves: bool,
+    pub measured: bool,
 }
 
 impl Uses {
@@ -130,6 +133,7 @@ impl Uses {
         metal_coats: true,
         gltf: true,
         leaves: true,
+        measured: true,
     };
 }
 
@@ -143,6 +147,7 @@ impl PreparedScene {
             coats: self.materials.iter().any(|m| m.kind == COATED),
             metal_coats: self.materials.iter().any(|m| m.kind == COATED_METAL),
             leaves: self.materials.iter().any(|m| m.kind == LEAF),
+            measured: !self.measured.is_empty(),
             gltf: self
                 .materials
                 .iter()
@@ -321,6 +326,7 @@ pub(crate) fn prepare_posed(
     }
     lights::finish(&mut scene, light_weights, capacity.light_triangles);
     scene.materials = materials.table;
+    scene.measured = materials.measured.words;
     scene.ops = textures.ops;
     scene.images = textures.images.finish(&mut scene.notes);
     let images = scene.images.len() as u32;

@@ -369,6 +369,9 @@ fn metal(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
 fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     let kind = materials[index].kind;
     if kind == KIND_CONDUCTOR { return metal(index, uv, wavelengths); }
+    if USES_MEASURED && kind == KIND_MEASURED {
+        return Bsdf(kind, 1.0, vec2(0.0), vec4(f32(materials[index].children.x)), wavelengths);
+    }
     var out = Bsdf(kind, 1.0, alpha_of(index, uv), vec4(0.0), vec4(0.0));
     if is_coated(out) {
         out.eta = evaluate(materials[index].b, wavelengths).x;
@@ -469,7 +472,8 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             else if USES_METAL_COATS { metal_below.alpha = regularized(metal_below.alpha); }
         }
         let normal_map = materials[material].normal_map;
-        let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y;
+        let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y
+            || (USES_MEASURED && bsdf.kind == KIND_MEASURED);
         var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
         if USES_TEXTURES && normal_map != 0u {
             let flipped = USES_GLTF && (materials[material].flags & FOLLOWS_V) != 0u
@@ -477,6 +481,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric, flipped);
         }
         let wo = -direction * frame;
+        if USES_MEASURED && bsdf.kind == KIND_MEASURED { measured_open(bsdf, wo); }
         let rough = !bsdf_is_specular(bsdf);
         // Behind smooth glass and in mirrors, what is seen there.
         if !featured && (rough || depth == 1u) {

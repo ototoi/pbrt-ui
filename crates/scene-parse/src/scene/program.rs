@@ -145,16 +145,24 @@ pub(super) fn analyze(
     if options.normal_maps {
         let mut seen = std::collections::BTreeSet::new();
         for record in &manifest.materials {
-            let filename = record.parameters.iter().find(|p| p.matches("normalmap"));
-            let filename = filename.and_then(|p| p.texts.first());
-            let Some(filename) = filename.filter(|f| !f.is_empty() && seen.insert(*f)) else {
-                continue;
-            };
-            let name = format!("normalmap/{filename}");
-            let (records, source) = (&mut manifest.blobs, record.source.as_ref());
-            let blobs = &mut texture_blobs;
-            if let Err(error) = attach(name, filename, source, root_dir, options, records, blobs) {
-                diagnostics.push(unreadable("normal map", &error, source));
+            for (what, name) in material_files(record) {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let (records, source) = (&mut manifest.blobs, record.source.as_ref());
+                let (_, filename) = name.split_once('/').expect("made of two parts");
+                let blobs = &mut texture_blobs;
+                if let Err(error) = attach(
+                    name.clone(),
+                    filename,
+                    source,
+                    root_dir,
+                    options,
+                    records,
+                    blobs,
+                ) {
+                    diagnostics.push(unreadable(what, &error, source));
+                }
             }
         }
     }
@@ -392,6 +400,22 @@ fn attach(
     Ok(())
 }
 
+/// The files path tracing wants with a material: what each is, and the blob
+/// that carries it.
+fn material_files(
+    record: &protocol::geometry::MaterialRecord,
+) -> impl Iterator<Item = (&'static str, String)> {
+    let file = |name: &str| {
+        let parameter = record.parameters.iter().find(|p| p.matches(name));
+        let filename = parameter.and_then(|p| p.texts.first());
+        filename.filter(|f| !f.is_empty())
+    };
+    let normal_map = file("normalmap").map(|f| ("normal map", format!("normalmap/{f}")));
+    let measured = file("filename").filter(|_| record.implementation == "measured");
+    let measured = measured.map(|f| ("measured BRDF", format!("measured/{f}")));
+    normal_map.into_iter().chain(measured)
+}
+
 fn unreadable(
     what: &str,
     error: &SceneParseError,
@@ -512,14 +536,15 @@ fn appearance_keys(manifest: &protocol::geometry::GeometryManifest) -> BTreeMap<
         .materials
         .iter()
         .map(|record| {
-            let normal_map = record.parameters.iter().find(|p| p.matches("normalmap"));
-            let normal_map = normal_map.and_then(|p| p.texts.first());
+            let files: Vec<_> = material_files(record)
+                .map(|(_, name)| blob(&name))
+                .collect();
             resolved_key(&(
                 &record.resource_id,
                 &record.name,
                 &record.implementation,
                 &record.parameters,
-                normal_map.and_then(|filename| blob(&format!("normalmap/{filename}"))),
+                files,
             ))
         })
         .collect();
