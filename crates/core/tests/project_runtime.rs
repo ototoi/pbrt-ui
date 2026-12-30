@@ -8449,14 +8449,22 @@ fn preview_adds_normal_maps_only_when_they_are_wanted() {
                 _ => panic!("expected an update"),
             };
             applied = ids;
+            // A glTF material names the materials it is traced as.
             let maps = resources.is_some_and(|resources| {
                 let mut names = resources.blobs.keys();
+                let mut materials = resources.manifest.materials.iter();
                 names.any(|name| name.starts_with("normalmap/"))
+                    || materials.any(|m| m.parameters.iter().any(|p| p.matches("materials")))
             });
             seen.push((step, maps));
         }
         seen
     };
+    let gltf = "Material \"gltf\" \"rgb base_color\" [1 0 0]";
+    assert_eq!(
+        resolve(gltf, "gltf", &[false, true, true]),
+        [("base", false), ("appearance", true), ("frame", false)]
+    );
     let bumpy = "Material \"diffuse\" \"string normalmap\" \"bumps.png\"";
     assert_eq!(
         resolve(bumpy, "bumpy", &[false, false, true, true, false]),

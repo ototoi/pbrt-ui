@@ -248,7 +248,19 @@ fn worker(
     let mut mesh_bounds = MeshBounds::default();
     let mut installed_key: Option<String> = None;
     let mut checked_path_trace = false;
-    for request in requests {
+    loop {
+        let request = match path_trace.kept_for() {
+            Some(left) => requests.recv_timeout(left),
+            None => (requests.recv()).map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                path_trace.release();
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if renderer.is_some() && !checked_path_trace {
             checked_path_trace = true;
             if let Err(reason) = scene_trace::TraceRenderer::support() {
@@ -450,7 +462,13 @@ fn worker(
                     continue;
                 };
                 path_trace.leave();
-                match renderer.render(camera, size[0], size[1], mode, 0.0) {
+                let mut rendered = renderer.render(camera, size[0], size[1], mode, 0.0);
+                if rendered.is_err() && path_trace.kept_for().is_some() {
+                    // It may need the memory of the scene kept for later.
+                    path_trace.release();
+                    rendered = renderer.render(camera, size[0], size[1], mode, 0.0);
+                }
+                match rendered {
                     Ok(frame) => {
                         // Design order: render → outline → rgb-a conversion,
                         // then the frame_render record covers the whole

@@ -75,7 +75,21 @@ fn server() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         traced = Some(manifest.clone());
                     }
-                    path_trace::draw(renderer, spec)
+                    let Some(prefix) = &request.progress else {
+                        return path_trace::draw(renderer, spec, None);
+                    };
+                    let total = spec.samples;
+                    let mut count = 0;
+                    // The capture is worth more than its progress.
+                    let mut report = |done, frame: &scene_view::PreviewFrame| {
+                        let image = format!("{prefix}{count:03}.png");
+                        if capture_server::save_png(Path::new(&image), frame).is_ok() {
+                            count += 1;
+                            let progress = json!({"done": done, "total": total, "image": image});
+                            println!("{}", json!({ "progress": progress }));
+                        }
+                    };
+                    path_trace::draw(renderer, spec, Some(&mut report))
                 }
             }
         }),

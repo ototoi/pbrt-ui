@@ -36,6 +36,9 @@ pub struct CaptureRequest {
     pub spec: protocol::jobs::CaptureSpec,
     /// PNG destination; the pick buffer lands next to it as `.pick`.
     pub output: PathBuf,
+    /// Where to write pictures of an unfinished path trace: this with a
+    /// number and `.png`. None are written without it.
+    pub progress: Option<String>,
 }
 
 /// Render one frame. Receives the geometry when it was (re)loaded for this
@@ -165,6 +168,7 @@ fn parse_request(request: &Value) -> Result<CaptureRequest, String> {
                 .and_then(Value::as_str)
                 .ok_or("capture request needs an output path")?,
         ),
+        progress: (request.get("progress").and_then(Value::as_str)).map(str::to_owned),
     })
 }
 
@@ -267,7 +271,7 @@ pub fn downsample(
     }
 }
 
-fn write_frame(output: &Path, frame: &scene_view::preview::PreviewFrame) -> Result<(), String> {
+pub fn save_png(output: &Path, frame: &scene_view::preview::PreviewFrame) -> Result<(), String> {
     let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
         .ok_or("invalid RGBA frame size")?;
     if let Some(parent) = output.parent() {
@@ -276,7 +280,11 @@ fn write_frame(output: &Path, frame: &scene_view::preview::PreviewFrame) -> Resu
     }
     image
         .save(output)
-        .map_err(|error| format!("write {}: {error}", output.display()))?;
+        .map_err(|error| format!("write {}: {error}", output.display()))
+}
+
+fn write_frame(output: &Path, frame: &scene_view::preview::PreviewFrame) -> Result<(), String> {
+    save_png(output, frame)?;
     std::fs::write(
         output.with_extension("pick"),
         frame

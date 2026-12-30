@@ -4,11 +4,12 @@ use crate::backend::Command;
 use crate::editor::jobs::{
     JobRow, elapsed_label, job_matches_project, project_job_rows, state_color, track_elapsed,
 };
-use crate::editor::menu::{ChooseRenderer, OpenRenderSettings, renderer_label};
+use crate::editor::menu::{ChooseRenderer, OpenRenderSettings, RENDERERS, renderer_label};
 use crate::editor::render_settings::chosen_renderer;
 use gpui_kit::component::{
     Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -66,65 +67,40 @@ impl EditorPanel {
         // The buttons appear in this order: Render Scene / Render View / Cancel /
         // Render Settings / Export, with the camera note after them.
         let ipr_label = ipr_status_label(ipr_enabled, &session.ipr);
-        let gpu_enabled = session.settings["settings"]["gpu"] == true;
         let chosen = chosen_renderer(&session.settings);
-        let mut renderers = div().flex().items_center().gap_1();
-        for (id, renderer, tooltip) in [
-            (
-                "renderer-pbrt",
-                Renderer::Pbrt,
-                "Render with pbrt-r4, the final image",
-            ),
-            (
-                "renderer-lit",
-                Renderer::Lit,
-                "Render with the Lit preview at the Film resolution",
-            ),
-            (
-                "renderer-path-trace",
-                Renderer::PathTrace,
-                "Render with the Path Trace preview at the Film resolution",
-            ),
-        ] {
-            let unavailable = session
-                .path_trace_unavailable
-                .as_ref()
-                .filter(|_| renderer == Renderer::PathTrace);
-            renderers = renderers.child(
-                Button::new(id)
-                    .label(renderer_label(renderer))
-                    .small()
-                    .when(chosen == renderer, |button| button.primary())
-                    .toggled(chosen == renderer)
-                    .disabled(!has_scene || unavailable.is_some())
-                    .tooltip(match unavailable {
-                        Some(reason) => format!("Path Trace is not available: {reason}"),
-                        None => tooltip.to_owned(),
-                    })
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(ChooseRenderer { renderer }), cx);
-                    }),
-            );
-        }
-        controls = controls.child(renderers);
-        let gpu_session = self.session.clone();
+        let unavailable = session.path_trace_unavailable.clone();
+        let tooltip = match &unavailable {
+            Some(reason) => format!("Renderer. pbrt-ui:path is not available: {reason}"),
+            None => "The renderer of Render Scene, Render View and sequences".to_owned(),
+        };
         controls = controls.child(
-            Button::new("gpu-toggle")
-                .label("GPU")
+            Button::new("renderer")
+                .label(renderer_label(chosen))
+                .dropdown_caret(true)
                 .small()
-                .when(gpu_enabled, |button| button.primary())
-                .toggled(gpu_enabled)
-                .disabled((!has_scene && !gpu_enabled) || chosen != Renderer::Pbrt)
-                .tooltip("Use the GPU for final renders and Render View")
-                .on_click(move |_, _, cx| {
-                    let state = gpu_session.read(cx).settings.clone();
-                    if let Some((settings, revision)) =
-                        super::super::render_settings::flipped_gpu_settings(&state)
-                    {
-                        gpu_session.update(cx, |session, cx| {
-                            session.send(Command::Settings(settings, revision), cx)
-                        });
+                .disabled(!has_scene)
+                .tooltip(tooltip)
+                .accessibility_label(format!("Renderer: {}", renderer_label(chosen)))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (choice, about) in RENDERERS.into_iter().zip([
+                        "the final image",
+                        "the final image, on the GPU",
+                        "quick preview shading",
+                        "traced light without noise",
+                    ]) {
+                        let (renderer, gpu) = choice;
+                        let label = format!("{} · {about}", renderer_label(choice));
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(chosen == choice)
+                                .disabled(renderer == Renderer::PathTrace && unavailable.is_some())
+                                .on_click(move |_, window, cx| {
+                                    let choose = ChooseRenderer { renderer, gpu };
+                                    window.dispatch_action(Box::new(choose), cx);
+                                }),
+                        );
                     }
+                    menu
                 }),
         );
         {

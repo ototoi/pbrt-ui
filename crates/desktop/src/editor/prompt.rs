@@ -525,7 +525,7 @@ pub(crate) fn parse_sequence_start(
 pub(crate) fn sequence_render(
     window: &mut Window,
     cx: &mut App,
-    title: &'static str,
+    title: String,
     frame_count: u64,
     on_start: impl Fn(SequenceStart, &mut Window, &mut App) + 'static,
 ) {
@@ -575,7 +575,7 @@ pub(crate) fn sequence_render(
         let error_text = error.read(cx).clone();
         let output_error_text = output_error.read(cx).clone();
         dialog
-            .title(title)
+            .title(title.clone())
             .child(
                 div()
                     .flex()

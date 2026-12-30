@@ -520,6 +520,10 @@ if sys.argv[1] == '--spec':
 print(json.dumps({'ready': True, 'protocol': 1}), flush=True)
 for line in sys.stdin:
     request = json.loads(line)
+    if 'progress' in request:
+        image = request['progress'] + '000.png'
+        draw(request['spec'], image)
+        print(json.dumps({'progress': {'done': 3, 'total': request['spec']['samples'], 'image': image}}), flush=True)
     draw(request['spec'], request['output'])
     print(json.dumps({'ok': True}), flush=True)
 "#,
@@ -650,11 +654,12 @@ fn path_trace_renders_stills_and_sequences_with_its_samples() {
         );
         assert_eq!(job["state"], "succeeded", "{job}");
         assert_eq!(job["kind"], "render");
-        let artifact = call(
-            core,
-            Method::ArtifactGet,
-            json!({"artifact_id":job["result"]["artifact_id"]}),
-        );
+        // The samples and the picture that came on the way.
+        assert_eq!((&job["done"], &job["total"]), (&json!(3), &json!(drawn)));
+        let get = |id: &Value| call(core, Method::ArtifactGet, json!({"artifact_id":id}));
+        assert_eq!(get(&job["artifacts"][0])["metadata"]["partial"], true);
+        assert_eq!(job["artifacts"][1], job["result"]["artifact_id"]);
+        let artifact = get(&job["result"]["artifact_id"]);
         traced(
             &png_spec(std::path::Path::new(artifact["path"].as_str().unwrap())),
             drawn,

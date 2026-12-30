@@ -332,7 +332,9 @@ pub fn execute(
             return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
         }
         match &work.work {
-            Work::ProjectCapture { .. } => capture::execute(&work, &directory, &mut artifacts),
+            Work::ProjectCapture { .. } => {
+                capture::execute(&work, &directory, &mut artifacts, progress, status)
+            }
             Work::ProjectRender { .. } => {
                 render::execute(&work, &directory, &mut artifacts, progress)
             }

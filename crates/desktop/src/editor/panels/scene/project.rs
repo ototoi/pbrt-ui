@@ -37,6 +37,12 @@ fn preview_progress_visible(debug: bool, has_image: bool, pending: bool) -> bool
     pending && (debug || !has_image)
 }
 
+/// The path tracer has yet to show its first picture, which can take seconds;
+/// until then the viewport shows the mode before it.
+fn path_trace_loading(mode: DisplayMode, samples: Option<u32>, failed: bool) -> bool {
+    mode == DisplayMode::PathTrace && samples.is_none() && !failed
+}
+
 /// A stale frame is only a failure once no preview update is in flight.
 /// While one is pending, the debug-only progress badge is the only status;
 /// normal users see the current frame until the replacement arrives.
@@ -194,6 +200,12 @@ impl EditorPanel {
             image.is_some(),
             model.preview_update.show_progress(),
         );
+        let loading = path_trace_loading(
+            model.preview_mode,
+            model.trace_samples,
+            model.preview_error.is_some() || model.path_trace_unavailable.is_some(),
+        );
+        let show_progress = show_progress || loading;
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
@@ -855,6 +867,8 @@ impl EditorPanel {
                                 }
                             } else if preview_failure_visible(stale_frame, updating) {
                                 "Preview update failed · showing last frame".to_owned()
+                            } else if loading {
+                                "Loading Path Trace…".to_owned()
                             } else {
                                 "Updating preview…".to_owned()
                             }),
@@ -1081,9 +1095,10 @@ fn paint_drop_marker(
 mod tests {
     use super::{
         FlyClock, FlyKeys, LightKind, debug_flag_enabled, effective_snap, gizmo_space_face,
-        light_drag_hint, preview_failure_visible, preview_progress_visible,
+        light_drag_hint, path_trace_loading, preview_failure_visible, preview_progress_visible,
     };
     use gpui_kit::assets;
+    use protocol::view::DisplayMode;
     use std::ffi::OsStr;
     use std::time::{Duration, Instant};
 
@@ -1109,6 +1124,10 @@ mod tests {
         assert!(preview_progress_visible(false, false, true));
         assert!(!preview_progress_visible(true, true, false));
         assert!(!preview_progress_visible(false, false, false));
+        assert!(path_trace_loading(DisplayMode::PathTrace, None, false));
+        assert!(!path_trace_loading(DisplayMode::PathTrace, None, true));
+        assert!(!path_trace_loading(DisplayMode::PathTrace, Some(1), false));
+        assert!(!path_trace_loading(DisplayMode::Lit, None, false));
     }
 
     #[test]

@@ -12,6 +12,9 @@ pub(crate) const MAX_SAMPLES: u32 = 1024;
 const INTERACTIVE_MILLISECONDS: f64 = 40.;
 /// How long to accumulate before showing the result and looking at requests.
 const BATCH: Duration = Duration::from_millis(100);
+/// How long the tracer keeps its scene after another mode took over: coming
+/// back is then immediate, and its GPU memory is not held for good.
+const KEPT: Duration = Duration::from_secs(60);
 
 enum Files {
     Resident(Arc<BTreeMap<String, Arc<[u8]>>>),
@@ -72,6 +75,8 @@ pub(super) struct PathTrace {
     finish_cost: f64,
     /// Why it stopped; it stays so until the scene or the mode changes.
     failed: Option<String>,
+    /// When another mode took over from the tracer that is still kept.
+    left: Option<Instant>,
     /// Newer work waits: show what there is.
     hurry: Arc<AtomicBool>,
 }
@@ -97,10 +102,17 @@ impl PathTrace {
         self.denoised = None;
     }
 
-    /// Another mode is shown: free the GPU memory.
+    /// Another mode shows the scene; edits still reach `source`.
     pub(super) fn leave(&mut self) {
-        self.release();
         self.failed = None;
+        if self.tracer.is_some() {
+            self.left.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// How much longer to keep the tracer that another mode took over from.
+    pub(super) fn kept_for(&self) -> Option<Duration> {
+        Some(KEPT.saturating_sub(self.left?.elapsed()))
     }
 
     pub(super) fn install(&mut self, manifest: GeometryManifest, slot: PathBuf) {
@@ -192,6 +204,7 @@ impl PathTrace {
         if let Some(reason) = &self.failed {
             return Err(reason.clone());
         }
+        self.left = None;
         let camera = camera.to_protocol();
         let again = self.tracer.is_some();
         let mut result = self.attempt(&camera, size);
@@ -222,9 +235,10 @@ impl PathTrace {
         })
     }
 
-    fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         let tracer = self.tracer.take();
         let _ = catch_unwind(AssertUnwindSafe(|| drop(tracer)));
+        self.left = None;
         self.view = None;
         self.denoised = None;
         self.change = Change::Scene;
@@ -320,7 +334,8 @@ impl PathTrace {
         }
         Ok(Traced {
             frame,
-            samples: self.samples,
+            // A view that only seems to have moved keeps its samples.
+            samples: self.samples.min(MAX_SAMPLES),
             notes,
             denoiser_failed,
         })
@@ -513,6 +528,21 @@ mod tests {
         assert_eq!((draw(), draw()), (2, 3));
         hurry.store(false, Ordering::Relaxed);
         assert!(draw() > 4);
+    }
+
+    #[test]
+    fn a_tracer_is_kept_for_a_while_after_its_mode() {
+        let mut path = PathTrace::default();
+        path.leave();
+        assert_eq!(path.kept_for(), None, "there is none");
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+        path.left = ago(20);
+        let left = path.kept_for().unwrap().as_secs();
+        assert!((38..=40).contains(&left), "{left}");
+        path.left = ago(70);
+        assert_eq!(path.kept_for(), Some(Duration::ZERO));
+        path.release();
+        assert_eq!((path.kept_for(), path.change), (None, Change::Scene));
     }
 
     #[test]
