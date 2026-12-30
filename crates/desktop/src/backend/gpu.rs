@@ -177,6 +177,8 @@ pub(super) enum GpuResult {
 /// Handle for retiring the worker thread when the display loop exits.
 pub(super) struct GpuHandle {
     pub requests: mpsc::Sender<GpuRequest>,
+    /// Newer work waits for the render under way: finish it early.
+    pub hurry: Arc<AtomicBool>,
     join: std::thread::JoinHandle<()>,
 }
 
@@ -186,11 +188,18 @@ pub(super) struct GpuHandle {
 pub(super) fn spawn() -> (GpuHandle, mpsc::Receiver<GpuResult>) {
     let (requests, requests_rx) = mpsc::channel::<GpuRequest>();
     let (results, results_rx) = mpsc::channel::<GpuResult>();
+    let hurry = Arc::new(AtomicBool::new(false));
+    let path_trace = PathTrace::new(hurry.clone());
     let join = thread::Builder::new()
         .name("preview-gpu".to_owned())
-        .spawn(move || worker(requests_rx, results))
+        .spawn(move || worker(requests_rx, results, path_trace))
         .expect("spawn preview gpu thread");
-    (GpuHandle { requests, join }, results_rx)
+    let handle = GpuHandle {
+        requests,
+        hurry,
+        join,
+    };
+    (handle, results_rx)
 }
 
 impl GpuHandle {
@@ -208,6 +217,7 @@ impl GpuHandle {
     pub(super) fn for_tests(requests: mpsc::Sender<GpuRequest>) -> Self {
         Self {
             requests,
+            hurry: Default::default(),
             join: thread::Builder::new()
                 .name("preview-gpu-test".to_owned())
                 .spawn(|| {})
@@ -228,12 +238,15 @@ pub(super) fn orphan_rx() -> mpsc::Receiver<GpuResult> {
     mpsc::channel().1
 }
 
-fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>) {
+fn worker(
+    requests: mpsc::Receiver<GpuRequest>,
+    results: mpsc::Sender<GpuResult>,
+    mut path_trace: PathTrace,
+) {
     let mut renderer: Option<PreviewRenderer> = None;
     let mut editions = MeshEditions::default();
     let mut mesh_bounds = MeshBounds::default();
     let mut installed_key: Option<String> = None;
-    let mut path_trace = PathTrace::default();
     let mut checked_path_trace = false;
     for request in requests {
         if renderer.is_some() && !checked_path_trace {

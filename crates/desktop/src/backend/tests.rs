@@ -4894,6 +4894,32 @@ fn every_preview_render_uses_clipping_for_its_current_eye() {
     );
 }
 
+/// A path trace gathers samples for a while; a moved camera must not wait.
+#[test]
+fn a_new_view_hurries_the_render_under_way() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _updates, _results, requests) = display_with_gpu_channels(host.handle());
+    let hurry = display.gpu.hurry.clone();
+    display.preview_ready = true;
+    display.project_preview_key = Some("hurry-test".into());
+    display.dirty = true;
+    display.issue_gpu();
+    display.issue_gpu();
+    assert!(!hurry.load(Ordering::Relaxed), "nothing newer waits");
+
+    display.dirty = true;
+    display.issue_gpu();
+    assert!(hurry.load(Ordering::Relaxed));
+
+    display.render_in_flight = false;
+    display.issue_gpu();
+    assert!(
+        !hurry.load(Ordering::Relaxed),
+        "the new view takes its time"
+    );
+    assert_eq!(requests.try_iter().count(), 2);
+}
+
 /// Manual clipping reaches the render request (and therefore the pick
 /// buffer and instance drop's camera).
 #[test]
