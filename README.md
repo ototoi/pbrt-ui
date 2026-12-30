@@ -244,10 +244,10 @@ Integrator set samples per pixel and maximum depth by default; the Render panel 
 samples per pixel for renders started in pbrt-ui. Leave Samples blank to use the scene Sampler,
 and Threads blank to use all cores. These settings are kept across restarts.
 
-The **pbrt-r4**, **Lit** and **Path Trace** buttons in the Render panel choose what Render Scene,
-Render View and Render Sequence use. Lit is the GPU preview shading, at full resolution, in
+The list in the Render panel chooses what Render Scene, Render View and Render Sequence use:
+**pbrt-r4:cpu**, **pbrt-r4:gpu**, **pbrt-ui:lit** or **pbrt-ui:path**. Lit is the GPU preview shading, at full resolution, in
 seconds. Path Trace follows the scene's light on a GPU with ray query and removes the noise;
-Samples sets its paths per pixel (64 when blank). Supersample (1 to 4)
+Samples sets its paths per pixel (64 when blank), and the panel shows the picture so far. Supersample (1 to 4)
 renders Lit images larger and scales them down for smoother edges. pbrt-r4 stays the renderer
 for the final, physically based image.
 

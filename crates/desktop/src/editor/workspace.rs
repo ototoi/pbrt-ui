@@ -20,8 +20,8 @@ use super::menu::{
     RedoEdit, ReloadSource, RenderCurrentView, RenderLayout, RenderSceneCamera, RenderSequenceExr,
     RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
     SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode,
-    ToggleDenoise, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
-    UnsavedDiscard, UnsavedSave, WireframeMode,
+    ToggleDenoise, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard,
+    UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -809,7 +809,7 @@ impl Workspace {
             )
         };
         state.animation_timeline_selected = timeline_selected;
-        state.renderer = renderer;
+        (state.renderer, state.gpu) = renderer;
         state.path_trace = path_trace;
         state.denoise = denoise;
         state.panels = PanelKind::ALL
@@ -1674,11 +1674,12 @@ impl Workspace {
             (fps, duration)
         };
         let frame_count = prompt::sequence_frame_count(duration, fps);
-        let title = if format == "png" {
-            "Render Sequence (PNG)"
-        } else {
-            "Render Sequence (EXR)"
-        };
+        let renderer = super::render_settings::chosen_renderer(&self.session.read(cx).settings);
+        let title = format!(
+            "Render Sequence ({}) with {}",
+            format.to_uppercase(),
+            super::menu::renderer_label(renderer)
+        );
         let session = self.session.clone();
         prompt::sequence_render(window, cx, title, frame_count, move |options, _, cx| {
             session.update(cx, |session, cx| {
@@ -1789,19 +1790,14 @@ impl Workspace {
         });
     }
 
-    fn toggle_gpu(&mut self, cx: &mut Context<Self>) {
-        let state = self.session.read(cx).settings.clone();
-        if let Some((settings, revision)) = super::render_settings::flipped_gpu_settings(&state) {
-            self.session.update(cx, |session, cx| {
-                session.send(Command::Settings(settings, revision), cx)
-            });
-        }
-    }
-
-    fn choose_renderer(&mut self, renderer: protocol::jobs::Renderer, cx: &mut Context<Self>) {
+    fn choose_renderer(
+        &mut self,
+        choice: (protocol::jobs::Renderer, bool),
+        cx: &mut Context<Self>,
+    ) {
         let state = self.session.read(cx).settings.clone();
         if let Some((settings, revision)) =
-            super::render_settings::renderer_settings(&state, renderer)
+            super::render_settings::renderer_settings(&state, choice)
         {
             self.session.update(cx, |session, cx| {
                 session.send(Command::Settings(settings, revision), cx)
@@ -2243,9 +2239,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RenderSequencePng, window, cx| {
                 this.render_sequence_picker("png", window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
             .on_action(cx.listener(|this, action: &ChooseRenderer, _, cx| {
-                this.choose_renderer(action.renderer, cx)
+                this.choose_renderer((action.renderer, action.gpu), cx)
             }))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
                 this.session

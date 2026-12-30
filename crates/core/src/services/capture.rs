@@ -128,6 +128,7 @@ pub(super) fn run_capture(
     directory: &Path,
     spec: &CaptureSpec,
     output: &Path,
+    progress: Option<capture_daemon::Progress>,
 ) -> Result<Option<Value>, ErrorPayload> {
     if work.task.is_cancelled() {
         return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
@@ -168,7 +169,7 @@ pub(super) fn run_capture(
             }
         }
         if let Some(session) = daemon.as_mut() {
-            match session.capture(&work.task, &geometry_key, spec, output) {
+            match session.capture(&work.task, &geometry_key, spec, output, progress) {
                 Ok(reply) => return Ok(Some(reply)),
                 Err(error) => {
                     *daemon = None;
@@ -198,6 +199,8 @@ pub(super) fn execute(
     work: &ServiceTask,
     directory: &std::path::Path,
     artifacts: &mut Vec<Artifact>,
+    progress: std::sync::mpsc::Sender<(protocol::JobId, Artifact)>,
+    status: std::sync::mpsc::Sender<StatusUpdate>,
 ) -> Result<Value, ErrorPayload> {
     match &work.work {
         Work::ProjectCapture {
@@ -282,7 +285,31 @@ pub(super) fn execute(
                 },
             };
             let output = directory.join("preview.png");
-            let reply = run_capture(work, directory, &spec, &output)?;
+            let prefix = directory.join("progress-");
+            let mut report = |value: &Value| {
+                let (Some(done), Some(total)) = (value["done"].as_u64(), value["total"].as_u64())
+                else {
+                    return;
+                };
+                let _ = status.send(StatusUpdate {
+                    job_id: work.task.job_id,
+                    done,
+                    total,
+                    phase: format!("{done} / {total} samples"),
+                    last_frame_file: None,
+                });
+                let metadata = json!({"kind":"render_preview","partial":true,"project":project});
+                if let Some(image) = value["image"].as_str()
+                    && let Ok(artifact) = artifact(Path::new(image), "image/png", metadata)
+                {
+                    let _ = progress.send((work.task.job_id, artifact));
+                }
+            };
+            let reports = (*final_render && mode == protocol::view::DisplayMode::PathTrace)
+                .then(|| prefix.to_str())
+                .flatten()
+                .map(|prefix| (prefix, &mut report as &mut dyn FnMut(&Value)));
+            let reply = run_capture(work, directory, &spec, &output, reports)?;
             if let Some(xy) = pick {
                 let bytes = fs::read(output.with_extension("pick")).map_err(fail)?;
                 let x =
@@ -453,7 +480,7 @@ pub(super) fn draw_sequence_frame(
             view_revision: source.view_revision.clone(),
         },
     };
-    run_capture(work, directory, &spec, output)?;
+    run_capture(work, directory, &spec, output, None)?;
     Ok(())
 }
 

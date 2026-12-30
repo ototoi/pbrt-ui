@@ -32,7 +32,6 @@ actions!(
         RenderCurrentView,
         RenderSequenceExr,
         RenderSequencePng,
-        ToggleGpu,
         CancelRender,
         ResetPanelLayout,
         AnimationLayout,
@@ -96,7 +95,17 @@ pub enum WindowItemKey {
 #[action(namespace = pbrt_editor, no_json)]
 pub struct ChooseRenderer {
     pub renderer: Renderer,
+    /// pbrt-r4 renders on the GPU; the other renderers always do.
+    pub gpu: bool,
 }
+
+/// The choices, as `ChooseRenderer` and `renderer_label` take them.
+pub const RENDERERS: [(Renderer, bool); 4] = [
+    (Renderer::Pbrt, false),
+    (Renderer::Pbrt, true),
+    (Renderer::Lit, false),
+    (Renderer::PathTrace, false),
+];
 
 /// File > Open Recent > entry (index into the recent list).
 #[derive(Clone, PartialEq, Action)]
@@ -388,11 +397,14 @@ impl MenuState {
     }
 }
 
-pub fn renderer_label(renderer: Renderer) -> &'static str {
+/// Named after the program that draws: the display modes are just "Lit" and
+/// "Path Trace".
+pub fn renderer_label((renderer, gpu): (Renderer, bool)) -> &'static str {
     match renderer {
-        Renderer::Pbrt => "pbrt-r4",
-        Renderer::Lit => "Lit",
-        Renderer::PathTrace => "Path Trace",
+        Renderer::Pbrt if gpu => "pbrt-r4:gpu",
+        Renderer::Pbrt => "pbrt-r4:cpu",
+        Renderer::Lit => "pbrt-ui:lit",
+        Renderer::PathTrace => "pbrt-ui:path",
     }
 }
 
@@ -424,16 +436,14 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             .checked(state.denoise)
             .disabled(!state.path_trace),
     ]);
-    let renderers = Menu::new("Renderer").items(
-        [Renderer::Pbrt, Renderer::Lit, Renderer::PathTrace].map(|renderer| {
-            MenuItem::action(renderer_label(renderer), ChooseRenderer { renderer })
-                .checked(state.renderer == renderer)
-                .disabled(
-                    !state.document_action()
-                        || (renderer == Renderer::PathTrace && !state.path_trace),
-                )
-        }),
-    );
+    let renderers = Menu::new("Renderer").items(RENDERERS.map(|(renderer, gpu)| {
+        let label = renderer_label((renderer, gpu));
+        MenuItem::action(label, ChooseRenderer { renderer, gpu })
+            .checked((state.renderer, state.gpu) == (renderer, gpu))
+            .disabled(
+                !state.document_action() || (renderer == Renderer::PathTrace && !state.path_trace),
+            )
+    }));
     let recent = Menu::new("Open Recent").items(if state.recent.is_empty() {
         vec![MenuItem::action("No Recent Items", OpenRecent { index: usize::MAX }).disabled(true)]
     } else {
@@ -548,9 +558,6 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::action("Render Sequence (PNG)…", RenderSequencePng)
                 .disabled(!state.render_sequence()),
             MenuItem::submenu(renderers),
-            MenuItem::action("GPU", ToggleGpu)
-                .checked(state.gpu)
-                .disabled(!state.document_action() || state.renderer != Renderer::Pbrt),
             MenuItem::action("Cancel Render", CancelRender).disabled(!state.cancel_render()),
         ]),
         Menu::new("Create").items(create_items(state)),
@@ -1227,13 +1234,13 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert!(!disabled(&state, "Path Trace"));
+        assert!(!disabled(&state, "pbrt-ui:path"));
         assert!(!disabled(&state, "Render Sequence (EXR)…"));
         state.renderer = Renderer::PathTrace;
         assert!(disabled(&state, "Render Sequence (EXR)…"));
         assert!(!disabled(&state, "Render Sequence (PNG)…"));
         state.path_trace = false;
-        assert!(disabled(&state, "Path Trace"));
-        assert!(!disabled(&state, "pbrt-r4"));
+        assert!(disabled(&state, "pbrt-ui:path"));
+        assert!(!disabled(&state, "pbrt-r4:cpu") && !disabled(&state, "pbrt-r4:gpu"));
     }
 }

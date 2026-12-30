@@ -55,9 +55,26 @@ fn the_server_switches_between_raster_and_path_tracing() {
             spec["samples"] = json!(samples);
             spec["denoise"] = json!(name.starts_with("clean"));
         }
-        let request = json!({"geometry_key": "one", "spec": spec, "output": output});
+        let mut request = json!({"geometry_key": "one", "spec": spec, "output": output});
+        if name.starts_with("clean_long") {
+            request["progress"] = json!(temp.path().join("so-far-"));
+        }
         writeln!(requests, "{request}").unwrap();
-        let reply: Value = serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
+        let mut reply: Value;
+        let mut before = 0;
+        loop {
+            reply = serde_json::from_str(&replies.next().unwrap().unwrap()).unwrap();
+            let Some(progress) = reply.get("progress") else {
+                break;
+            };
+            let done = progress["done"].as_u64().unwrap();
+            assert!(before < done && done < samples.unwrap().into(), "{reply}");
+            assert_eq!(progress["total"], samples.unwrap());
+            let image = image::open(progress["image"].as_str().unwrap()).unwrap();
+            assert_eq!(image.to_rgba8().dimensions(), (64, 64));
+            before = done;
+        }
+        assert_eq!(before > 0, request.get("progress").is_some(), "{reply}");
         assert_eq!(reply["ok"], true, "{reply}");
         let image = image::open(&output).unwrap().to_rgba8().into_raw();
         let picks = std::fs::read(output.with_extension("pick")).unwrap();
@@ -83,6 +100,10 @@ fn the_server_switches_between_raster_and_path_tracing() {
         pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum()
     };
     assert!(2 * off(&clean) < off(&one), "{} {}", off(&clean), off(&one));
+    // Pictures on the way do not change the last one.
+    let (reported, _, _) = draw("clean_long.png", "path_trace", Some(6000));
+    let (silent, _, _) = draw("clean_quiet.png", "path_trace", Some(6000));
+    assert!(reported == silent);
     draw("lit.png", "lit", None);
     drop(requests);
     assert!(server.wait().unwrap().success());
