@@ -226,7 +226,9 @@ impl PathTrace {
             Some(tracer) => tracer,
             None => {
                 self.change = Change::Scene;
-                self.tracer.insert(TraceRenderer::new()?)
+                let tracer = self.tracer.insert(TraceRenderer::new()?);
+                tracer.compile_in_background();
+                tracer
             }
         };
         let mut notes = None;

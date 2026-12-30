@@ -187,7 +187,7 @@ impl Display {
         }
         preview_timing::record("update_total", flight.started, None, &key, None);
         self.gizmo_delta = None;
-        self.last_frame = None;
+        self.pick_frames.clear();
         self.dirty = true;
 
         if !current {
