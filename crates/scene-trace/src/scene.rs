@@ -119,6 +119,17 @@ pub(crate) struct Uses {
     pub gltf: bool,
 }
 
+impl Uses {
+    pub(crate) const ALL: Self = Self {
+        alpha: true,
+        textures: true,
+        lights: true,
+        coats: true,
+        metal_coats: true,
+        gltf: true,
+    };
+}
+
 impl PreparedScene {
     pub(crate) fn uses(&self) -> Uses {
         let mut draws = self.draws.iter();

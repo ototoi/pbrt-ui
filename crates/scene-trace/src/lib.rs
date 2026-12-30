@@ -14,6 +14,7 @@ mod scene;
 mod settings;
 mod spectra;
 mod textures;
+mod trace_pipelines;
 
 pub use denoise::Model;
 use denoise::{Denoiser, FEATURE_BYTES};
@@ -26,7 +27,9 @@ pub use scene::TraceNote;
 use scene::{Alpha, Capacity, Draw, MeshRange, Uses, Vertex};
 use settings::{Filter, Settings};
 use spectra::Spectrum;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use trace_pipelines::TracePipelines;
 
 const PRIMARY_WGSL: &str = concat!(
     include_str!("common.wgsl"),
@@ -199,15 +202,12 @@ struct Scene {
 }
 
 pub struct TraceRenderer {
-    gpu: Gpu,
+    gpu: Arc<Gpu>,
     primary: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     show: wgpu::ComputePipeline,
     denoiser: Denoiser,
-    trace_layout: wgpu::PipelineLayout,
-    /// Made when a scene first needs it; the second key is whether it takes
-    /// over the light samples of the frame before.
-    trace: BTreeMap<(Uses, bool), wgpu::ComputePipeline>,
+    trace: TracePipelines,
     /// Bound where a step has no reservoirs to read or write.
     no_reservoirs: [wgpu::Buffer; 2],
     history: Option<History>,
@@ -232,7 +232,7 @@ impl TraceRenderer {
     }
 
     pub fn new() -> Result<Self, String> {
-        let gpu = Gpu::new()?;
+        let gpu = Arc::new(Gpu::new()?);
         let texture_layout = gpu.checked(|| Ok(texture_layout(&gpu)))?;
         let read = |read_only| wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only },
@@ -290,8 +290,7 @@ impl TraceRenderer {
             resolve,
             show,
             denoiser: Denoiser::default(),
-            trace_layout,
-            trace: BTreeMap::new(),
+            trace: TracePipelines::new(trace_layout),
             no_reservoirs,
             history: None,
             spare: None,
@@ -303,6 +302,12 @@ impl TraceRenderer {
             accumulation: None,
             pixel_cost: 0.,
         })
+    }
+
+    /// Compile on other threads what a scene does not need at once, and trace
+    /// with slower code until it is there. For a window.
+    pub fn compile_in_background(&mut self) {
+        self.trace.in_background = true;
     }
 
     /// The graphics API it traces with, such as "vulkan" or "metal".
@@ -332,7 +337,10 @@ impl TraceRenderer {
         let mut prepared = scene::prepare_posed(manifest, &blobs, deformed, &capacity)?;
         let settings = settings::settings(manifest, &mut prepared.notes);
         let uses = prepared.uses();
-        trace_pipeline(gpu, &mut self.trace, &self.trace_layout, uses, false)?;
+        self.trace.get(gpu, uses, false)?;
+        if self.trace.in_background {
+            self.trace.prepare(gpu, uses);
+        }
         let filter_cdf = match &settings.filter {
             Filter::Gaussian { cdf, .. } => cdf.concat(),
             _ => Vec::new(),
@@ -496,8 +504,10 @@ impl TraceRenderer {
             }
         };
         let accumulation = self.accumulation.insert(accumulation);
-        trace_pipeline(gpu, &mut self.trace, &self.trace_layout, scene.uses, moving)?;
-        let pipeline = &self.trace[&(scene.uses, moving)];
+        // A first move does not wait for its own pipeline.
+        let moving =
+            moving && (!self.trace.in_background || self.trace.ready(scene.uses, true).is_some());
+        let pipeline = &self.trace.get(gpu, scene.uses, moving)?;
         let kept = u64::from(view.size[0]) * u64::from(view.size[1]) * RESERVOIR_BYTES;
         let reservoirs = match self.spare.take() {
             _ if !moving => None,
@@ -816,30 +826,6 @@ fn pipeline(
                 cache: None,
             }))
     })
-}
-
-/// Make the pipeline for `uses` in `made`, unless it is there.
-fn trace_pipeline(
-    gpu: &Gpu,
-    made: &mut BTreeMap<(Uses, bool), wgpu::ComputePipeline>,
-    layout: &wgpu::PipelineLayout,
-    uses: Uses,
-    reuses: bool,
-) -> Result<(), String> {
-    if let Entry::Vacant(missing) = made.entry((uses, reuses)) {
-        let constants = [
-            ("USES_ALPHA", f64::from(uses.alpha)),
-            ("USES_TEXTURES", f64::from(uses.textures)),
-            ("USES_LIGHTS", f64::from(uses.lights)),
-            ("USES_COATS", f64::from(uses.coats)),
-            ("USES_METAL_COATS", f64::from(uses.metal_coats)),
-            ("USES_GLTF", f64::from(uses.gltf)),
-            ("REUSES", f64::from(reuses)),
-        ];
-        let label = "scene-trace-paths";
-        missing.insert(pipeline(gpu, label, TRACE_WGSL, Some(layout), &constants)?);
-    }
-    Ok(())
 }
 
 fn gpu_draws(draws: &[Draw], meshes: &[MeshRange]) -> Vec<GpuDraw> {

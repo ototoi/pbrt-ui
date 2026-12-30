@@ -815,7 +815,7 @@ struct Display {
     gpu: gpu::GpuHandle,
     gpu_rx: mpsc::Receiver<gpu::GpuResult>,
     /// A render request is with the GPU worker; the next dirty flag only
-    /// reissues after its result arrives. `Command::Pick` gates on this.
+    /// reissues after its result arrives.
     render_in_flight: bool,
     render_pose_generation: u64,
     /// One install runs on the worker; a newer package waits in the slot.
@@ -862,7 +862,8 @@ struct Display {
     /// Path Trace was entered, and the scene may lack its normal maps.
     normal_maps_due: bool,
     logged_trace_notes: Vec<String>,
-    last_frame: Option<PreviewFrame>,
+    /// The pick ids of the last two views, by the id of their first frame.
+    pick_frames: BTreeMap<u64, PreviewFrame>,
     last_state: Value,
     last_jobs: Value,
     /// First sight of each unfinished job, for the elapsed time in the

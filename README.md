@@ -202,7 +202,8 @@ On macOS, use Cmd instead of Ctrl.
 | Close / Quit | Ctrl+W / Ctrl+Q |
 | Undo / Redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | New group | Ctrl+Shift+N |
-| Duplicate / Delete / Rename (Hierarchy) | Ctrl+D / Delete / F2 |
+| Duplicate / Delete (Hierarchy, Scene) | Ctrl+D / Delete |
+| Rename (Hierarchy) | F2 |
 | Render scene camera / Render view / Cancel render | Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+. |
 | Align Camera to View | Ctrl+Shift+F |
 | Align View to Selected | — |

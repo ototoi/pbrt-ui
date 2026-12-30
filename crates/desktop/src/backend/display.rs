@@ -55,7 +55,7 @@ pub(super) fn run(
         trace_error: None,
         normal_maps_due: false,
         logged_trace_notes: Vec::new(),
-        last_frame: None,
+        pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
         job_ages: Default::default(),

@@ -52,6 +52,8 @@ impl Display {
     /// Take the pick ids of a newly uploaded preview.
     pub(super) fn install_pick_nodes(&mut self, bindings: BTreeMap<u32, String>) {
         self.project_pick_nodes = bindings;
+        // The shown frame's pixels hold the ids of the preview before.
+        self.pick_frames.clear();
         // The ids follow draw order, so the selection's ids may have moved
         // under an unchanged selection and preview key.
         self.highlight_key = None;
@@ -115,7 +117,7 @@ impl Display {
                     self.preview_update_failed(&key, request_id, message, confirmed);
                 }
                 gpu::GpuResult::PlacementFailed { message } => {
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     let _ = self
                         .tx
                         .send(Update::Status(format!("Preview placement: {message}")));
@@ -156,14 +158,24 @@ impl Display {
                     self.trace_samples = samples;
                     self.trace_published = samples.map(|_| Instant::now());
                     self.trace_error = None;
-                    // One pick buffer is retained; RGBA is sent once to GPUI.
-                    self.last_frame = Some(PreviewFrame {
-                        rgba: Vec::new(),
-                        pick_ids: frame.pick_ids.clone(),
-                        width: frame.width,
-                        height: frame.height,
-                        backend: frame.backend.clone(),
-                    });
+                    // The panel may still show the view before this one. The
+                    // frames of a path trace that only gets less noisy share one.
+                    while self.pick_frames.len() > 1
+                        && !self.pick_frames.contains_key(&self.first_frame_id)
+                    {
+                        self.pick_frames.pop_first();
+                    }
+                    // Only pick ids are retained; RGBA is sent once to GPUI.
+                    self.pick_frames.insert(
+                        self.first_frame_id,
+                        PreviewFrame {
+                            rgba: Vec::new(),
+                            pick_ids: frame.pick_ids.clone(),
+                            width: frame.width,
+                            height: frame.height,
+                            backend: frame.backend.clone(),
+                        },
+                    );
                     if let Ok(mut latest) = self.frames.lock() {
                         *latest = Some(FrameUpdate {
                             scene_key: key,
@@ -177,13 +189,13 @@ impl Display {
                 gpu::GpuResult::RenderFailed { message } => {
                     self.render_in_flight = false;
                     self.release_playback();
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     let _ = self.tx.send(Update::Status(format!("Preview: {message}")));
                 }
                 gpu::GpuResult::TraceFailed { message } => {
                     self.render_in_flight = false;
                     self.release_playback();
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     self.trace_samples = None;
                     if self.trace_error.as_ref() != Some(&message) {
                         let text = format!("Path Trace: {message}");
