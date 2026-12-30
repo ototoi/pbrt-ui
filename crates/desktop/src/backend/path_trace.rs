@@ -489,6 +489,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Vulkan or Metal adapter with ray query"]
+    fn a_still_view_ends_early_when_newer_work_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.pbrt");
+        std::fs::write(&scene, "WorldBegin\nShape \"sphere\"\n").unwrap();
+        let scene = scene_parse::parse_scene(scene, Default::default()).unwrap();
+        let hurry = Arc::new(AtomicBool::new(false));
+        let mut path = PathTrace::new(hurry.clone());
+        path.install(scene.manifest, PathBuf::new());
+        let blobs = scene
+            .blobs
+            .into_iter()
+            .map(|(name, bytes)| (name, bytes.into()));
+        path.source.as_mut().unwrap().files = Files::Resident(Arc::new(blobs.collect()));
+        // Compiles nothing on other threads: the driver crashes when a process
+        // ends meanwhile.
+        path.tracer = Some(TraceRenderer::new().unwrap());
+        let camera = ViewerCamera::frame(None, 1.);
+        let mut draw = || path.render(camera, [8, 8]).unwrap().samples;
+        assert_eq!(draw(), 1);
+        hurry.store(true, Ordering::Relaxed);
+        assert_eq!((draw(), draw()), (2, 3));
+        hurry.store(false, Ordering::Relaxed);
+        assert!(draw() > 4);
+    }
+
+    #[test]
     fn a_failure_is_kept_until_the_scene_changes() {
         let mut path = PathTrace::default();
         let camera = ViewerCamera::frame(None, 1.);
