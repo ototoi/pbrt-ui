@@ -10,6 +10,10 @@ const KIND_DIELECTRIC = 2u;
 const KIND_THIN = 3u;
 const KIND_COATED = 5u;
 const KIND_COATED_METAL = 6u;
+const KIND_LEAF = 7u;
+
+// Whether the scene has a KIND_LEAF.
+override USES_LEAVES: bool;
 
 struct Bsdf {
     kind: u32,
@@ -17,7 +21,7 @@ struct Bsdf {
     eta: f32,
     alpha: vec2<f32>,
     // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
-    // and the most steps of a walk inside it.
+    // and the most steps of a walk inside it; of a leaf, what goes through.
     a: vec4<f32>,
     b: vec4<f32>,
 }
@@ -44,7 +48,7 @@ struct BsdfSample {
 
 fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
-        case KIND_DIFFUSE, KIND_COATED: { return false; }
+        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF: { return false; }
         case KIND_THIN: { return true; }
         // Light only leaves by mirroring.
         case KIND_COATED_METAL: {
@@ -54,6 +58,18 @@ fn bsdf_is_specular(b: Bsdf) -> bool {
         case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }
     }
+}
+
+// pbrt's `diffusetransmission`: how likely a sample stays on the side of `wo`.
+fn leaf_reflects(b: Bsdf) -> f32 {
+    let r = max(max(b.a.x, b.a.y), max(b.a.z, b.a.w));
+    let t = max(max(b.b.x, b.b.y), max(b.b.z, b.b.w));
+    return select(0.0, r / (r + t), r > 0.0);
+}
+
+fn leaf_value(b: Bsdf, cosine: f32, reflects: bool) -> BsdfValue {
+    let stays = leaf_reflects(b);
+    return BsdfValue(select(b.b, b.a, reflects) / PI, abs(cosine) / PI * select(1.0 - stays, stays, reflects), 1.0);
 }
 
 // Trowbridge and Reitz's distribution of microfacet normals.
@@ -155,6 +171,11 @@ fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
         if !reflects { return nothing; }
         return BsdfValue(b.a / PI, abs(wi.z) / PI, 1.0);
     }
+    if USES_LEAVES && b.kind == KIND_LEAF {
+        let value = leaf_value(b, wi.z, reflects);
+        if any(value.f != vec4(0.0)) { return value; }
+        return nothing;
+    }
     if b.kind == KIND_CONDUCTOR && !reflects { return nothing; }
     var eta = 1.0;
     if !reflects { eta = select(1.0 / b.eta, b.eta, wo.z > 0.0); }
@@ -171,11 +192,18 @@ fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
 fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
     let nothing = BsdfSample(vec4(0.0), vec3(0.0), 0.0, 1.0, false, 1.0);
     if wo.z == 0.0 { return nothing; }
-    if b.kind == KIND_DIFFUSE {
+    if b.kind == KIND_DIFFUSE || (USES_LEAVES && b.kind == KIND_LEAF) {
         let radius = sqrt(u.y);
         let angle = 2.0 * PI * u.z;
         let z = sqrt(1.0 - u.y);
-        let wi = vec3(radius * cos(angle), radius * sin(angle), select(z, -z, wo.z < 0.0));
+        var wi = vec3(radius * cos(angle), radius * sin(angle), select(z, -z, wo.z < 0.0));
+        if USES_LEAVES && b.kind == KIND_LEAF {
+            let reflects = u.x < leaf_reflects(b);
+            if !reflects { wi.z = -wi.z; }
+            let value = leaf_value(b, z, reflects);
+            if all(value.f == vec4(0.0)) { return nothing; }
+            return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
+        }
         return BsdfSample(b.a / PI, wi, z / PI, 1.0, false, 1.0);
     }
     let specular = bsdf_is_specular(b);

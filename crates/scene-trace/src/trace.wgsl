@@ -37,13 +37,14 @@ struct Material {
     kind: u32,
     flags: u32,
     alpha: vec2<f32>,
-    // A mix's materials, and how likely the second one is.
+    // A mix's materials, and how likely the second one is, or a leaf's scale.
     children: vec2<u32>,
     amount: f32,
     pad0: u32,
     a: Spectrum,
     b: Spectrum,
-    // Texture programs that replace `a`, each `alpha` and `amount`, or 0.
+    // Texture programs that replace `a`, each `alpha` and `amount` (or a
+    // leaf's `b`), or 0.
     reflectance: u32,
     roughness: array<u32, 2>,
     amount_program: u32,
@@ -383,6 +384,14 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
         }
     }
     out.a = color_of(index, uv, wavelengths);
+    if USES_LEAVES && kind == KIND_LEAF {
+        let through = materials[index].amount_program;
+        if USES_TEXTURES && through != 0u { out.b = texture_value(through, uv); }
+        else { out.b = evaluate(materials[index].b, wavelengths); }
+        let scale = materials[index].amount;
+        out.a *= scale;
+        out.b = clamp(out.b * scale, vec4(0.0), vec4(1.0));
+    }
     if kind == KIND_DIELECTRIC || kind == KIND_THIN { out.eta = out.a.x; }
     else { out.a = clamp(out.a, vec4(0.0), vec4(1.0)); }
     return out;
