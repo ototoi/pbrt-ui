@@ -71,6 +71,8 @@ pub(super) enum GpuRequest {
         size: [u32; 2],
         mode: DisplayMode,
         highlight: BTreeSet<u32>,
+        /// An animation plays.
+        playing: bool,
     },
     /// Whether to show path traces without their noise.
     Denoise(bool),
@@ -428,6 +430,7 @@ fn worker(
                 size,
                 mode,
                 highlight,
+                playing,
             } => {
                 let Some(renderer) = renderer
                     .as_mut()
@@ -438,7 +441,7 @@ fn worker(
                 };
                 let started = Instant::now();
                 let Some(mode) = raster_mode(mode) else {
-                    let result = match path_trace.render(camera, size) {
+                    let result = match path_trace.render(camera, size, playing) {
                         Ok(traced) => {
                             preview_timing::record("path_trace", started, None, &key, Some(id));
                             if let Some(lines) = traced.notes {
@@ -815,6 +818,7 @@ mod tests {
                 size: [8, 8],
                 mode: DisplayMode::Solid,
                 highlight: BTreeSet::new(),
+                playing: false,
             })
             .unwrap();
         let timeout = std::time::Duration::from_secs(5);

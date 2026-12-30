@@ -118,7 +118,9 @@ host remembers the last 100,000 changes; an older one runs as a new request.
     - It has no time limit; `cancel ID` stops it.
     - It does not combine with `--supersample`, `--debug-albedo` or `--debug-ao`.
     - The desktop viewport shows this mode too, adding samples up to 1,024 per pixel, and has a
-      Denoise switch in its toolbar. When it cannot, it says why and does not switch to another mode.
+      Denoise switch in its toolbar. The denoiser waits while the camera moves or the scene is
+      edited, and runs during playback. When the viewport cannot show the mode, it says why and
+      does not switch to another mode.
 - **`project pick X Y`** (MCP `project_pick`) takes a normalized pixel (origin top-left) in the
   same view.
   - It returns the shape or instance node there, or `null` for the background.

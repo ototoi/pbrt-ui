@@ -1897,7 +1897,15 @@ fn the_denoiser_is_switched_without_losing_samples() {
             .map(|(p, _)| u64::from(p[0][1].abs_diff(p[1][1])))
             .sum::<u64>()
     };
-    let clean = next(2);
+    // The denoiser waits until the view has been still for a moment.
+    let first = next(1);
+    let clean = loop {
+        let update = next(2);
+        // All samples together have a fortieth of the noise of one.
+        if 100 * noise(&update) < noise(&first) {
+            break update;
+        }
+    };
     backend.commands.send(Command::Denoise(false)).unwrap();
     let before = clean.samples.unwrap();
     let raw = loop {
