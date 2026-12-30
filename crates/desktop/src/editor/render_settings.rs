@@ -23,6 +23,10 @@ pub(super) fn flipped_gpu_settings(
     Some((settings, revision))
 }
 
+pub(super) fn chosen_renderer(state: &serde_json::Value) -> Renderer {
+    serde_json::from_value(state["settings"]["renderer"].clone()).unwrap_or_default()
+}
+
 pub(super) fn renderer_settings(
     state: &serde_json::Value,
     renderer: Renderer,
@@ -65,6 +69,13 @@ fn fields(settings: &RenderSettings) -> [String; FIELDS] {
 }
 /// Supersample draws Lit renders k times larger and averages down; blank is 1.
 const BLANK: [&str; FIELDS] = ["auto", "scene", "1"];
+/// What blank Samples means to the renderer.
+fn samples_blank(renderer: Renderer) -> String {
+    match renderer {
+        Renderer::PathTrace => protocol::jobs::DEFAULT_CAPTURE_SAMPLES.to_string(),
+        _ => BLANK[1].into(),
+    }
+}
 fn parse(values: &[String; FIELDS], kept: &RenderSettings) -> Result<RenderSettings, String> {
     let number = |i: usize, label: &str| {
         values[i]
@@ -189,7 +200,10 @@ impl SettingsForm {
         let inputs = std::array::from_fn(|i| {
             cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(BLANK[i])
+                    .placeholder(match i {
+                        1 => samples_blank(settings.renderer),
+                        _ => BLANK[i].into(),
+                    })
                     .default_value(baseline[i].clone())
             })
         });
@@ -253,6 +267,9 @@ impl SettingsForm {
         };
         let incoming = fields(&settings);
         self.kept = settings.clone();
+        self.inputs[1].update(cx, |input, cx| {
+            input.set_placeholder(samples_blank(settings.renderer), window, cx)
+        });
         // With no Reload control, a change from elsewhere (CLI, agent)
         // replaces what is typed here instead of blocking it.
         let own = self.pending.as_ref() == Some(&incoming);

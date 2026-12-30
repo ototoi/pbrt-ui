@@ -9,19 +9,19 @@ use super::document::{
 use super::gltf_import::{dropped_source, is_gltf_import_path};
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
-    AnimationLayout, CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode,
-    ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
-    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
-    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
-    DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
-    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
-    OpenTimeline, PathTraceMode, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource,
-    RenderCurrentView, RenderLayout, RenderSceneCamera, RenderSequenceExr, RenderSequencePng,
-    ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs,
-    ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleDenoise,
-    ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard,
-    UnsavedSave, WireframeMode,
+    AnimationLayout, CancelRender, ChooseRenderer, CloseDocument, CloseScene,
+    ConfirmDeleteHierarchyNode, ContentsDelete, ContentsDropGltf, ContentsImportGltf,
+    ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsNewTimeline, ContentsOpen,
+    ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset, CreateResource,
+    DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, FollowCameraNode,
+    FollowSelectedCamera, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
+    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
+    OpenRenderSettings, OpenSceneId, OpenTimeline, PathTraceMode, PreviewClippingDialog, QuitApp,
+    RedoEdit, ReloadSource, RenderCurrentView, RenderLayout, RenderSceneCamera, RenderSequenceExr,
+    RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
+    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode,
+    ToggleDenoise, ToggleGpu, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel,
+    UnsavedDiscard, UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -790,7 +790,7 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let (mut state, timeline_selected, lit_renderer, path_trace, denoise) = {
+        let (mut state, timeline_selected, renderer, path_trace, denoise) = {
             let session = self.session.read(cx);
             (
                 MenuState::from_parts(
@@ -803,13 +803,13 @@ impl Workspace {
                     session.preview_mode,
                 ),
                 session.animation_timeline_id.is_some(),
-                session.settings["settings"]["renderer"] == "lit",
+                super::render_settings::chosen_renderer(&session.settings),
                 session.path_trace_unavailable.is_none(),
                 session.denoise,
             )
         };
         state.animation_timeline_selected = timeline_selected;
-        state.lit_renderer = lit_renderer;
+        state.renderer = renderer;
         state.path_trace = path_trace;
         state.denoise = denoise;
         state.panels = PanelKind::ALL
@@ -1798,6 +1798,17 @@ impl Workspace {
         }
     }
 
+    fn choose_renderer(&mut self, renderer: protocol::jobs::Renderer, cx: &mut Context<Self>) {
+        let state = self.session.read(cx).settings.clone();
+        if let Some((settings, revision)) =
+            super::render_settings::renderer_settings(&state, renderer)
+        {
+            self.session.update(cx, |session, cx| {
+                session.send(Command::Settings(settings, revision), cx)
+            });
+        }
+    }
+
     fn confirm_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if needs_unsaved_confirmation(&self.session.read(cx).document()) {
             self.open_unsaved_dialog(PendingAction::CloseWindow, window, cx);
@@ -2233,6 +2244,9 @@ impl Render for Workspace {
                 this.render_sequence_picker("png", window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
+            .on_action(cx.listener(|this, action: &ChooseRenderer, _, cx| {
+                this.choose_renderer(action.renderer, cx)
+            }))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
                 this.session
                     .update(cx, |s, cx| s.send(Command::CancelRender, cx));

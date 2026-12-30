@@ -551,9 +551,10 @@ impl CoreState {
                             .with_details(json!({"reason":"no_render_camera","scene_id":scene.id,"action":"open_render_settings"})));
                     }
                 }
-                // The Lit renderer draws through the capture adapter, without r4.
-                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
-                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
+                // A preview renderer draws through the capture adapter, without r4.
+                let preview = CaptureOptions::for_render(&self.settings)?;
+                if preview.is_none() && (!self.capabilities.render || self.service_config.is_none())
+                {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -590,21 +591,13 @@ impl CoreState {
                     );
                 }
                 self.ipr_preempt();
-                if lit {
-                    let lit_options = CaptureOptions {
-                        supersample: self.settings.lit_supersample.unwrap_or(1),
-                        ..Default::default()
-                    };
-                    let view = view.map(|view| ViewState {
-                        mode: DisplayMode::Lit,
-                        ..view
-                    });
+                if let Some(options) = preview {
                     return self.start_capture(
                         p.project,
                         view,
                         None,
                         p.scene,
-                        lit_options,
+                        options,
                         Some(camera),
                         true,
                         None,
@@ -752,13 +745,31 @@ impl CoreState {
                             })),
                     );
                 }
-                // The Lit renderer draws each frame through the capture adapter.
-                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
-                if lit && p.format == protocol::commands::SequenceFormat::Exr {
-                    return Err(invalid("Lit sequences are written as PNG")
-                        .with_details(json!({"reason":"lit_sequence_png_only"})));
+                let mut settings = self.settings.clone();
+                // Lit takes no samples; the override is ignored there.
+                if let Some(samples) = p
+                    .samples_per_pixel
+                    .filter(|_| settings.renderer != protocol::jobs::Renderer::Lit)
+                {
+                    settings.samples_per_pixel = Some(samples);
                 }
-                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
+                // A preview renderer draws each frame through the capture adapter.
+                let preview = CaptureOptions::for_render(&settings)?;
+                if p.format == protocol::commands::SequenceFormat::Exr {
+                    match settings.renderer {
+                        protocol::jobs::Renderer::Pbrt => {}
+                        protocol::jobs::Renderer::Lit => {
+                            return Err(invalid("Lit sequences are written as PNG")
+                                .with_details(json!({"reason":"lit_sequence_png_only"})));
+                        }
+                        protocol::jobs::Renderer::PathTrace => {
+                            return Err(invalid("Path Trace sequences are written as PNG")
+                                .with_details(json!({"reason":"path_trace_sequence_png_only"})));
+                        }
+                    }
+                }
+                if preview.is_none() && (!self.capabilities.render || self.service_config.is_none())
+                {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -784,8 +795,8 @@ impl CoreState {
                     .as_ref()
                     .unwrap()
                     .for_project(self.projects.project_folder())?;
-                // A Lit sequence's manifest names the capture adapter it was drawn with.
-                let renderer_path = if lit {
+                // A preview renderer's manifest names the capture adapter it was drawn with.
+                let renderer_path = if preview.is_some() {
                     config.capture.clone().ok_or_else(|| {
                         ErrorPayload::new(ErrorCode::Unsupported, "capture adapter unavailable")
                     })?
@@ -805,14 +816,9 @@ impl CoreState {
                     .with_details(json!({"reason":"png_unavailable"})));
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
-                let mut settings = self.settings.clone();
-                // Lit takes no samples; the override is ignored there.
-                if let Some(samples) = p.samples_per_pixel.filter(|_| !lit) {
-                    settings.samples_per_pixel = Some(samples);
-                }
-                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; Lit
-                // draws each frame at its start time.
-                let motion_blur = !lit;
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; a
+                // preview renderer draws each frame at its start time.
+                let motion_blur = preview.is_none();
                 let timeline_sha = snapshot
                     .document()
                     .assets
@@ -877,17 +883,13 @@ impl CoreState {
                 }
                 crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
                 self.ipr_preempt();
-                let mut response = if lit {
-                    let lit_options = CaptureOptions {
-                        supersample: self.settings.lit_supersample.unwrap_or(1),
-                        ..Default::default()
-                    };
+                let mut response = if let Some(options) = preview {
                     self.start_capture(
                         p.project,
                         None,
                         None,
                         Some(scene_id.0),
-                        lit_options,
+                        options,
                         Some(dto::RenderCamera::Scene),
                         true,
                         Some(plan.clone()),
@@ -1634,7 +1636,7 @@ impl CoreState {
         scene: Option<protocol::SceneId>,
         mut options: CaptureOptions,
         camera: Option<dto::RenderCamera>,
-        lit_render: bool,
+        final_render: bool,
         sequence: Option<crate::sequence::SequencePlan>,
     ) -> Result<Value, ErrorPayload> {
         options.mode = options.mode.or(view.as_ref().map(|view| view.mode));
@@ -1721,7 +1723,7 @@ impl CoreState {
             pick,
             options,
             camera,
-            lit_render,
+            final_render,
             sequence: sequence.map(Box::new),
             animation,
             destination,
@@ -1732,7 +1734,7 @@ impl CoreState {
             "render_sequence"
         } else if pick.is_some() {
             "pick"
-        } else if lit_render {
+        } else if final_render {
             "render"
         } else {
             "capture"

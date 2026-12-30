@@ -96,7 +96,7 @@ impl CoreState {
                 pick,
                 options,
                 camera,
-                lit_render,
+                final_render,
                 sequence,
                 animation,
                 destination,
@@ -174,14 +174,14 @@ impl CoreState {
                         record.job.phase = "rendering".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
                             task: record.task.clone(),
-                            work: crate::services::Work::ProjectLitSequence {
+                            work: crate::services::Work::ProjectCaptureSequence {
                                 plan: *sequence.unwrap(),
-                                lit: Box::new(crate::services::LitSequence {
+                                source: Box::new(crate::services::CaptureSequence {
                                     capture,
                                     scene,
                                     project: reference,
                                     view_revision,
-                                    supersample: options.supersample,
+                                    options,
                                 }),
                             },
                             config,
@@ -201,7 +201,7 @@ impl CoreState {
                                 pick,
                                 options,
                                 camera,
-                                lit_render,
+                                final_render,
                                 animation,
                                 capture,
                                 scene,

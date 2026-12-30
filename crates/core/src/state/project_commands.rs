@@ -271,10 +271,10 @@ pub(crate) enum Pending {
         options: crate::services::CaptureOptions,
         /// Capture's camera selection; pick always keeps `None`.
         camera: Option<dto::RenderCamera>,
-        /// A Render Scene / Render View with the Lit renderer: Lit mode,
-        /// and the scene camera at the full Film resolution.
-        lit_render: bool,
-        /// A Lit sequence: once the preview is prepared, draw these frames.
+        /// A Render Scene / Render View with a preview renderer: the scene
+        /// camera draws at the full Film resolution.
+        final_render: bool,
+        /// A preview renderer's sequence: once the preview is prepared, draw these frames.
         sequence: Option<Box<crate::sequence::SequencePlan>>,
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
         destination: String,
