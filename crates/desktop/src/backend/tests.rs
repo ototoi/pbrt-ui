@@ -1827,7 +1827,7 @@ fn project_search_returns_hits_with_the_lazy_reveal_path() {
 
 /// GPUI paints BGRA, whichever renderer drew the frame.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn red_shapes_are_red_in_lit_and_path_trace() {
     let (_temp, host, reference) = native_project(
         "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 10\nWorldBegin\n\
@@ -1859,7 +1859,7 @@ fn red_shapes_are_red_in_lit_and_path_trace() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_denoiser_is_switched_without_losing_samples() {
     let (_temp, host, reference) = native_project(
         "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 30\nWorldBegin\n\

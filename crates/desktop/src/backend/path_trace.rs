@@ -276,7 +276,7 @@ impl PathTrace {
             } else {
                 let model = if fresh { Model::Small } else { Model::Standard };
                 match tracer.frame(FrameKind::Denoised(model)) {
-                    Ok(made) => frame = Some(enlarged(made, size)),
+                    Ok(made) => frame = Some(enlarged(made, size, tracer.backend())),
                     Err(reason) => {
                         self.raw = true;
                         self.denoised = None;
@@ -294,7 +294,7 @@ impl PathTrace {
         }
         let frame = match frame {
             Some(frame) => frame,
-            None => enlarged(tracer.frame(FrameKind::Raw)?, size),
+            None => enlarged(tracer.frame(FrameKind::Raw)?, size, tracer.backend()),
         };
         // The first frame of a size also makes the buffers.
         if fresh && (!resized || self.finish_cost == 0.) {
@@ -355,7 +355,7 @@ fn divisor(pixel_cost: f64, [width, height]: [u32; 2]) -> u32 {
 }
 
 /// `frame` at `size`, each pixel repeated.
-fn enlarged(frame: scene_trace::Frame, size: [u32; 2]) -> PreviewFrame {
+fn enlarged(frame: scene_trace::Frame, size: [u32; 2], backend: &str) -> PreviewFrame {
     let [width, height] = size;
     let (mut rgba, mut pick_ids) = (frame.rgba, frame.pick_ids);
     if [frame.width, frame.height] != size {
@@ -379,7 +379,7 @@ fn enlarged(frame: scene_trace::Frame, size: [u32; 2]) -> PreviewFrame {
         pick_ids,
         width,
         height,
-        backend: "vulkan".into(),
+        backend: backend.into(),
     }
 }
 
@@ -442,8 +442,9 @@ mod tests {
             rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
             pick_ids: vec![7, 9],
         };
-        let large = enlarged(frame, [3, 2]);
+        let large = enlarged(frame, [3, 2], "metal");
         assert_eq!((large.width, large.height), (3, 2));
+        assert_eq!(large.backend, "metal");
         assert_eq!(large.pick_ids, [7, 7, 9, 7, 7, 9]);
         assert_eq!(large.rgba[..12], [1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(large.rgba.len(), 24);

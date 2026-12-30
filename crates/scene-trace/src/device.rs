@@ -1,6 +1,9 @@
-//! The Vulkan device with ray queries.
+//! The Vulkan or Metal device with ray queries.
 use std::sync::OnceLock;
 
+// shortcut: wgpu also has DX12 ray queries; add it once it has been tested on
+// real hardware.
+const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN.union(wgpu::Backends::METAL);
 const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
     .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
@@ -8,6 +11,7 @@ const FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
 pub(crate) struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub backend: wgpu::Backend,
 }
 
 impl Gpu {
@@ -39,7 +43,11 @@ impl Gpu {
             default_queue: Default::default(),
         }))
         .map_err(|error| format!("cannot open the Path Trace device: {error}"))?;
-        Ok(Self { device, queue })
+        Ok(Self {
+            device,
+            queue,
+            backend: adapter.get_info().backend,
+        })
     }
 
     /// Run `work`, turning any wgpu error it raises into `Err`; wgpu would
@@ -132,13 +140,11 @@ pub(crate) fn find_adapter() -> Result<wgpu::Adapter, String> {
     static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
     let instance = INSTANCE.get_or_init(|| {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            // shortcut: wgpu also has DX12 and Metal ray queries; enable each
-            // once it has been tested on real hardware.
-            backends: wgpu::Backends::VULKAN,
+            backends: BACKENDS,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         })
     });
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(BACKENDS));
     let candidates: Vec<_> = adapters
         .iter()
         .map(|adapter| {
@@ -153,12 +159,12 @@ pub(crate) fn find_adapter() -> Result<wgpu::Adapter, String> {
         None => {
             let names: Vec<_> = adapters.iter().map(|a| a.get_info().name).collect();
             let found = if names.is_empty() {
-                "no Vulkan adapter was found".to_owned()
+                "no Vulkan or Metal adapter was found".to_owned()
             } else {
                 format!("found {}", names.join(", "))
             };
             Err(format!(
-                "Path Trace needs a Vulkan GPU with ray query; {found}"
+                "Path Trace needs a Vulkan or Metal GPU with ray query; {found}"
             ))
         }
     }
@@ -197,6 +203,8 @@ mod tests {
 
     /// A budget threshold makes wgpu refuse the allocation without filling
     /// the GPU. 400 MiB is over it where the CPU sees 256 MiB of GPU memory.
+    /// wgpu has no such threshold on Metal.
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     #[ignore = "requires a Vulkan adapter with ray query"]
     fn running_out_of_memory_is_an_error() {

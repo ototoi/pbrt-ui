@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Vulkan adapter with ray query"]
+    #[ignore = "requires a Vulkan or Metal adapter with ray query"]
     fn pictures_match_open_image_denoise() {
         let size = [WIDTH as u32, HEIGHT as u32];
         let images = reference();
@@ -559,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Vulkan adapter with ray query"]
+    #[ignore = "requires a Vulkan or Metal adapter with ray query"]
     fn odd_pictures_stay_finite() {
         let gpu = Gpu::new().unwrap();
         for size in [[1, 1], [3, 40], [17, 16]] {

@@ -19,7 +19,7 @@ A Cargo workspace (`Cargo.toml`), with `README.md` as the user guide and `docs/d
 - `cargo run -p desktop` launches the desktop UI; see `README.md` for launch options and `docs/control.md` for the endpoint.
 - `cargo test --workspace` runs the test suite.
 - `cargo test -p scene-view -- --ignored --test-threads=1` runs the GPU tests (needs a GPU); run them before changing preview rendering.
-- `cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1` runs its GPU tests (needs a Vulkan GPU with ray query).
+- `cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1` runs its GPU tests (needs a Vulkan or Metal GPU with ray query).
 - `python3 scripts/generate-control-schema.py --check` verifies `schemas/` after protocol changes.
 - `cargo fmt --all` formats; `cargo clippy --workspace --all-targets` must exit 0 without `-A` flags.
 

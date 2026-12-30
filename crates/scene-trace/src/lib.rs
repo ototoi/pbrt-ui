@@ -305,6 +305,11 @@ impl TraceRenderer {
         })
     }
 
+    /// The graphics API it traces with, such as "vulkan" or "metal".
+    pub fn backend(&self) -> &'static str {
+        self.gpu.backend.to_str()
+    }
+
     /// Replace the scene. On an error the previous one stays.
     pub fn set_scene<B: AsRef<[u8]>>(
         &mut self,
@@ -1043,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Vulkan adapter with ray query"]
+    #[ignore = "requires a Vulkan or Metal adapter with ray query"]
     fn features_are_those_of_the_first_rough_surface() {
         let quad = |z: f32| {
             format!(

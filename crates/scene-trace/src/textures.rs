@@ -820,7 +820,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     /// The shader reads pbrt's table as spectra.rs does.
     #[test]
-    #[ignore = "requires a Vulkan adapter with ray query"]
+    #[ignore = "requires a Vulkan or Metal adapter with ray query"]
     fn the_gpu_turns_rgb_into_the_same_spectra() {
         let mut state = 1u32;
         let mut random = || {

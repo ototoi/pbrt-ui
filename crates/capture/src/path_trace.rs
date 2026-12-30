@@ -28,7 +28,7 @@ pub fn draw(
         height: frame.height,
         rgba: frame.rgba,
         pick_ids: frame.pick_ids,
-        backend: "vulkan".into(),
+        backend: renderer.backend().into(),
     };
     Ok((frame, notes(renderer.notes())))
 }

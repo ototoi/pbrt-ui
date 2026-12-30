@@ -134,7 +134,7 @@ fn depth(depth: u32) -> String {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_furnace_gives_the_geometric_series() {
     let world = format!("{GLOWING}{BOX}");
     let inside = camera([0.; 3], [0.3, 0.2, -1.], 60.);
@@ -153,7 +153,7 @@ fn form_factor(half_side: f64, height: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn light_sampling_and_bsdf_sampling_agree() {
     // A speck of the floor under the light's center.
     let floor = camera([3., 0., 0.5], [0.; 3], 0.2);
@@ -169,7 +169,7 @@ fn light_sampling_and_bsdf_sampling_agree() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn an_interface_emitter_glows_and_is_seen_through() {
     let world = format!(
         "AttributeBegin\nMaterial \"interface\"\nAreaLightSource \"diffuse\"\n{QUAD}AttributeEnd\n\
@@ -183,7 +183,7 @@ fn an_interface_emitter_glows_and_is_seen_through() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_light_emits_from_its_front_only() {
     let behind = camera([0., 0., -5.], [0.; 3], 10.);
     let one = format!("AreaLightSource \"diffuse\"\n{QUAD}");
@@ -195,7 +195,7 @@ fn a_light_emits_from_its_front_only() {
 
 /// Light sampling must keep to the same side as hits do.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_light_facing_away_leaves_the_floor_dark() {
     let floor = camera([3., 0., 0.5], [0.; 3], 0.2);
     let world = |light: &str| {
@@ -212,7 +212,7 @@ fn a_light_facing_away_leaves_the_floor_dark() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_film_scales_after_clamping() {
     let world = format!("AreaLightSource \"diffuse\"\n{QUAD}");
     let film = "Film \"rgb\" \"float iso\" 200 \"float scale\" 0.5";
@@ -235,7 +235,7 @@ fn the_film_scales_after_clamping() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_scene_without_lights_is_black() {
     let world = format!("LightSource \"projection\"\n{QUAD}");
     assert_eq!(average("", &world, &front(), 8), [0.; 3]);
@@ -244,7 +244,7 @@ fn a_scene_without_lights_is_black() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_scene_far_from_the_origin_has_no_shadow_acne() {
     for (offset, scale) in [(1e7, 1.), (0., 1e-3), (0., 1e3)] {
         let world =
@@ -263,7 +263,7 @@ fn a_scene_far_from_the_origin_has_no_shadow_acne() {
 /// The ground has no extent along its normal, so only its other coordinates
 /// tell how far off a hit can be.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_large_flat_ground_does_not_shadow_itself() {
     let light = "AttributeBegin\nAreaLightSource \"diffuse\"\nShape \"trianglemesh\" \
 \"point3 P\" [-.5 2 -.5  .5 2 -.5  .5 2 .5  -.5 2 .5] \"integer indices\" [0 1 2 0 2 3]\nAttributeEnd\n";
@@ -285,7 +285,7 @@ fn a_large_flat_ground_does_not_shadow_itself() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn changing_the_view_or_scene_restarts() {
     let world = format!("{GLOWING}{QUAD}");
     let mut renderer = renderer("", &world, &front());
@@ -309,7 +309,7 @@ fn changing_the_view_or_scene_restarts() {
 
 /// The shader leaves out what a scene does not use.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_scene_looks_the_same_whatever_came_before() {
     let texture = image_texture("c", "spectrum", "color.png", "");
     let quad = QUAD.trim_end();
@@ -346,7 +346,7 @@ fn a_scene_looks_the_same_whatever_came_before() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_failed_load_keeps_the_accumulation() {
     let world = format!("{GLOWING}{QUAD}");
     let mut renderer = renderer("", &world, &front());
@@ -364,7 +364,7 @@ fn a_failed_load_keeps_the_accumulation() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_radiance_without_samples_is_refused() {
     let mut empty = TraceRenderer::new().unwrap();
     assert!(empty.step().is_err());
@@ -375,7 +375,7 @@ fn a_radiance_without_samples_is_refused() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_raw_frame_shows_the_radiance_in_srgb() {
     let wide = camera([0., 0., 5.], [0.; 3], 45.);
     let mut renderer = renderer("", &format!("{GLOWING}{QUAD}"), &wide);
@@ -430,7 +430,7 @@ fn assert_color(actual: [f64; 3], expected: [f64; 3], what: &str) {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn metals_match_pbrt() {
     for (parameters, expected) in [
         ("\"rgb reflectance\" [.5 .5 .5]", [0.5; 3]),
@@ -458,7 +458,7 @@ fn metals_match_pbrt() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn glass_matches_pbrt() {
     for (material, expected) in [
         ("\"dielectric\"", 0.4667),
@@ -473,7 +473,7 @@ fn glass_matches_pbrt() {
 
 /// Light is denser inside the glass, so the wrong side shows at once.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn the_side_of_the_glass_matches_pbrt() {
     let disk = "Shape \"disk\"";
     let subdivided = QUAD.replace("trianglemesh", "loopsubdiv");
@@ -506,7 +506,7 @@ fn the_side_of_the_glass_matches_pbrt() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_mix_adds_up() {
     let mix = "MakeNamedMaterial \"a\" \"string type\" \"conductor\" \"rgb reflectance\" [.5 .5 .5]\n\
 MakeNamedMaterial \"b\" \"string type\" \"interface\"\n\
@@ -515,7 +515,7 @@ Material \"mix\" \"string materials\" [\"a\" \"b\"] \"float amount\" .25";
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_clear_glass_box_disappears_in_a_furnace() {
     let inside = camera([0., 0., 0.9], [0., 0., 0.], 60.);
     for glass in ["dielectric", "thindielectric"] {
@@ -530,7 +530,7 @@ fn a_clear_glass_box_disappears_in_a_furnace() {
 
 /// Following one wavelength instead of four must not count twice.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn two_dispersive_panes_keep_their_brightness() {
     let picture = |eta: &str| {
         let slab = |z: f64| {
@@ -553,7 +553,7 @@ fn two_dispersive_panes_keep_their_brightness() {
 
 /// `path` lets an interface block the light samples, but not the paths.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn path_and_volpath_agree_behind_an_interface() {
     let floor = camera([3., 0., 0.4], [0.; 3], 0.2);
     let world = format!(
@@ -575,7 +575,7 @@ fn image_texture(name: &str, kind: &str, file: &str, options: &str) -> String {
 
 /// An image of one pixel is the same as its number.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_plain_image_equals_the_number() {
     let linear = "\"string encoding\" \"linear\"";
     let color = image_texture("c", "spectrum", "color.png", linear);
@@ -626,7 +626,7 @@ fn a_plain_image_equals_the_number() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn images_match_pbrt() {
     let texture = image_texture("t", "spectrum", "quad.png", "");
     let material = format!("{texture}Material \"diffuse\" \"texture reflectance\" \"t\"");
@@ -634,7 +634,7 @@ fn images_match_pbrt() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_float_image_uses_pbrts_channel() {
     for (file, expected) in [("color.png", 119. / 255.), ("rgba.png", 0.4)] {
         let texture = image_texture("f", "float", file, "\"string encoding\" \"linear\"");
@@ -662,7 +662,7 @@ fn tilted(light: &str, material: &str, shape: &str) -> f64 {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_normal_map_turns_the_light() {
     let diffuse = |parameters: &str| {
         let material = format!("Material \"diffuse\" {parameters}");
@@ -675,7 +675,7 @@ fn a_normal_map_turns_the_light() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_normal_map_follows_a_mirror() {
     let flipped = PICTURE.replace("[0 0 1 0 1 1 0 1]", "[1 0 0 0 0 1 1 1]");
     let mirrored = format!("Scale -1 1 1\n{PICTURE}");
@@ -692,7 +692,7 @@ fn a_normal_map_follows_a_mirror() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_flat_normal_map_changes_nothing() {
     let one_point = PICTURE.replace("[0 0 1 0 1 1 0 1]", "[0 0 0 0 0 0 0 0]");
     let metal = "Material \"conductor\" \"rgb reflectance\" [.5 .5 .5] \"float roughness\" .3";
@@ -720,7 +720,7 @@ fn holes(texture: &str, alpha: &str) -> [f64; 3] {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn alpha_lets_light_through() {
     assert_color(holes("", "\"float alpha\" .3"), [0.6996; 3], "number");
     let linear = "\"string encoding\" \"linear\"";
@@ -755,7 +755,7 @@ fn lit_floor(between: &str, alpha: &str) -> f64 {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn alpha_dims_a_light_twice() {
     assert_grey([faint_light("\"float alpha\" .5"); 3], 0.2510, 0.01, "seen");
 }
@@ -766,7 +766,7 @@ fn alpha_dims_a_light_twice() {
 /// one it is 0.1166. pbrt-r4 picks directions and uses the balance heuristic,
 /// which gives 0.1135.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn alpha_dims_what_a_light_gives() {
     assert_grey([lit_floor("", ""); 3], 0.2770, 0.01, "opaque");
     let half = lit_floor("", "\"float alpha\" .5");
@@ -774,7 +774,7 @@ fn alpha_dims_what_a_light_gives() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_hidden_light_still_shines() {
     assert_eq!(faint_light("\"float alpha\" 0"), 0.);
     let zero = "Texture \"z\" \"float\" \"constant\" \"float value\" 0\n";
@@ -784,7 +784,7 @@ fn a_hidden_light_still_shines() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn alpha_thins_the_shadow() {
     let between = format!(
         "AttributeBegin\nTranslate 0 0 .5\nScale 20 20 1\n{BLACK}{} \"float alpha\" .4\nAttributeEnd\n",
@@ -794,7 +794,7 @@ fn alpha_thins_the_shadow() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_texture_of_zeros_and_ones_is_exact() {
     let texture = image_texture("a", "float", "stripes.png", "");
     let world = format!(
@@ -811,7 +811,7 @@ fn a_texture_of_zeros_and_ones_is_exact() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn many_leaves_let_the_light_through() {
     let leaf = format!(
         "{} \"float alpha\" .1\nTranslate 0 0 -.02\n",
@@ -837,7 +837,7 @@ fn lit_by_at(light: &str, x: f64, samples: u32) -> [f64; 3] {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn points_spots_and_distant_lights_match_pbrt() {
     let grey = 0.5 / PI;
     let spot = "LightSource \"spot\" \"point3 from\" [0 0 2] \"float coneangle\" 60 \"float conedelta\" 30";
@@ -879,7 +879,7 @@ fn points_spots_and_distant_lights_match_pbrt() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_far_point_light_keeps_its_brightness() {
     let light = "LightSource \"point\" \"point3 from\" [0 0 2]";
     let expected = 0.5 / PI / 4.;
@@ -897,7 +897,7 @@ fn a_far_point_light_keeps_its_brightness() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_white_sky_lights_like_a_furnace() {
     let grey = "Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n";
     let glass = "Material \"dielectric\"\n";
@@ -936,7 +936,7 @@ fn a_white_sky_lights_like_a_furnace() {
 
 /// A single bright pixel, which only light sampling finds.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_small_sun_casts_a_shadow() {
     let sun = "LightSource \"infinite\" \"string filename\" \"sun.exr\"";
     // One of 64 x 64 equal parts of the sphere, almost at the zenith.
@@ -950,7 +950,7 @@ fn a_small_sun_casts_a_shadow() {
 /// Half of the light is below the floor. Weighing several lights before
 /// tracing a shadow, few samples end there.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_light_that_gives_nothing_adds_little_noise() {
     let lights = "LightSource \"point\" \"point3 from\" [0 0 2]\n\
                   LightSource \"point\" \"point3 from\" [0 0 -2]\n";
@@ -972,7 +972,7 @@ fn a_light_that_gives_nothing_adds_little_noise() {
 
 /// Only the image is found by light sampling too; both skies are as bright.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn a_coat_looks_the_same_however_its_light_is_found() {
     let coat = "Material \"coateddiffuse\" \"rgb reflectance\" [.8 .8 .8]";
     let see = |sky: &str| {
@@ -1007,7 +1007,7 @@ fn two_quads(offset: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn moved_shapes_look_as_if_loaded_there() {
     let (before, after) = (load("", &two_quads("-1 0")), load("", &two_quads("1 0.5")));
     let mut renderer = TraceRenderer::new().unwrap();
@@ -1026,7 +1026,7 @@ fn moved_shapes_look_as_if_loaded_there() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn only_moved_shapes_are_updated_in_place() {
     let world = format!("{}{GLOWING}{QUAD}", two_quads("0 0"));
     let scene = load("", &world);
@@ -1049,7 +1049,7 @@ fn only_moved_shapes_are_updated_in_place() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn deformed_meshes_replace_the_loaded_vertices() {
     let light = "LightSource \"infinite\"\n";
     let bent = QUAD.replace("1 1 0  -1 1 0", "1 2 1  -1 2 1");
@@ -1112,7 +1112,7 @@ const LAMP: &str = "AttributeBegin\nTranslate 1.2 0 1\nScale 0.3 0.3 0.3\n\
     AttributeEnd\n";
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn reused_light_samples_keep_the_brightness() {
     // Hides the lights from parts of the floor.
     let post = "AttributeBegin\nTranslate 0 0 0.3\nScale 0.1 0.6 0.3\nMaterial \"diffuse\"\n";
@@ -1152,7 +1152,7 @@ fn reused_light_samples_keep_the_brightness() {
 
 /// Many lights, of which each point of the floor sees a few well.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn reused_light_samples_have_less_noise() {
     let mut world = String::new();
     for at in 0..64 {
@@ -1195,7 +1195,7 @@ fn reused_light_samples_have_less_noise() {
 /// The lights of the scene before must not be looked up in the new one, and
 /// still pictures do not depend on what moved before them.
 #[test]
-#[ignore = "requires a Vulkan adapter with ray queries"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn reuse_ends_with_the_scene() {
     let floor = format!("Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
     let sky = "LightSource \"infinite\"\n";
@@ -1219,7 +1219,7 @@ fn reuse_ends_with_the_scene() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan adapter with ray query"]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn denoised_pictures_are_closer_to_the_answer() {
     let world = format!(
         "AttributeBegin\nTranslate 0 0 3\n{GLOWING}Scale .3 .3 1\n{QUAD}AttributeEnd\n\
