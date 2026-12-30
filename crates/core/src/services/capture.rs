@@ -83,30 +83,29 @@ fn scene_capture_view(
 
 /// The capture renderer's pixel budget (`scene_view::preview::MAX_PREVIEW_PIXELS`;
 /// core does not link scene-view).
-const LIT_MAX_PIXELS: u64 = 12_000_000;
+const CAPTURE_MAX_PIXELS: u64 = 12_000_000;
 
-/// The view a Lit Render Scene draws: the scene camera in Lit mode at the
-/// Film's own resolution. The capture size (already at the camera's aspect)
+/// The view a preview renderer's Render Scene draws: the scene camera at the
+/// Film's own resolution, in the mode its options name. The capture size (already at the camera's aspect)
 /// stands where the Film is missing, past the renderer's budget, or of
 /// another aspect than an explicit `frameaspectratio` (the preview's
 /// projection follows the output's aspect, so adopting it would crop).
-fn lit_render_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
+fn film_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
     let mut view = scene_capture_view(manifest, None);
-    if let Some(size) = manifest.camera.as_ref().and_then(lit_film_size) {
+    if let Some(size) = manifest.camera.as_ref().and_then(film_size) {
         view.size = size;
     }
-    view.mode = protocol::view::DisplayMode::Lit;
     view
 }
 
-fn lit_film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
+fn film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
     let [width, height] = camera.film_resolution?;
     let film_aspect = width as f64 / height.max(1) as f64;
     let same_aspect = camera
         .frame_aspect_ratio
         .is_none_or(|aspect| (aspect - film_aspect).abs() <= 1e-3 * aspect.abs());
     (fits_render_limits(width, height)
-        && u64::from(width) * u64::from(height) <= LIT_MAX_PIXELS
+        && u64::from(width) * u64::from(height) <= CAPTURE_MAX_PIXELS
         && same_aspect)
         .then_some([width, height])
 }
@@ -136,10 +135,11 @@ pub(super) fn run_capture(
     // The renderer draws size × supersample; refuse past its budget rather
     // than let the adapter fail and the fallback draw it differently.
     let factor = spec.supersample as u64;
-    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > LIT_MAX_PIXELS {
-        let most = ((LIT_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
-            as u64)
-            .max(1);
+    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > CAPTURE_MAX_PIXELS {
+        let most =
+            ((CAPTURE_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
+                as u64)
+                .max(1);
         return Err(ErrorPayload::new(
             ErrorCode::InvalidRequest,
             format!(
@@ -208,7 +208,7 @@ pub(super) fn execute(
             pick,
             options,
             camera,
-            lit_render,
+            final_render,
             animation,
             capture,
             scene,
@@ -242,28 +242,22 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode where
             // one exists; a shared-view capture keeps it whole.
-            let mut view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene)
-            {
-                lit_render_view(manifest)
-            } else if *camera == Some(protocol::project::RenderCamera::Scene) {
-                scene_capture_view(manifest, view.as_ref())
-            } else {
-                view.clone()
-                    .unwrap_or_else(|| scene_capture_view(manifest, None))
-            };
+            let mut view =
+                if *final_render && *camera == Some(protocol::project::RenderCamera::Scene) {
+                    film_view(manifest)
+                } else if *camera == Some(protocol::project::RenderCamera::Scene) {
+                    scene_capture_view(manifest, view.as_ref())
+                } else {
+                    view.clone()
+                        .unwrap_or_else(|| scene_capture_view(manifest, None))
+                };
             // A pick may draw another mode than the view it reports.
             let mode = options.mode.unwrap_or(view.mode);
             if pick.is_none() {
                 view.mode = mode;
             }
-            let samples = options.path_trace().then(|| {
-                options
-                    .samples
-                    .unwrap_or(protocol::jobs::DEFAULT_CAPTURE_SAMPLES)
-            });
-            let denoise = options
-                .path_trace()
-                .then(|| options.denoise.unwrap_or(true));
+            let samples = options.resolved_samples();
+            let denoise = options.resolved_denoise();
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -414,11 +408,11 @@ fn pose(
     .map(Some)
 }
 
-/// One Lit sequence frame: the base posed at `time_seconds`, drawn from the
-/// posed scene camera like a Lit Render Scene, written to `output`.
-pub(super) fn draw_lit_frame(
+/// One frame of a preview renderer's sequence: the base posed at `time_seconds`, drawn from the
+/// posed scene camera like its Render Scene, written to `output`.
+pub(super) fn draw_sequence_frame(
     work: &ServiceTask,
-    lit: &super::LitSequence,
+    source: &super::CaptureSequence,
     base: &StagedBase,
     prepared: &project::PreparedAnimation,
     time_seconds: f64,
@@ -427,15 +421,15 @@ pub(super) fn draw_lit_frame(
 ) -> Result<(), ErrorPayload> {
     let posed = pose(
         base,
-        &lit.capture,
-        lit.scene.as_ref(),
+        &source.capture,
+        source.scene.as_ref(),
         Some((prepared, time_seconds)),
     )?;
     let manifest = posed
         .as_ref()
         .map(|geometry| &geometry.manifest)
         .unwrap_or(&base.preview.manifest);
-    let view = lit_render_view(manifest);
+    let view = film_view(manifest);
     let spec = CaptureSpec {
         geometry_path: posed
             .as_ref()
@@ -446,17 +440,17 @@ pub(super) fn draw_lit_frame(
             .into(),
         camera: view.camera,
         size: view.size,
-        mode: view.mode,
+        mode: source.options.mode.unwrap_or(view.mode),
         debug_albedo: false,
         debug_ao: false,
-        supersample: lit.supersample,
-        samples: None,
-        denoise: None,
+        supersample: source.options.supersample,
+        samples: source.options.resolved_samples(),
+        denoise: source.options.resolved_denoise(),
         time: 0.0,
         frame_key: protocol::view::FrameKey {
-            scene_id: lit.project.project_id,
-            scene_revision: lit.project.revision.clone(),
-            view_revision: lit.view_revision.clone(),
+            scene_id: source.project.project_id,
+            scene_revision: source.project.revision.clone(),
+            view_revision: source.view_revision.clone(),
         },
     };
     run_capture(work, directory, &spec, output)?;
@@ -671,18 +665,18 @@ mod tests {
     #[test]
     fn lit_render_uses_the_film_size_only_within_budget_and_aspect() {
         assert_eq!(
-            lit_film_size(&record(None, Some([1920, 1080]))),
+            film_size(&record(None, Some([1920, 1080]))),
             Some([1920, 1080])
         );
         assert_eq!(
-            lit_film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
+            film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
             Some([1920, 1080])
         );
         // 4096² is within the render limits but past the capture budget.
-        assert_eq!(lit_film_size(&record(None, Some([4096, 4096]))), None);
+        assert_eq!(film_size(&record(None, Some([4096, 4096]))), None);
         // A square Film framed at 2:1 keeps the capture's 2:1 size.
-        assert_eq!(lit_film_size(&record(Some(2.0), Some([800, 800]))), None);
-        assert_eq!(lit_film_size(&record(None, None)), None);
+        assert_eq!(film_size(&record(Some(2.0), Some([800, 800]))), None);
+        assert_eq!(film_size(&record(None, None)), None);
     }
 
     #[test]

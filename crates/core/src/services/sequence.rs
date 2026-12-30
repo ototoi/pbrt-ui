@@ -86,12 +86,12 @@ pub(super) fn execute(
     })
 }
 
-/// A Lit sequence: each frame is the prepared preview posed at the frame's
+/// A preview renderer's sequence: each frame is the prepared preview posed at the frame's
 /// time and drawn through the capture adapter as a PNG.
-pub(super) fn execute_lit(
+pub(super) fn execute_captured(
     work: &ServiceTask,
     plan: &SequencePlan,
-    lit: &LitSequence,
+    source: &CaptureSequence,
     artifacts: &mut Vec<Artifact>,
     status: std::sync::mpsc::Sender<StatusUpdate>,
 ) -> Result<Value, ErrorPayload> {
@@ -101,7 +101,7 @@ pub(super) fn execute_lit(
             "capture adapter unavailable",
         ));
     }
-    let staged = capture::stage_base(work, &lit.capture, &plan.job_dir.join("geometry"))?;
+    let staged = capture::stage_base(work, &source.capture, &plan.job_dir.join("geometry"))?;
     execute_frames(work, plan, artifacts, status, |index, temps, _| {
         let temp_png = plan
             .output_dir
@@ -109,9 +109,9 @@ pub(super) fn execute_lit(
         temps.0.push(temp_png.clone());
         // The adapter also writes a pick buffer beside the image; frames need none.
         temps.0.push(temp_png.with_extension("pick"));
-        capture::draw_lit_frame(
+        capture::draw_sequence_frame(
             work,
-            lit,
+            source,
             &staged,
             &plan.prepared,
             index as f64 / f64::from(plan.fps),

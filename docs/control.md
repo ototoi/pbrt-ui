@@ -128,10 +128,12 @@ host remembers the last 100,000 changes; an older one runs as a new request.
   - It is rejected before any edit if capture is unavailable.
   - Capture and pick need `pbrt-ui-capture` beside the host.
 - **Render settings:** `settings` (`render.set_settings`) accepts:
-  - `samples_per_pixel` from 1 through 1,048,576; null uses the scene's Sampler;
+  - `samples_per_pixel` from 1 through 1,048,576; null uses the scene's Sampler.
+    `path_trace` takes 64 for null and at most 65,536; `lit` takes none;
   - `threads` (null uses every core) and `gpu`;
-  - `renderer`: `pbrt` (pbrt-r4, the default) or `lit`, which makes Render Scene, Render View
-    and sequences draw with the Lit preview at the Film resolution;
+  - `renderer`: `pbrt` (pbrt-r4, the default), or `lit` or `path_trace`, which make Render Scene,
+    Render View and sequences draw with that preview at the Film resolution. `path_trace`
+    needs a GPU with ray query and always removes the noise;
   - `lit_supersample` from 1 through 4: Lit renders and sequences draw that many times larger
     per axis and average down; null draws once. `project capture --supersample N` does the
     same for one capture.
@@ -172,7 +174,8 @@ saved file.
 - **`animation node-world NODE`** returns a node's world matrix at the playhead, and `animated` when a track moves its own transform. The Scene gizmo draws there and does not drag an animated node.
 - **`animation render-sequence TIMELINE DIR [--format exr|png] [--frames A:B]`**
   (`animation.render_sequence`) renders a frame range into an absolute folder as one job, with
-  the current renderer setting (pbrt-r4 with motion blur, or Lit). The end frame is exclusive.
+  the current renderer setting (pbrt-r4 with motion blur, or Lit or Path Trace,
+  which write PNG only). The end frame is exclusive.
   Calling it again with the same input and folder resumes; a changed input or an output lock
   held by another job is refused.
 - **Keys and placements** are edited with `project.apply`. Key operations include `record`

@@ -8,6 +8,7 @@ use super::{PanelKind, editor_panels::EditorKind};
 use gpui_kit::component::GlobalState;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::*;
+use protocol::jobs::Renderer;
 use protocol::view::DisplayMode;
 
 actions!(
@@ -88,6 +89,13 @@ pub struct TogglePanel {
 pub enum WindowItemKey {
     Fixed(PanelKind),
     Resource(EditorKind),
+}
+
+/// Render > Renderer > entry.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = pbrt_editor, no_json)]
+pub struct ChooseRenderer {
+    pub renderer: Renderer,
 }
 
 /// File > Open Recent > entry (index into the recent list).
@@ -255,8 +263,8 @@ pub struct MenuState {
     pub follow_camera: bool,
     /// A Timeline is selected for animation; sequence renders need it.
     pub animation_timeline_selected: bool,
-    /// Render with Lit: sequences are PNG only.
-    pub lit_renderer: bool,
+    /// A preview renderer (not pbrt-r4) writes sequences as PNG only.
+    pub renderer: Renderer,
     /// This machine can show Path Trace.
     pub path_trace: bool,
     /// Path Trace shows its picture without the noise.
@@ -300,7 +308,7 @@ impl MenuState {
             render_camera_available: false,
             follow_camera: false,
             animation_timeline_selected: false,
-            lit_renderer: false,
+            renderer: Renderer::Pbrt,
             path_trace: true,
             denoise: true,
         }
@@ -380,6 +388,14 @@ impl MenuState {
     }
 }
 
+pub fn renderer_label(renderer: Renderer) -> &'static str {
+    match renderer {
+        Renderer::Pbrt => "pbrt-r4",
+        Renderer::Lit => "Lit",
+        Renderer::PathTrace => "Path Trace",
+    }
+}
+
 fn rendering(jobs: &serde_json::Value) -> bool {
     jobs["jobs"].as_array().into_iter().flatten().any(|job| {
         matches!(
@@ -408,6 +424,16 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             .checked(state.denoise)
             .disabled(!state.path_trace),
     ]);
+    let renderers = Menu::new("Renderer").items(
+        [Renderer::Pbrt, Renderer::Lit, Renderer::PathTrace].map(|renderer| {
+            MenuItem::action(renderer_label(renderer), ChooseRenderer { renderer })
+                .checked(state.renderer == renderer)
+                .disabled(
+                    !state.document_action()
+                        || (renderer == Renderer::PathTrace && !state.path_trace),
+                )
+        }),
+    );
     let recent = Menu::new("Open Recent").items(if state.recent.is_empty() {
         vec![MenuItem::action("No Recent Items", OpenRecent { index: usize::MAX }).disabled(true)]
     } else {
@@ -518,12 +544,13 @@ pub fn build_menus(state: &MenuState) -> Vec<Menu> {
             )
             .disabled(!state.document_action() || state.render_starting),
             MenuItem::action("Render Sequence (EXR)…", RenderSequenceExr)
-                .disabled(!state.render_sequence() || state.lit_renderer),
+                .disabled(!state.render_sequence() || state.renderer != Renderer::Pbrt),
             MenuItem::action("Render Sequence (PNG)…", RenderSequencePng)
                 .disabled(!state.render_sequence()),
+            MenuItem::submenu(renderers),
             MenuItem::action("GPU", ToggleGpu)
                 .checked(state.gpu)
-                .disabled(!state.document_action() || state.lit_renderer),
+                .disabled(!state.document_action() || state.renderer != Renderer::Pbrt),
             MenuItem::action("Cancel Render", CancelRender).disabled(!state.cancel_render()),
         ]),
         Menu::new("Create").items(create_items(state)),
@@ -752,6 +779,7 @@ mod tests {
     use crate::editor::document::DocumentState;
     use gpui_kit::MenuItem;
     use protocol::ids::Revision;
+    use protocol::jobs::Renderer;
     use protocol::project::ProjectRef;
     use protocol::view::DisplayMode;
     use std::path::PathBuf;
@@ -1177,5 +1205,35 @@ mod tests {
         }
         state.animation_timeline_selected = true;
         assert!(state.render_sequence());
+    }
+
+    #[test]
+    fn path_trace_is_a_renderer_only_where_the_gpu_can_draw_it() {
+        let mut state = state(&project_document(false));
+        state.animation_timeline_selected = true;
+        let disabled = |state: &MenuState, label: &str| {
+            let render = build_menus(state)
+                .into_iter()
+                .find(|menu| menu.name == "Render")
+                .unwrap();
+            let mut items = render.items.iter().flat_map(|item| match item {
+                MenuItem::Submenu(menu) => menu.items.iter().collect(),
+                item => vec![item],
+            });
+            items
+                .find_map(|item| match item {
+                    MenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(!disabled(&state, "Path Trace"));
+        assert!(!disabled(&state, "Render Sequence (EXR)…"));
+        state.renderer = Renderer::PathTrace;
+        assert!(disabled(&state, "Render Sequence (EXR)…"));
+        assert!(!disabled(&state, "Render Sequence (PNG)…"));
+        state.path_trace = false;
+        assert!(disabled(&state, "Path Trace"));
+        assert!(!disabled(&state, "pbrt-r4"));
     }
 }

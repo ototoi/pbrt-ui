@@ -29,7 +29,7 @@ The screenshots show the Contemporary Bathroom scene from
 - **Animation.** Place clips on a Timeline, play them live, and record ◆ keys for position,
   rotation, scale, camera fov and whether a node is active.
 - **Image sequences.** Render a frame range to EXR or PNG with pbrt-r4 (CPU or GPU, with motion
-  blur), or quickly with the Lit renderer.
+  blur), or quickly to PNG with the Lit or Path Trace renderer.
 - **Undo and redo** cover every edit, import, move, rename and delete.
 - **Export** the project back to a `.pbrt` scene, in a folder with every file it needs. A mesh
   that is placed many times is written once and instanced.
@@ -244,8 +244,10 @@ Integrator set samples per pixel and maximum depth by default; the Render panel 
 samples per pixel for renders started in pbrt-ui. Leave Samples blank to use the scene Sampler,
 and Threads blank to use all cores. These settings are kept across restarts.
 
-The **Lit** button in the Render panel switches Render Scene, Render View and Render Sequence to
-the Lit renderer: the GPU preview shading, at full resolution, in seconds. Supersample (1 to 4)
+The **pbrt-r4**, **Lit** and **Path Trace** buttons in the Render panel choose what Render Scene,
+Render View and Render Sequence use. Lit is the GPU preview shading, at full resolution, in
+seconds. Path Trace follows the scene's light on a GPU with ray query and removes the noise;
+Samples sets its paths per pixel (64 when blank). Supersample (1 to 4)
 renders Lit images larger and scales them down for smoother edges. pbrt-r4 stays the renderer
 for the final, physically based image.
 
