@@ -1983,7 +1983,6 @@ impl Workspace {
                     session.import_warnings,
                     session.preview_mode,
                     session.trace_samples,
-                    session.denoise,
                 ),
                 session.import_warnings,
             )

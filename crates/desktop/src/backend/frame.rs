@@ -282,6 +282,7 @@ impl Display {
                 size: self.size,
                 mode: self.mode,
                 highlight: highlight_for_overlays(self.overlays_visible, &self.highlight),
+                playing: self.animation_playing,
             })
             .is_ok()
         {

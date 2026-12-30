@@ -315,7 +315,7 @@ impl EditorPanel {
                     .small()
                     .when(model.denoise, |button| button.primary())
                     .toggled(model.denoise)
-                    .tooltip("Denoise: remove the noise from the path trace")
+                    .tooltip("Denoise: remove the noise once the view is still, and in playback")
                     .accessibility_label("Denoise")
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleDenoise), cx);

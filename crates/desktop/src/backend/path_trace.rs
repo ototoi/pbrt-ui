@@ -16,6 +16,11 @@ const BATCH: Duration = Duration::from_millis(100);
 /// back is then immediate, and its GPU memory is not held for good.
 const KEPT: Duration = Duration::from_secs(60);
 
+/// How long a view has to be still before the denoiser runs. What it guesses
+/// from the few samples of a moved camera or an edit swims from frame to frame,
+/// and a slow drag must not switch between the two.
+const SETTLED: Duration = Duration::from_millis(300);
+
 enum Files {
     Resident(Arc<BTreeMap<String, Arc<[u8]>>>),
     /// The directory of the preview package, read when it is needed.
@@ -70,6 +75,8 @@ pub(super) struct PathTrace {
     /// Show the samples as they are, without the denoiser.
     raw: bool,
     denoised: Option<Denoised>,
+    /// When the view or the scene last changed, but for playback.
+    moved: Option<Instant>,
     /// Milliseconds the denoiser and the read-back took per pixel in the last
     /// frame of a moving view.
     finish_cost: f64,
@@ -195,11 +202,13 @@ impl PathTrace {
     }
 
     /// Trace the next samples. The first ones of a view or scene come alone,
-    /// and smaller when that is what it takes to follow the mouse.
+    /// and smaller when that is what it takes to follow the mouse. Only the
+    /// playback of an animation denoises them.
     pub(super) fn render(
         &mut self,
         camera: ViewerCamera,
         size: [u32; 2],
+        playing: bool,
     ) -> Result<Traced, String> {
         if let Some(reason) = &self.failed {
             return Err(reason.clone());
@@ -207,12 +216,12 @@ impl PathTrace {
         self.left = None;
         let camera = camera.to_protocol();
         let again = self.tracer.is_some();
-        let mut result = self.attempt(&camera, size);
+        let mut result = self.attempt(&camera, size, playing);
         if result.is_err() {
             self.release();
             // The device may have been lost; a new one gets one chance.
             if again {
-                result = self.attempt(&camera, size);
+                result = self.attempt(&camera, size, playing);
             }
         }
         if let Err(reason) = &result {
@@ -224,15 +233,22 @@ impl PathTrace {
 
     /// wgpu panics on some errors, such as a lost device. The worker thread
     /// has to survive them.
-    fn attempt(&mut self, camera: &Camera, size: [u32; 2]) -> Result<Traced, String> {
-        catch_unwind(AssertUnwindSafe(|| self.trace(camera, size))).unwrap_or_else(|panic| {
-            let reason = panic
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| panic.downcast_ref::<&str>().copied())
-                .unwrap_or("unknown error");
-            Err(format!("the path tracer stopped: {reason}"))
-        })
+    fn attempt(
+        &mut self,
+        camera: &Camera,
+        size: [u32; 2],
+        playing: bool,
+    ) -> Result<Traced, String> {
+        catch_unwind(AssertUnwindSafe(|| self.trace(camera, size, playing))).unwrap_or_else(
+            |panic| {
+                let reason = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown error");
+                Err(format!("the path tracer stopped: {reason}"))
+            },
+        )
     }
 
     pub(super) fn release(&mut self) {
@@ -244,7 +260,7 @@ impl PathTrace {
         self.change = Change::Scene;
     }
 
-    fn trace(&mut self, camera: &Camera, size: [u32; 2]) -> Result<Traced, String> {
+    fn trace(&mut self, camera: &Camera, size: [u32; 2], playing: bool) -> Result<Traced, String> {
         let source = self.source.as_ref().ok_or("no scene is loaded")?;
         let tracer = match &mut self.tracer {
             Some(tracer) => tracer,
@@ -296,8 +312,12 @@ impl PathTrace {
         let mut frame = None;
         if fresh {
             self.denoised = None;
+            if !playing {
+                self.moved = Some(Instant::now());
+            }
         }
-        if !self.raw {
+        let still = self.moved.is_none_or(|moved| moved.elapsed() >= SETTLED);
+        if !self.raw && (playing || !fresh && (still || self.samples >= MAX_SAMPLES)) {
             let last = self.denoised.as_ref();
             let last = last.map(|last| (last.samples, last.made.elapsed()));
             let hurried = last.is_some() && self.hurry.load(Ordering::Relaxed);
@@ -522,12 +542,23 @@ mod tests {
         // ends meanwhile.
         path.tracer = Some(TraceRenderer::new().unwrap());
         let camera = ViewerCamera::frame(None, 1.);
-        let mut draw = || path.render(camera, [8, 8]).unwrap().samples;
+        let mut draw = || path.render(camera, [8, 8], false).unwrap().samples;
         assert_eq!(draw(), 1);
         hurry.store(true, Ordering::Relaxed);
         assert_eq!((draw(), draw()), (2, 3));
         hurry.store(false, Ordering::Relaxed);
         assert!(draw() > 4);
+        // A moved camera shows its samples until it rests, playback does not.
+        path.moved = Instant::now().checked_sub(SETTLED);
+        path.render(camera, [8, 8], false).unwrap();
+        assert!(path.denoised.is_some());
+        path.render(camera, [8, 9], false).unwrap();
+        // One sample, not all of them in one batch.
+        hurry.store(true, Ordering::Relaxed);
+        path.render(camera, [8, 9], false).unwrap();
+        assert!(path.denoised.is_none());
+        path.render(camera, [8, 9], true).unwrap();
+        assert!(path.denoised.is_some());
     }
 
     #[test]
@@ -549,7 +580,7 @@ mod tests {
     fn a_failure_is_kept_until_the_scene_changes() {
         let mut path = PathTrace::default();
         let camera = ViewerCamera::frame(None, 1.);
-        let reason = path.render(camera, [8, 8]).err().unwrap();
+        let reason = path.render(camera, [8, 8], false).err().unwrap();
         assert_eq!(path.failed.as_ref(), Some(&reason));
         path.install(GeometryManifest::default(), PathBuf::new());
         assert_eq!(path.failed, None);
