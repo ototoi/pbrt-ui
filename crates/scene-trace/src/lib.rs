@@ -198,6 +198,8 @@ struct Scene {
     filter_cdf: wgpu::Buffer,
     /// The images and the programs that read them; group 1 of the shaders.
     textures: wgpu::BindGroup,
+    /// Those the next scene can take over.
+    images: images::Kept,
     placed: Option<Placed>,
 }
 
@@ -334,7 +336,9 @@ impl TraceRenderer {
         let gpu = &self.gpu;
         let capacity = capacity(&gpu.device.limits());
         let blobs = scene::borrowed(blobs);
-        let mut prepared = scene::prepare_posed(manifest, &blobs, deformed, &capacity)?;
+        let none = images::Kept::new();
+        let kept = self.scene.as_ref().map_or(&none, |scene| &scene.images);
+        let mut prepared = scene::prepare_posed(manifest, &blobs, deformed, &capacity, kept)?;
         let settings = settings::settings(manifest, &mut prepared.notes);
         let uses = prepared.uses();
         self.trace.get(gpu, uses, false)?;
@@ -356,7 +360,10 @@ impl TraceRenderer {
                 &prepared.ops,
                 wgpu::BufferUsages::STORAGE,
             )?;
-            let views = images::upload(gpu, &prepared.images)?;
+            let views = images::upload(gpu, &prepared.images, kept)?;
+            let keys = prepared.images.iter().map(|image| image.key.clone());
+            let images = keys.zip(&views);
+            let images = images.filter_map(|(key, view)| Some((key?, view.clone())));
             let textures = texture_group(gpu, &self.texture_layout, &views, &ops, &self.rgb_table);
             let blases = accel::build_blases(gpu, &vertices, &indices, &prepared.meshes)?;
             Ok(Scene {
@@ -392,6 +399,7 @@ impl TraceRenderer {
                 )?,
                 filter_cdf: storage(gpu, "filter", &filter_cdf, wgpu::BufferUsages::STORAGE)?,
                 textures,
+                images: images.collect(),
                 blases,
                 uses,
                 records: manifest.draws.clone(),
@@ -997,6 +1005,73 @@ fn capacity(limits: &wgpu::Limits) -> Capacity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU with ray queries"]
+    fn a_new_scene_takes_over_the_images_it_shares_with_the_old_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("scene.pbrt");
+        let square = |name: &str, x: i32| {
+            format!(
+                "Texture \"{name}\" \"spectrum\" \"imagemap\" \"string filename\" \"{name}.png\"\n\
+                 Material \"diffuse\" \"texture reflectance\" \"{name}\"\n\
+                 Shape \"trianglemesh\" \"point3 P\" [{} -1 0 {} -1 0 {} 1 0 {} 1 0] \
+                 \"integer indices\" [0 1 2 0 2 3]\n",
+                x - 1,
+                x,
+                x,
+                x - 1
+            )
+        };
+        let world = format!(
+            "WorldBegin\nLightSource \"infinite\"\n{}{}",
+            square("a", 0),
+            square("b", 1)
+        );
+        std::fs::write(&path, world).unwrap();
+        // A new color under the same name, each file as long as the others.
+        let scene = |a: [u8; 3], b: [u8; 3]| {
+            for (name, color) in [("a.png", a), ("b.png", b)] {
+                let picture = image::RgbImage::from_pixel(1, 1, image::Rgb(color));
+                picture.save(directory.path().join(name)).unwrap();
+            }
+            scene_parse::parse_scene(path.clone(), Default::default()).unwrap()
+        };
+        let show = |renderer: &mut TraceRenderer, scene: &scene_parse::PreviewGeometry| {
+            renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+            let camera = protocol::view::Camera {
+                eye: [0., 0., 3.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                projection: protocol::view::Projection::Perspective,
+                fov_y_degrees: 30.,
+                near: 0.1,
+                far: 10.,
+                mirror: false,
+            };
+            renderer.set_view(&camera, [16, 16]).unwrap();
+            renderer.frame(FrameKind::Albedo).unwrap().rgba
+        };
+        let views = |renderer: &TraceRenderer| -> Vec<_> {
+            let images = &renderer.scene.as_ref().unwrap().images;
+            images.values().cloned().collect()
+        };
+        let [red, green, blue] = [[200, 9, 9], [9, 200, 9], [9, 9, 200]];
+        let mut kept = TraceRenderer::new().unwrap();
+        show(&mut kept, &scene(red, green));
+        let before = views(&kept);
+        assert_eq!(before.len(), 2);
+        // The green one moves to the other name; the blue one is new.
+        let changed = scene(green, blue);
+        let picture = show(&mut kept, &changed);
+        let after = views(&kept);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after.iter().filter(|view| before.contains(view)).count(), 1);
+        assert_eq!(picture, show(&mut TraceRenderer::new().unwrap(), &changed));
+        // Once more, now with nothing to decode.
+        assert_eq!(picture, show(&mut kept, &changed));
+        assert_eq!(views(&kept), after);
+    }
 
     /// The mean albedo and normal of the pixel in the middle.
     fn features(world: &str) -> ([f32; 3], [f32; 3]) {

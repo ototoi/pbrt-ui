@@ -66,6 +66,7 @@ pub(crate) fn read(bytes: &[u8], edge: u32) -> Result<Sky, String> {
                 size,
                 format: TextureFormat::Rgba16Float,
                 texels: texels.as_flattened().iter().flat_map(half).collect(),
+                key: None,
             },
             cells: cells(means.into_iter().map(|v| f64::from(v[0])).collect()),
             size: table,

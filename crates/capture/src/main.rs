@@ -30,6 +30,8 @@ enum Renderer {
 /// reusing the GPU scene while the geometry key is unchanged.
 fn server() -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = None;
+    // What the path tracer holds.
+    let mut traced: Option<GeometryManifest> = None;
     let stdin = std::io::stdin().lock();
     let stdout = std::io::stdout();
     capture_server::serve(
@@ -40,6 +42,7 @@ fn server() -> Result<(), Box<dyn std::error::Error>> {
             let trace = capture_server::path_trace(spec);
             if matches!(renderer, Some(Renderer::Trace(_))) != trace {
                 renderer = None;
+                traced = None;
             }
             let renderer = match &mut renderer {
                 Some(renderer) => renderer,
@@ -63,8 +66,14 @@ fn server() -> Result<(), Box<dyn std::error::Error>> {
                     Ok((frame, json!(renderer.lit_notes())))
                 }
                 Renderer::Trace(renderer) => {
-                    if let Some(geometry) = geometry {
-                        renderer.set_scene(&geometry.manifest, &geometry.blobs)?;
+                    if let Some(capture_server::Geometry { manifest, blobs }) = geometry {
+                        let before = traced.take();
+                        let moved = before.is_some_and(|before| only_moved(&before, manifest))
+                            && renderer.update_placements(&manifest.draws, &manifest.lights)?;
+                        if !moved {
+                            renderer.set_scene(manifest, blobs)?;
+                        }
+                        traced = Some(manifest.clone());
                     }
                     path_trace::draw(renderer, spec)
                 }
@@ -72,6 +81,26 @@ fn server() -> Result<(), Box<dyn std::error::Error>> {
         }),
     )
     .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+}
+
+/// Whether the path tracer has to read nothing of `after` but where its shapes
+/// are; it checks those itself. It takes the view from the request.
+fn only_moved(before: &GeometryManifest, after: &GeometryManifest) -> bool {
+    let rest = |manifest: &GeometryManifest| {
+        let mut rest = GeometryManifest {
+            draws: Vec::new(),
+            bounds: None,
+            animation_seconds: 0.,
+            ..manifest.clone()
+        };
+        if let Some(camera) = &mut rest.camera {
+            camera.camera_from_world = [0.; 16];
+            camera.look_at = None;
+            camera.fov_degrees = None;
+        }
+        rest
+    };
+    rest(before) == rest(after)
 }
 
 fn debug_of(spec: &protocol::jobs::CaptureSpec) -> Result<LitDebug, String> {
@@ -326,4 +355,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }))?
     );
     Ok(())
+}
+
+#[test]
+fn only_the_places_of_shapes_the_camera_and_the_time_may_differ() {
+    let camera = json!({"kind":"perspective","camera_from_world":vec![0.;16],"shutter":[0.,1.]});
+    let before = GeometryManifest {
+        camera: Some(serde_json::from_value(camera).unwrap()),
+        ..Default::default()
+    };
+    let changed = |change: &dyn Fn(&mut GeometryManifest)| {
+        let mut after = before.clone();
+        change(&mut after);
+        only_moved(&before, &after)
+    };
+    assert!(changed(&|_| ()));
+    assert!(changed(&|after| {
+        after.animation_seconds = 1.;
+        let camera = after.camera.as_mut().unwrap();
+        camera.camera_from_world[3] = 2.;
+        camera.fov_degrees = Some(20.);
+    }));
+    assert!(!changed(&|after| after
+        .camera
+        .as_mut()
+        .unwrap()
+        .lens_radius = 1.));
+    assert!(!changed(&|after| after
+        .color_spaces
+        .push("aces2065-1".into())));
+    let file = protocol::package::PackageFile {
+        size: 1,
+        sha256: "new".into(),
+    };
+    let add = |after: &mut GeometryManifest| {
+        after
+            .blobs
+            .insert("texture/spectrum/a".into(), file.clone());
+    };
+    assert!(!changed(&add));
 }

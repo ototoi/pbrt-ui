@@ -1,7 +1,7 @@
 //! The geometry manifest and its blobs, checked and packed for the GPU.
 use crate::camera::cross;
 use crate::environment::SkyCell;
-use crate::images::{Image, ImageLimits, Images};
+use crate::images::{Image, ImageLimits, Images, Kept};
 use crate::lights::{self, Emission, Light, LightTriangle};
 use crate::materials::{
     COATED, COATED_METAL, FOLLOWS_V, Material, Materials, coverage, emitter, is_gltf,
@@ -164,15 +164,18 @@ pub(crate) fn prepare(
     blobs: &BTreeMap<String, Vec<u8>>,
     capacity: &Capacity,
 ) -> Result<PreparedScene, String> {
-    prepare_posed(manifest, &borrowed(blobs), &BTreeMap::new(), capacity)
+    let (deformed, kept) = Default::default();
+    prepare_posed(manifest, &borrowed(blobs), &deformed, capacity, &kept)
 }
 
-/// `deformed` replaces the vertices of the meshes it names.
+/// `deformed` replaces the vertices of the meshes it names. Images in `kept`
+/// are not decoded.
 pub(crate) fn prepare_posed(
     manifest: &GeometryManifest,
     blobs: &Blobs,
     deformed: &BTreeMap<u64, DeformedMesh>,
     capacity: &Capacity,
+    kept: &Kept,
 ) -> Result<PreparedScene, String> {
     let mut scene = PreparedScene::default();
     // `None`: the mesh does not fit the GPU.
@@ -198,7 +201,8 @@ pub(crate) fn prepare_posed(
     let mut materials = Materials::new();
     let mut limits = capacity.images;
     let skies = lights::add_others(&mut scene, &manifest.lights, blobs, &mut limits);
-    let images = Images::new(blobs, limits);
+    let mut images = Images::new(blobs, limits);
+    images.kept = Some(kept);
     let mut textures = Textures::new(&manifest.textures, images);
     let mut light_weights = Vec::new();
     for record in &manifest.draws {

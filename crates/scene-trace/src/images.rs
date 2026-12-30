@@ -4,6 +4,8 @@ use crate::lights::is_true;
 use crate::scene::{Blobs, TraceNote};
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, codecs};
 use protocol::geometry::TextureRecord;
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -89,12 +91,18 @@ pub(crate) struct ImageLimits {
     pub bytes: u64,
 }
 
+/// Images on the GPU, by `Image::key`.
+pub(crate) type Kept = BTreeMap<String, wgpu::TextureView>;
+
 /// One texture's level 0, tightly packed.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Image {
     pub size: [u32; 2],
     pub format: TextureFormat,
+    /// Empty when `Kept` has it.
     pub texels: Vec<u8>,
+    /// Names the content; without one it is not kept for the next scene.
+    pub key: Option<String>,
 }
 
 impl Image {
@@ -103,6 +111,7 @@ impl Image {
             size: [1, 1],
             format: TextureFormat::Rgba8Unorm,
             texels: texel.to_vec(),
+            key: None,
         }
     }
 }
@@ -123,6 +132,8 @@ pub(crate) struct Images<'a> {
     blobs: &'a Blobs<'a>,
     limits: ImageLimits,
     sources: Vec<Source<'a>>,
+    /// Those that need no decoding.
+    pub kept: Option<&'a Kept>,
 }
 
 impl<'a> Images<'a> {
@@ -131,6 +142,7 @@ impl<'a> Images<'a> {
             blobs,
             limits,
             sources: Vec::new(),
+            kept: None,
         }
     }
 
@@ -195,7 +207,7 @@ impl<'a> Images<'a> {
                 let Some(source) = self.sources.get(index) else {
                     return done;
                 };
-                done.push((index, source.decode(edge)));
+                done.push((index, self.image(source, edge)));
             }
         };
         let mut decoded: Vec<_> = std::thread::scope(|scope| {
@@ -219,6 +231,29 @@ impl<'a> Images<'a> {
                 })
             })
             .collect()
+    }
+
+    /// Decoded, unless the GPU still has it.
+    fn image(&self, source: &Source, edge: u32) -> Result<Image, String> {
+        let size = capped(source.size, edge);
+        // Of the bytes: the hash a manifest records may be out of date.
+        let mut hasher = DefaultHasher::new();
+        source.bytes.hash(&mut hasher);
+        let (hash, length) = (hasher.finish(), source.bytes.len());
+        let (encoding, usage) = (source.encoding, source.usage);
+        let key = format!("{hash:x} {length} {encoding:?} {usage:?} {size:?}");
+        let mut image = if self.kept.is_some_and(|kept| kept.contains_key(&key)) {
+            Image {
+                size,
+                format: source.format,
+                texels: Vec::new(),
+                key: None,
+            }
+        } else {
+            source.decode(edge)?
+        };
+        image.key = Some(key);
+        Ok(image)
     }
 
     fn fitting_edge(&self) -> u32 {
@@ -260,6 +295,7 @@ impl Source<'_> {
                 size,
                 format: self.format,
                 texels: picture.into_rgba8().into_raw(),
+                key: None,
             });
         }
         let encoding = match picture.color() {
@@ -316,6 +352,7 @@ impl Source<'_> {
             size,
             format: self.format,
             texels,
+            key: None,
         })
     }
 }
@@ -357,13 +394,23 @@ pub(crate) fn capped(size: [u32; 2], edge: u32) -> [u32; 2] {
     size.map(|v| ((u64::from(v) * u64::from(edge) / u64::from(longest)) as u32).max(1))
 }
 
-/// Put `images` on the GPU, in order; one stands in when there are none.
-pub(crate) fn upload(gpu: &Gpu, images: &[Image]) -> Result<Vec<wgpu::TextureView>, String> {
+/// Put `images` on the GPU, in order, but for those in `kept`; one stands in
+/// when there are none.
+pub(crate) fn upload(
+    gpu: &Gpu,
+    images: &[Image],
+    kept: &Kept,
+) -> Result<Vec<wgpu::TextureView>, String> {
     let nothing = [Image::plain([0; 4])];
     let images = if images.is_empty() { &nothing } else { images };
     let mut waiting = 0;
     let mut views = Vec::with_capacity(images.len());
     for image in images {
+        if image.texels.is_empty() {
+            let view = image.key.as_ref().and_then(|key| kept.get(key));
+            views.push(view.ok_or("an image was not kept")?.clone());
+            continue;
+        }
         let [width, height] = image.size;
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("scene-trace-image"),
