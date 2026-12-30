@@ -308,6 +308,7 @@ fn the_picture_matches_r4() {
         ("mix-5", 65_536),
         ("path-regularize-5", 65_536),
         ("texture-5", 65_536),
+        ("leaf-5", 65_536),
         ("alpha-5", 65_536),
         ("normalmap-5", 65_536),
         ("delta-5", 16_384),

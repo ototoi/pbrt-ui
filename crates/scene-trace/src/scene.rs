@@ -4,7 +4,7 @@ use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images, Kept};
 use crate::lights::{self, Emission, Light, LightTriangle};
 use crate::materials::{
-    COATED, COATED_METAL, FOLLOWS_V, Material, Materials, coverage, emitter, is_gltf,
+    COATED, COATED_METAL, FOLLOWS_V, LEAF, Material, Materials, coverage, emitter, is_gltf,
 };
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
@@ -117,6 +117,8 @@ pub(crate) struct Uses {
     pub metal_coats: bool,
     /// Materials that shine, and normal maps that follow v.
     pub gltf: bool,
+    /// `diffusetransmission`.
+    pub leaves: bool,
 }
 
 impl Uses {
@@ -127,6 +129,7 @@ impl Uses {
         coats: true,
         metal_coats: true,
         gltf: true,
+        leaves: true,
     };
 }
 
@@ -139,6 +142,7 @@ impl PreparedScene {
             lights: !self.lights.is_empty(),
             coats: self.materials.iter().any(|m| m.kind == COATED),
             metal_coats: self.materials.iter().any(|m| m.kind == COATED_METAL),
+            leaves: self.materials.iter().any(|m| m.kind == LEAF),
             gltf: self
                 .materials
                 .iter()

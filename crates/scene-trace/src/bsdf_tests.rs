@@ -9,6 +9,7 @@ const DIELECTRIC: u32 = 2;
 const THIN: u32 = 3;
 const COATED: u32 = 5;
 const COATED_METAL: u32 = 6;
+const LEAF: u32 = 7;
 
 const MAIN: &str = r#"
 struct Case { kind: u32, eta: f32, alpha: vec2<f32>, a: f32, b: f32, cosine: f32, base: f32 }
@@ -112,6 +113,7 @@ struct Means {
 fn case(kind: u32, eta: f32, alpha: [f32; 2], cosine: f32) -> Case {
     let (a, b) = match kind {
         CONDUCTOR => (0.2, 3.),
+        LEAF => (0.5, 0.2),
         _ => (0.5, 0.),
     };
     Case {
@@ -172,6 +174,7 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
         &[
             ("USES_COATS", f64::from(coats)),
             ("USES_METAL_COATS", f64::from(coats)),
+            ("USES_LEAVES", 1.),
         ],
     )
     .unwrap();
@@ -184,6 +187,7 @@ fn rough() -> Vec<Case> {
     for cosine in [0.8, 0.05, -0.6] {
         cases.extend([
             case(DIFFUSE, 0., [0.; 2], cosine),
+            case(LEAF, 0., [0.; 2], cosine),
             case(CONDUCTOR, 0., [0.3; 2], cosine),
             case(CONDUCTOR, 0., [0.2, 0.5], cosine),
             case(DIELECTRIC, 1.5, [0.3; 2], cosine),
@@ -212,6 +216,30 @@ fn rough_samples_agree_with_the_evaluation() {
             "{case:?}: {means:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn a_leaf_splits_the_light_by_its_colors() {
+    let (gpu, pipeline) = setup(false);
+    for (a, b) in [(0.5, 0.2), (0., 0.4), (0.4, 0.)] {
+        for cosine in [0.8, -0.6] {
+            let mut case = case(LEAF, 0., [0.; 2], cosine);
+            (case.a, case.b) = (a, b);
+            let means = measure(&gpu, &pipeline, case);
+            let (total, a) = (f64::from(a + b), f64::from(a));
+            assert!((means.samples - 1.).abs() < 1e-3, "{case:?}: {means:?}");
+            assert!((means.albedo - total).abs() < 0.002, "{case:?}: {means:?}");
+            let reflected = a / total;
+            assert!(
+                (means.reflected - reflected).abs() < 0.002,
+                "{case:?}: {means:?}"
+            );
+        }
+    }
+    let mut black = case(LEAF, 0., [0.; 2], 0.8);
+    (black.a, black.b) = (0., 0.);
+    assert_eq!(measure(&gpu, &pipeline, black).samples, 0.);
 }
 
 #[test]

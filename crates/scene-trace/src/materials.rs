@@ -15,6 +15,8 @@ pub(crate) const THIN: u32 = 3;
 pub(crate) const MIX: u32 = 4;
 pub(crate) const COATED: u32 = 5;
 pub(crate) const COATED_METAL: u32 = 6;
+/// `diffusetransmission`.
+pub(crate) const LEAF: u32 = 7;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
 /// `a` is a conductor's reflectance, not its eta.
@@ -35,14 +37,17 @@ pub(crate) struct Material {
     pub flags: u32,
     pub alpha: [f32; 2],
     /// A mix's materials, and how likely the second one is. Of a coat, the most
-    /// steps of a walk inside it, the metal below, and its thickness.
+    /// steps of a walk inside it, the metal below, and its thickness. Of a
+    /// leaf, `amount` scales both colors.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
-    /// The reflectance or eta, and a conductor's k or a coat's eta.
+    /// The reflectance or eta, and a conductor's k, a coat's eta or a leaf's
+    /// transmittance.
     pub a: Spectrum,
     pub b: Spectrum,
-    /// Programs that replace `a`, each `alpha` and `amount`; 0 for none.
+    /// Programs that replace `a`, each `alpha` and `amount` (or a leaf's `b`);
+    /// 0 for none.
     pub reflectance: u32,
     pub roughness: [u32; 2],
     pub amount_program: u32,
@@ -148,6 +153,7 @@ impl Materials {
         let mut albedo_program = 0;
         let read = match name.as_str() {
             "diffuse" => diffuse(record, textures, curves),
+            "diffusetransmission" => leaf(record, textures, curves),
             "conductor" => conductor(record, "", textures, curves),
             "dielectric" => glass(record, DIELECTRIC, textures, curves),
             "thindielectric" => glass(record, THIN, textures, curves),
@@ -363,6 +369,28 @@ fn diffuse(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves
         return Ok((material, [DEFAULT_ALBEDO; 3]));
     };
     let albedo = material.read_reflectance(parameter, textures, curves)?;
+    Ok((material, albedo))
+}
+
+fn leaf(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
+    let mut material = Material::new(LEAF);
+    // What pbrt has where a color is missing.
+    [material.a, material.b] = [Spectrum::constant(0.25); 2];
+    let scale = find(record, "scale").and_then(|p| p.floats.first());
+    material.amount = scale.map_or(1., |scale| *scale as f32);
+    let mut albedo = [0.25; 3];
+    // pbrt-r4 also takes the names of pbrt-v3.
+    if let Some(parameter) = find(record, "reflectance").or(find(record, "Kd")) {
+        albedo = material.read_reflectance(parameter, textures, curves)?;
+    }
+    if let Some(parameter) = find(record, "transmittance").or(find(record, "Kt")) {
+        let read = textures.color(parameter, curves);
+        match read.map_err(|reason| format!("\"{}\": {reason}", parameter.name))? {
+            Color::Constant(spectrum, _) => material.b = spectrum,
+            Color::Program(program) => material.amount_program = program,
+        }
+    }
+    let albedo = albedo.map(|v| (v * material.amount).clamp(0., 1.));
     Ok((material, albedo))
 }
 
@@ -703,6 +731,21 @@ mod tests {
         assert_eq!(partly.b, curves.named("metal-Cu-k"));
         let (_, colored, _) = plain("Material \"conductor\" \"rgb reflectance\" [.8 .6 .3]");
         assert_eq!((colored.kind, colored.flags), (CONDUCTOR, REFLECTANCE));
+    }
+
+    #[test]
+    fn a_leaf_has_a_color_for_each_side() {
+        let (materials, leaf, _) = plain("Material \"diffusetransmission\"");
+        assert_eq!((leaf.kind, leaf.amount), (LEAF, 1.));
+        assert_eq!([leaf.a, leaf.b], [Spectrum::constant(0.25); 2]);
+        assert_eq!(materials.albedos.last(), Some(&[0.25; 3]));
+        let (materials, leaf, _) = plain(
+            "Material \"diffusetransmission\" \"float scale\" 2 \
+             \"rgb reflectance\" [.1 .2 .9] \"spectrum transmittance\" [400 .3 700 .3]",
+        );
+        assert_eq!(leaf.amount, 2.);
+        assert_ne!(leaf.a, leaf.b);
+        assert_eq!(materials.albedos.last(), Some(&[0.2, 0.4, 1.]));
     }
 
     #[test]
