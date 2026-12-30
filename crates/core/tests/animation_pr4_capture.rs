@@ -491,6 +491,12 @@ fn camera_follow_capture_matches_scene_capture_pixels() {
 #[cfg(unix)]
 fn png_recording_capture_adapter(directory: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    // The first start of python3 on macOS can take longer than core waits for
+    // the adapter.
+    std::process::Command::new("/usr/bin/python3")
+        .args(["-c", "import json, zlib"])
+        .status()
+        .unwrap();
     let capture = directory.join("capture-png.py");
     std::fs::write(
         &capture,
