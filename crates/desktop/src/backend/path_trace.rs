@@ -72,12 +72,22 @@ pub(super) struct PathTrace {
     finish_cost: f64,
     /// Why it stopped; it stays so until the scene or the mode changes.
     failed: Option<String>,
+    /// Newer work waits: show what there is.
+    hurry: Arc<AtomicBool>,
 }
 
 impl PathTrace {
+    pub(super) fn new(hurry: Arc<AtomicBool>) -> Self {
+        Self {
+            hurry,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self {
             raw: self.raw,
+            hurry: self.hurry.clone(),
             ..Self::default()
         };
     }
@@ -260,7 +270,10 @@ impl PathTrace {
                 tracer.step()?
             };
             self.samples = progress.samples;
-            if fresh || started.elapsed() + step.elapsed() > BATCH {
+            if fresh
+                || self.hurry.load(Ordering::Relaxed)
+                || started.elapsed() + step.elapsed() > BATCH
+            {
                 break;
             }
         }
@@ -273,7 +286,8 @@ impl PathTrace {
         if !self.raw {
             let last = self.denoised.as_ref();
             let last = last.map(|last| (last.samples, last.made.elapsed()));
-            if !fresh && !denoise_again(self.samples, last) {
+            let hurried = last.is_some() && self.hurry.load(Ordering::Relaxed);
+            if !fresh && (hurried || !denoise_again(self.samples, last)) {
                 frame = self.denoised.as_ref().map(|last| last.frame.clone());
             } else {
                 let model = if fresh { Model::Small } else { Model::Standard };

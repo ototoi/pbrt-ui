@@ -253,6 +253,9 @@ impl Display {
     pub(super) fn issue_gpu(&mut self) {
         self.sync_highlight();
         let refining = !self.dirty && self.path_trace_continues();
+        if self.render_in_flight && (self.dirty || self.preview_update.is_some()) {
+            self.gpu.hurry.store(true, Ordering::Relaxed);
+        }
         if !(self.dirty || refining)
             || self.render_in_flight
             || !self.preview_ready
@@ -268,6 +271,7 @@ impl Display {
         // use the same near/far.
         self.apply_preview_clipping();
         let next = self.frame_id + 1;
+        self.gpu.hurry.store(false, Ordering::Relaxed);
         if self
             .gpu
             .requests
