@@ -1,6 +1,7 @@
 //! The scene's materials as the table the shader reads.
 use crate::images::{Encoding, Use};
 use crate::lights::is_true;
+use crate::measured::Measured;
 use crate::scene::TraceNote;
 use crate::spectra::{Curves, Spectrum};
 use crate::textures::{Color, Float, Textures};
@@ -17,6 +18,7 @@ pub(crate) const COATED: u32 = 5;
 pub(crate) const COATED_METAL: u32 = 6;
 /// `diffusetransmission`.
 pub(crate) const LEAF: u32 = 7;
+pub(crate) const MEASURED: u32 = 8;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
 /// `a` is a conductor's reflectance, not its eta.
@@ -38,7 +40,8 @@ pub(crate) struct Material {
     pub alpha: [f32; 2],
     /// A mix's materials, and how likely the second one is. Of a coat, the most
     /// steps of a walk inside it, the metal below, and its thickness. Of a
-    /// leaf, `amount` scales both colors.
+    /// leaf, `amount` scales both colors. Of a measured one, where its file
+    /// starts.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
@@ -101,6 +104,7 @@ pub(crate) struct Materials {
     pub albedos: Vec<[f32; 3]>,
     /// The programs that replace them; 0 for none.
     pub albedo_programs: Vec<u32>,
+    pub measured: Measured,
     /// Where in the table a material of the manifest is.
     known: BTreeMap<u64, u32>,
     /// What `fits` found before.
@@ -115,6 +119,7 @@ impl Materials {
             table: vec![grey],
             albedos: vec![[DEFAULT_ALBEDO; 3]],
             albedo_programs: vec![0],
+            measured: Measured::default(),
             known: BTreeMap::new(),
             fitting: BTreeMap::new(),
         }
@@ -154,6 +159,19 @@ impl Materials {
         let read = match name.as_str() {
             "diffuse" => diffuse(record, textures, curves),
             "diffusetransmission" => leaf(record, textures, curves),
+            "measured" => {
+                let file = named("filename").map_or("", |file| file);
+                let bytes = textures.images.file(&format!("measured/{file}"));
+                self.measured.add(file, bytes).map(|first| {
+                    let mut material = Material::new(MEASURED);
+                    material.children[0] = first;
+                    // The parser adds the mean color of the file.
+                    let mean = find(record, "reflectance").and_then(|p| p.floats.first_chunk());
+                    let albedo =
+                        mean.map_or([DEFAULT_ALBEDO; 3], |c: &[f64; 3]| c.map(|v| v as f32));
+                    (material, albedo)
+                })
+            }
             "conductor" => conductor(record, "", textures, curves),
             "dielectric" => glass(record, DIELECTRIC, textures, curves),
             "thindielectric" => glass(record, THIN, textures, curves),

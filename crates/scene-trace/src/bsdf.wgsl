@@ -11,6 +11,7 @@ const KIND_THIN = 3u;
 const KIND_COATED = 5u;
 const KIND_COATED_METAL = 6u;
 const KIND_LEAF = 7u;
+const KIND_MEASURED = 8u;
 
 // Whether the scene has a KIND_LEAF.
 override USES_LEAVES: bool;
@@ -22,6 +23,7 @@ struct Bsdf {
     alpha: vec2<f32>,
     // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
     // and the most steps of a walk inside it; of a leaf, what goes through.
+    // See measured.wgsl for a measured one.
     a: vec4<f32>,
     b: vec4<f32>,
 }
@@ -48,7 +50,7 @@ struct BsdfSample {
 
 fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
-        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF: { return false; }
+        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF, KIND_MEASURED: { return false; }
         case KIND_THIN: { return true; }
         // Light only leaves by mirroring.
         case KIND_COATED_METAL: {
@@ -162,7 +164,8 @@ fn facet_value(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>, wm: vec3<f32>, eta: f32) -
     return BsdfValue(vec4(f), (1.0 - fresnel) * visible * spread, 1.0 - fresnel);
 }
 
-// 0 for the directions of a specular surface.
+// 0 for the directions of a specular surface. Not for coats and measured
+// materials, which have functions of their own.
 fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
     let nothing = BsdfValue(vec4(0.0), 0.0, 1.0);
     let reflects = wo.z * wi.z > 0.0;
@@ -205,6 +208,11 @@ fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
             return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
         }
         return BsdfSample(b.a / PI, wi, z / PI, 1.0, false, 1.0);
+    }
+    if USES_MEASURED && b.kind == KIND_MEASURED {
+        let wi = measured_direction(wo, u);
+        let value = measured_value(wo, wi);
+        return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
     }
     let specular = bsdf_is_specular(b);
     var wm = vec3(0.0, 0.0, 1.0);

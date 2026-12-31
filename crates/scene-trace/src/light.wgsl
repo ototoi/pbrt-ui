@@ -207,12 +207,14 @@ fn light_candidate(sample: LightSample, position: vec3<f32>, wavelengths: vec4<f
 
 // What `candidate` gives if nothing is in its way: f, the cosine and the
 // light over its density, times the weight a ray that scatters there leaves
-// over. A guess for coats.
+// over. A guess for coats and measured materials.
 fn unshadowed(candidate: Candidate, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>) -> vec4<f32> {
     if !(candidate.pdf > 0.0) { return vec4(0.0); }
     let wi = candidate.direction * frame;
     var scattered: BsdfValue;
-    if is_coated(bsdf) { scattered = coat_guess(bsdf, wo, wi); } else { scattered = bsdf_evaluate(bsdf, wo, wi); }
+    if is_coated(bsdf) { scattered = coat_guess(bsdf, wo, wi); }
+    else if USES_MEASURED && bsdf.kind == KIND_MEASURED { scattered = measured_guess(wo, wi); }
+    else { scattered = bsdf_evaluate(bsdf, wo, wi); }
     if !(scattered.pdf > 0.0) { return vec4(0.0); }
     var weight = 1.0;
     if !candidate.only_here {
@@ -261,15 +263,20 @@ fn choose_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
 
 // The light of the kept sample, which nothing is in the way of.
 fn shaded(choice: Choice, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>) -> vec4<f32> {
-    if !is_coated(bsdf) { return choice.value; }
-    // The guess has chosen; the light it stands for is the walk's.
+    let is_measured = USES_MEASURED && bsdf.kind == KIND_MEASURED;
+    if !is_coated(bsdf) && !is_measured { return choice.value; }
+    // The guess has chosen; the light it stands for is the walk's or the tables'.
     let kept = choice.candidate;
     let wi = kept.direction * frame;
-    var weight = 1.0;
-    if !kept.only_here {
-        weight = power_heuristic(coat_pdf(bsdf, wo, wi) / (f32(CANDIDATES) * kept.pdf));
+    var scattered: BsdfValue;
+    if is_measured { scattered = measured_value(wo, wi); }
+    else {
+        scattered.f = coat_value(bsdf, wo, wi);
+        if !kept.only_here { scattered.pdf = coat_pdf(bsdf, wo, wi); }
     }
-    return coat_value(bsdf, wo, wi) * abs(wi.z) * kept.radiance * (weight / kept.pdf);
+    var weight = 1.0;
+    if !kept.only_here { weight = power_heuristic(scattered.pdf / (f32(CANDIDATES) * kept.pdf)); }
+    return scattered.f * abs(wi.z) * kept.radiance * (weight / kept.pdf);
 }
 
 // Light arriving at `s`, times f and the cosine. `reuses` for the first

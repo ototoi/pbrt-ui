@@ -5,6 +5,14 @@
 use scene_trace::{FrameKind, Model, TraceRenderer};
 use std::time::Instant;
 
+/// As the Path Trace view asks for a scene.
+fn with_material_files() -> scene_parse::ParseOptions {
+    scene_parse::ParseOptions {
+        normal_maps: true,
+        ..Default::default()
+    }
+}
+
 fn timed<T>(label: &str, work: impl FnOnce() -> T) -> T {
     let started = Instant::now();
     let value = work();
@@ -17,11 +25,7 @@ fn timed<T>(label: &str, work: impl FnOnce() -> T) -> T {
 fn a_scene_loads_and_traces() {
     let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
     let scene = timed("parse", || {
-        let options = scene_parse::ParseOptions {
-            normal_maps: true,
-            ..Default::default()
-        };
-        scene_parse::parse_scene(&path, options).unwrap()
+        scene_parse::parse_scene(&path, with_material_files()).unwrap()
     });
     let triangles: u64 = scene
         .manifest
@@ -72,7 +76,7 @@ fn a_scene_loads_and_traces() {
 #[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
 fn noise_for_the_time() {
     let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
-    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let scene = scene_parse::parse_scene(path, with_material_files()).unwrap();
     let mut renderer = TraceRenderer::new().unwrap();
     renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
     let camera = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {
@@ -107,7 +111,7 @@ fn noise_for_the_time() {
 #[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
 fn error_while_moving() {
     let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
-    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let scene = scene_parse::parse_scene(path, with_material_files()).unwrap();
     let mut renderer = TraceRenderer::new().unwrap();
     renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
     let last = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {
@@ -172,7 +176,7 @@ fn error_while_moving() {
 #[ignore = "manual: set SCENE_TRACE_SCENE to a .pbrt file"]
 fn denoised_error_and_time() {
     let path = std::env::var("SCENE_TRACE_SCENE").expect("set SCENE_TRACE_SCENE to a .pbrt file");
-    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let scene = scene_parse::parse_scene(path, with_material_files()).unwrap();
     let mut renderer = TraceRenderer::new().unwrap();
     renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
     let camera = protocol::view::manifest_camera(&scene.manifest).unwrap_or_else(|| {

@@ -12,6 +12,10 @@ first, and `scene-trace` does not. Lights have an alpha of 0 or 1 only: in
 between, pbrt's result depends on how it samples lights. `sky.exr` is a smooth
 sky with one bright pixel for a sun, in pbrt's equal-area mapping.
 
+`brushed.bsdf` and `satin.bsdf` are made up, not measured: small tables of a
+microfacet surface in the format of the RGL database, one with a grain and one
+without.
+
 `coatedconductor` with a rough interface over a perfectly smooth metal is left
 out: pbrt-r4 4.7.0 weighs the light that leaves it as if the metal were rough and
 comes out darker, unlike pbrt-v4, which `scene-trace` follows.

@@ -137,6 +137,11 @@ pub(crate) struct Images<'a> {
 }
 
 impl<'a> Images<'a> {
+    /// The bytes of a file of the package.
+    pub(crate) fn file(&self, blob: &str) -> Option<&'a [u8]> {
+        self.blobs.get(blob).copied()
+    }
+
     pub(crate) fn new(blobs: &'a Blobs<'a>, limits: ImageLimits) -> Self {
         Self {
             blobs,
@@ -155,11 +160,11 @@ impl<'a> Images<'a> {
         encoding: Encoding,
         usage: Use,
     ) -> Result<u32, String> {
-        let bytes = self.blobs.get(blob).ok_or("its image could not be read")?;
+        let bytes = self.file(blob).ok_or("its image could not be read")?;
         let known = self.sources.iter().position(|s| {
             s.encoding == encoding
                 && s.usage == usage
-                && (std::ptr::eq(s.bytes, &bytes[..]) || s.bytes == *bytes)
+                && (std::ptr::eq(s.bytes, bytes) || s.bytes == bytes)
         });
         if let Some(index) = known {
             return Ok(index as u32);

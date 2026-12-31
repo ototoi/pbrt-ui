@@ -10,6 +10,7 @@ mod environment;
 mod images;
 mod lights;
 mod materials;
+mod measured;
 mod scene;
 mod settings;
 mod spectra;
@@ -39,11 +40,16 @@ const PRIMARY_WGSL: &str = concat!(
 #[cfg(test)]
 const TEXTURE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("texture.wgsl"));
 #[cfg(test)]
-const BSDF_WGSL: &str = concat!(include_str!("bsdf.wgsl"), include_str!("coat.wgsl"));
+const BSDF_WGSL: &str = concat!(
+    include_str!("bsdf.wgsl"),
+    include_str!("measured.wgsl"),
+    include_str!("coat.wgsl")
+);
 const TRACE_WGSL: &str = concat!(
     include_str!("common.wgsl"),
     include_str!("texture.wgsl"),
     include_str!("bsdf.wgsl"),
+    include_str!("measured.wgsl"),
     include_str!("coat.wgsl"),
     include_str!("light.wgsl"),
     include_str!("reuse.wgsl"),
@@ -183,6 +189,7 @@ struct Scene {
     indices: wgpu::Buffer,
     gpu_draws: wgpu::Buffer,
     materials: wgpu::Buffer,
+    measured: wgpu::Buffer,
     blases: Vec<Option<wgpu::Blas>>,
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
@@ -268,7 +275,7 @@ impl TraceRenderer {
         let primary = pipeline(&gpu, label, PRIMARY_WGSL, Some(&primary_layout), &[])?;
         let resolve = pipeline(&gpu, "scene-trace-resolve", RESOLVE_WGSL, None, &[])?;
         let show = pipeline(&gpu, "scene-trace-show", SHOW_WGSL, None, &[])?;
-        let mut buffers = [input; 14];
+        let mut buffers = [input; 15];
         // The image, the new reservoirs and the features.
         buffers[7] = output;
         buffers[12] = output;
@@ -374,6 +381,12 @@ impl TraceRenderer {
                     gpu,
                     "materials",
                     &prepared.materials,
+                    wgpu::BufferUsages::STORAGE,
+                )?,
+                measured: storage(
+                    gpu,
+                    "measured",
+                    &prepared.measured,
                     wgpu::BufferUsages::STORAGE,
                 )?,
                 light_triangles: storage(
@@ -597,6 +610,7 @@ impl TraceRenderer {
                         old.as_entire_binding(),
                         new.as_entire_binding(),
                         accumulation.features.as_entire_binding(),
+                        scene.measured.as_entire_binding(),
                     ],
                     Some(&scene.textures),
                 );

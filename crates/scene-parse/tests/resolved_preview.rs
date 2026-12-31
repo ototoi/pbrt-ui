@@ -287,6 +287,37 @@ fn normal_maps_ride_along_only_when_asked() {
 }
 
 #[test]
+fn measured_files_ride_along_like_normal_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = "WorldBegin\nMaterial \"measured\" \"string filename\" \"m.bsdf\"\n\
+                 Shape \"sphere\"\nMaterial \"conductor\" \"string filename\" \"c\"\nShape \"disk\"\n";
+    let mut resolve = |content: &[u8], normal_maps| {
+        fs::write(dir.path().join("m.bsdf"), content).unwrap();
+        let options = ParseOptions {
+            normal_maps,
+            ..Default::default()
+        };
+        resolve_with_options(dir.path(), world, options, &mut GeometryCache::default())
+    };
+    let names = |scene: &ResolvedPreview| -> Vec<_> {
+        let names = scene.manifest.blobs.keys();
+        names
+            .filter(|n| n.contains("measured") || n.contains("/c"))
+            .cloned()
+            .collect()
+    };
+    assert!(names(&resolve(b"one", false)).is_empty());
+    let one = resolve(b"one", true);
+    assert_eq!(names(&one), ["measured/m.bsdf"]);
+    assert_eq!(one.blobs["measured/m.bsdf"], b"one");
+    let two = resolve(b"two", true);
+    assert_ne!(
+        one.appearance_keys["materials"],
+        two.appearance_keys["materials"]
+    );
+}
+
+#[test]
 fn a_missing_normal_map_is_a_warning() {
     let dir = tempfile::tempdir().unwrap();
     let scene = normal_mapped(dir.path(), true);

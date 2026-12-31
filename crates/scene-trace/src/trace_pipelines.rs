@@ -103,6 +103,7 @@ fn compile(gpu: &Gpu, layout: &wgpu::PipelineLayout, (uses, reuses): Key) -> Mad
         ("USES_METAL_COATS", f64::from(uses.metal_coats)),
         ("USES_GLTF", f64::from(uses.gltf)),
         ("USES_LEAVES", f64::from(uses.leaves)),
+        ("USES_MEASURED", f64::from(uses.measured)),
         ("REUSES", f64::from(reuses)),
     ];
     let label = "scene-trace-paths";

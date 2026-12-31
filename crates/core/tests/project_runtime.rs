@@ -8422,6 +8422,7 @@ fn preview_adds_normal_maps_only_when_they_are_wanted() {
     image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 255]))
         .save(temp.path().join("bumps.png"))
         .unwrap();
+    fs::write(temp.path().join("m.bsdf"), "not really one").unwrap();
     let host = CoreHost::start(Limits::default());
     let core = host.handle();
     let mut resolve = |world: &str, name: &str, wanted: &[bool]| {
@@ -8453,7 +8454,7 @@ fn preview_adds_normal_maps_only_when_they_are_wanted() {
             let maps = resources.is_some_and(|resources| {
                 let mut names = resources.blobs.keys();
                 let mut materials = resources.manifest.materials.iter();
-                names.any(|name| name.starts_with("normalmap/"))
+                names.any(|name| name.starts_with("normalmap/") || name.starts_with("measured/"))
                     || materials.any(|m| m.parameters.iter().any(|p| p.matches("materials")))
             });
             seen.push((step, maps));
@@ -8475,6 +8476,11 @@ fn preview_adds_normal_maps_only_when_they_are_wanted() {
             ("frame", false),
             ("frame", false)
         ]
+    );
+    let measured = "Material \"measured\" \"string filename\" \"m.bsdf\"";
+    assert_eq!(
+        resolve(measured, "measured", &[false, true, true]),
+        [("base", false), ("appearance", true), ("frame", false)]
     );
     assert_eq!(
         resolve("Material \"diffuse\"", "plain", &[false, true]),

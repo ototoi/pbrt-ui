@@ -35,7 +35,8 @@ pub struct ParseOptions {
     /// Entity ids (skinned or morphed nodes) whose shapes keep a mesh of their
     /// own instead of sharing one with shapes of the same tessellation.
     pub unshared: std::collections::BTreeSet<String>,
-    /// Also carry the materials' normal maps, as `normalmap/{filename}` blobs.
+    /// Also carry the materials' normal maps, as `normalmap/{filename}` blobs,
+    /// and the files of measured ones, as `measured/{filename}`.
     /// Only the path tracer draws them.
     pub normal_maps: bool,
 }

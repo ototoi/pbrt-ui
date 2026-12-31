@@ -74,12 +74,14 @@ impl Placements {
 
 impl PreviewBase {
     /// Whether it will do for a request that wants the normal maps, or not.
-    /// Those come with the materials that a glTF one is traced as.
+    /// Those come with the materials that a glTF one is traced as, and with the
+    /// files of measured ones.
     pub(crate) fn has_normal_maps(&self, wanted: bool) -> bool {
         !wanted
             || self.normal_maps
             || !self.resources.manifest.materials.iter().any(|material| {
                 project::gltf_material::is_gltf_like(&material.implementation)
+                    || material.implementation == "measured"
                     || (material.parameters.iter()).any(|p| p.matches("normalmap"))
             })
     }
