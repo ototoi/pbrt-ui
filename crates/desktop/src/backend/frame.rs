@@ -82,6 +82,10 @@ impl Display {
                             // queued successor; its completion retries.
                             if self.try_transform_fast_path(&key, &reference, false, false) {
                                 self.pose_needs_sync = false;
+                                if self.animation_timeline.is_some() {
+                                    // Playback waits until a render shows this pose.
+                                    self.animation_applied_frame = Some(self.animation_frame);
+                                }
                             }
                         }
                     }

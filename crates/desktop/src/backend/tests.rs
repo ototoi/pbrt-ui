@@ -5559,6 +5559,58 @@ fn latest_animation_pose_is_retried_after_an_install_finishes() {
 }
 
 #[test]
+fn playback_starts_after_a_full_rebuild_shows_the_selected_pose() {
+    let mut animation = animation_ready_display();
+    let core = animation._host.handle();
+    let timeline_id = animation.timeline_id;
+    animation_select(&mut animation, Some(timeline_id));
+    // The update for the pose cannot be used, so the whole package is built.
+    animation.display.install_in_flight = true;
+    animation.display.sync_state();
+    animation.display.install_in_flight = false;
+    animation.display.fallback_preview_package();
+    let (job_id, _) = animation.display.project_preview_job.clone().unwrap();
+    assert_eq!(
+        wait_job(&core, json!({"job_id": job_id}))["state"],
+        "succeeded"
+    );
+    animation.display.poll_project_preview();
+    let (key, slot) = animation
+        .gpu_requests
+        .try_iter()
+        .find_map(|request| match request {
+            gpu::GpuRequest::Install { key, slot, .. } => Some((key, slot)),
+            _ => None,
+        })
+        .expect("the full rebuild installs its package");
+    // Building the package moved the pose generation; the display polls it
+    // while the GPU worker installs.
+    animation.display.poll_animation();
+    animation
+        ._gpu_results
+        .send(gpu::GpuResult::Installed(Box::new(gpu::InstalledData {
+            key,
+            bindings: BTreeMap::new(),
+            bounds: BTreeMap::new(),
+            lit_notes: vec![],
+            diagnostics: vec![],
+            keeps_transform_base: false,
+            manifest: scene_parse::read_preview_manifest(&slot).unwrap(),
+            slot,
+        })))
+        .unwrap();
+    animation.display.poll_gpu();
+    assert!(!animation.display.pose_needs_sync);
+    assert!(animation.display.preview_update.is_none());
+
+    assert_eq!(animation_play(&mut animation)["playing"], true);
+    publish_animation_render(&mut animation);
+    assert_eq!(animation.display.animation_shown_frame, Some(0));
+    request_next_playback_frame(&mut animation);
+    assert_eq!(animation_core_state(&animation)["frame"], 1);
+}
+
+#[test]
 fn selected_animation_pose_is_reapplied_after_a_non_transform_preview_rebuild() {
     check_pose_after_preview_edit(false);
 }
