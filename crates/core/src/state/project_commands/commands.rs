@@ -1,5 +1,7 @@
 //! Revision-checked project operation acceptance.
 use super::*;
+use crate::services::CaptureOptions;
+use protocol::view::DisplayMode;
 impl CoreState {
     pub(crate) fn handle_project(&mut self, request: &Request) -> Result<Value, ErrorPayload> {
         if super::queues_project_io(&request.method)
@@ -549,9 +551,10 @@ impl CoreState {
                             .with_details(json!({"reason":"no_render_camera","scene_id":scene.id,"action":"open_render_settings"})));
                     }
                 }
-                // The Lit renderer draws through the capture adapter, without r4.
-                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
-                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
+                // A preview renderer draws through the capture adapter, without r4.
+                let preview = CaptureOptions::for_render(&self.settings)?;
+                if preview.is_none() && (!self.capabilities.render || self.service_config.is_none())
+                {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -588,22 +591,16 @@ impl CoreState {
                     );
                 }
                 self.ipr_preempt();
-                if lit {
-                    let view = view.map(|view| ViewState {
-                        mode: protocol::view::DisplayMode::Lit,
-                        ..view
-                    });
+                if let Some(options) = preview {
                     return self.start_capture(
                         p.project,
                         view,
                         None,
                         p.scene,
-                        false,
-                        false,
+                        options,
                         Some(camera),
                         true,
                         None,
-                        self.settings.lit_supersample.unwrap_or(1),
                     );
                 }
                 let active = self.projects.active.as_mut().unwrap();
@@ -748,13 +745,31 @@ impl CoreState {
                             })),
                     );
                 }
-                // The Lit renderer draws each frame through the capture adapter.
-                let lit = self.settings.renderer == protocol::jobs::Renderer::Lit;
-                if lit && p.format == protocol::commands::SequenceFormat::Exr {
-                    return Err(invalid("Lit sequences are written as PNG")
-                        .with_details(json!({"reason":"lit_sequence_png_only"})));
+                let mut settings = self.settings.clone();
+                // Lit takes no samples; the override is ignored there.
+                if let Some(samples) = p
+                    .samples_per_pixel
+                    .filter(|_| settings.renderer != protocol::jobs::Renderer::Lit)
+                {
+                    settings.samples_per_pixel = Some(samples);
                 }
-                if !lit && (!self.capabilities.render || self.service_config.is_none()) {
+                // A preview renderer draws each frame through the capture adapter.
+                let preview = CaptureOptions::for_render(&settings)?;
+                if p.format == protocol::commands::SequenceFormat::Exr {
+                    match settings.renderer {
+                        protocol::jobs::Renderer::Pbrt => {}
+                        protocol::jobs::Renderer::Lit => {
+                            return Err(invalid("Lit sequences are written as PNG")
+                                .with_details(json!({"reason":"lit_sequence_png_only"})));
+                        }
+                        protocol::jobs::Renderer::PathTrace => {
+                            return Err(invalid("Path Trace sequences are written as PNG")
+                                .with_details(json!({"reason":"path_trace_sequence_png_only"})));
+                        }
+                    }
+                }
+                if preview.is_none() && (!self.capabilities.render || self.service_config.is_none())
+                {
                     return Err(ErrorPayload::new(
                         ErrorCode::Unsupported,
                         crate::state::ipr::RENDERER_NOT_CONFIGURED,
@@ -780,8 +795,8 @@ impl CoreState {
                     .as_ref()
                     .unwrap()
                     .for_project(self.projects.project_folder())?;
-                // A Lit sequence's manifest names the capture adapter it was drawn with.
-                let renderer_path = if lit {
+                // A preview renderer's manifest names the capture adapter it was drawn with.
+                let renderer_path = if preview.is_some() {
                     config.capture.clone().ok_or_else(|| {
                         ErrorPayload::new(ErrorCode::Unsupported, "capture adapter unavailable")
                     })?
@@ -801,14 +816,9 @@ impl CoreState {
                     .with_details(json!({"reason":"png_unavailable"})));
                 }
                 let renderer = crate::sequence::renderer_identity(&renderer_path)?;
-                let mut settings = self.settings.clone();
-                // Lit takes no samples; the override is ignored there.
-                if let Some(samples) = p.samples_per_pixel.filter(|_| !lit) {
-                    settings.samples_per_pixel = Some(samples);
-                }
-                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; Lit
-                // draws each frame at its start time.
-                let motion_blur = !lit;
+                // pbrt-r4 4.6.0 renders AnimatedTransform on the GPU too; a
+                // preview renderer draws each frame at its start time.
+                let motion_blur = preview.is_none();
                 let timeline_sha = snapshot
                     .document()
                     .assets
@@ -873,18 +883,16 @@ impl CoreState {
                 }
                 crate::sequence::check_output_for_start(&output_dir, manifest.as_ref())?;
                 self.ipr_preempt();
-                let mut response = if lit {
+                let mut response = if let Some(options) = preview {
                     self.start_capture(
                         p.project,
                         None,
                         None,
                         Some(scene_id.0),
-                        false,
-                        false,
+                        options,
                         Some(dto::RenderCamera::Scene),
                         true,
                         Some(plan.clone()),
-                        self.settings.lit_supersample.unwrap_or(1),
                     )?
                 } else {
                     let work = Work::SequenceExport {
@@ -909,7 +917,7 @@ impl CoreState {
                 Ok(response)
             }
             Method::ProjectCapture | Method::ProjectPick => {
-                let (project, view, pick, scene, debug_albedo, debug_ao, camera, supersample) =
+                let (project, view, pick, scene, options, camera) =
                     if request.method == Method::ProjectPick {
                         let p: dto::PickProjectParams = params(request)?;
                         if p.normalized_xy
@@ -918,15 +926,14 @@ impl CoreState {
                         {
                             return Err(invalid("pick coordinates must be within 0..1"));
                         }
+                        let options = CaptureOptions::default();
                         (
                             p.project,
                             p.view,
                             Some(p.normalized_xy),
                             p.scene,
-                            false,
-                            false,
+                            options,
                             None,
-                            1,
                         )
                     } else {
                         let p: dto::CaptureProjectParams = params(request)?;
@@ -934,6 +941,11 @@ impl CoreState {
                             .is_some_and(|n| n == 0 || n > protocol::jobs::MAX_SUPERSAMPLE)
                         {
                             return Err(invalid("supersample must be 1 to 4"));
+                        }
+                        if p.samples
+                            .is_some_and(|n| n == 0 || n > protocol::jobs::MAX_CAPTURE_SAMPLES)
+                        {
+                            return Err(invalid("samples must be 1 to 65536"));
                         }
                         if p.debug_albedo && p.debug_ao {
                             return Err(invalid("debug_albedo and debug_ao are exclusive"));
@@ -950,16 +962,15 @@ impl CoreState {
                             }
                             _ => {}
                         }
-                        (
-                            p.project,
-                            p.view,
-                            None,
-                            p.scene,
-                            p.debug_albedo,
-                            p.debug_ao,
-                            p.camera,
-                            p.supersample.unwrap_or(1),
-                        )
+                        let options = CaptureOptions {
+                            mode: p.mode,
+                            debug_albedo: p.debug_albedo,
+                            debug_ao: p.debug_ao,
+                            supersample: p.supersample.unwrap_or(1),
+                            samples: p.samples,
+                            denoise: p.denoise,
+                        };
+                        (p.project, p.view, None, p.scene, options, p.camera)
                     };
                 // Without an explicit view, captures reuse the stored shared
                 // native view, mirroring the viewer's core-owned camera; a
@@ -974,18 +985,7 @@ impl CoreState {
                         .then(|| self.stored_project_view().map(|(view, _)| view.clone()))
                         .flatten()
                 });
-                self.start_capture(
-                    project,
-                    view,
-                    pick,
-                    scene,
-                    debug_albedo,
-                    debug_ao,
-                    camera,
-                    false,
-                    None,
-                    supersample,
-                )
+                self.start_capture(project, view, pick, scene, options, camera, false, None)
             }
             Method::AnimationState => {
                 let p: protocol::commands::AnimationStateParams = params(request)?;
@@ -1393,12 +1393,10 @@ impl CoreState {
                         capture_view,
                         None,
                         None,
-                        false,
-                        false,
+                        CaptureOptions::default(),
                         None,
                         false,
                         None,
-                        1,
                     ) {
                         Ok(job) => result["capture_job_id"] = job["job_id"].clone(),
                         Err(error) => result["capture_error"] = json!(error),
@@ -1636,13 +1634,28 @@ impl CoreState {
         view: Option<ViewState>,
         pick: Option<[f64; 2]>,
         scene: Option<protocol::SceneId>,
-        debug_albedo: bool,
-        debug_ao: bool,
+        mut options: CaptureOptions,
         camera: Option<dto::RenderCamera>,
-        lit_render: bool,
+        final_render: bool,
         sequence: Option<crate::sequence::SequencePlan>,
-        supersample: u32,
     ) -> Result<Value, ErrorPayload> {
+        options.mode = options.mode.or(view.as_ref().map(|view| view.mode));
+        if pick.is_some() && options.path_trace() {
+            // Every mode picks the same shapes; this one needs no ray query.
+            options.mode = Some(DisplayMode::Solid);
+        }
+        if options.path_trace() {
+            if options.debug_albedo || options.debug_ao {
+                return Err(invalid("debug captures do not work in path_trace mode"));
+            }
+            if options.supersample != 1 {
+                return Err(invalid("path_trace takes samples, not supersample"));
+            }
+        } else if options.samples.is_some() {
+            return Err(invalid("samples applies to path_trace captures"));
+        } else if options.denoise.is_some() {
+            return Err(invalid("denoise applies to path_trace captures"));
+        }
         self.check_capture_ready(&project, &view, scene)?;
         let active = self.projects.active.as_mut().unwrap();
         let config = self.service_config.as_ref().unwrap().for_project(
@@ -1683,13 +1696,14 @@ impl CoreState {
         } else {
             self.prepared_animation_for_capture(animation_scene, &snapshot)?
         };
-        let resources = self.capture_preview_resources(&project, &snapshot);
+        let resources = self.capture_preview_resources(&project, &snapshot, options.path_trace());
         let active = self.projects.active.as_mut().unwrap();
         let work = Work::PreviewUpdate {
             store_id: active.store_id,
             snapshot: snapshot.clone(),
             geometry_cache: Some(geometry_cache),
             stored_blobs: Default::default(),
+            normal_maps: options.path_trace(),
             shown: None,
         };
         let path = active
@@ -1707,11 +1721,9 @@ impl CoreState {
                     .map_or(0, |(_, revision)| *revision),
             ),
             pick,
-            debug_albedo,
-            debug_ao,
+            options,
             camera,
-            lit_render,
-            supersample,
+            final_render,
             sequence: sequence.map(Box::new),
             animation,
             destination,
@@ -1722,7 +1734,7 @@ impl CoreState {
             "render_sequence"
         } else if pick.is_some() {
             "pick"
-        } else if lit_render {
+        } else if final_render {
             "render"
         } else {
             "capture"

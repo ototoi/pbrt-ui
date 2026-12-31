@@ -491,22 +491,41 @@ fn camera_follow_capture_matches_scene_capture_pixels() {
 #[cfg(unix)]
 fn png_recording_capture_adapter(directory: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    // The first start of python3 on macOS can take longer than core waits for
+    // the adapter.
+    std::process::Command::new("/usr/bin/python3")
+        .args(["-c", "import json, zlib"])
+        .status()
+        .unwrap();
     let capture = directory.join("capture-png.py");
     std::fs::write(
         &capture,
         r#"#!/usr/bin/python3
 import json, struct, sys, zlib
-spec = json.load(open(sys.argv[2]))
 def chunk(kind, data):
     return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-text = json.dumps({'camera': spec['camera'], 'size': spec['size'], 'mode': spec['mode']}).encode()
-open(sys.argv[3], 'wb').write(b'\x89PNG\r\n\x1a\n'
-    + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-    + chunk(b'tEXt', b'spec\0' + text)
-    + chunk(b'IDAT', zlib.compress(b'\0\0\0\0'))
-    + chunk(b'IEND', b''))
-# Like the real adapter, leave a pick buffer beside the image.
-open(sys.argv[3][:-4] + '.pick', 'wb').write(b'\0\0\0\0')
+def draw(spec, output):
+    keys = ['camera', 'size', 'mode', 'samples', 'denoise', 'supersample']
+    text = json.dumps({key: spec.get(key) for key in keys}).encode()
+    open(output, 'wb').write(b'\x89PNG\r\n\x1a\n'
+        + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b'tEXt', b'spec\0' + text)
+        + chunk(b'IDAT', zlib.compress(b'\0\0\0\0'))
+        + chunk(b'IEND', b''))
+    # Like the real adapter, leave a pick buffer beside the image.
+    open(output[:-4] + '.pick', 'wb').write(b'\0\0\0\0')
+if sys.argv[1] == '--spec':
+    draw(json.load(open(sys.argv[2])), sys.argv[3])
+    sys.exit(0)
+print(json.dumps({'ready': True, 'protocol': 1}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'progress' in request:
+        image = request['progress'] + '000.png'
+        draw(request['spec'], image)
+        print(json.dumps({'progress': {'done': 3, 'total': request['spec']['samples'], 'image': image}}), flush=True)
+    draw(request['spec'], request['output'])
+    print(json.dumps({'ok': True}), flush=True)
 "#,
     )
     .unwrap();
@@ -525,11 +544,16 @@ fn png_spec(path: &std::path::Path) -> Value {
 }
 
 fn use_lit_renderer(core: &CoreHandle) -> Value {
+    use_renderer(core, "lit", None)
+}
+
+fn use_renderer(core: &CoreHandle, renderer: &str, samples: Option<u32>) -> Value {
     let settings = call(core, Method::RenderGetSettings, json!({}));
     call(
         core,
         Method::RenderSetSettings,
-        json!({"settings":{"samples_per_pixel":null,"threads":null,"renderer":"lit","max_depth":null},
+        json!({"settings":{"samples_per_pixel":samples,"threads":null,"renderer":renderer,
+                "lit_supersample":2,"max_depth":null},
             "expected_settings_revision":settings["settings_revision"]}),
     );
     call(core, Method::RenderGetSettings, json!({}))
@@ -602,4 +626,80 @@ fn lit_sequence_refuses_exr() {
     ));
     let error = response.error.expect("EXR is refused for Lit");
     assert_eq!(error.details.unwrap()["reason"], "lit_sequence_png_only");
+}
+
+#[cfg(unix)]
+#[test]
+fn path_trace_renders_stills_and_sequences_with_its_samples() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = fixture_with_capture(Some(png_recording_capture_adapter(temp.path())));
+    let core = &fixture.core;
+    let traced = |spec: &Value, samples: u32| {
+        assert_eq!(spec["mode"], "path_trace", "{spec}");
+        assert_eq!(spec["samples"], samples, "{spec}");
+        assert_eq!(spec["denoise"], true, "{spec}");
+        // The Lit supersample setting is not for this renderer.
+        assert!(spec["supersample"].is_null(), "{spec}");
+    };
+    for (chosen, drawn) in [(None, 64), (Some(8), 8)] {
+        let settings = use_renderer(core, "path_trace", chosen);
+        let job = wait(
+            core,
+            call(
+                core,
+                Method::ProjectRender,
+                json!({"project":current_project(core),
+                    "expected_settings_revision":settings["settings_revision"]}),
+            ),
+        );
+        assert_eq!(job["state"], "succeeded", "{job}");
+        assert_eq!(job["kind"], "render");
+        // The samples and the picture that came on the way.
+        assert_eq!((&job["done"], &job["total"]), (&json!(3), &json!(drawn)));
+        let get = |id: &Value| call(core, Method::ArtifactGet, json!({"artifact_id":id}));
+        assert_eq!(get(&job["artifacts"][0])["metadata"]["partial"], true);
+        assert_eq!(job["artifacts"][1], job["result"]["artifact_id"]);
+        let artifact = get(&job["result"]["artifact_id"]);
+        traced(
+            &png_spec(std::path::Path::new(artifact["path"].as_str().unwrap())),
+            drawn,
+        );
+    }
+
+    let settings = call(core, Method::RenderGetSettings, json!({}));
+    let sequence = |output: &std::path::Path, format: &str, samples: Option<u32>| {
+        core.request(request(
+            Method::AnimationRenderSequence,
+            json!({
+                "project":current_project(core),
+                "timeline":fixture.timeline,
+                "output_dir":output,
+                "format":format,
+                "samples_per_pixel":samples,
+                "start_frame":0,
+                "end_frame":2,
+                "expected_settings_revision":settings["settings_revision"],
+            }),
+        ))
+    };
+    let output = temp.path().join("frames");
+    let job = wait(core, sequence(&output, "png", Some(16)).result.unwrap());
+    assert_eq!(job["state"], "succeeded", "{job}");
+    let specs = [0, 1].map(|index| png_spec(&output.join(format!("frame_{index:06}.png"))));
+    for spec in &specs {
+        traced(spec, 16);
+    }
+    assert_ne!(
+        specs[0]["camera"], specs[1]["camera"],
+        "each frame has its pose"
+    );
+
+    let refused = temp.path().join("refused");
+    let error = sequence(&refused, "exr", None).error.unwrap();
+    assert_eq!(
+        error.details.unwrap()["reason"],
+        "path_trace_sequence_png_only"
+    );
+    let error = sequence(&refused, "png", Some(65_537)).error.unwrap();
+    assert!(error.message.contains("65536"), "{}", error.message);
 }

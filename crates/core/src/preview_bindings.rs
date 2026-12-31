@@ -141,6 +141,7 @@ mod tests {
                 },
                 origin_f64: [0.0; 3],
                 bounds: Bounds::empty(),
+                declares_normals: false,
             });
         }
         for (index, id) in mesh_ids.iter().enumerate() {

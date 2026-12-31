@@ -4,14 +4,17 @@ use crate::backend::Command;
 use crate::editor::jobs::{
     JobRow, elapsed_label, job_matches_project, project_job_rows, state_color, track_elapsed,
 };
-use crate::editor::menu::OpenRenderSettings;
+use crate::editor::menu::{ChooseRenderer, OpenRenderSettings, RENDERERS, renderer_label};
+use crate::editor::render_settings::chosen_renderer;
 use gpui_kit::component::{
     Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
+    menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use protocol::jobs::Renderer;
 use std::path::PathBuf;
 use std::time::Instant;
 impl EditorPanel {
@@ -64,51 +67,40 @@ impl EditorPanel {
         // The buttons appear in this order: Render Scene / Render View / Cancel /
         // Render Settings / Export, with the camera note after them.
         let ipr_label = ipr_status_label(ipr_enabled, &session.ipr);
-        let gpu_enabled = session.settings["settings"]["gpu"] == true;
-        let lit_renderer = session.settings["settings"]["renderer"] == "lit";
-        let lit_session = self.session.clone();
+        let chosen = chosen_renderer(&session.settings);
+        let unavailable = session.path_trace_unavailable.clone();
+        let tooltip = match &unavailable {
+            Some(reason) => format!("Renderer. pbrt-ui:path is not available: {reason}"),
+            None => "The renderer of Render Scene, Render View and sequences".to_owned(),
+        };
         controls = controls.child(
-            Button::new("lit-renderer-toggle")
-                .label("Lit")
+            Button::new("renderer")
+                .label(renderer_label(chosen))
+                .dropdown_caret(true)
                 .small()
-                .when(lit_renderer, |button| button.primary())
-                .toggled(lit_renderer)
-                .disabled(!has_scene && !lit_renderer)
-                .tooltip("Render with the Lit preview at the Film resolution instead of pbrt-r4")
-                .on_click(move |_, _, cx| {
-                    let state = lit_session.read(cx).settings.clone();
-                    let renderer = if lit_renderer {
-                        protocol::jobs::Renderer::Pbrt
-                    } else {
-                        protocol::jobs::Renderer::Lit
-                    };
-                    if let Some((settings, revision)) =
-                        super::super::render_settings::renderer_settings(&state, renderer)
-                    {
-                        lit_session.update(cx, |session, cx| {
-                            session.send(Command::Settings(settings, revision), cx)
-                        });
+                .disabled(!has_scene)
+                .tooltip(tooltip)
+                .accessibility_label(format!("Renderer: {}", renderer_label(chosen)))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (choice, about) in RENDERERS.into_iter().zip([
+                        "the final image",
+                        "the final image, on the GPU",
+                        "quick preview shading",
+                        "traced light without noise",
+                    ]) {
+                        let (renderer, gpu) = choice;
+                        let label = format!("{} · {about}", renderer_label(choice));
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(chosen == choice)
+                                .disabled(renderer == Renderer::PathTrace && unavailable.is_some())
+                                .on_click(move |_, window, cx| {
+                                    let choose = ChooseRenderer { renderer, gpu };
+                                    window.dispatch_action(Box::new(choose), cx);
+                                }),
+                        );
                     }
-                }),
-        );
-        let gpu_session = self.session.clone();
-        controls = controls.child(
-            Button::new("gpu-toggle")
-                .label("GPU")
-                .small()
-                .when(gpu_enabled, |button| button.primary())
-                .toggled(gpu_enabled)
-                .disabled((!has_scene && !gpu_enabled) || lit_renderer)
-                .tooltip("Use the GPU for final renders and Render View")
-                .on_click(move |_, _, cx| {
-                    let state = gpu_session.read(cx).settings.clone();
-                    if let Some((settings, revision)) =
-                        super::super::render_settings::flipped_gpu_settings(&state)
-                    {
-                        gpu_session.update(cx, |session, cx| {
-                            session.send(Command::Settings(settings, revision), cx)
-                        });
-                    }
+                    menu
                 }),
         );
         {

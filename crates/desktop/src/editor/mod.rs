@@ -62,7 +62,7 @@ use gpui_kit::component::dock::DockArea;
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::*;
 use protocol::project::ProjectState;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 actions!(
     pbrt_editor,
@@ -130,6 +130,9 @@ struct Session {
     open_failure: Option<String>,
     image: Option<Arc<RenderImage>>,
     frame_id: u64,
+    /// Samples per pixel of the shown path trace.
+    trace_samples: Option<u32>,
+    path_trace_unavailable: Option<String>,
     image_size: [u32; 2],
     /// The camera the shown frame was drawn with.
     view_camera: Option<scene_view::ViewerCamera>,
@@ -144,7 +147,9 @@ struct Session {
     /// A gizmo preview reset the full queue refused; retried until sent so
     /// an uncommitted move never stays on screen.
     gizmo_reset: bool,
-    preview_mode: PreviewMode,
+    preview_mode: DisplayMode,
+    /// Path Trace shows its picture without the noise.
+    denoise: bool,
     project: ProjectState,
     /// Shared, so that panels can hold it without copying a large scene.
     project_tree: Arc<serde_json::Value>,

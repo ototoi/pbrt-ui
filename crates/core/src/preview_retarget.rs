@@ -18,6 +18,8 @@ pub(crate) struct PreviewBase {
     pub(crate) mesh_keys: BTreeMap<u64, String>,
     pub(crate) appearance_key: String,
     pub(crate) structure_key: String,
+    /// Built with the materials' normal maps.
+    pub(crate) normal_maps: bool,
     pub(crate) diagnostics: Vec<scene_parse::Diagnostic>,
     /// The preview has skins, morphs or bones, which need more than matrices.
     pub(crate) deforms: bool,
@@ -71,6 +73,19 @@ impl Placements {
 }
 
 impl PreviewBase {
+    /// Whether it will do for a request that wants the normal maps, or not.
+    /// Those come with the materials that a glTF one is traced as, and with the
+    /// files of measured ones.
+    pub(crate) fn has_normal_maps(&self, wanted: bool) -> bool {
+        !wanted
+            || self.normal_maps
+            || !self.resources.manifest.materials.iter().any(|material| {
+                project::gltf_material::is_gltf_like(&material.implementation)
+                    || material.implementation == "measured"
+                    || (material.parameters.iter()).any(|p| p.matches("normalmap"))
+            })
+    }
+
     /// The manifest of `snapshot` when it differs from this base only by
     /// moved nodes, or `None` when the preview has to be built in full.
     pub(crate) fn retarget(&self, snapshot: &ProjectSnapshot) -> Option<GeometryManifest> {

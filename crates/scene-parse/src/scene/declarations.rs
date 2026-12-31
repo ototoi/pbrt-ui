@@ -11,6 +11,11 @@ pub(super) struct Declarations {
     pub(super) textures: Vec<TextureRecord>,
     pub(super) film_resolution: Option<[u32; 2]>,
     pub(super) film_exposure: Option<f64>,
+    pub(super) integrator: Option<IntegratorRecord>,
+    pub(super) filter: Option<FilterRecord>,
+    /// `imaging_ratio` is without the shutter time here.
+    pub(super) film: Option<FilmRecord>,
+    pub(super) color_spaces: Vec<String>,
     /// `MakeNamedMaterial` definitions by name, for materials a bound one
     /// refers to (a `mix`'s children).
     pub(super) named_materials: std::collections::BTreeMap<String, MaterialRecord>,
@@ -52,6 +57,10 @@ pub(super) fn collect(
     let mut instances = Vec::<InstanceUse>::new();
     let mut film_resolution = None;
     let mut film_exposure = None;
+    let mut integrator = None;
+    let mut filter = None;
+    let mut film = None;
+    let mut color_spaces = Vec::new();
     for (d, node) in directives.into_iter().zip(graph.nodes) {
         let state = node.state;
         match d.name.as_str() {
@@ -84,6 +93,18 @@ pub(super) fn collect(
                 if (has_scale || has_iso) && scale.is_finite() && iso.is_finite() {
                     film_exposure = Some(scale * iso.max(0.) / 100.);
                 }
+                let finite = |name, default: f64| {
+                    let value = params.float(name, default);
+                    if value.is_finite() { value } else { default }
+                };
+                film = Some(FilmRecord {
+                    sensor: params.string("sensor", "cie1931"),
+                    white_balance: finite("whitebalance", 0.),
+                    imaging_ratio: finite("iso", 100.).max(0.) / 100.,
+                    scale: finite("scale", 1.),
+                    max_component_value: Some(params.float("maxcomponentvalue", f64::INFINITY))
+                        .filter(|value| value.is_finite()),
+                });
                 let width = params.float("xresolution", 1280.);
                 let height = params.float("yresolution", 720.);
                 if width.is_finite()
@@ -94,6 +115,48 @@ pub(super) fn collect(
                     && height <= u32::MAX as f64
                 {
                     film_resolution = Some([width as u32, height as u32]);
+                }
+            }
+            "Integrator" => {
+                let params = d.params();
+                let depth = params.float("maxdepth", 5.);
+                integrator = Some(IntegratorRecord {
+                    kind: d.positional_text(0).unwrap_or("volpath").into(),
+                    max_depth: if depth >= 0. && depth.is_finite() {
+                        depth as u32
+                    } else {
+                        5
+                    },
+                    regularize: params.string("regularize", "false") == "true",
+                });
+            }
+            "PixelFilter" => {
+                let kind = d.positional_text(0).unwrap_or("gaussian");
+                let default = match kind {
+                    "box" => 0.5,
+                    "triangle" | "mitchell" => 2.,
+                    "sinc" => 4.,
+                    _ => 1.5,
+                };
+                let params = d.params();
+                let positive = |name, default: f64| {
+                    let value = params.float(name, default);
+                    if value > 0. && value.is_finite() {
+                        value
+                    } else {
+                        default
+                    }
+                };
+                filter = Some(FilterRecord {
+                    kind: kind.into(),
+                    radius: [positive("xradius", default), positive("yradius", default)],
+                    sigma: positive("sigma", 0.5),
+                });
+            }
+            "ColorSpace" => {
+                let name = d.positional_text(0).unwrap_or("srgb");
+                if name != "srgb" && !color_spaces.iter().any(|known| known == name) {
+                    color_spaces.push(name.to_owned());
                 }
             }
             "Camera" => {
@@ -123,6 +186,7 @@ pub(super) fn collect(
                         ],
                         film_resolution: None,
                         film_exposure: None,
+                        lens_radius: params.float("lensradius", 0.),
                     });
                 }
             }
@@ -301,6 +365,10 @@ pub(super) fn collect(
         textures,
         film_resolution,
         film_exposure,
+        integrator,
+        filter,
+        film,
+        color_spaces,
         named_materials,
     })
 }

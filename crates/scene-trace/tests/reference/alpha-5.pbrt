@@ -1,0 +1,35 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "alpha-5.exr"
+Sampler "zsobol" "integer pixelsamples" 65536
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+Texture "leaf" "float" "imagemap" "string filename" "leaf.png" "string encoding" "linear"
+Texture "grille" "float" "imagemap" "string filename" "grille.png" "string encoding" "linear"
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [18 15 12]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.35 1.98 -0.35 0.35 1.98 -0.35 0.35 1.98 0.35 -0.35 1.98 0.35] "point2 uv" [0 0 1 0 1 1 0 1] "texture alpha" "grille"
+AttributeEnd
+# It lights the room but cannot be seen.
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [2 4 8]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.9 1.2 0.3 -0.9 1.2 -0.1 -0.9 1.6 -0.1 -0.9 1.6 0.3] "point2 uv" [0 0 1 0 1 1 0 1] "float alpha" 0
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.63 .06 .05]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.14 .45 .09]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 1 0 1 1 0 -1 -1 0 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.2 .6 .15]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.8 0.3 0.1 0 0.3 0.1 0 1.1 0.1 -0.8 1.1 0.1] "point2 uv" [0 0 1 0 1 1 0 1] "texture alpha" "leaf"
+Material "diffuse" "rgb reflectance" [.8 .5 .1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.2 0.9 -0.5 0.5 0.9 0.2 0.5 1.4 0 -0.2 1.4 -0.7] "point2 uv" [0 0 1 0 1 1 0 1] "texture alpha" "leaf"
+Material "diffuse" "rgb reflectance" [.2 .3 .8]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0.2 0.1 0 0.8 0.1 0 0.8 0.7 0 0.2 0.7 0] "point2 uv" [0 0 1 0 1 1 0 1] "float alpha" .4

@@ -9,6 +9,7 @@ use super::{GeometryCache, ParseOptions, PreviewGeometry};
 use crate::document::Document;
 use crate::error::{Diagnostic, SceneParseError};
 use crate::params::Directive;
+use protocol::geometry::FilmRecord;
 use sha2::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,10 @@ pub(super) fn analyze(
         textures,
         film_resolution,
         film_exposure,
+        integrator,
+        filter,
+        mut film,
+        color_spaces,
         named_materials,
     } = declarations::collect(document, entity_of)?;
     let geometry::GeometryOutput {
@@ -102,6 +107,9 @@ pub(super) fn analyze(
     )?;
     manifest.bounds = scene_bounds.clone();
     manifest.lights = lights;
+    manifest.integrator = integrator;
+    manifest.filter = filter;
+    manifest.color_spaces = color_spaces;
     add_mix_children(&mut manifest.materials, &named_materials);
     measured::complete_records(&mut manifest.materials, root_dir, options, &mut diagnostics);
     let mut texture_blobs = BTreeMap::new();
@@ -127,45 +135,35 @@ pub(super) fn analyze(
             });
             continue;
         };
-        let asset_sha = options.asset_sha256.get(&filename);
-        let stored_sha = asset_sha.filter(|sha| options.stored_blobs.contains_key(*sha));
-        let bytes = if stored_sha.is_some() {
-            None
-        } else {
-            match read_referenced_asset(&filename, record.source.as_ref(), root_dir, options) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    let warning = Diagnostic::warning(
-                        "texture_failed",
-                        format!("imagemap could not be read: {error}"),
-                    );
-                    diagnostics.push(match record.source.as_ref() {
-                        Some(source) => warning.at(&source.path, source.line),
-                        None => warning,
-                    });
+        let name = format!("texture/{}/{}", record.value_type, record.name);
+        let (records, source) = (&mut manifest.blobs, record.source.as_ref());
+        let blobs = &mut texture_blobs;
+        if let Err(error) = attach(name, &filename, source, root_dir, options, records, blobs) {
+            diagnostics.push(unreadable("imagemap", &error, source));
+        }
+    }
+    if options.normal_maps {
+        let mut seen = std::collections::BTreeSet::new();
+        for record in &manifest.materials {
+            for (what, name) in material_files(record) {
+                if !seen.insert(name.clone()) {
                     continue;
                 }
+                let (records, source) = (&mut manifest.blobs, record.source.as_ref());
+                let (_, filename) = name.split_once('/').expect("made of two parts");
+                let blobs = &mut texture_blobs;
+                if let Err(error) = attach(
+                    name.clone(),
+                    filename,
+                    source,
+                    root_dir,
+                    options,
+                    records,
+                    blobs,
+                ) {
+                    diagnostics.push(unreadable(what, &error, source));
+                }
             }
-        };
-        let name = format!("texture/{}/{}", record.value_type, record.name);
-        let sha256 = asset_sha
-            .cloned()
-            .unwrap_or_else(|| format!("{:x}", sha2::Sha256::digest(bytes.as_ref().unwrap())));
-        let size = stored_sha
-            .and_then(|sha| options.stored_blobs.get(sha).copied())
-            .unwrap_or_else(|| bytes.as_ref().unwrap().len() as u64);
-        manifest.blobs.insert(
-            name.clone(),
-            protocol::package::PackageFile {
-                size,
-                // A source that is a project asset takes
-                // the model's sha256; the bytes still ride along until
-                // the content store is available.
-                sha256,
-            },
-        );
-        if let Some(bytes) = bytes {
-            texture_blobs.insert(name, bytes);
         }
     }
     blobs.extend(texture_blobs);
@@ -239,6 +237,16 @@ pub(super) fn analyze(
         } else {
             film_exposure
         };
+        if shutter_time > 0. && shutter_time != 1. {
+            film.get_or_insert(FilmRecord {
+                sensor: "cie1931".into(),
+                white_balance: 0.,
+                imaging_ratio: 1.,
+                scale: 1.,
+                max_component_value: None,
+            })
+            .imaging_ratio *= shutter_time;
+        }
         // Navigation orbits about `up`. The parsed up is the camera's own
         // (tilted with the view); a world axis that gives the same zero-roll
         // pose is what the scene declared (LookAt's `0 0 1`), so use it.
@@ -249,6 +257,7 @@ pub(super) fn analyze(
             aim_camera(record, bounds);
         }
     }
+    manifest.film = film;
     manifest.camera = camera;
     let (appearance_keys, structure_key) = preview_keys(&manifest);
     Ok(ResolvedPreview {
@@ -329,7 +338,8 @@ fn world_up(forward: [f64; 3], up: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Append the named materials a `mix` refers to (`"string materials"`),
+/// Append the named materials a `mix` or a traced glTF material refers to
+/// (`"string materials"`),
 /// recursively, so the preview can resolve them by name. Draws keep their
 /// material ids: children only ever append.
 fn add_mix_children(
@@ -338,7 +348,10 @@ fn add_mix_children(
 ) {
     let mut index = 0;
     while index < materials.len() {
-        if matches!(materials[index].implementation.as_str(), "mix" | "add") {
+        if matches!(
+            materials[index].implementation.as_str(),
+            "mix" | "add" | "gltf" | "mtoon"
+        ) {
             let children = materials[index]
                 .parameters
                 .iter()
@@ -355,6 +368,66 @@ fn add_mix_children(
             }
         }
         index += 1;
+    }
+}
+
+/// Record the image `filename` as the blob `name`, with its bytes unless the
+/// content store has them already.
+fn attach(
+    name: String,
+    filename: &str,
+    source: Option<&protocol::SourceLocation>,
+    root_dir: &Path,
+    options: &ParseOptions,
+    records: &mut BTreeMap<String, protocol::package::PackageFile>,
+    blobs: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), SceneParseError> {
+    // A source that is a project asset takes the model's sha256.
+    let asset_sha = options.asset_sha256.get(filename);
+    let stored = asset_sha.and_then(|sha| Some((sha, options.stored_blobs.get(sha)?)));
+    let (sha256, size) = if let Some((sha, size)) = stored {
+        (sha.clone(), *size)
+    } else {
+        let bytes = read_referenced_asset(filename, source, root_dir, options)?;
+        let sha256 = asset_sha
+            .cloned()
+            .unwrap_or_else(|| format!("{:x}", sha2::Sha256::digest(&bytes)));
+        let size = bytes.len() as u64;
+        blobs.insert(name.clone(), bytes);
+        (sha256, size)
+    };
+    records.insert(name, protocol::package::PackageFile { size, sha256 });
+    Ok(())
+}
+
+/// The files path tracing wants with a material: what each is, and the blob
+/// that carries it.
+fn material_files(
+    record: &protocol::geometry::MaterialRecord,
+) -> impl Iterator<Item = (&'static str, String)> {
+    let file = |name: &str| {
+        let parameter = record.parameters.iter().find(|p| p.matches(name));
+        let filename = parameter.and_then(|p| p.texts.first());
+        filename.filter(|f| !f.is_empty())
+    };
+    let normal_map = file("normalmap").map(|f| ("normal map", format!("normalmap/{f}")));
+    let measured = file("filename").filter(|_| record.implementation == "measured");
+    let measured = measured.map(|f| ("measured BRDF", format!("measured/{f}")));
+    normal_map.into_iter().chain(measured)
+}
+
+fn unreadable(
+    what: &str,
+    error: &SceneParseError,
+    source: Option<&protocol::SourceLocation>,
+) -> Diagnostic {
+    let warning = Diagnostic::warning(
+        "texture_failed",
+        format!("{what} could not be read: {error}"),
+    );
+    match source {
+        Some(source) => warning.at(&source.path, source.line),
+        None => warning,
     }
 }
 
@@ -463,11 +536,15 @@ fn appearance_keys(manifest: &protocol::geometry::GeometryManifest) -> BTreeMap<
         .materials
         .iter()
         .map(|record| {
+            let files: Vec<_> = material_files(record)
+                .map(|(_, name)| blob(&name))
+                .collect();
             resolved_key(&(
                 &record.resource_id,
                 &record.name,
                 &record.implementation,
                 &record.parameters,
+                files,
             ))
         })
         .collect();

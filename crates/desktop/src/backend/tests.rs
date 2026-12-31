@@ -1825,6 +1825,100 @@ fn project_search_returns_hits_with_the_lazy_reveal_path() {
     );
 }
 
+/// GPUI paints BGRA, whichever renderer drew the frame.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn red_shapes_are_red_in_lit_and_path_trace() {
+    let (_temp, host, reference) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 10\nWorldBegin\n\
+         LightSource \"infinite\"\nMaterial \"diffuse\" \"rgb reflectance\" [0.8 0.1 0.1]\n\
+         Shape \"sphere\"\n",
+    );
+    let core = host.handle();
+    let scene = request(&core, Method::ProjectGetState, json!({})).unwrap()["active_scene"].clone();
+    let key = project_preview_key(&reference, &scene);
+    let backend = Backend::start(core, None);
+    for mode in [DisplayMode::Lit, DisplayMode::PathTrace] {
+        backend.commands.send(Command::Mode(mode)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let traced = mode == DisplayMode::PathTrace;
+        let shown = loop {
+            assert!(std::time::Instant::now() < deadline, "no {mode:?} frame");
+            match backend.take_frame(&key) {
+                Some(update) if update.samples.is_some() == traced => break update.frame,
+                _ => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let sum = |channel: usize| -> u64 {
+            let pixels = shown.rgba.as_chunks::<4>().0.iter().zip(&shown.pick_ids);
+            let shape = pixels.filter(|(_, pick)| **pick != 0);
+            shape.map(|(pixel, _)| u64::from(pixel[channel])).sum()
+        };
+        assert!(sum(2) > 2 * sum(0), "{mode:?}: {} {}", sum(2), sum(0));
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn the_denoiser_is_switched_without_losing_samples() {
+    let (_temp, host, reference) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" 30\nWorldBegin\n\
+         LightSource \"infinite\"\nMaterial \"diffuse\" \"rgb reflectance\" [0.8 0.8 0.8]\n\
+         Shape \"sphere\"\nTranslate 0 -1 0 Scale 1 .1 1 Shape \"sphere\" \"float radius\" 3\n",
+    );
+    let core = host.handle();
+    let scene = request(&core, Method::ProjectGetState, json!({})).unwrap()["active_scene"].clone();
+    let key = project_preview_key(&reference, &scene);
+    let backend = Backend::start(core, None);
+    backend
+        .commands
+        .send(Command::Mode(DisplayMode::PathTrace))
+        .unwrap();
+    // The next frame with fewer than all samples, so that they go on.
+    let next = |least: u32| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "no frame");
+            if let Some(update) = backend.take_frame(&key) {
+                backend.frame_painted(update.id);
+                if update.samples.is_some_and(|samples| samples >= least) {
+                    return update;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // How much neighboring pixels of a shape differ.
+    let noise = |update: &FrameUpdate| {
+        let (pixels, picks) = (update.frame.rgba.as_chunks::<4>().0, &update.frame.pick_ids);
+        let pairs = pixels.windows(2).zip(picks.windows(2));
+        let inside = pairs.filter(|(_, pick)| pick[0] != 0 && pick[0] == pick[1]);
+        inside
+            .map(|(p, _)| u64::from(p[0][1].abs_diff(p[1][1])))
+            .sum::<u64>()
+    };
+    // The denoiser waits until the view has been still for a moment.
+    let first = next(1);
+    let clean = loop {
+        let update = next(2);
+        // All samples together have a fortieth of the noise of one.
+        if 100 * noise(&update) < noise(&first) {
+            break update;
+        }
+    };
+    backend.commands.send(Command::Denoise(false)).unwrap();
+    let before = clean.samples.unwrap();
+    let raw = loop {
+        let update = next(before);
+        if noise(&update) > 2 * noise(&clean) {
+            break update;
+        }
+    };
+    backend.commands.send(Command::Denoise(true)).unwrap();
+    let samples = raw.samples.unwrap();
+    while 2 * noise(&next(samples)) > noise(&raw) {}
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn native_viewport_picks_nodes_rejects_old_frames_and_preserves_selection_after_edit() {
@@ -2021,6 +2115,7 @@ fn completed_frames_keep_only_the_latest_and_wait_for_the_matching_scene() {
         commands,
         updates,
         latest_frame: Arc::new(Mutex::new(None)),
+        painted_frame: Default::default(),
         thumbnail_mailbox: Arc::new(Mutex::new(ThumbnailMailbox::default())),
         thread: None,
     };
@@ -2036,6 +2131,7 @@ fn completed_frames_keep_only_the_latest_and_wait_for_the_matching_scene() {
                 backend: "test".into(),
             },
             camera: ViewerCamera::frame(None, 1.),
+            samples: None,
         });
     }
     assert!(backend.take_frame("old-scene").is_none());
@@ -2428,11 +2524,19 @@ fn an_export_puts_its_warnings_in_the_console() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2555,11 +2659,19 @@ fn a_settled_save_logs_one_console_line() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2715,11 +2827,19 @@ fn a_refused_job_submission_settles_its_form() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -2836,11 +2956,19 @@ fn parallel_imports_each_deliver_their_reports() {
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -3072,11 +3200,19 @@ pub(super) fn bare_display(core: app_core::CoreHandle) -> (Display, mpsc::Receiv
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -3742,11 +3878,11 @@ fn an_idle_display_adopts_camera_and_mode_without_overwriting_the_callers_view()
     display.view_watch_due = Some(Instant::now() - Duration::from_millis(1));
     display.poll_view_sync();
     assert_eq!(display.camera.to_protocol().eye, remote_camera.eye);
-    assert_eq!(display.mode, PreviewMode::Lit);
+    assert_eq!(display.mode, DisplayMode::Lit);
     assert!(
         updates
             .try_iter()
-            .any(|update| matches!(update, Update::Mode(PreviewMode::Lit)))
+            .any(|update| matches!(update, Update::Mode(DisplayMode::Lit)))
     );
     let after = request(
         &display.core,
@@ -3931,6 +4067,9 @@ fn a_click_while_the_next_frame_is_drawn_selects_from_the_shown_frame() {
         frame_id,
         xy: [0.5, 0.5],
     };
+    // Before every kept frame: what it showed is not known any more.
+    display.handle_commands([click(3)]);
+    assert_eq!(display.selected_project_node, None);
     display.handle_commands([click(4)]);
     assert_eq!(display.selected_project_node.as_deref(), Some("a"));
 
@@ -3957,6 +4096,7 @@ fn rendered_applies_pick_state_and_publishes_frame() {
                 ..tiny_frame()
             },
             camera,
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -3989,6 +4129,7 @@ fn stale_rendered_result_is_dropped_and_in_flight_clears() {
             key: "other".into(),
             frame: tiny_frame(),
             camera: ViewerCamera::frame(None, 16. / 9.),
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -4055,6 +4196,90 @@ fn install_failed_maps_stage_to_message() {
     );
 }
 
+fn rendered(id: u64, samples: Option<u32>) -> gpu::GpuResult {
+    gpu::GpuResult::RenderedOk {
+        id,
+        key: "k".into(),
+        frame: tiny_frame(),
+        camera: ViewerCamera::frame(None, 16. / 9.),
+        samples,
+    }
+}
+
+#[test]
+fn a_path_trace_continues_while_it_is_seen_and_unfinished() {
+    let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let (mut display, _updates, results, requests) = display_with_gpu_channels(host.handle());
+    display.project_preview_key = Some("k".into());
+    display.preview_ready = true;
+    display.set_mode(DisplayMode::PathTrace);
+    let next = |display: &mut Display| {
+        display.issue_gpu();
+        match requests.try_recv() {
+            Ok(gpu::GpuRequest::Render { id, .. }) => Some(id),
+            _ => None,
+        }
+    };
+    let finish = |display: &mut Display, id, samples| {
+        results.send(rendered(id, Some(samples))).unwrap();
+        display.poll_gpu();
+    };
+    assert_eq!(next(&mut display), Some(1));
+    finish(&mut display, 1, 1);
+    // The window has not painted the frame.
+    assert_eq!(next(&mut display), None);
+    display.painted_frame.store(1, Ordering::Relaxed);
+    assert_eq!(next(&mut display), Some(2));
+    finish(&mut display, 2, 40);
+    assert_eq!((display.first_frame_id, display.frame_id), (1, 2));
+    assert_eq!(display.pick_frames.keys().collect::<Vec<_>>(), [&1]);
+    // A moved camera starts over.
+    display.painted_frame.store(2, Ordering::Relaxed);
+    display.dirty = true;
+    assert_eq!(next(&mut display), Some(3));
+    finish(&mut display, 3, path_trace::MAX_SAMPLES);
+    assert_eq!(display.first_frame_id, 3);
+    // The window may still show a refined frame of the view before.
+    assert_eq!(display.pick_frames.keys().collect::<Vec<_>>(), [&1, &3]);
+    // Good enough.
+    display.painted_frame.store(3, Ordering::Relaxed);
+    assert_eq!(next(&mut display), None);
+    // Another mode does not go on by itself.
+    finish(&mut display, 4, 8);
+    display.painted_frame.store(4, Ordering::Relaxed);
+    display.set_mode(DisplayMode::Lit);
+    assert_eq!(next(&mut display), Some(5));
+    results.send(rendered(5, None)).unwrap();
+    display.poll_gpu();
+    display.painted_frame.store(5, Ordering::Relaxed);
+    assert_eq!(next(&mut display), None);
+}
+
+#[test]
+fn a_failed_path_trace_is_shown_once_and_not_repeated() {
+    let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
+    let (mut display, updates, results, requests) = display_with_gpu_channels(host.handle());
+    display.project_preview_key = Some("k".into());
+    display.preview_ready = true;
+    display.set_mode(DisplayMode::PathTrace);
+    for _ in 0..2 {
+        display.dirty = true;
+        display.issue_gpu();
+        assert!(requests.try_recv().is_ok());
+        let message = "no ray queries".into();
+        results
+            .send(gpu::GpuResult::TraceFailed { message })
+            .unwrap();
+        display.poll_gpu();
+        display.issue_gpu();
+        assert!(requests.try_recv().is_err());
+    }
+    let errors = updates
+        .try_iter()
+        .filter(|update| matches!(update, Update::PreviewUnavailable(Some(text)) if text == "Path Trace: no ray queries"));
+    assert_eq!(errors.count(), 1);
+}
+
 #[test]
 fn issue_gpu_renders_when_dirty_and_ready() {
     let (_temp, host, _project) = native_project("WorldBegin\nShape \"sphere\"\n");
@@ -4100,6 +4325,7 @@ fn issue_gpu_renders_when_dirty_and_ready() {
             key: "k".into(),
             frame: tiny_frame(),
             camera: ViewerCamera::frame(None, 16. / 9.),
+            samples: None,
         })
         .unwrap();
     display.poll_gpu();
@@ -4559,11 +4785,19 @@ fn test_display(core: app_core::CoreHandle, tx: mpsc::Sender<Update>) -> Display
         synced_camera: None,
         synced_mode: None,
         view_watch_due: None,
-        mode: PreviewMode::Solid,
+        mode: DisplayMode::Solid,
         preview_clipping: PreviewClipping::Auto,
         size: [1280, 720],
         dirty: false,
         frame_id: 0u64,
+        first_frame_id: 0,
+        refining: false,
+        trace_samples: None,
+        trace_published: None,
+        painted_frame: Default::default(),
+        trace_error: None,
+        normal_maps_due: false,
+        logged_trace_notes: Vec::new(),
         pick_frames: BTreeMap::new(),
         last_state: Value::Null,
         last_jobs: Value::Null,
@@ -4666,6 +4900,32 @@ fn every_preview_render_uses_clipping_for_its_current_eye() {
         camera.near,
         camera.far
     );
+}
+
+/// A path trace gathers samples for a while; a moved camera must not wait.
+#[test]
+fn a_new_view_hurries_the_render_under_way() {
+    let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
+    let (mut display, _updates, _results, requests) = display_with_gpu_channels(host.handle());
+    let hurry = display.gpu.hurry.clone();
+    display.preview_ready = true;
+    display.project_preview_key = Some("hurry-test".into());
+    display.dirty = true;
+    display.issue_gpu();
+    display.issue_gpu();
+    assert!(!hurry.load(Ordering::Relaxed), "nothing newer waits");
+
+    display.dirty = true;
+    display.issue_gpu();
+    assert!(hurry.load(Ordering::Relaxed));
+
+    display.render_in_flight = false;
+    display.issue_gpu();
+    assert!(
+        !hurry.load(Ordering::Relaxed),
+        "the new view takes its time"
+    );
+    assert_eq!(requests.try_iter().count(), 2);
 }
 
 /// Manual clipping reaches the render request (and therefore the pick
@@ -5034,6 +5294,7 @@ fn publish_animation_render(animation: &mut AnimationDisplay) {
             key,
             frame: tiny_frame(),
             camera: animation.display.camera,
+            samples: None,
         })
         .unwrap();
     animation.display.poll_gpu();

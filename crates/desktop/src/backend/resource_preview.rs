@@ -42,6 +42,7 @@ impl Display {
             project,
             request_id,
             applied: self.applied_preview_ids,
+            normal_maps: self.mode == DisplayMode::PathTrace,
         }) else {
             return false;
         };
@@ -271,7 +272,7 @@ impl Display {
             .then(|| (project_preview_key(reference, scene), reference))
     }
 
-    fn request_latest_preview(&mut self) {
+    pub(super) fn request_latest_preview(&mut self) {
         if let Some((key, reference)) = self.current_preview_reference()
             && !self.start_preview_update(&key, &reference.clone())
         {

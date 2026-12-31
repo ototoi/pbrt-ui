@@ -7,15 +7,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderSettings {
-    /// Optional final-render sample count. None uses the scene Sampler.
+    /// Optional final-render sample count. None uses the scene Sampler, or
+    /// `DEFAULT_CAPTURE_SAMPLES` with Path Trace; Lit takes none.
     pub samples_per_pixel: Option<u32>,
     /// None: the renderer decides (all cores).
     pub threads: Option<u32>,
     /// Use the renderer's GPU backend for final renders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu: bool,
-    /// Which renderer Render Scene / Render View use: pbrt-r4, or Lit (the
-    /// GPU preview, at the Film resolution through the capture path).
+    /// Which renderer Render Scene, Render View and sequences use: pbrt-r4,
+    /// or a GPU preview (Lit, Path Trace) at the Film resolution.
     #[serde(default, skip_serializing_if = "Renderer::is_pbrt")]
     pub renderer: Renderer,
     /// Lit renders and sequences draw at this many times the Film size per
@@ -32,8 +33,17 @@ pub enum Renderer {
     #[default]
     Pbrt,
     Lit,
+    PathTrace,
 }
 impl Renderer {
+    /// The display mode a preview renderer draws in; None for pbrt-r4.
+    pub fn preview_mode(self) -> Option<crate::view::DisplayMode> {
+        match self {
+            Renderer::Pbrt => None,
+            Renderer::Lit => Some(crate::view::DisplayMode::Lit),
+            Renderer::PathTrace => Some(crate::view::DisplayMode::PathTrace),
+        }
+    }
     fn is_pbrt(&self) -> bool {
         *self == Renderer::Pbrt
     }
@@ -138,6 +148,13 @@ pub struct CaptureSpec {
     /// Draw at this many times `size` per axis and average down to `size`.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub supersample: u32,
+    /// Paths per pixel of a `path_trace` capture; None takes
+    /// `DEFAULT_CAPTURE_SAMPLES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
+    /// Remove the noise of a `path_trace` capture; None does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise: Option<bool>,
 }
 fn one() -> u32 {
     1
@@ -147,6 +164,8 @@ fn is_one(value: &u32) -> bool {
 }
 /// Largest supersampling factor a capture accepts.
 pub const MAX_SUPERSAMPLE: u32 = 4;
+pub const DEFAULT_CAPTURE_SAMPLES: u32 = 64;
+pub const MAX_CAPTURE_SAMPLES: u32 = 65_536;
 
 #[cfg(test)]
 mod tests {
@@ -185,6 +204,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(serde_json::to_value(lit).unwrap()["renderer"], "lit");
+        assert_eq!(
+            serde_json::to_value(Renderer::PathTrace).unwrap(),
+            "path_trace"
+        );
     }
 
     #[test]

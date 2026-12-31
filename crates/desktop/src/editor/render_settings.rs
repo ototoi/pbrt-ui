@@ -3,7 +3,7 @@ use super::Session;
 use crate::backend::Command;
 use gpui_kit::{
     component::{
-        Sizable,
+        Disableable, Sizable,
         input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction},
     },
     *,
@@ -14,23 +14,26 @@ use protocol::{
 };
 use std::time::Duration;
 
-pub(super) fn flipped_gpu_settings(
-    state: &serde_json::Value,
-) -> Option<(RenderSettings, Revision)> {
-    let mut settings = serde_json::from_value::<RenderSettings>(state["settings"].clone()).ok()?;
-    let revision = serde_json::from_value::<Revision>(state["settings_revision"].clone()).ok()?;
-    settings.gpu = !settings.gpu;
-    Some((settings, revision))
+/// The renderer and whether pbrt-r4 uses the GPU, as in `menu::RENDERERS`.
+pub(super) fn chosen_renderer(state: &serde_json::Value) -> (Renderer, bool) {
+    let settings = &state["settings"];
+    let renderer = serde_json::from_value(settings["renderer"].clone()).unwrap_or_default();
+    (
+        renderer,
+        renderer == Renderer::Pbrt && settings["gpu"] == true,
+    )
 }
 
+/// The settings with another choice, or `None` when it is the present one.
 pub(super) fn renderer_settings(
     state: &serde_json::Value,
-    renderer: Renderer,
+    (renderer, gpu): (Renderer, bool),
 ) -> Option<(RenderSettings, Revision)> {
     let mut settings = serde_json::from_value::<RenderSettings>(state["settings"].clone()).ok()?;
     let revision = serde_json::from_value::<Revision>(state["settings_revision"].clone()).ok()?;
-    (settings.renderer != renderer).then(|| {
+    (chosen_renderer(state) != (renderer, gpu)).then(|| {
         settings.renderer = renderer;
+        settings.gpu = gpu;
         (settings, revision)
     })
 }
@@ -65,6 +68,13 @@ fn fields(settings: &RenderSettings) -> [String; FIELDS] {
 }
 /// Supersample draws Lit renders k times larger and averages down; blank is 1.
 const BLANK: [&str; FIELDS] = ["auto", "scene", "1"];
+/// What blank Samples means to the renderer.
+fn samples_blank(renderer: Renderer) -> String {
+    match renderer {
+        Renderer::PathTrace => protocol::jobs::DEFAULT_CAPTURE_SAMPLES.to_string(),
+        _ => BLANK[1].into(),
+    }
+}
 fn parse(values: &[String; FIELDS], kept: &RenderSettings) -> Result<RenderSettings, String> {
     let number = |i: usize, label: &str| {
         values[i]
@@ -114,6 +124,15 @@ fn stepped_setting(text: &str, action: StepAction, size: u32) -> String {
         (Some(n), StepAction::Increment) => n.saturating_add(size).to_string(),
         (Some(1), StepAction::Decrement) => String::new(),
         (Some(n), StepAction::Decrement) => n.saturating_sub(size).max(1).to_string(),
+    }
+}
+
+/// Whether the renderer uses the Threads, Samples or Supersample field.
+fn field_applies(field: usize, renderer: Renderer) -> bool {
+    match field {
+        0 => renderer == Renderer::Pbrt,
+        1 => renderer != Renderer::Lit,
+        _ => renderer == Renderer::Lit,
     }
 }
 
@@ -189,7 +208,10 @@ impl SettingsForm {
         let inputs = std::array::from_fn(|i| {
             cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(BLANK[i])
+                    .placeholder(match i {
+                        1 => samples_blank(settings.renderer),
+                        _ => BLANK[i].into(),
+                    })
                     .default_value(baseline[i].clone())
             })
         });
@@ -253,6 +275,9 @@ impl SettingsForm {
         };
         let incoming = fields(&settings);
         self.kept = settings.clone();
+        self.inputs[1].update(cx, |input, cx| {
+            input.set_placeholder(samples_blank(settings.renderer), window, cx)
+        });
         // With no Reload control, a change from elsewhere (CLI, agent)
         // replaces what is typed here instead of blocking it.
         let own = self.pending.as_ref() == Some(&incoming);
@@ -398,7 +423,11 @@ impl Render for SettingsForm {
                         },
                     ))
                     .child(label)
-                    .child(NumberInput::new(&self.inputs[i]).small()),
+                    .child(
+                        NumberInput::new(&self.inputs[i])
+                            .small()
+                            .disabled(!field_applies(i, self.kept.renderer)),
+                    ),
             );
         }
         row.child(self.message.clone())
@@ -407,8 +436,9 @@ impl Render for SettingsForm {
 #[cfg(test)]
 mod tests {
     use super::{
-        RenderSettings, Renderer, SettingsCommit, StepAction, flipped_gpu_settings, parse,
-        settings_commit, stepped_setting, supersample_step, without_invalid_drafts,
+        RenderSettings, Renderer, SettingsCommit, StepAction, chosen_renderer, field_applies,
+        parse, renderer_settings, settings_commit, stepped_setting, supersample_step,
+        without_invalid_drafts,
     };
     #[test]
     fn leaving_a_field_drops_only_invalid_drafts() {
@@ -499,6 +529,14 @@ mod tests {
         assert_eq!(parsed.renderer, Renderer::Lit);
     }
     #[test]
+    fn each_renderer_offers_the_fields_it_uses() {
+        let fields = |renderer| [0, 1, 2].map(|field| field_applies(field, renderer));
+        assert_eq!(fields(Renderer::Pbrt), [true, true, false]);
+        assert_eq!(fields(Renderer::Lit), [false, false, true]);
+        assert_eq!(fields(Renderer::PathTrace), [false, true, false]);
+    }
+
+    #[test]
     fn supersample_is_blank_or_one_to_four() {
         let defaults = RenderSettings::default();
         let parsed = parse(&["".into(), "".into(), "2".into()], &defaults).unwrap();
@@ -518,18 +556,23 @@ mod tests {
         }
     }
     #[test]
-    fn gpu_toggle_preserves_other_settings() {
-        let (settings, revision) = flipped_gpu_settings(&serde_json::json!({
+    fn choosing_a_renderer_preserves_other_settings() {
+        let state = serde_json::json!({
             "settings": {"threads": 6, "samples_per_pixel": 32, "gpu": false},
             "settings_revision": "7"
-        }))
-        .unwrap();
-        assert!(settings.gpu);
-        assert_eq!(
-            (settings.threads, settings.samples_per_pixel),
-            (Some(6), Some(32))
-        );
-        assert_eq!(revision.0, "7");
+        });
+        assert_eq!(chosen_renderer(&state), (Renderer::Pbrt, false));
+        assert!(renderer_settings(&state, (Renderer::Pbrt, false)).is_none());
+        for choice in [(Renderer::Pbrt, true), (Renderer::PathTrace, false)] {
+            let (settings, revision) = renderer_settings(&state, choice).unwrap();
+            assert_eq!(
+                (settings.threads, settings.samples_per_pixel),
+                (Some(6), Some(32))
+            );
+            assert_eq!(revision.0, "7");
+            let state = serde_json::json!({"settings": settings});
+            assert_eq!(chosen_renderer(&state), choice);
+        }
     }
     #[test]
     fn enter_and_blur_share_commit_behavior() {

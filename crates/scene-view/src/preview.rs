@@ -277,7 +277,7 @@ impl ViewerCamera {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreviewFrame {
     pub width: u32,
     pub height: u32,
@@ -695,6 +695,7 @@ mod tests {
             frame_aspect_ratio: None,
             film_resolution: None,
             film_exposure: None,
+            lens_radius: 0.,
         });
         let scene = ViewerCamera::from_manifest(&manifest, aspect);
         let protocol_scene =

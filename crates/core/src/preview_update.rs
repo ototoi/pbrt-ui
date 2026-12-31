@@ -237,6 +237,9 @@ pub struct PreviewUpdateRequest {
     pub project: protocol::project::ProjectRef,
     pub request_id: u64,
     pub applied: AppliedIds,
+    /// Also carry the materials' normal maps, which only the path tracer
+    /// shows.
+    pub normal_maps: bool,
 }
 
 pub(crate) struct PreparedPreview {
@@ -251,6 +254,8 @@ pub(crate) struct PreparedPreview {
 pub(crate) struct CapturePreviewBase {
     pub reference: protocol::project::ProjectRef,
     pub snapshot: project::ProjectSnapshot,
+    /// Whether `capture` carries the normal maps.
+    pub normal_maps: bool,
     pub capture: PreparedCapture,
 }
 
@@ -432,6 +437,7 @@ impl CoreState {
         if let Some(prepared) = self.projects.prepared_preview.as_ref()
             && prepared.reference == reference
             && std::ptr::eq(prepared.snapshot.document(), active.session.document())
+            && prepared.base.has_normal_maps(request.normal_maps)
         {
             let update = self.preview_update_from_resources(&request, prepared);
             let _ = reply.send(Ok(update));
@@ -453,6 +459,7 @@ impl CoreState {
             }
         };
         let store_id = active.store_id;
+        let normal_maps = request.normal_maps;
         let stored_blobs = self
             .projects
             .prepared_preview
@@ -501,13 +508,17 @@ impl CoreState {
                         snapshot,
                         geometry_cache,
                         stored_blobs,
-                        shown: self.projects.prepared_preview.as_ref().map(|prepared| {
-                            crate::preview_patch::Shown {
+                        normal_maps,
+                        shown: self
+                            .projects
+                            .prepared_preview
+                            .as_ref()
+                            .filter(|prepared| prepared.base.has_normal_maps(normal_maps))
+                            .map(|prepared| crate::preview_patch::Shown {
                                 snapshot: prepared.snapshot.clone(),
                                 resources: prepared.resources.clone(),
                                 base: prepared.base.clone(),
-                            }
-                        }),
+                            }),
                     },
                 },
             ));
@@ -541,7 +552,9 @@ impl CoreState {
         let same_geometry = prior.is_some_and(|p| {
             p.base.structure_key == structure_key && p.base.mesh_keys == mesh_keys
         });
-        let same_appearance = prior.is_some_and(|p| p.base.appearance_key == appearance_key);
+        let same_appearance = prior.is_some_and(|p| {
+            p.base.appearance_key == appearance_key && p.base.has_normal_maps(request.normal_maps)
+        });
         self.projects.preview_resource_generation += 1;
         let generation = self.projects.preview_resource_generation;
         let base = prior
@@ -604,6 +617,7 @@ impl CoreState {
                 mesh_keys,
                 appearance_key,
                 structure_key,
+                normal_maps: request.normal_maps,
                 diagnostics: preview.diagnostics,
                 deforms: !skins.is_empty() || !base_world.is_empty(),
                 placements: Default::default(),
@@ -746,6 +760,7 @@ impl CoreState {
         &self,
         reference: &protocol::project::ProjectRef,
         snapshot: &project::ProjectSnapshot,
+        normal_maps: bool,
     ) -> Option<PreparedCapture> {
         let matches = |other: &project::ProjectSnapshot| {
             other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
@@ -753,15 +768,17 @@ impl CoreState {
         self.projects
             .prepared_preview
             .as_ref()
-            .filter(|p| p.reference == *reference && matches(&p.snapshot))
+            .filter(|p| !normal_maps && p.reference == *reference && matches(&p.snapshot))
             .map(|p| PreparedCapture {
                 resources: p.resources.clone(),
                 skinning: p.skinning.clone(),
             })
             .or_else(|| {
                 let base = self.projects.capture_base.as_ref()?;
-                (base.reference == *reference && matches(&base.snapshot))
-                    .then(|| base.capture.clone())
+                (base.normal_maps == normal_maps
+                    && base.reference == *reference
+                    && matches(&base.snapshot))
+                .then(|| base.capture.clone())
             })
     }
 }

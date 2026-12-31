@@ -3258,6 +3258,7 @@ mod tests {
                 min: [0.; 3],
                 max: [1.; 3],
             },
+            declares_normals: false,
         });
         let mut draw = DrawRecord {
             mesh_id: 0,
@@ -3343,6 +3344,7 @@ mod tests {
                 min: [0.; 3],
                 max: [1.; 3],
             },
+            declares_normals: false,
         });
         let draw = DrawRecord {
             mesh_id: 0,

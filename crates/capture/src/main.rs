@@ -1,13 +1,16 @@
 use protocol::geometry::GeometryManifest;
+use scene_trace::TraceRenderer;
 use scene_view::{
-    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, capture_server,
-    render_preview_at_time_with_options,
+    LitDebug, PreviewMode, PreviewRenderer, ViewerCamera, render_preview_at_time_with_options,
 };
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
+
+mod capture_server;
+mod path_trace;
 
 fn main() {
     if let Err(error) = run() {
@@ -16,33 +19,102 @@ fn main() {
     }
 }
 
+/// The one renderer the server keeps. A capture in the other kind of mode
+/// replaces it, so the GPU never holds the scene twice.
+enum Renderer {
+    Raster(Box<PreviewRenderer>),
+    Trace(Box<TraceRenderer>),
+}
+
 /// Resident mode: one device/renderer serves NDJSON requests on stdin/stdout,
 /// reusing the GPU scene while the geometry key is unchanged.
 fn server() -> Result<(), Box<dyn std::error::Error>> {
-    let mut renderer = PreviewRenderer::new()?;
+    let mut renderer = None;
+    // What the path tracer holds.
+    let mut traced: Option<GeometryManifest> = None;
     let stdin = std::io::stdin().lock();
     let stdout = std::io::stdout();
     capture_server::serve(
         stdin,
         stdout,
         Box::new(move |request, geometry| {
-            if let Some(geometry) = geometry {
-                let editions = mesh_editions(&geometry.manifest, &geometry.blobs)?;
-                renderer.update_scene(&geometry.manifest, &geometry.blobs, &editions)?;
+            let spec = &request.spec;
+            let trace = capture_server::path_trace(spec);
+            if matches!(renderer, Some(Renderer::Trace(_))) != trace {
+                renderer = None;
+                traced = None;
             }
-            let camera = camera_of(request);
-            let frame = renderer.render_with_options(
-                camera,
-                request.spec.size[0],
-                request.spec.size[1],
-                mode_of(request),
-                request.spec.time,
-                debug_of(&request.spec)?,
-            )?;
-            Ok((frame, renderer.lit_notes().to_vec()))
+            let renderer = match &mut renderer {
+                Some(renderer) => renderer,
+                none if trace => none.insert(Renderer::Trace(Box::new(TraceRenderer::new()?))),
+                none => none.insert(Renderer::Raster(Box::new(PreviewRenderer::new()?))),
+            };
+            match renderer {
+                Renderer::Raster(renderer) => {
+                    if let Some(geometry) = geometry {
+                        let editions = mesh_editions(&geometry.manifest, &geometry.blobs)?;
+                        renderer.update_scene(&geometry.manifest, &geometry.blobs, &editions)?;
+                    }
+                    let frame = renderer.render_with_options(
+                        camera_of(request),
+                        spec.size[0],
+                        spec.size[1],
+                        mode_of(spec)?,
+                        spec.time,
+                        debug_of(spec)?,
+                    )?;
+                    Ok((frame, json!(renderer.lit_notes())))
+                }
+                Renderer::Trace(renderer) => {
+                    if let Some(capture_server::Geometry { manifest, blobs }) = geometry {
+                        let before = traced.take();
+                        let moved = before.is_some_and(|before| only_moved(&before, manifest))
+                            && renderer.update_placements(&manifest.draws, &manifest.lights)?;
+                        if !moved {
+                            renderer.set_scene(manifest, blobs)?;
+                        }
+                        traced = Some(manifest.clone());
+                    }
+                    let Some(prefix) = &request.progress else {
+                        return path_trace::draw(renderer, spec, None);
+                    };
+                    let total = spec.samples;
+                    let mut count = 0;
+                    // The capture is worth more than its progress.
+                    let mut report = |done, frame: &scene_view::PreviewFrame| {
+                        let image = format!("{prefix}{count:03}.png");
+                        if capture_server::save_png(Path::new(&image), frame).is_ok() {
+                            count += 1;
+                            let progress = json!({"done": done, "total": total, "image": image});
+                            println!("{}", json!({ "progress": progress }));
+                        }
+                    };
+                    path_trace::draw(renderer, spec, Some(&mut report))
+                }
+            }
         }),
     )
     .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+}
+
+/// Whether the path tracer has to read nothing of `after` but where its shapes
+/// are; it checks those itself. It takes the view from the request.
+fn only_moved(before: &GeometryManifest, after: &GeometryManifest) -> bool {
+    let rest = |manifest: &GeometryManifest| {
+        let mut rest = GeometryManifest {
+            draws: Vec::new(),
+            bounds: None,
+            animation_seconds: 0.,
+            ..manifest.clone()
+        };
+        if let Some(camera) = &mut rest.camera {
+            camera.camera_from_world = [0.; 16];
+            camera.look_at = None;
+            camera.fov_degrees = None;
+        }
+        rest
+    };
+    rest(before) == rest(after)
 }
 
 fn debug_of(spec: &protocol::jobs::CaptureSpec) -> Result<LitDebug, String> {
@@ -54,12 +126,14 @@ fn debug_of(spec: &protocol::jobs::CaptureSpec) -> Result<LitDebug, String> {
     }
 }
 
-fn mode_of(request: &capture_server::CaptureRequest) -> PreviewMode {
-    match request.spec.mode {
-        protocol::view::DisplayMode::Solid => PreviewMode::Solid,
-        protocol::view::DisplayMode::Normal => PreviewMode::Normal,
-        protocol::view::DisplayMode::Wireframe => PreviewMode::Wireframe,
-        protocol::view::DisplayMode::Lit => PreviewMode::Lit,
+fn mode_of(spec: &protocol::jobs::CaptureSpec) -> Result<PreviewMode, String> {
+    match spec.mode {
+        protocol::view::DisplayMode::Solid => Ok(PreviewMode::Solid),
+        protocol::view::DisplayMode::Normal => Ok(PreviewMode::Normal),
+        protocol::view::DisplayMode::Wireframe => Ok(PreviewMode::Wireframe),
+        protocol::view::DisplayMode::Lit => Ok(PreviewMode::Lit),
+        // The server draws it; a single run could not report its notes.
+        protocol::view::DisplayMode::PathTrace => Err("path_trace needs --server".into()),
     }
 }
 
@@ -198,12 +272,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Some(spec) = &spec {
         [width, height] = spec.size;
-        mode = match spec.mode {
-            protocol::view::DisplayMode::Solid => PreviewMode::Solid,
-            protocol::view::DisplayMode::Normal => PreviewMode::Normal,
-            protocol::view::DisplayMode::Wireframe => PreviewMode::Wireframe,
-            protocol::view::DisplayMode::Lit => PreviewMode::Lit,
-        };
+        mode = mode_of(spec)?;
         if debug == LitDebug::Off {
             debug = debug_of(spec)?;
         }
@@ -259,7 +328,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         || manifest.supported_times[manifest.supported_times.len() / 2],
         |spec| spec.time,
     );
-    let frame = scene_view::capture_server::downsample(
+    let frame = capture_server::downsample(
         render_preview_at_time_with_options(
             &manifest,
             &blobs,
@@ -300,4 +369,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }))?
     );
     Ok(())
+}
+
+#[test]
+fn only_the_places_of_shapes_the_camera_and_the_time_may_differ() {
+    let camera = json!({"kind":"perspective","camera_from_world":vec![0.;16],"shutter":[0.,1.]});
+    let before = GeometryManifest {
+        camera: Some(serde_json::from_value(camera).unwrap()),
+        ..Default::default()
+    };
+    let changed = |change: &dyn Fn(&mut GeometryManifest)| {
+        let mut after = before.clone();
+        change(&mut after);
+        only_moved(&before, &after)
+    };
+    assert!(changed(&|_| ()));
+    assert!(changed(&|after| {
+        after.animation_seconds = 1.;
+        let camera = after.camera.as_mut().unwrap();
+        camera.camera_from_world[3] = 2.;
+        camera.fov_degrees = Some(20.);
+    }));
+    assert!(!changed(&|after| after
+        .camera
+        .as_mut()
+        .unwrap()
+        .lens_radius = 1.));
+    assert!(!changed(&|after| after
+        .color_spaces
+        .push("aces2065-1".into())));
+    let file = protocol::package::PackageFile {
+        size: 1,
+        sha256: "new".into(),
+    };
+    let add = |after: &mut GeometryManifest| {
+        after
+            .blobs
+            .insert("texture/spectrum/a".into(), file.clone());
+    };
+    assert!(!changed(&add));
 }

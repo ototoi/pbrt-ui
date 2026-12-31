@@ -20,6 +20,17 @@ fn preview_is_current(
 }
 
 impl Display {
+    /// What the frame the user clicked shows, if the project is still that one.
+    fn pick_frame(&self, requested: u64, state: Result<Value, String>) -> Option<&PreviewFrame> {
+        let current = preview_is_current(
+            self.preview_ready,
+            self.project_preview_key.as_deref(),
+            state,
+        );
+        let kept = self.pick_frames.range(..=requested).next_back();
+        kept.filter(|_| current).map(|(_, frame)| frame)
+    }
+
     pub(super) fn handle_commands(&mut self, commands: impl IntoIterator<Item = Command>) {
         for command in commands {
             let render_request = matches!(&command, Command::Render(_));
@@ -80,10 +91,12 @@ impl Display {
                 Command::Export(id,path)=>request(&self.core,Method::ArtifactExport,json!({"artifact_id":id,"absolute_path":path.to_str().ok_or("non UTF-8 export path").unwrap_or(""),"overwrite":false})).map(|_|()),
                 Command::Stop=>{self.stopping=true;return;},
                 Command::Mode(value) => {
-                    self.mode = value;
-                    self.dirty = true;
+                    self.set_mode(value);
                     self.view_due = Some(Instant::now() + Duration::from_millis(300));
-                    let _ = self.tx.send(Update::Mode(value));
+                    Ok(())
+                }
+                Command::Denoise(on) => {
+                    self.set_denoise(on);
                     Ok(())
                 }
                 Command::Overlays(visible) => {
@@ -114,8 +127,7 @@ impl Display {
                 Command::Orbit(x,y) => if self.project_geometry.is_some() { self.camera.orbit(x,y).map(|()|{self.dirty=true;self.arm_ipr_submit();}) } else { Ok(()) },
                 Command::RetargetAt { frame_id: requested, xy } => {
                     let current = request(&self.core, Method::ProjectGetState, json!({}));
-                    if preview_is_current(self.preview_ready, self.project_preview_key.as_deref(), current)
-                        && let Some(frame) = self.pick_frames.get(&requested)
+                    if let Some(frame) = self.pick_frame(requested, current)
                     {
                         if let Ok(pick) = frame.pick_at(xy) {
                             if let Some(node) = self.project_pick_nodes.get(&pick) {
@@ -216,8 +228,7 @@ impl Display {
                 },
                 Command::Pick { frame_id: requested, xy }=>{
                     let current = request(&self.core,Method::ProjectGetState,json!({}));
-                    if preview_is_current(self.preview_ready, self.project_preview_key.as_deref(), current)
-                        && let Some(frame) = self.pick_frames.get(&requested)
+                    if let Some(frame) = self.pick_frame(requested, current)
                     {
                             match frame.pick_at(xy) {
                                 Ok(pick) => {

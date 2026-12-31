@@ -9,18 +9,19 @@ use super::document::{
 use super::gltf_import::{dropped_source, is_gltf_import_path};
 use super::menu::{
     self, AddSceneToProject, AlignCameraToView, AlignViewToSceneCamera, AlignViewToSelected,
-    AnimationLayout, CancelRender, CloseDocument, CloseScene, ConfirmDeleteHierarchyNode,
-    ContentsDelete, ContentsDropGltf, ContentsImportGltf, ContentsImportResource, ContentsMove,
-    ContentsNewFolder, ContentsNewTimeline, ContentsOpen, ContentsRename, CopyBuiltinMeshAsset,
-    CreateDefinitionPreset, CreatePreset, CreateResource, DeleteNode, Deselect, DuplicateNode,
-    DuplicateScene, ExportPbrt, FollowCameraNode, FollowSelectedCamera, LitMode,
-    MakeObjectDefinition, MenuState, NewProject, NewScene, NormalMode, OpenArrayEditor,
-    OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent, OpenRenderSettings, OpenSceneId,
-    OpenTimeline, PreviewClippingDialog, QuitApp, RedoEdit, ReloadSource, RenderCurrentView,
-    RenderLayout, RenderSceneCamera, RenderSequenceExr, RenderSequencePng, ResetPanelLayout,
-    RevealDefinition, RevealItem, RevealNode, SaveProject, SaveProjectAs, ShowAbout,
-    ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode, ToggleGpu, TogglePanel, UndoEdit,
-    UnpackObjectInstance, UnsavedCancel, UnsavedDiscard, UnsavedSave, WireframeMode,
+    AnimationLayout, CancelRender, ChooseRenderer, CloseDocument, CloseScene,
+    ConfirmDeleteHierarchyNode, ContentsDelete, ContentsDropGltf, ContentsImportGltf,
+    ContentsImportResource, ContentsMove, ContentsNewFolder, ContentsNewTimeline, ContentsOpen,
+    ContentsRename, CopyBuiltinMeshAsset, CreateDefinitionPreset, CreatePreset, CreateResource,
+    DeleteNode, Deselect, DuplicateNode, DuplicateScene, ExportPbrt, FollowCameraNode,
+    FollowSelectedCamera, LitMode, MakeObjectDefinition, MenuState, NewProject, NewScene,
+    NormalMode, OpenArrayEditor, OpenInEditor, OpenPbrtScene, OpenProject, OpenRecent,
+    OpenRenderSettings, OpenSceneId, OpenTimeline, PathTraceMode, PreviewClippingDialog, QuitApp,
+    RedoEdit, ReloadSource, RenderCurrentView, RenderLayout, RenderSceneCamera, RenderSequenceExr,
+    RenderSequencePng, ResetPanelLayout, RevealDefinition, RevealItem, RevealNode, SaveProject,
+    SaveProjectAs, ShowAbout, ShowControlEndpoint, ShowInspector, ShowShortcuts, SolidMode,
+    ToggleDenoise, TogglePanel, UndoEdit, UnpackObjectInstance, UnsavedCancel, UnsavedDiscard,
+    UnsavedSave, WireframeMode,
 };
 use super::prompt;
 use super::status;
@@ -39,7 +40,7 @@ use gpui_kit::component::{Sizable, WindowExt as _, button::Button, spinner::Spin
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use protocol::Method;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::{sync::Arc, time::Duration};
@@ -293,7 +294,7 @@ impl Workspace {
                 false,
                 false,
                 &serde_json::json!({"jobs": []}),
-                PreviewMode::Solid,
+                DisplayMode::Solid,
             ),
             pending: None,
             last_attempt: None,
@@ -789,7 +790,7 @@ impl Workspace {
 
     /// Rebuild the menus when anything they show changed.
     fn refresh_menu(&mut self, cx: &mut Context<Self>) {
-        let (mut state, timeline_selected, lit_renderer) = {
+        let (mut state, timeline_selected, renderer, path_trace, denoise) = {
             let session = self.session.read(cx);
             (
                 MenuState::from_parts(
@@ -802,11 +803,15 @@ impl Workspace {
                     session.preview_mode,
                 ),
                 session.animation_timeline_id.is_some(),
-                session.settings["settings"]["renderer"] == "lit",
+                super::render_settings::chosen_renderer(&session.settings),
+                session.path_trace_unavailable.is_none(),
+                session.denoise,
             )
         };
         state.animation_timeline_selected = timeline_selected;
-        state.lit_renderer = lit_renderer;
+        (state.renderer, state.gpu) = renderer;
+        state.path_trace = path_trace;
+        state.denoise = denoise;
         state.panels = PanelKind::ALL
             .iter()
             .map(|kind| menu::WindowMenuItem {
@@ -1669,11 +1674,12 @@ impl Workspace {
             (fps, duration)
         };
         let frame_count = prompt::sequence_frame_count(duration, fps);
-        let title = if format == "png" {
-            "Render Sequence (PNG)"
-        } else {
-            "Render Sequence (EXR)"
-        };
+        let renderer = super::render_settings::chosen_renderer(&self.session.read(cx).settings);
+        let title = format!(
+            "Render Sequence ({}) with {}",
+            format.to_uppercase(),
+            super::menu::renderer_label(renderer)
+        );
         let session = self.session.clone();
         prompt::sequence_render(window, cx, title, frame_count, move |options, _, cx| {
             session.update(cx, |session, cx| {
@@ -1777,16 +1783,22 @@ impl Workspace {
         }
     }
 
-    fn set_mode(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
+    fn set_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| {
             session.preview_mode = mode;
             session.send(Command::Mode(mode), cx);
         });
     }
 
-    fn toggle_gpu(&mut self, cx: &mut Context<Self>) {
+    fn choose_renderer(
+        &mut self,
+        choice: (protocol::jobs::Renderer, bool),
+        cx: &mut Context<Self>,
+    ) {
         let state = self.session.read(cx).settings.clone();
-        if let Some((settings, revision)) = super::render_settings::flipped_gpu_settings(&state) {
+        if let Some((settings, revision)) =
+            super::render_settings::renderer_settings(&state, choice)
+        {
             self.session.update(cx, |session, cx| {
                 session.send(Command::Settings(settings, revision), cx)
             });
@@ -1970,6 +1982,7 @@ impl Workspace {
                     document.project(),
                     session.import_warnings,
                     session.preview_mode,
+                    session.trace_samples,
                 ),
                 session.import_warnings,
             )
@@ -2087,15 +2100,24 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &RedoEdit, _, cx| this.redo(cx)))
             .on_action(
-                cx.listener(|this, _: &SolidMode, _, cx| this.set_mode(PreviewMode::Solid, cx)),
+                cx.listener(|this, _: &SolidMode, _, cx| this.set_mode(DisplayMode::Solid, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &NormalMode, _, cx| this.set_mode(PreviewMode::Normal, cx)),
+                cx.listener(|this, _: &NormalMode, _, cx| this.set_mode(DisplayMode::Normal, cx)),
             )
             .on_action(cx.listener(|this, _: &WireframeMode, _, cx| {
-                this.set_mode(PreviewMode::Wireframe, cx)
+                this.set_mode(DisplayMode::Wireframe, cx)
             }))
-            .on_action(cx.listener(|this, _: &LitMode, _, cx| this.set_mode(PreviewMode::Lit, cx)))
+            .on_action(cx.listener(|this, _: &LitMode, _, cx| this.set_mode(DisplayMode::Lit, cx)))
+            .on_action(cx.listener(|this, _: &PathTraceMode, _, cx| {
+                this.set_mode(DisplayMode::PathTrace, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDenoise, _, cx| {
+                this.session.update(cx, |session, cx| {
+                    session.denoise = !session.denoise;
+                    session.send(Command::Denoise(session.denoise), cx);
+                })
+            }))
             .on_action(cx.listener(|this, _: &FrameSelected, _, cx| {
                 if this.session.read(cx).project.active_scene.is_none() {
                     return;
@@ -2216,7 +2238,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RenderSequencePng, window, cx| {
                 this.render_sequence_picker("png", window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleGpu, _, cx| this.toggle_gpu(cx)))
+            .on_action(cx.listener(|this, action: &ChooseRenderer, _, cx| {
+                this.choose_renderer((action.renderer, action.gpu), cx)
+            }))
             .on_action(cx.listener(|this, _: &CancelRender, _, cx| {
                 this.session
                     .update(cx, |s, cx| s.send(Command::CancelRender, cx));

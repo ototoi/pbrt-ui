@@ -34,6 +34,8 @@ pub enum DisplayMode {
     /// Approximate lit preview: Lambert shading from the scene's light
     /// records plus emissive area lights.
     Lit,
+    /// The ray query path tracer; needs a GPU that supports it.
+    PathTrace,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,6 +290,7 @@ mod tests {
                 shutter: [0., 1.],
                 film_resolution,
                 film_exposure: None,
+                lens_radius: 0.,
             }),
             ..GeometryManifest::new()
         }

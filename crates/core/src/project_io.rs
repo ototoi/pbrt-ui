@@ -530,6 +530,7 @@ fn execute(
             snapshot,
             geometry_cache,
             stored_blobs,
+            normal_maps,
             shown,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
@@ -582,8 +583,12 @@ fn execute(
                 }
             }
             let started = Instant::now();
-            let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
-                .map_err(interchange_error)?;
+            let program = if normal_maps {
+                pbrt_io::traced_program_from_project(&snapshot, store, &assets, cancelled)
+            } else {
+                pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
+            }
+            .map_err(interchange_error)?;
             preview_timing::record("update_program", started, job_id);
             let started = Instant::now();
             let origins = program.origins.clone();
@@ -591,6 +596,7 @@ fn execute(
                 asset_sha256,
                 stored_blobs,
                 unshared: unshared_entities(snapshot.document()),
+                normal_maps,
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {

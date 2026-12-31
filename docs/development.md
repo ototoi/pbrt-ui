@@ -17,7 +17,9 @@ This repository is one Cargo workspace (`Cargo.toml`):
 | `crates/pbrt-io/` | PBRT import and export against the project model ([README](../crates/pbrt-io/README.md)) |
 | `crates/core/` | The host state machine and runtime (`pbrt-ui-host`): previews, jobs and the socket server |
 | `crates/scene-parse/` | PBRT parsing, the preview manifest, tone mapping and HDR decoding |
-| `crates/scene-view/` | The wgpu viewport and Lit preview (`pbrt-ui-capture`). The WGSL shaders are in `src/preview/` |
+| `crates/scene-view/` | The wgpu viewport and Lit preview. The WGSL shaders are in `src/preview/` |
+| `crates/scene-trace/` | The ray query path tracer behind the Path Trace view and captures |
+| `crates/capture/` | `pbrt-ui-capture`: draws one view of a scene package to a PNG, for the host's captures |
 | `crates/desktop/` | The GPUI desktop app (`pbrt-ui`). `src/editor/` holds the panels, `src/backend/` the display thread and the core bridge |
 | `crates/cli/`, `crates/mcp/` | `pbrt-ui-ctl` and `pbrt-ui-mcp` |
 | `tools/xtask/` | `cargo xtask dist` (packaging) |
@@ -34,7 +36,7 @@ parsing, metadata and preview geometry, and it never overwrites source scenes.
 Install the platform requirements from the [README](../README.md#install), then:
 
 ```sh
-cargo build --locked -p desktop -p core -p cli -p mcp -p scene-view
+cargo build --locked -p desktop -p core -p cli -p mcp -p capture
 cargo run -p desktop -- \
   --renderer-path /absolute/path/to/pbrt-r4 \
   --scene "$PWD/tests/fixtures/render-preview.pbrt"
@@ -57,6 +59,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo test -p scene-view -- --ignored --test-threads=1     # GPU tests, run serially
+cargo test -p scene-trace --lib --test primary --test path --test r4_reference -- --ignored --test-threads=1   # needs Vulkan or Metal ray query
 python3 scripts/generate-control-schema.py --check         # after protocol changes
 ```
 
@@ -89,6 +92,11 @@ Measure project import, preview, export and render timings with
 Pass `--renderer /path/to/pbrt-r4` to select the renderer, `--temp-dir /path/to/scratch` to choose where run folders are created, and use `--self-test` to check the harness.
 
 Measure glTF import and save on a selected disk with `python3 scripts/import-save-benchmark.py --endpoint /path/to/control.sock --project-dir /path/on/the/disk/project --gltf /path/to/model.glb`. Start `pbrt-ui-host --endpoint /path/to/control.sock` first; the project folder must be new or empty, and the script prints the three step timings as JSON. Pass `--ctl` to select a different `pbrt-ui-ctl` binary.
+
+`scene-trace` is compared with pictures that pbrt-r4 rendered. Their scenes, and
+how to render them again, are in `crates/scene-trace/tests/reference/`. The
+spectral data in `crates/scene-trace/assets/` is written by
+`tools/trace-spectra.py`.
 
 ## Packaging
 

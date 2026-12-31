@@ -4,16 +4,19 @@ use super::coordinates::{film_frame, image_coordinates_for_size, image_placement
 use super::navigation::{CameraDrag, camera_drag, pinch_dolly};
 use crate::backend::Command;
 use crate::editor::EditorPanel;
-use crate::editor::menu::{LitMode, NormalMode, PreviewClippingDialog, SolidMode, WireframeMode};
+use crate::editor::menu::{
+    LitMode, NormalMode, PathTraceMode, PreviewClippingDialog, SolidMode, ToggleDenoise,
+    WireframeMode,
+};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
-    Sizable,
+    Disableable as _, Sizable,
     button::{Button, ButtonVariants},
     spinner::Spinner,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use scene_view::PreviewMode;
+use protocol::view::DisplayMode;
 use scene_view::preview::gizmo::{Projector, Tool};
 use scene_view::preview::light_gizmo::LightKind;
 use std::time::Instant;
@@ -32,6 +35,12 @@ fn debug_preview_progress() -> bool {
 /// and stale frame warnings are not progress and stay visible.
 fn preview_progress_visible(debug: bool, has_image: bool, pending: bool) -> bool {
     pending && (debug || !has_image)
+}
+
+/// The path tracer has yet to show its first picture, which can take seconds;
+/// until then the viewport shows the mode before it.
+fn path_trace_loading(mode: DisplayMode, samples: Option<u32>, failed: bool) -> bool {
+    mode == DisplayMode::PathTrace && samples.is_none() && !failed
 }
 
 /// A stale frame is only a failure once no preview update is in flight.
@@ -184,12 +193,19 @@ impl EditorPanel {
                 .into_any_element();
         }
         let image = model.image.clone();
+        model.backend.frame_painted(model.frame_id);
         let updating = model.preview_update.pending();
         let show_progress = preview_progress_visible(
             debug_preview_progress(),
             image.is_some(),
             model.preview_update.show_progress(),
         );
+        let loading = path_trace_loading(
+            model.preview_mode,
+            model.trace_samples,
+            model.preview_error.is_some() || model.path_trace_unavailable.is_some(),
+        );
+        let show_progress = show_progress || loading;
         let stale_frame = model.stale_frame;
         let preview_error = model.preview_error.clone();
         let session_entity = self.session.clone();
@@ -229,32 +245,44 @@ impl EditorPanel {
         // adding reflection shading — a direct-light approximation
         // whose metals stay darker than a render.
         const LIT_TOOLTIP: &str = "Lit: approximate direct lighting, no reflections — metals look darker than in a render";
+        const PATH_TRACE_TOOLTIP: &str = "Path Trace: the scene's light and materials as in a render, getting less noisy over time";
         for (id, icon, label, value) in [
             (
                 "mode-solid",
                 assets::IconName::Box,
                 "Solid",
-                PreviewMode::Solid,
+                DisplayMode::Solid,
             ),
             (
                 "mode-normal",
                 assets::IconName::ScanSearch,
                 "Normal",
-                PreviewMode::Normal,
+                DisplayMode::Normal,
             ),
             (
                 "mode-wire",
                 assets::IconName::Triangle,
                 "Wireframe",
-                PreviewMode::Wireframe,
+                DisplayMode::Wireframe,
             ),
-            ("mode-lit", assets::IconName::Sun, "Lit", PreviewMode::Lit),
+            ("mode-lit", assets::IconName::Sun, "Lit", DisplayMode::Lit),
+            (
+                "mode-path-trace",
+                assets::IconName::Aperture,
+                "Path Trace",
+                DisplayMode::PathTrace,
+            ),
         ] {
+            let unavailable = model
+                .path_trace_unavailable
+                .as_ref()
+                .filter(|_| value == DisplayMode::PathTrace);
             let action: Box<dyn Action> = match value {
-                PreviewMode::Solid => Box::new(SolidMode),
-                PreviewMode::Normal => Box::new(NormalMode),
-                PreviewMode::Wireframe => Box::new(WireframeMode),
-                PreviewMode::Lit => Box::new(LitMode),
+                DisplayMode::Solid => Box::new(SolidMode),
+                DisplayMode::Normal => Box::new(NormalMode),
+                DisplayMode::Wireframe => Box::new(WireframeMode),
+                DisplayMode::Lit => Box::new(LitMode),
+                DisplayMode::PathTrace => Box::new(PathTraceMode),
             };
             toolbar = toolbar.child(
                 Button::new(id)
@@ -263,18 +291,34 @@ impl EditorPanel {
                     // `toggled` is the accessible pressed state. The dark
                     // theme's selected fill matches the toolbar, so the
                     // current mode is painted as a primary button.
-                    // All four are icon-only, like the gizmo tools; the
+                    // All are icon-only, like the gizmo tools; the
                     // hover tooltip names the mode.
                     .when(model.preview_mode == value, |button| button.primary())
                     .toggled(model.preview_mode == value)
-                    .tooltip(if value == PreviewMode::Lit {
-                        LIT_TOOLTIP
-                    } else {
-                        label
+                    .disabled(unavailable.is_some())
+                    .tooltip(match (value, unavailable) {
+                        (_, Some(reason)) => format!("Path Trace is not available: {reason}"),
+                        (DisplayMode::Lit, _) => LIT_TOOLTIP.to_owned(),
+                        (DisplayMode::PathTrace, _) => PATH_TRACE_TOOLTIP.to_owned(),
+                        _ => label.to_owned(),
                     })
                     .accessibility_label(label)
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(action.boxed_clone(), cx);
+                    }),
+            );
+        }
+        if model.preview_mode == DisplayMode::PathTrace {
+            toolbar = toolbar.child(
+                Button::new("denoise")
+                    .icon(assets::IconName::Sparkles)
+                    .small()
+                    .when(model.denoise, |button| button.primary())
+                    .toggled(model.denoise)
+                    .tooltip("Denoise: remove the noise once the view is still, and in playback")
+                    .accessibility_label("Denoise")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleDenoise), cx);
                     }),
             );
         }
@@ -823,6 +867,8 @@ impl EditorPanel {
                                 }
                             } else if preview_failure_visible(stale_frame, updating) {
                                 "Preview update failed · showing last frame".to_owned()
+                            } else if loading {
+                                "Loading Path Trace…".to_owned()
                             } else {
                                 "Updating preview…".to_owned()
                             }),
@@ -1049,9 +1095,10 @@ fn paint_drop_marker(
 mod tests {
     use super::{
         FlyClock, FlyKeys, LightKind, debug_flag_enabled, effective_snap, gizmo_space_face,
-        light_drag_hint, preview_failure_visible, preview_progress_visible,
+        light_drag_hint, path_trace_loading, preview_failure_visible, preview_progress_visible,
     };
     use gpui_kit::assets;
+    use protocol::view::DisplayMode;
     use std::ffi::OsStr;
     use std::time::{Duration, Instant};
 
@@ -1077,6 +1124,10 @@ mod tests {
         assert!(preview_progress_visible(false, false, true));
         assert!(!preview_progress_visible(true, true, false));
         assert!(!preview_progress_visible(false, false, false));
+        assert!(path_trace_loading(DisplayMode::PathTrace, None, false));
+        assert!(!path_trace_loading(DisplayMode::PathTrace, None, true));
+        assert!(!path_trace_loading(DisplayMode::PathTrace, Some(1), false));
+        assert!(!path_trace_loading(DisplayMode::Lit, None, false));
     }
 
     #[test]

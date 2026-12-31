@@ -880,6 +880,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "capture"
+version = "0.6.0"
+dependencies = [
+ "clap",
+ "image 0.24.9",
+ "protocol",
+ "scene-parse",
+ "scene-trace",
+ "scene-view",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1391,6 +1406,7 @@ dependencies = [
  "project",
  "protocol",
  "scene-parse",
+ "scene-trace",
  "scene-view",
  "serde",
  "serde_json",
@@ -6312,6 +6328,25 @@ dependencies = [
  "spectrum",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "scene-trace"
+version = "0.6.0"
+dependencies = [
+ "bytemuck",
+ "half",
+ "image 0.24.9",
+ "naga",
+ "pbrt-io",
+ "pollster 0.4.0",
+ "project",
+ "protocol",
+ "scene-parse",
+ "scene-view",
+ "spectrum",
+ "tempfile",
+ "wgpu",
 ]
 
 [[package]]

@@ -182,3 +182,18 @@ fn render_sequence_rejects_bad_format_and_frame_range_syntax() {
         assert_eq!(error["error"]["code"], "client_error");
     }
 }
+
+#[test]
+fn capture_takes_a_known_mode_and_a_number_of_samples() {
+    let message = |args: &[&str]| {
+        let output = ctl(&[&["project", "capture"], args].concat());
+        assert!(!output.status.success());
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        error["error"]["message"].as_str().unwrap().to_owned()
+    };
+    // Valid options get as far as asking for a host.
+    let valid = message(&["--mode", "path_trace", "--samples", "16", "--no-denoise"]);
+    assert!(valid.contains("--endpoint"), "{valid}");
+    let samples = message(&["--samples", "many"]);
+    assert!(samples.contains("invalid samples"), "{samples}");
+}

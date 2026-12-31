@@ -102,6 +102,7 @@ impl Fixture {
                 appearance_key: String::new(),
                 structure_key: String::new(),
                 diagnostics: preview.diagnostics,
+                normal_maps: false,
                 deforms: false,
                 placements: Default::default(),
             }),

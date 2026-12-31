@@ -74,6 +74,8 @@ pub fn curve_mesh(d: &Directive) -> Result<Tessellated, SceneParseError> {
     let mut uvs = Vec::new();
     let sides = if kind == "cylinder" { RADIAL } else { 1 };
     let ring_vertices = sides + 1;
+    // Of the step before: starting anew at each would twist the curve.
+    let mut last_normal = None;
     for segment in 0..segments {
         let base = segment * degree;
         let bezier = match (basis.as_str(), degree) {
@@ -139,6 +141,13 @@ pub fn curve_mesh(d: &Directive) -> Result<Tessellated, SceneParseError> {
             let normal = if let Some(normals) = &normals {
                 normalize3(lerp3(normals[segment], normals[segment + 1], t))
                     .ok_or_else(|| fail("ribbon normal is degenerate"))?
+            } else if let Some(normal) = last_normal.and_then(|last: [f64; 3]| {
+                let along: f64 = (0..3).map(|axis| last[axis] * tangent[axis]).sum();
+                normalize3(std::array::from_fn(|axis| {
+                    last[axis] - along * tangent[axis]
+                }))
+            }) {
+                normal
             } else {
                 let axis = if tangent[0].abs() <= tangent[1].abs()
                     && tangent[0].abs() <= tangent[2].abs()
@@ -152,6 +161,7 @@ pub fn curve_mesh(d: &Directive) -> Result<Tessellated, SceneParseError> {
                 normalize3(cross3(tangent, axis))
                     .ok_or_else(|| fail("curve frame is degenerate"))?
             };
+            last_normal = Some(normal);
             let binormal = normalize3(cross3(tangent, normal))
                 .ok_or_else(|| fail("curve frame is degenerate"))?;
             if kind == "cylinder" {
@@ -227,6 +237,19 @@ mod tests {
         let mut lexer = Lexer::new("curve-test.pbrt", &source);
         let mut reader = DirectiveReader::new(&mut lexer);
         reader.read_directive().unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_bent_curve_is_not_twisted() {
+        let source = "Shape \"curve\" \"string type\" \"cylinder\" \"float width\" .3 \
+                      \"point3 P\" [-1 0 0 -1 0.7 0.1 -0.8 1.4 0 -0.9 2 0]";
+        let mut lexer = Lexer::new("curve-test.pbrt", source);
+        let mut reader = DirectiveReader::new(&mut lexer);
+        let (points, ..) = curve_mesh(&reader.read_directive().unwrap().unwrap()).unwrap();
+        for (at, next) in points.iter().zip(&points[RADIAL + 1..]) {
+            let sideways = (at[0] - next[0]).hypot(at[2] - next[2]);
+            assert!(sideways < 0.03, "{at:?} {next:?}");
+        }
     }
 
     #[test]

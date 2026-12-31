@@ -94,11 +94,9 @@ impl CoreState {
                 view,
                 view_revision,
                 pick,
-                debug_albedo,
-                debug_ao,
+                options,
                 camera,
-                lit_render,
-                supersample,
+                final_render,
                 sequence,
                 animation,
                 destination,
@@ -158,6 +156,7 @@ impl CoreState {
                                 Some(crate::preview_update::CapturePreviewBase {
                                     reference: reference.clone(),
                                     snapshot,
+                                    normal_maps: options.path_trace(),
                                     capture: capture.clone(),
                                 });
                         }
@@ -175,14 +174,14 @@ impl CoreState {
                         record.job.phase = "rendering".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
                             task: record.task.clone(),
-                            work: crate::services::Work::ProjectLitSequence {
+                            work: crate::services::Work::ProjectCaptureSequence {
                                 plan: *sequence.unwrap(),
-                                lit: Box::new(crate::services::LitSequence {
+                                source: Box::new(crate::services::CaptureSequence {
                                     capture,
                                     scene,
                                     project: reference,
                                     view_revision,
-                                    supersample,
+                                    options,
                                 }),
                             },
                             config,
@@ -200,11 +199,9 @@ impl CoreState {
                                 view,
                                 view_revision,
                                 pick,
-                                debug_albedo,
-                                debug_ao,
+                                options,
                                 camera,
-                                lit_render,
-                                supersample,
+                                final_render,
                                 animation,
                                 capture,
                                 scene,
