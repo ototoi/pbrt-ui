@@ -94,6 +94,7 @@ const FLAG_GLOWS = 64u;
 const FLAG_CURVE = 128u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
+const KEEPS_HIDDEN = 4u;
 const KIND_MIX = 4u;
 const DISPERSIVE = 1u;
 const REFLECTANCE = 2u;

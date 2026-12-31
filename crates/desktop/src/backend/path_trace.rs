@@ -294,7 +294,8 @@ impl PathTrace {
         let started = Instant::now();
         while self.samples < MAX_SAMPLES {
             let step = Instant::now();
-            let progress = if fresh {
+            // The denoiser of a playback needs samples that share no lights.
+            let progress = if fresh && !playing {
                 tracer.step_moving()?
             } else {
                 tracer.step()?

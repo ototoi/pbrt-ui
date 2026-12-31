@@ -159,6 +159,8 @@ const RESERVOIR_BYTES: u64 = 48;
 /// The light samples `step_moving` kept, one per pixel.
 struct History {
     reservoirs: wgpu::Buffer,
+    /// They count where their light turned out to be hidden, too.
+    keeps_hidden: bool,
     eye: [f64; 3],
     view: camera::Params,
 }
@@ -222,6 +224,8 @@ pub struct TraceRenderer {
     /// Bound where a step has no reservoirs to read or write.
     no_reservoirs: [wgpu::Buffer; 2],
     history: Option<History>,
+    /// Shapes have moved since the last step.
+    shapes_moved: bool,
     /// A buffer to write the next history to.
     spare: Option<wgpu::Buffer>,
     /// Steps while moving so far, for their random numbers.
@@ -304,6 +308,7 @@ impl TraceRenderer {
             trace: TracePipelines::new(trace_layout),
             no_reservoirs,
             history: None,
+            shapes_moved: false,
             spare: None,
             moves: 0,
             texture_layout,
@@ -457,8 +462,9 @@ impl TraceRenderer {
         scene.draws = moved;
         scene.records = draws.to_vec();
         scene.placed = None;
-        // Their old shadows would stay for a while.
-        self.history = None;
+        // Old shadows would stay for a while where it does not know what hid.
+        self.history = self.history.take().filter(|old| old.keeps_hidden);
+        self.shapes_moved = true;
         self.restart();
         Ok(true)
     }
@@ -497,8 +503,9 @@ impl TraceRenderer {
 
     /// `step` for a view that changes with every frame: direct light has less
     /// noise, since each pixel also chooses from the light samples of the
-    /// frame before. Of a still view many such samples have more noise than
-    /// as many of `step`, because they depend on each other.
+    /// frame before. Not for a still view or the denoiser: such samples depend
+    /// on each other, and share lights with the pixels around them, which the
+    /// denoiser takes for detail.
     pub fn step_moving(&mut self) -> Result<Progress, String> {
         self.sample(true)
     }
@@ -556,8 +563,10 @@ impl TraceRenderer {
             filter_steps,
             imaging_ratio: settings.imaging_ratio,
             max_component: settings.max_component,
-            // `INTERFACES_BLOCK` and `REGULARIZE` in trace.wgsl.
-            flags: u32::from(settings.interfaces_block) | u32::from(settings.regularize) << 1,
+            // `INTERFACES_BLOCK`, `REGULARIZE` and `KEEPS_HIDDEN` in trace.wgsl.
+            flags: u32::from(settings.interfaces_block)
+                | u32::from(settings.regularize) << 1
+                | u32::from(self.shapes_moved) << 2,
             skies: scene.skies,
             first_row: 0,
             // Never those of `step`.
@@ -626,12 +635,14 @@ impl TraceRenderer {
         if let Some(reservoirs) = reservoirs {
             let new = History {
                 reservoirs,
+                keeps_hidden: self.shapes_moved,
                 eye,
                 view,
             };
             self.spare = self.history.replace(new).map(|old| old.reservoirs);
             self.moves = (self.moves + 1) & 0x7fff_ffff;
         }
+        self.shapes_moved = false;
         Ok(Progress {
             samples: accumulation.samples,
         })

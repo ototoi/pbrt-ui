@@ -285,8 +285,12 @@ fn sample_light(s: Surface, frame: mat3x3<f32>, bsdf: Bsdf, wo: vec3<f32>, wavel
     if params.lights == 0u { return vec4(0.0); }
     var choice = choose_light(s, frame, bsdf, wo, wavelengths);
     if REUSES && reuses { reuse(&choice, s, frame, bsdf, wo, wavelengths); }
-    if !(choice.sum > 0.0) || hidden(leave(s, choice.candidate.direction), choice.candidate) { return vec4(0.0); }
+    if !(choice.sum > 0.0) { return vec4(0.0); }
     let weight = choice.sum / choice.size;
-    if REUSES && reuses { reservoirs[reservoir_index()].weight = weight; }
+    let is_hidden = hidden(leave(s, choice.candidate.direction), choice.candidate);
+    if REUSES && reuses && (!is_hidden || (params.flags & KEEPS_HIDDEN) != 0u) {
+        reservoirs[reservoir_index()].weight = weight;
+    }
+    if is_hidden { return vec4(0.0); }
     return shaded(choice, frame, bsdf, wo) * weight;
 }
