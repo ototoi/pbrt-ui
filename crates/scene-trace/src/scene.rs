@@ -4,7 +4,7 @@ use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images, Kept};
 use crate::lights::{self, Emission, Light, LightTriangle};
 use crate::materials::{
-    COATED, COATED_METAL, FOLLOWS_V, LEAF, Material, Materials, coverage, emitter, is_gltf,
+    COATED, COATED_METAL, FOLLOWS_V, HAIR, LEAF, Material, Materials, coverage, emitter, is_gltf,
 };
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
@@ -84,6 +84,8 @@ pub(crate) struct Draw {
     pub alpha: Alpha,
     /// Its material shines, unlike `emission` unknown to light sampling.
     pub glows: bool,
+    /// One the parser made of a `curve`.
+    pub curve: bool,
 }
 
 #[derive(Debug, Default)]
@@ -122,6 +124,7 @@ pub(crate) struct Uses {
     /// `diffusetransmission`.
     pub leaves: bool,
     pub measured: bool,
+    pub hair: bool,
 }
 
 impl Uses {
@@ -134,6 +137,7 @@ impl Uses {
         gltf: true,
         leaves: true,
         measured: true,
+        hair: true,
     };
 }
 
@@ -148,6 +152,7 @@ impl PreparedScene {
             metal_coats: self.materials.iter().any(|m| m.kind == COATED_METAL),
             leaves: self.materials.iter().any(|m| m.kind == LEAF),
             measured: !self.measured.is_empty(),
+            hair: self.materials.iter().any(|m| m.kind == HAIR),
             gltf: self
                 .materials
                 .iter()
@@ -289,6 +294,7 @@ pub(crate) fn prepare_posed(
             interface: record.interface,
             alpha,
             glows: false,
+            curve: record.shape_type == "curve",
         });
         let glow = shown.and_then(|_| emitter(&manifest.materials, record.material_id?));
         // One color is sampled like the light that render makes of it. A light
@@ -776,7 +782,7 @@ pub(crate) mod tests {
             ("diffuse", vec![], [0.5; 3], 0),
             ("diffuse", vec![parameter("texture", &[])], [0.5; 3], 1),
             ("coateddiffuse", vec![], [0.5; 3], 0),
-            ("hair", vec![], [0.5; 3], 1),
+            ("subsurface", vec![], [0.5; 3], 1),
             ("dielectric", vec![], [1.; 3], 0),
         ];
         for (implementation, parameters, albedo, notes) in cases {

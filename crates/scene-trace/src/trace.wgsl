@@ -91,6 +91,7 @@ const FLAG_INTERFACE = 8u;
 const FLAG_HIDDEN = 32u;
 // It emits what its material does, which light sampling does not find.
 const FLAG_GLOWS = 64u;
+const FLAG_CURVE = 128u;
 const INTERFACES_BLOCK = 1u;
 const REGULARIZE = 2u;
 const KIND_MIX = 4u;
@@ -304,6 +305,56 @@ fn follows_v(draw: u32, primitive: u32, bitangent: vec3<f32>) -> bool {
     return dot(vec3(dot(rows[0].xyz, along), dot(rows[1].xyz, along), dot(rows[2].xyz, along)), bitangent) >= 0.0;
 }
 
+// Where across a hair the ray along `-wo` passes it, from -1 to 1, growing
+// towards cross(wo, the hair's direction). pbrt-v4 does not look at which way v
+// grows; pbrt-r4 does. The preview's round hairs become a cylinder again.
+fn open_hair(draw: u32, primitive: u32, wo: vec3<f32>, s: ptr<function, Surface>) -> f32 {
+    let v = corners(draw, primitive);
+    let uv = texture_coordinates(draw, v);
+    let d02 = uv[0] - uv[2];
+    let d12 = uv[1] - uv[2];
+    let p2 = unpack(v[2].position);
+    let e02 = unpack(v[0].position) - p2;
+    let e12 = unpack(v[1].position) - p2;
+    let determinant = d02.x * d12.y - d02.y * d12.x;
+    let rows = placements[draw];
+    let linear = transpose(mat3x3(rows[0].xyz, rows[1].xyz, rows[2].xyz));
+    let along = linear * ((d12.y * e02 - d02.y * e12) * sign(determinant));
+    let around = linear * ((d02.x * e12 - d12.x * e02) * sign(determinant));
+    let sideways = cross(wo, along);
+    if !(dot(sideways, sideways) > 0.0) || !(dot(around, around) > 0.0) { return 0.0; }
+    let lowest = min(uv[0].y, min(uv[1].y, uv[2].y));
+    let share = max(uv[0].y, max(uv[1].y, uv[2].y)) - lowest;
+    let per_v = length(around) / abs(determinant);
+    let is_curve = (draws[draw].flags & FLAG_CURVE) != 0u;
+    if !is_curve || share > 0.9 {
+        // Rays start one width away from a curve, as in pbrt.
+        if is_curve { (*s).error = vec3(per_v * share); }
+        let h = 2.0 * (*s).uv.y - 1.0;
+        return select(h, -h, dot(around, sideways) < 0.0);
+    }
+    // One of the flat sides around the hair: v goes all around it.
+    let outside = (*s).geometric * select(1.0, -1.0, dot((*s).geometric, wo) < 0.0);
+    let axis = normalize(along);
+    let facet = normalize(outside - dot(outside, axis) * axis);
+    let towards_v = normalize(around - dot(around, axis) * axis - dot(around, facet) * facet);
+    let radius = 0.5 * per_v * share / sin(0.5 * TURN * share);
+    // From the middle of the hair to the point.
+    let offset = radius * cos(0.5 * TURN * share) * facet
+        + per_v * ((*s).uv.y - lowest - 0.5 * share) * towards_v;
+    let across = normalize(sideways);
+    let h = clamp(dot(offset, across) / radius, -1.0, 1.0);
+    // As pbrt has it: in the plane through the middle of the hair that faces
+    // the ray; one width away from there is past the other side.
+    let towards_eye = cross(axis, across);
+    let n = h * across + hair_cosine(h) * towards_eye;
+    (*s).position -= dot(offset, towards_eye) * towards_eye;
+    (*s).error = vec3(2.0 * radius);
+    (*s).geometric = n;
+    (*s).shading = n;
+    return h;
+}
+
 // `frame` turned to the normal map's normal at `uv`.
 fn apply_normal_map(image: u32, uv: vec2<f32>, frame: mat3x3<f32>, geometric: vec3<f32>, flipped: bool) -> mat3x3<f32> {
     var mapped = 2.0 * image_texel(image, vec2(uv.x, 1.0 - uv.y), 0u).xyz - 1.0;
@@ -387,6 +438,18 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
         }
     }
     out.a = color_of(index, uv, wavelengths);
+    if USES_HAIR && kind == KIND_HAIR {
+        out.eta = evaluate(materials[index].b, wavelengths).x;
+        out.b = vec4(0.0, materials[index].amount, 0.0, 0.0);
+        if (materials[index].flags & REFLECTANCE) != 0u {
+            // What absorbs so much that many hairs together have this color.
+            let n = clamp(out.alpha.y, 0.01, 1.0);
+            let fit = 5.969 + n * (-0.215 + n * (2.532 + n * (-10.73 + n * (5.574 + n * 0.245))));
+            let root = log(clamp(out.a, vec4(1e-6), vec4(1.0))) / fit;
+            out.a = root * root;
+        }
+        return out;
+    }
     if USES_LEAVES && kind == KIND_LEAF {
         let through = materials[index].amount_program;
         if USES_TEXTURES && through != 0u { out.b = texture_value(through, uv); }
@@ -439,7 +502,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
             break;
         }
         let draw = hit.instance_custom_data;
-        let s = surface(draw, hit.primitive_index, barycentric_weights(hit.barycentrics));
+        var s = surface(draw, hit.primitive_index, barycentric_weights(hit.barycentrics));
         let glow = emitted(draw, s, -direction, wavelengths);
         if any(glow.radiance != vec4(0.0)) {
             var weight = 1.0;
@@ -468,12 +531,14 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         var bsdf = scattering(material, s.uv, wavelengths);
         // pbrt leaves coats as they are, but not the metal below one.
         if met_rough && (params.flags & REGULARIZE) != 0u {
-            if !is_coated(bsdf) { bsdf.alpha = regularized(bsdf.alpha); }
+            if USES_HAIR && bsdf.kind == KIND_HAIR {}
+            else if !is_coated(bsdf) { bsdf.alpha = regularized(bsdf.alpha); }
             else if USES_METAL_COATS { metal_below.alpha = regularized(metal_below.alpha); }
         }
         let normal_map = materials[material].normal_map;
         let tangent_matters = (USES_TEXTURES && normal_map != 0u) || bsdf.alpha.x != bsdf.alpha.y
-            || (USES_MEASURED && bsdf.kind == KIND_MEASURED);
+            || (USES_MEASURED && bsdf.kind == KIND_MEASURED) || (USES_HAIR && bsdf.kind == KIND_HAIR);
+        if USES_HAIR && bsdf.kind == KIND_HAIR { bsdf.b.x = open_hair(draw, hit.primitive_index, -direction, &s); }
         var frame = shading_frame(draw, hit.primitive_index, s, tangent_matters);
         if USES_TEXTURES && normal_map != 0u {
             let flipped = USES_GLTF && (materials[material].flags & FOLLOWS_V) != 0u
@@ -482,6 +547,7 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
         }
         let wo = -direction * frame;
         if USES_MEASURED && bsdf.kind == KIND_MEASURED { measured_open(bsdf, wo); }
+        if USES_HAIR && bsdf.kind == KIND_HAIR { hair_open(bsdf, wo); }
         let rough = !bsdf_is_specular(bsdf);
         // Behind smooth glass and in mirrors, what is seen there.
         if !featured && (rough || depth == 1u) {

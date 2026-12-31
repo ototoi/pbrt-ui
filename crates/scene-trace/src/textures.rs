@@ -159,7 +159,25 @@ impl<'a> Textures<'a> {
         parameter: &PreviewParameter,
         curves: &mut Curves,
     ) -> Result<Color, String> {
-        let ops = self.operand(Some(parameter), Kind::Albedo, 0., 0, curves)?;
+        self.color_as(Kind::Albedo, parameter, curves)
+    }
+
+    /// A color without an upper limit.
+    pub(crate) fn unbounded(
+        &mut self,
+        parameter: &PreviewParameter,
+        curves: &mut Curves,
+    ) -> Result<Color, String> {
+        self.color_as(Kind::Unbounded, parameter, curves)
+    }
+
+    fn color_as(
+        &mut self,
+        kind: Kind,
+        parameter: &PreviewParameter,
+        curves: &mut Curves,
+    ) -> Result<Color, String> {
+        let ops = self.operand(Some(parameter), kind, 0., 0, curves)?;
         Ok(match ops[..] {
             [op] if op.kind == OP_SPECTRUM => {
                 let [r, g, b, _] = op.color;

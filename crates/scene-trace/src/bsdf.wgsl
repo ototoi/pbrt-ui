@@ -12,6 +12,7 @@ const KIND_COATED = 5u;
 const KIND_COATED_METAL = 6u;
 const KIND_LEAF = 7u;
 const KIND_MEASURED = 8u;
+const KIND_HAIR = 9u;
 
 // Whether the scene has a KIND_LEAF.
 override USES_LEAVES: bool;
@@ -23,7 +24,7 @@ struct Bsdf {
     alpha: vec2<f32>,
     // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
     // and the most steps of a walk inside it; of a leaf, what goes through.
-    // See measured.wgsl for a measured one.
+    // See measured.wgsl for a measured one and hair.wgsl for hair.
     a: vec4<f32>,
     b: vec4<f32>,
 }
@@ -50,7 +51,7 @@ struct BsdfSample {
 
 fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
-        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF, KIND_MEASURED: { return false; }
+        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF, KIND_MEASURED, KIND_HAIR: { return false; }
         case KIND_THIN: { return true; }
         // Light only leaves by mirroring.
         case KIND_COATED_METAL: {
@@ -170,6 +171,7 @@ fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
     let nothing = BsdfValue(vec4(0.0), 0.0, 1.0);
     let reflects = wo.z * wi.z > 0.0;
     if wo.z == 0.0 || wi.z == 0.0 || bsdf_is_specular(b) { return nothing; }
+    if USES_HAIR && b.kind == KIND_HAIR { return hair_value(wi); }
     if b.kind == KIND_DIFFUSE {
         if !reflects { return nothing; }
         return BsdfValue(b.a / PI, abs(wi.z) / PI, 1.0);
@@ -212,6 +214,11 @@ fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
     if USES_MEASURED && b.kind == KIND_MEASURED {
         let wi = measured_direction(wo, u);
         let value = measured_value(wo, wi);
+        return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
+    }
+    if USES_HAIR && b.kind == KIND_HAIR {
+        let wi = hair_direction(u);
+        let value = hair_value(wi);
         return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
     }
     let specular = bsdf_is_specular(b);

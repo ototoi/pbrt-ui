@@ -43,6 +43,7 @@ const TEXTURE_WGSL: &str = concat!(include_str!("common.wgsl"), include_str!("te
 const BSDF_WGSL: &str = concat!(
     include_str!("bsdf.wgsl"),
     include_str!("measured.wgsl"),
+    include_str!("hair.wgsl"),
     include_str!("coat.wgsl")
 );
 const TRACE_WGSL: &str = concat!(
@@ -50,6 +51,7 @@ const TRACE_WGSL: &str = concat!(
     include_str!("texture.wgsl"),
     include_str!("bsdf.wgsl"),
     include_str!("measured.wgsl"),
+    include_str!("hair.wgsl"),
     include_str!("coat.wgsl"),
     include_str!("light.wgsl"),
     include_str!("reuse.wgsl"),
@@ -871,7 +873,8 @@ fn gpu_draws(draws: &[Draw], meshes: &[MeshRange]) -> Vec<GpuDraw> {
                     | flag(64, draw.glows)
                     | flag(8, draw.interface)
                     | flag(16, mesh.has_uv)
-                    | flag(32, draw.alpha == Alpha::Hidden),
+                    | flag(32, draw.alpha == Alpha::Hidden)
+                    | flag(128, draw.curve),
                 radiance: emission.map_or(Spectrum::constant(0.), |e| e.radiance),
                 area_pdf: emission.map_or(0., |e| e.area_pdf),
                 side: draw.side,

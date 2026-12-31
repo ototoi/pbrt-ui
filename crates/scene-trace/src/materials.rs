@@ -19,9 +19,10 @@ pub(crate) const COATED_METAL: u32 = 6;
 /// `diffusetransmission`.
 pub(crate) const LEAF: u32 = 7;
 pub(crate) const MEASURED: u32 = 8;
+pub(crate) const HAIR: u32 = 9;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
-/// `a` is a conductor's reflectance, not its eta.
+/// `a` is a reflectance: not a conductor's eta, nor what hair absorbs.
 pub(crate) const REFLECTANCE: u32 = 2;
 /// Take the square root of what the `roughness` programs give.
 pub(crate) const REMAP: u32 = 4;
@@ -41,12 +42,13 @@ pub(crate) struct Material {
     /// A mix's materials, and how likely the second one is. Of a coat, the most
     /// steps of a walk inside it, the metal below, and its thickness. Of a
     /// leaf, `amount` scales both colors. Of a measured one, where its file
-    /// starts.
+    /// starts. Of hair, `amount` is the tilt of its scales in degrees and
+    /// `alpha` its roughness along and around.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
-    /// The reflectance or eta, and a conductor's k, a coat's eta or a leaf's
-    /// transmittance.
+    /// The reflectance or eta, and a conductor's k, the eta of a coat or
+    /// hair, or a leaf's transmittance.
     pub a: Spectrum,
     pub b: Spectrum,
     /// Programs that replace `a`, each `alpha` and `amount` (or a leaf's `b`);
@@ -159,6 +161,7 @@ impl Materials {
         let read = match name.as_str() {
             "diffuse" => diffuse(record, textures, curves),
             "diffusetransmission" => leaf(record, textures, curves),
+            "hair" => hair(record, textures, curves),
             "measured" => {
                 let file = named("filename").map_or("", |file| file);
                 let bytes = textures.images.file(&format!("measured/{file}"));
@@ -267,9 +270,12 @@ impl Materials {
         };
         let index = match read {
             Ok((mut material, albedo)) => {
-                if let Some(file) = normal_map
-                    .filter(|_| !matches!(name.as_str(), "mix" | "interface" | "add" | "emissive"))
-                {
+                if let Some(file) = normal_map.filter(|_| {
+                    !matches!(
+                        name.as_str(),
+                        "mix" | "interface" | "add" | "emissive" | "hair"
+                    )
+                }) {
                     let blob = format!("normalmap/{file}");
                     match textures.images.add(&blob, Encoding::Linear, Use::Normal) {
                         Ok(image) => {
@@ -288,7 +294,9 @@ impl Materials {
                         }
                     }
                 }
-                if material.reflectance != 0 {
+                // What hair absorbs is not its color.
+                let is_color = material.kind != HAIR || material.flags & REFLECTANCE != 0;
+                if material.reflectance != 0 && is_color {
                     albedo_program = material.reflectance;
                 }
                 self.push(material, albedo, albedo_program)
@@ -409,6 +417,60 @@ fn leaf(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -
         }
     }
     let albedo = albedo.map(|v| (v * material.amount).clamp(0., 1.));
+    Ok((material, albedo))
+}
+
+fn hair(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -> Read {
+    let mut material = Material::new(HAIR);
+    for (axis, name) in ["beta_m", "beta_n"].into_iter().enumerate() {
+        match float(record, name, textures, curves)?.unwrap_or(Float::Constant(0.3)) {
+            Float::Constant(value) => material.alpha[axis] = value.clamp(0.01, 1.),
+            Float::Program(program) => material.roughness[axis] = program,
+        }
+    }
+    let mut number = |name: &str| match float(record, name, textures, curves)? {
+        Some(Float::Program(_)) => Err(format!("a texture for \"{name}\" is not traced yet")),
+        Some(Float::Constant(value)) => Ok(Some(value)),
+        None => Ok(None),
+    };
+    material.amount = number("alpha")?.unwrap_or(2.);
+    material.b = Spectrum::constant(number("eta")?.unwrap_or(1.55).into());
+    let absorbed = find(record, "sigma_a");
+    let color = find(record, "reflectance").or(find(record, "color"));
+    if let (None, Some(color)) = (absorbed, color) {
+        material.flags |= REFLECTANCE;
+        let albedo = material.read_reflectance(color, textures, curves)?;
+        return Ok((material, albedo));
+    }
+    if let Some(absorbed) = absorbed {
+        let read = textures.unbounded(absorbed, curves);
+        match read.map_err(|reason| format!("\"sigma_a\": {reason}"))? {
+            Color::Constant(spectrum, _) => material.a = spectrum,
+            Color::Program(program) => {
+                material.reflectance = program;
+                return Ok((material, [DEFAULT_ALBEDO; 3]));
+            }
+        }
+    } else {
+        let pigments = [number("eumelanin")?, number("pheomelanin")?];
+        // Brown without any.
+        let [dark, red] = match pigments {
+            [None, None] => [1.3, 0.],
+            _ => pigments.map(|v| f64::from(v.unwrap_or(0.).max(0.))),
+        };
+        let rgb = [[0.419, 0.187], [0.697, 0.4], [1.37, 1.05]];
+        material.a = curves.unbounded(&PreviewParameter {
+            name: "sigma_a".into(),
+            value_type: "rgb".into(),
+            floats: rgb.map(|[d, r]| dark * d + red * r).to_vec(),
+            texts: Vec::new(),
+            truncated: false,
+        })?;
+    }
+    // The color of many hairs; the shader has the same fit the other way.
+    let n = f64::from(material.alpha[1]);
+    let fit = 5.969 + n * (-0.215 + n * (2.532 + n * (-10.73 + n * (5.574 + n * 0.245))));
+    let albedo = curves.color_of(|i| (-fit * curves.value(&material.a, i).sqrt()).exp());
     Ok((material, albedo))
 }
 
@@ -752,6 +814,35 @@ mod tests {
     }
 
     #[test]
+    fn hair_takes_the_first_of_its_colors() {
+        let (_, brown, mut curves) = plain("Material \"hair\"");
+        assert_eq!((brown.kind, brown.flags, brown.amount), (HAIR, 0, 2.));
+        assert_eq!(
+            (brown.alpha, brown.b),
+            ([0.3; 2], Spectrum::constant(1.55f32.into()))
+        );
+        let rgb = |floats: [f64; 3]| PreviewParameter {
+            name: "sigma_a".into(),
+            value_type: "rgb".into(),
+            floats: floats.into(),
+            texts: Vec::new(),
+            truncated: false,
+        };
+        let pigment = [0.419, 0.697, 1.37].map(|v| 1.3 * v);
+        assert_eq!(brown.a, curves.unbounded(&rgb(pigment)).unwrap());
+        let (_, red, mut curves) = plain("Material \"hair\" \"float pheomelanin\" 1");
+        assert_eq!(red.a, curves.unbounded(&rgb([0.187, 0.4, 1.05])).unwrap());
+        let color = "\"rgb color\" [.8 .5 .2] \"float eumelanin\" 3";
+        let (materials, dyed, _) = plain(&format!("Material \"hair\" {color}"));
+        assert_eq!(dyed.flags, REFLECTANCE);
+        assert_eq!(materials.albedos.last(), Some(&[0.8, 0.5, 0.2]));
+        let all = format!("Material \"hair\" {color} \"rgb sigma_a\" [3 2 1] \"float beta_n\" 0");
+        let (_, absorbs, mut curves) = plain(&all);
+        assert_eq!((absorbs.flags, absorbs.alpha), (0, [0.3, 0.01]));
+        assert_eq!(absorbs.a, curves.unbounded(&rgb([3., 2., 1.])).unwrap());
+    }
+
+    #[test]
     fn a_leaf_has_a_color_for_each_side() {
         let (materials, leaf, _) = plain("Material \"diffusetransmission\"");
         assert_eq!((leaf.kind, leaf.amount), (LEAF, 1.));
@@ -1059,7 +1150,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
                 "amount",
             ),
             (long.as_str(), "eta"),
-            ("Material \"hair\"", "hair"),
+            ("Material \"subsurface\"", "subsurface"),
             (
                 "Material \"coatedconductor\" \"rgb reflectance\" [.5 .5 .5] \"rgb conductor.k\" [1 2 3]",
                 "reflectance",
@@ -1076,7 +1167,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
 
     #[test]
     fn an_unsupported_child_keeps_the_mix() {
-        let world = "MakeNamedMaterial \"a\" \"string type\" \"hair\"\n\
+        let world = "MakeNamedMaterial \"a\" \"string type\" \"subsurface\"\n\
 MakeNamedMaterial \"b\" \"string type\" \"conductor\"\n\
 Material \"mix\" \"string materials\" [\"a\" \"b\"]";
         let (materials, index, notes, _) = read(world);
