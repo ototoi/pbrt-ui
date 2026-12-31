@@ -11,6 +11,7 @@ const COATED: u32 = 5;
 const COATED_METAL: u32 = 6;
 const LEAF: u32 = 7;
 const MEASURED: u32 = 8;
+const HAIR: u32 = 9;
 /// How long brushed.bsdf is.
 const BRUSHED_BLOCKS: f32 = 158.;
 
@@ -58,6 +59,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let sine = sqrt(1.0 - c.cosine * c.cosine);
     let wo = vec3(sine * 0.8, sine * 0.6, c.cosine);
     if b.kind == KIND_MEASURED { measured_open(b, wo); }
+    // `base` is where across the hair, and `b` the tilt.
+    if b.kind == KIND_HAIR {
+        b.b = vec4(c.base, c.b, 0.0, 0.0);
+        hair_open(b, wo);
+    }
     var out: Sums;
     for (var i = 0u; i < 1024u; i += 1u) {
         var s: BsdfSample;
@@ -145,6 +151,16 @@ fn measured(first: f32, cosine: f32) -> Case {
     }
 }
 
+/// Hair that absorbs `sigma_a`, met at `h` across it.
+fn hair(sigma_a: f32, alpha: [f32; 2], h: f32, cosine: f32) -> Case {
+    Case {
+        a: sigma_a,
+        b: 2.,
+        base: h,
+        ..case(HAIR, 1.55, alpha, cosine)
+    }
+}
+
 fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
     let bytes = gpu
         .checked(|| {
@@ -201,6 +217,7 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
             ("USES_METAL_COATS", f64::from(coats)),
             ("USES_LEAVES", 1.),
             ("USES_MEASURED", 1.),
+            ("USES_HAIR", 1.),
         ],
     )
     .unwrap();
@@ -217,6 +234,8 @@ fn rough() -> Vec<Case> {
             // brushed.bsdf and satin.bsdf.
             measured(0., cosine),
             measured(BRUSHED_BLOCKS, cosine),
+            hair(0.3, [0.3; 2], 0.5, cosine),
+            hair(0.1, [0.6, 0.9], -0.8, cosine),
             case(CONDUCTOR, 0., [0.3; 2], cosine),
             case(CONDUCTOR, 0., [0.2, 0.5], cosine),
             case(DIELECTRIC, 1.5, [0.3; 2], cosine),
@@ -269,6 +288,22 @@ fn a_leaf_splits_the_light_by_its_colors() {
     let mut black = case(LEAF, 0., [0.; 2], 0.8);
     (black.a, black.b) = (0., 0.);
     assert_eq!(measure(&gpu, &pipeline, black).samples, 0.);
+}
+
+/// The scales tilt what leaves the hair, which loses a little light.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn hair_that_absorbs_nothing_gives_all_light_back() {
+    let (gpu, pipeline) = setup(false);
+    for alpha in [[0.1, 0.3], [0.3; 2], [0.9; 2]] {
+        for h in [-0.9, 0., 0.4] {
+            let mut case = hair(0., alpha, h, 0.7);
+            case.b = 0.;
+            let means = measure(&gpu, &pipeline, case);
+            println!("{case:?}: {means:?}");
+            assert!((means.albedo - 1.).abs() < 0.02, "{case:?}: {means:?}");
+        }
+    }
 }
 
 #[test]
