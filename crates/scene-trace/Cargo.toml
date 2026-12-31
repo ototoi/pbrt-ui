@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Ray query path tracer behind the planned Path Trace view."
+description = "Ray query path tracer behind the Path Trace view and renders."
 
 [dependencies]
 protocol = { workspace = true }

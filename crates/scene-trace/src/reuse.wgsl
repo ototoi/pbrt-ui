@@ -15,8 +15,9 @@ struct Reservoir {
     normal: u32,
     place: vec2<f32>,
     entry: u32,
-    // An estimate of one over the density of the sample; 0 where the light
-    // turned out to be hidden.
+    // An estimate of one over the density of the sample. 0 where the light
+    // turned out to be hidden, which has less noise, but not while shapes move
+    // (`KEEPS_HIDDEN`): their old shadows would stay.
     weight: f32,
     // How many frames it stands for; 0 for no surface.
     confidence: f32,

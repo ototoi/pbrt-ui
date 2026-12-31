@@ -1160,17 +1160,24 @@ fn reused_light_samples_have_less_noise() {
         world += &format!("LightSource \"point\" \"point3 from\" [{x} {y} 0.1]\n");
     }
     world += &format!("Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}");
-    let mut renderer = renderer(&depth(1), &world, &front());
+    let scene = load(&depth(1), &world);
+    let (draws, lights) = (&scene.manifest.draws, &scene.manifest.lights);
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    renderer.set_view(&front(), [SIZE, SIZE]).unwrap();
     for _ in 0..4096 {
         renderer.step().unwrap();
     }
     let truth = renderer.radiance().unwrap().rgb;
-    let mut error = |moving: bool| {
+    let mut error = |moving: bool, edited: bool| {
         let mut sum = 0.;
         for frame in 0..60 {
             let x = if frame % 2 == 0 { 0. } else { 0.01 };
             let view = camera([x, 0., 5.], [x, 0., 0.], 10.);
             renderer.set_view(&view, [SIZE, SIZE]).unwrap();
+            if edited {
+                assert!(renderer.update_placements(draws, lights).unwrap());
+            }
             if moving {
                 renderer.step_moving().unwrap();
             } else {
@@ -1187,9 +1194,101 @@ fn reused_light_samples_have_less_noise() {
         }
         sum
     };
-    let (apart, reused) = (error(false), error(true));
-    println!("{apart} {reused}");
-    assert!(reused < 0.5 * apart, "{reused} is not less than {apart}");
+    let apart = error(false, false);
+    for (what, edited) in [("moved view", false), ("moved shapes", true)] {
+        let reused = error(true, edited);
+        println!("{what}: {apart} {reused}");
+        assert!(
+            reused < 0.5 * apart,
+            "{what}: {reused} is not less than {apart}"
+        );
+    }
+}
+
+/// The mean colour of the pixels `keep` names, over many runs of `steps`.
+fn mean_of_runs(
+    renderer: &mut TraceRenderer,
+    keep: impl Fn(usize) -> bool,
+    runs: u32,
+    mut steps: impl FnMut(&mut TraceRenderer),
+) -> f64 {
+    let (mut sum, mut count) = (0., 0u32);
+    for _ in 0..runs {
+        steps(renderer);
+        let rgb = renderer.radiance().unwrap().rgb;
+        for (_, rgb) in rgb.chunks(3).enumerate().filter(|(at, _)| keep(*at)) {
+            sum += rgb.iter().map(|v| f64::from(*v)).sum::<f64>() / 3.;
+            count += 1;
+        }
+    }
+    sum / f64::from(count)
+}
+
+/// A box that has left must not leave its shadow behind, nor come without one.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn shadows_move_with_their_shapes() {
+    let world = |x: f64| {
+        format!(
+            "LightSource \"point\" \"point3 from\" [0 0 3]\n\
+             LightSource \"point\" \"point3 from\" [0 -3 3]\n\
+             Material \"diffuse\" \"rgb reflectance\" [.5 .5 .5]\n{QUAD}\
+             AttributeBegin\nTranslate {x} 0 1\nScale .25 .25 .1\n{BOX}AttributeEnd\n"
+        )
+    };
+    let [left, right] = [-0.5, 0.5].map(|x| load(&depth(1), &world(x)));
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&left.manifest, &left.blobs).unwrap();
+    // Sees the floor from the side, past the box.
+    let view = camera([0., 4., 1.5], [0.; 3], 30.);
+    renderer.set_view(&view, [SIZE, SIZE]).unwrap();
+    let truth = |renderer: &mut TraceRenderer, scene: &scene_parse::PreviewGeometry| {
+        let moved = renderer.update_placements(&scene.manifest.draws, &left.manifest.lights);
+        assert!(moved.unwrap());
+        while renderer.step().unwrap().samples < 1024 {}
+        renderer.radiance().unwrap().rgb
+    };
+    let at_left = truth(&mut renderer, &left);
+    let at_right = truth(&mut renderer, &right);
+    for (what, sign) in [("left behind", 1.), ("arrived", -1.)] {
+        // Where the box made the floor darker, or makes it so now.
+        let changed: Vec<_> = (0..at_left.len() / 3)
+            .map(|at| sign * (at_right[at * 3] - at_left[at * 3]) > 0.2 * at_right[at * 3])
+            .collect();
+        let count = changed.iter().filter(|c| **c).count();
+        assert!(count > 5, "{what}: {count} pixels");
+        let sum = |rgb: &[f32]| {
+            let kept = (0..changed.len()).filter(|at| changed[*at]);
+            kept.map(|at| f64::from(rgb[at * 3])).sum::<f64>() / count as f64
+        };
+        let expected = sum(&at_right);
+        let lights = &left.manifest.lights;
+        let actual = mean_of_runs(
+            &mut renderer,
+            |at| changed[at],
+            1500,
+            |renderer| {
+                renderer
+                    .update_placements(&left.manifest.draws, lights)
+                    .unwrap();
+                for _ in 0..3 {
+                    renderer
+                        .update_placements(&left.manifest.draws, lights)
+                        .unwrap();
+                    renderer.step_moving().unwrap();
+                }
+                renderer
+                    .update_placements(&right.manifest.draws, lights)
+                    .unwrap();
+                renderer.step_moving().unwrap();
+            },
+        );
+        println!("{what}: {actual} of {expected}, {count} pixels");
+        assert!(
+            (actual - expected).abs() < 0.05 * sum(&at_left).max(expected),
+            "{what}"
+        );
+    }
 }
 
 /// The lights of the scene before must not be looked up in the new one, and
