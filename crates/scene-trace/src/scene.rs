@@ -4,7 +4,8 @@ use crate::environment::SkyCell;
 use crate::images::{Image, ImageLimits, Images, Kept};
 use crate::lights::{self, Emission, Light, LightTriangle};
 use crate::materials::{
-    COATED, COATED_METAL, FOLLOWS_V, HAIR, LEAF, Material, Materials, coverage, emitter, is_gltf,
+    COATED, COATED_METAL, FOLLOWS_V, HAIR, LEAF, MEASURED, Material, Materials, SUBSURFACE,
+    coverage, emitter, is_gltf,
 };
 use crate::spectra::Curves;
 use crate::textures::{Op, Textures};
@@ -103,8 +104,8 @@ pub(crate) struct PreparedScene {
     pub skies: u32,
     pub sky_cells: Vec<SkyCell>,
     pub materials: Vec<Material>,
-    /// The tables of the measured ones.
-    pub measured: Vec<u32>,
+    /// The tables of the measured and the subsurface ones.
+    pub tables: Vec<u32>,
     pub ops: Vec<Op>,
     pub images: Vec<Image>,
 }
@@ -125,6 +126,7 @@ pub(crate) struct Uses {
     pub leaves: bool,
     pub measured: bool,
     pub hair: bool,
+    pub subsurface: bool,
 }
 
 impl Uses {
@@ -138,6 +140,7 @@ impl Uses {
         leaves: true,
         measured: true,
         hair: true,
+        subsurface: true,
     };
 }
 
@@ -151,8 +154,9 @@ impl PreparedScene {
             coats: self.materials.iter().any(|m| m.kind == COATED),
             metal_coats: self.materials.iter().any(|m| m.kind == COATED_METAL),
             leaves: self.materials.iter().any(|m| m.kind == LEAF),
-            measured: !self.measured.is_empty(),
+            measured: self.materials.iter().any(|m| m.kind == MEASURED),
             hair: self.materials.iter().any(|m| m.kind == HAIR),
+            subsurface: self.materials.iter().any(|m| m.kind == SUBSURFACE),
             gltf: self
                 .materials
                 .iter()
@@ -332,7 +336,7 @@ pub(crate) fn prepare_posed(
     }
     lights::finish(&mut scene, light_weights, capacity.light_triangles);
     scene.materials = materials.table;
-    scene.measured = materials.measured.words;
+    scene.tables = materials.tables.words;
     scene.ops = textures.ops;
     scene.images = textures.images.finish(&mut scene.notes);
     let images = scene.images.len() as u32;
@@ -782,7 +786,7 @@ pub(crate) mod tests {
             ("diffuse", vec![], [0.5; 3], 0),
             ("diffuse", vec![parameter("texture", &[])], [0.5; 3], 1),
             ("coateddiffuse", vec![], [0.5; 3], 0),
-            ("subsurface", vec![], [0.5; 3], 1),
+            ("velvet", vec![], [0.5; 3], 1),
             ("dielectric", vec![], [1.; 3], 0),
         ];
         for (implementation, parameters, albedo, notes) in cases {

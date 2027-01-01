@@ -12,6 +12,7 @@ const COATED_METAL: u32 = 6;
 const LEAF: u32 = 7;
 const MEASURED: u32 = 8;
 const HAIR: u32 = 9;
+const EXIT: u32 = 11;
 /// How long brushed.bsdf is.
 const BRUSHED_BLOCKS: f32 = 158.;
 
@@ -167,7 +168,7 @@ fn measure(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, case: Case) -> Means {
             let bytes = bytemuck::bytes_of(&case);
             let uniform = gpu.buffer("case", bytes, wgpu::BufferUsages::UNIFORM)?;
             let sums = crate::output(gpu, "sums", u64::from(SIDE * SIDE) * 32);
-            let mut measured = crate::measured::Measured::default();
+            let mut measured = crate::measured::Tables::default();
             for name in ["brushed", "satin"] {
                 let file = format!("{}/tests/reference/{name}.bsdf", env!("CARGO_MANIFEST_DIR"));
                 measured.add(name, Some(&std::fs::read(file).unwrap()))?;
@@ -218,6 +219,7 @@ fn setup(coats: bool) -> (Gpu, wgpu::ComputePipeline) {
             ("USES_LEAVES", 1.),
             ("USES_MEASURED", 1.),
             ("USES_HAIR", 1.),
+            ("USES_SUBSURFACE", 1.),
         ],
     )
     .unwrap();
@@ -303,6 +305,28 @@ fn hair_that_absorbs_nothing_gives_all_light_back() {
             println!("{case:?}: {means:?}");
             assert!((means.albedo - 1.).abs() < 0.02, "{case:?}: {means:?}");
         }
+    }
+}
+
+/// It adds up to eta squared, which the way in took.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn light_leaves_a_subsurface_by_the_cosine_and_fresnel() {
+    let (gpu, pipeline) = setup(false);
+    for eta in [1.33f32, 1.5] {
+        let mut case = case(EXIT, eta, [0.; 2], 1.);
+        case.b = crate::subsurface::table(0., eta).unwrap()[1];
+        let means = measure(&gpu, &pipeline, case);
+        println!("{case:?}: {means:?}");
+        assert!(means.samples > 0.999 && means.wrong < 1e-3, "{means:?}");
+        assert_eq!(means.reflected, means.samples);
+        assert!((means.density - 1.).abs() < 0.01, "{means:?}");
+        assert!(
+            (means.integral / means.albedo - 1.).abs() < 0.01,
+            "{means:?}"
+        );
+        let whole = f64::from(eta * eta);
+        assert!((means.albedo / whole - 1.).abs() < 0.01, "{means:?}");
     }
 }
 

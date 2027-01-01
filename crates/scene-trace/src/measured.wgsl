@@ -6,7 +6,8 @@ override USES_MEASURED: bool;
 
 // Where one starts is counted in blocks. See measured.rs.
 const MEASURED_BLOCK = 256u;
-@group(0) @binding(16) var<storage, read> measured: array<u32>;
+// Also those of subsurface.wgsl.
+@group(0) @binding(16) var<storage, read> tables: array<u32>;
 
 // pbrt's `PiecewiseLinear2D`: densities over the unit square, for each value of
 // the parameters. All are in words from the start of the file.
@@ -40,7 +41,7 @@ var<private> color_first: vec4<u32>;
 var<private> color_shares: vec4<f32>;
 
 fn measured_word(at: u32) -> u32 {
-    return measured[measured_first + at];
+    return tables[measured_first + at];
 }
 
 fn measured_number(at: u32) -> f32 {

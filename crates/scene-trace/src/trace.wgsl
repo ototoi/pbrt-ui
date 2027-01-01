@@ -37,14 +37,15 @@ struct Material {
     kind: u32,
     flags: u32,
     alpha: vec2<f32>,
-    // A mix's materials, and how likely the second one is, or a leaf's scale.
+    // A mix's materials, and how likely the second one is, or a leaf's or
+    // subsurface one's scale.
     children: vec2<u32>,
     amount: f32,
     pad0: u32,
     a: Spectrum,
     b: Spectrum,
-    // Texture programs that replace `a`, each `alpha` and `amount` (or a
-    // leaf's `b`), or 0.
+    // Texture programs that replace `a`, each `alpha` and `amount` (or
+    // `b` of a leaf or a subsurface one), or 0.
     reflectance: u32,
     roughness: array<u32, 2>,
     amount_program: u32,
@@ -418,6 +419,81 @@ fn metal(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     return out;
 }
 
+// Finds out, for `scattering`, what is under a surface with these colors.
+fn open_subsurface(index: u32, a: vec4<f32>, b: vec4<f32>) {
+    under_first = MEASURED_BLOCK * materials[index].children.x;
+    let scale = materials[index].amount;
+    if (materials[index].flags & REFLECTANCE) != 0u {
+        for (var i = 0u; i < 4u; i += 1u) { under_rho[i] = rho_for(a[i]); }
+        under_extinction = 1.0 / max(b * scale, vec4(1e-6));
+        return;
+    }
+    let scatters = max(b * scale, vec4(0.0));
+    under_extinction = max(a * scale, vec4(0.0)) + scatters;
+    under_rho = select(vec4(0.0), scatters / under_extinction, under_extinction > vec4(0.0));
+}
+
+// Where light that goes in at a point leaves again.
+struct Exit {
+    found: bool,
+    surface: Surface,
+    frame: mat3x3<f32>,
+    // The light over the chance of it, still to be divided by the density,
+    // which differs for each wavelength.
+    light: vec4<f32>,
+    density: vec4<f32>,
+}
+
+// pbrt looks along a line near the entry `s` for surfaces of the same
+// material. `frame` is that of the entry.
+fn find_exit(entry_draw: u32, s: Surface, frame: mat3x3<f32>) -> Exit {
+    var out: Exit;
+    if !(under_extinction.x > 0.0) { return out; }
+    let u = random();
+    var radii = vec2(u.y, 0.999);
+    for (var i = 0u; i < 2u; i += 1u) { radii[i] = radius_within(under_rho.x, radii[i]) / under_extinction.x; }
+    let radius = radii.x;
+    let most = radii.y;
+    if !(radius < most) { return out; }
+    var axis = 2u;
+    if u.x < 0.25 { axis = 0u; } else if u.x < 0.5 { axis = 1u; }
+    let angle = TURN * u.z;
+    let along = frame[axis];
+    let half_length = sqrt(most * most - radius * radius);
+    let middle = s.position
+        + radius * (cos(angle) * frame[(axis + 1u) % 3u] + sin(angle) * frame[(axis + 2u) % 3u]);
+    let origin = middle - half_length * along;
+    // Every triangle on the line is a candidate once, in any order.
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, MASK_SURFACE, 0.0, 2.0 * half_length, origin, along));
+    var found = 0u;
+    var draw = 0u;
+    var primitive = 0u;
+    var barycentrics = vec2(0.0);
+    while rayQueryProceed(&query) {
+        let hit = rayQueryGetCandidateIntersection(&query);
+        if draws[hit.instance_custom_data].material != draws[entry_draw].material { continue; }
+        if USES_ALPHA && random().x >= candidate_alpha(hit) { continue; }
+        found += 1u;
+        if random().x * f32(found) < 1.0 {
+            draw = hit.instance_custom_data;
+            primitive = hit.primitive_index;
+            barycentrics = hit.barycentrics;
+        }
+    }
+    if found == 0u { return out; }
+    out.surface = surface(draw, primitive, barycentric_weights(barycentrics));
+    out.frame = shading_frame(draw, primitive, out.surface, false);
+    let offset = (out.surface.position - s.position) * frame;
+    let cosines = abs(out.surface.geometric * frame);
+    let spread = spread_at(vec4(length(offset.yz), length(offset.zx), length(offset.xy), length(offset)));
+    out.light = spread.light[3] * f32(found);
+    out.density = 0.25 * (cosines.x * spread.density[0] + cosines.y * spread.density[1])
+        + 0.5 * cosines.z * spread.density[2];
+    out.found = out.density.x > 0.0;
+    return out;
+}
+
 fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
     let kind = materials[index].kind;
     if kind == KIND_CONDUCTOR { return metal(index, uv, wavelengths); }
@@ -451,10 +527,23 @@ fn scattering(index: u32, uv: vec2<f32>, wavelengths: vec4<f32>) -> Bsdf {
         }
         return out;
     }
+    if (USES_LEAVES && kind == KIND_LEAF) || (USES_SUBSURFACE && kind == KIND_SUBSURFACE) {
+        let second = materials[index].amount_program;
+        if USES_TEXTURES && second != 0u {
+            path_wavelengths = wavelengths;
+            out.b = texture_value(second, uv);
+        } else { out.b = evaluate(materials[index].b, wavelengths); }
+    }
+    if USES_SUBSURFACE && kind == KIND_SUBSURFACE {
+        open_subsurface(index, out.a, out.b);
+        // With nothing inside, it is glass.
+        if all(under_extinction == vec4(0.0)) { out.kind = KIND_DIELECTRIC; }
+        out.eta = under(0u);
+        // pbrt stops at 1 here, before or after the root.
+        out.alpha = min(out.alpha, vec2(1.0));
+        return out;
+    }
     if USES_LEAVES && kind == KIND_LEAF {
-        let through = materials[index].amount_program;
-        if USES_TEXTURES && through != 0u { out.b = texture_value(through, uv); }
-        else { out.b = evaluate(materials[index].b, wavelengths); }
         let scale = materials[index].amount;
         out.a *= scale;
         out.b = clamp(out.b * scale, vec4(0.0), vec4(1.0));
@@ -489,6 +578,10 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
     var one_wavelength = false;
     // What crossing into glass took from beta, for russian roulette.
     var eta_scale = 1.0;
+    // Places under a surface are found by the first wavelength, though the
+    // others spread differently. pbrt divides by the mean of the densities of
+    // the path; these are they, over their mean, which `beta` has in it.
+    var densities = vec4(1.0);
     // The last point the path scattered at; the eye is the origin.
     var from_point = vec3(0.0);
     var origin = vec3(0.0);
@@ -546,32 +639,54 @@ fn trace(first_direction: vec3<f32>, wavelengths: vec4<f32>) -> vec4<f32> {
                 && !follows_v(draw, hit.primitive_index, frame[1]);
             frame = apply_normal_map(normal_map - 1u, s.uv, frame, s.geometric, flipped);
         }
-        let wo = -direction * frame;
+        var wo = -direction * frame;
         if USES_MEASURED && bsdf.kind == KIND_MEASURED { measured_open(bsdf, wo); }
         if USES_HAIR && bsdf.kind == KIND_HAIR { hair_open(bsdf, wo); }
-        let rough = !bsdf_is_specular(bsdf);
+        var translucent = USES_SUBSURFACE && bsdf.kind == KIND_SUBSURFACE;
+        var rough = !bsdf_is_specular(bsdf);
         // Behind smooth glass and in mirrors, what is seen there.
         if !featured && (rough || depth == 1u) {
             seen = Features(vec4(seen_albedo(draw, s.uv), 0.0), vec4(frame[2], 0.0));
-            featured = rough;
+            featured = rough || translucent;
         }
-        if rough {
-            // Which light rough glass could have kept also depends on where it
-            // was seen from.
-            let reuses = depth == 1u && bsdf.kind != KIND_DIELECTRIC;
-            light += beta * sample_light(s, frame, bsdf, wo, wavelengths, reuses);
-        }
-        let u = random();
+        var u: vec4<f32>;
         var bounce: BsdfSample;
-        if is_coated(bsdf) { bounce = coat_sample(bsdf, wo, u.xyz); } else { bounce = bsdf_sample(bsdf, wo, u.xyz); }
-        if !(bounce.pdf > 0.0) { break; }
-        beta *= bounce.f * abs(bounce.wi.z) / bounce.pdf;
-        bsdf_pdf = bounce.pdf;
-        if is_coated(bsdf) && !bounce.specular { bsdf_pdf = coat_pdf(bsdf, wo, bounce.wi); }
-        specular = bounce.specular;
-        met_rough |= !specular;
-        // 1 for a reflection.
-        eta_scale *= bounce.eta * bounce.eta;
+        var ended = false;
+        // Twice for light that goes in and leaves somewhere else, which does
+        // not add to the depth. Compilers copy `sample_light` to where it is
+        // called: once is enough.
+        loop {
+            if rough {
+                // Which light rough glass could have kept also depends on
+                // where it was seen from.
+                let reuses = depth == 1u && bsdf.kind != KIND_DIELECTRIC && !translucent && bsdf.kind != KIND_EXIT;
+                light += beta * sample_light(s, frame, bsdf, wo, wavelengths, reuses);
+            }
+            u = random();
+            if is_coated(bsdf) { bounce = coat_sample(bsdf, wo, u.xyz); } else { bounce = bsdf_sample(bsdf, wo, u.xyz); }
+            if !(bounce.pdf > 0.0) { ended = true; break; }
+            beta *= bounce.f * abs(bounce.wi.z) / bounce.pdf;
+            bsdf_pdf = bounce.pdf;
+            if is_coated(bsdf) && !bounce.specular { bsdf_pdf = coat_pdf(bsdf, wo, bounce.wi); }
+            specular = bounce.specular;
+            met_rough |= !specular;
+            // 1 for a reflection.
+            eta_scale *= bounce.eta * bounce.eta;
+            if !translucent || bounce.wi.z * wo.z > 0.0 { break; }
+            let exit = find_exit(draw, s, frame);
+            if !exit.found { ended = true; break; }
+            densities *= exit.density;
+            let mean = dot(densities, vec4(0.25));
+            densities /= mean;
+            beta *= exit.light / mean;
+            s = exit.surface;
+            frame = exit.frame;
+            bsdf = Bsdf(KIND_EXIT, bsdf.eta, vec2(0.0), vec4(0.0), vec4(under(1u), 0.0, 0.0, 0.0));
+            wo = vec3(0.0, 0.0, 1.0);
+            translucent = false;
+            rough = true;
+        }
+        if ended { break; }
         direction = normalize(frame * bounce.wi);
         from_point = s.position;
         origin = leave(s, direction);

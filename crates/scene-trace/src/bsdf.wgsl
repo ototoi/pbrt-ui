@@ -13,6 +13,9 @@ const KIND_COATED_METAL = 6u;
 const KIND_LEAF = 7u;
 const KIND_MEASURED = 8u;
 const KIND_HAIR = 9u;
+const KIND_SUBSURFACE = 10u;
+// Where light leaves a subsurface one; no material is.
+const KIND_EXIT = 11u;
 
 // Whether the scene has a KIND_LEAF.
 override USES_LEAVES: bool;
@@ -24,7 +27,8 @@ struct Bsdf {
     alpha: vec2<f32>,
     // The reflectance, or a metal's eta and k. Of a coat, b is its thickness
     // and the most steps of a walk inside it; of a leaf, what goes through.
-    // See measured.wgsl for a measured one and hair.wgsl for hair.
+    // See measured.wgsl for a measured one, hair.wgsl for hair and
+    // subsurface.wgsl for an exit.
     a: vec4<f32>,
     b: vec4<f32>,
 }
@@ -51,14 +55,14 @@ struct BsdfSample {
 
 fn bsdf_is_specular(b: Bsdf) -> bool {
     switch b.kind {
-        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF, KIND_MEASURED, KIND_HAIR: { return false; }
+        case KIND_DIFFUSE, KIND_COATED, KIND_LEAF, KIND_MEASURED, KIND_HAIR, KIND_EXIT: { return false; }
         case KIND_THIN: { return true; }
         // Light only leaves by mirroring.
         case KIND_COATED_METAL: {
             return (b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3)
                 && max(metal_below.alpha.x, metal_below.alpha.y) < 1e-3;
         }
-        case KIND_DIELECTRIC: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
+        case KIND_DIELECTRIC, KIND_SUBSURFACE: { return b.eta == 1.0 || max(b.alpha.x, b.alpha.y) < 1e-3; }
         default: { return max(b.alpha.x, b.alpha.y) < 1e-3; }
     }
 }
@@ -181,7 +185,13 @@ fn bsdf_evaluate(b: Bsdf, wo: vec3<f32>, wi: vec3<f32>) -> BsdfValue {
         if any(value.f != vec4(0.0)) { return value; }
         return nothing;
     }
-    if b.kind == KIND_CONDUCTOR && !reflects { return nothing; }
+    if USES_SUBSURFACE && b.kind == KIND_EXIT {
+        if wi.z > 0.0 { return exit_value(b, wi.z); }
+        return nothing;
+    }
+    // What light does below a subsurface one is found by going in. pbrt also
+    // counts some of the light behind it as if it were glass.
+    if (b.kind == KIND_CONDUCTOR || b.kind == KIND_SUBSURFACE) && !reflects { return nothing; }
     var eta = 1.0;
     if !reflects { eta = select(1.0 / b.eta, b.eta, wo.z > 0.0); }
     var wm = wi * eta + wo;
@@ -221,12 +231,19 @@ fn bsdf_sample(b: Bsdf, wo: vec3<f32>, u: vec3<f32>) -> BsdfSample {
         let value = hair_value(wi);
         return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
     }
+    if USES_SUBSURFACE && b.kind == KIND_EXIT {
+        let radius = sqrt(u.y);
+        let angle = 2.0 * PI * u.z;
+        let wi = vec3(radius * cos(angle), radius * sin(angle), sqrt(1.0 - u.y));
+        let value = exit_value(b, wi.z);
+        return BsdfSample(value.f, wi, value.pdf, 1.0, false, 1.0);
+    }
     let specular = bsdf_is_specular(b);
     var wm = vec3(0.0, 0.0, 1.0);
     if !specular { wm = sample_facet(max(b.alpha, vec2(1e-4)), wo, u.yz); }
     let o = dot(wo, wm);
     var reflected = 1.0;
-    if b.kind == KIND_DIELECTRIC { reflected = fresnel_dielectric(o, b.eta); }
+    if b.kind == KIND_DIELECTRIC || b.kind == KIND_SUBSURFACE { reflected = fresnel_dielectric(o, b.eta); }
     if b.kind == KIND_THIN {
         reflected = fresnel_dielectric(abs(o), b.eta);
         // Light also bounces between the two sides.

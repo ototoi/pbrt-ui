@@ -1,5 +1,5 @@
-//! The files of `measured` materials (Dupuy and Jakob 2018), packed for
-//! measured.wgsl.
+//! The tables of materials: the files of `measured` ones (Dupuy and Jakob
+//! 2018), packed for measured.wgsl, and those of subsurface.rs.
 use std::collections::BTreeMap;
 
 /// 128 MiB, which every GPU takes in one binding.
@@ -14,13 +14,15 @@ const HEADER: usize = AXES + 4 * TABLE;
 /// One after the other, each from the start of a block. Floats are kept as
 /// their bits.
 #[derive(Debug, Default)]
-pub(crate) struct Measured {
+pub(crate) struct Tables {
     pub words: Vec<u32>,
     /// The first block of each file, by name.
     known: BTreeMap<String, Result<u32, String>>,
+    /// The same for `subsurface::table`, by the bits of g and eta.
+    subsurface: BTreeMap<[u32; 2], u32>,
 }
 
-impl Measured {
+impl Tables {
     /// The first block of the file `name`, whose content is `bytes`.
     pub(crate) fn add(&mut self, name: &str, bytes: Option<&[u8]>) -> Result<u32, String> {
         if let Some(known) = self.known.get(name) {
@@ -29,17 +31,35 @@ impl Measured {
         let packed = bytes
             .ok_or_else(|| "it could not be read".to_owned())
             .and_then(pack);
-        let first = packed.and_then(|packed| {
-            let first = self.words.len().next_multiple_of(BLOCK);
-            if first + packed.len() > MAX_WORDS {
-                return Err("the measured materials take too much memory".into());
-            }
-            self.words.resize(first, 0);
-            self.words.extend(packed);
-            Ok((first / BLOCK) as u32)
-        });
+        let first = packed.and_then(|packed| self.append(&packed));
         self.known.insert(name.into(), first.clone());
         first
+    }
+
+    /// The first block of a table of subsurface.rs.
+    pub(crate) fn add_subsurface(
+        &mut self,
+        g: f32,
+        eta: f32,
+        table: &[f32],
+    ) -> Result<u32, String> {
+        let key = [g, eta].map(f32::to_bits);
+        if let Some(known) = self.subsurface.get(&key) {
+            return Ok(*known);
+        }
+        let first = self.append(bytemuck::cast_slice(table))?;
+        self.subsurface.insert(key, first);
+        Ok(first)
+    }
+
+    fn append(&mut self, packed: &[u32]) -> Result<u32, String> {
+        let first = self.words.len().next_multiple_of(BLOCK);
+        if first + packed.len() > MAX_WORDS {
+            return Err("the tables of the materials take too much memory".into());
+        }
+        self.words.resize(first, 0);
+        self.words.extend(packed);
+        Ok((first / BLOCK) as u32)
     }
 }
 
@@ -234,7 +254,7 @@ mod tests {
 
     #[test]
     fn a_file_is_packed_once() {
-        let mut measured = Measured::default();
+        let mut measured = Tables::default();
         assert_eq!(measured.add("a", Some(BRUSHED)), Ok(0));
         let one = measured.words.len();
         assert_eq!(measured.add("a", Some(BRUSHED)), Ok(0));
@@ -262,7 +282,7 @@ mod tests {
     #[test]
     fn a_broken_file_is_an_error() {
         let find = |name: &[u8]| BRUSHED.windows(name.len()).position(|w| w == name).unwrap();
-        let mut measured = Measured::default();
+        let mut measured = Tables::default();
         assert!(measured.add("missing", None).is_err());
         for length in [0, 10, 100, find(b"spectra") + 20, BRUSHED.len() - 1] {
             assert!(pack(&BRUSHED[..length]).is_err(), "{length}");
