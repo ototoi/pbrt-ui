@@ -106,17 +106,17 @@ fn budget_errors_name_their_limit() {
         &home.path().join("scene.pbrt"),
         &home.path().join("project"),
         &ImportOptions {
-            max_nodes: 2,
+            max_expanded_bytes: 40,
             ..ImportOptions::default()
         },
         || false,
     )
     .err()
-    .expect("the directive budget must fail this import");
+    .expect("the source budget must fail this import");
+    let error = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("more than 2 directives (import limit)"),
+        error.contains("scene.pbrt")
+            && error.contains("more than 40 bytes of source text (import limit)"),
         "unexpected error: {error}"
     );
 }

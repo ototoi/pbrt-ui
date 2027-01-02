@@ -1,4 +1,5 @@
 //! Object-space GPU mesh cache entries and checked source conversion.
+use super::reduced;
 use protocol::geometry::{
     DrawRecord, MeshRecord, check_blob_header, read_f32x2_array, read_f32x3_array, read_indices,
 };
@@ -14,10 +15,10 @@ pub(super) const OVER_BUDGET: &str = "preview mesh exceeds the GPU upload limit"
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Vertex {
-    position: [f32; 3],
-    normal: [f32; 3],
+    pub(super) position: [f32; 3],
+    pub(super) normal: [f32; 3],
     /// Texture coordinates for the lit preview; (0, 0) when the mesh has none.
-    uv: [f32; 2],
+    pub(super) uv: [f32; 2],
 }
 
 #[derive(Clone)]
@@ -44,9 +45,117 @@ pub(super) struct Mesh {
     base_center: [f64; 3],
     triangle_indices: Vec<u32>,
     deformed: bool,
+    /// Copies with fewer triangles, finest first; `None` until a scene heavy
+    /// enough to need them draws the mesh.
+    reduced: Option<Vec<Level>>,
+    /// Longest side of the bind-pose bounding box.
+    size: f32,
+}
+
+#[derive(Clone)]
+struct Level {
+    cells: u32,
+    vertices: wgpu::Buffer,
+    triangles: wgpu::Buffer,
+    count: u32,
+}
+
+/// How one draw is drawn in a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Detail {
+    #[default]
+    Full,
+    Level(usize),
+    OffScreen,
 }
 
 impl Mesh {
+    /// Whether `set_reduced` was never called.
+    pub(super) fn needs_reduced(&self) -> bool {
+        self.reduced.is_none()
+    }
+
+    pub(super) fn reduce(&self) -> Vec<reduced::Reduced> {
+        reduced::levels(&self.base_vertices, &self.triangle_indices)
+    }
+
+    pub(super) fn set_reduced(&mut self, device: &wgpu::Device, levels: Vec<reduced::Reduced>) {
+        let buffer = |contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("preview-mesh-reduced"),
+                contents,
+                usage,
+            })
+        };
+        let levels = levels.into_iter().map(|level| Level {
+            cells: level.cells,
+            vertices: buffer(
+                bytemuck::cast_slice(&level.vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            triangles: buffer(
+                bytemuck::cast_slice(&level.indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            count: level.indices.len() as u32,
+        });
+        self.reduced = Some(levels.collect());
+        self.size = reduced::bounds(&self.base_vertices).1;
+    }
+
+    /// The coarsest copy whose cells stay within a pixel. `rows` places the
+    /// mesh relative to the eye; `view` holds the camera's right, up and
+    /// forward vectors, the first two divided by the tangents of the half
+    /// angles.
+    pub(super) fn detail(&self, rows: &[[f32; 4]; 3], view: &[[f32; 3]; 3], height: u32) -> Detail {
+        let Some(levels) = self.reduced.as_ref().filter(|_| !self.deformed) else {
+            return Detail::Full;
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>();
+        let center: [f32; 3] = std::array::from_fn(|r| {
+            (0..3)
+                .map(|c| rows[r][c] * self.center[c] as f32)
+                .sum::<f32>()
+                + rows[r][3]
+        });
+        let column = |c: usize| (0..3).map(|r| rows[r][c] * rows[r][c]).sum::<f32>();
+        let columns = [column(0), column(1), column(2)];
+        // The largest stretch in any direction is at most this.
+        let stretch = columns.iter().sum::<f32>().sqrt();
+        let radius = stretch * self.size * 0.5 * 3f32.sqrt();
+        let [right, up, forward] = *view;
+        for side in [right, right.map(|v| -v), up, up.map(|v| -v)] {
+            let plane: [f32; 3] = std::array::from_fn(|i| forward[i] + side[i]);
+            if dot(plane, center) < -radius * dot(plane, plane).sqrt() {
+                return Detail::OffScreen;
+            }
+        }
+        let distance = dot(center, center).sqrt() - radius;
+        if distance <= 0. {
+            return Detail::Full;
+        }
+        let largest = columns.iter().copied().fold(0f32, f32::max).sqrt() * self.size;
+        // `up` is one over the tangent of the half angle.
+        let pixels = largest / distance * dot(up, up).sqrt() * height as f32 * 0.5;
+        levels
+            .iter()
+            .rposition(|level| level.cells as f32 >= pixels)
+            .map_or(Detail::Full, Detail::Level)
+    }
+
+    /// The buffers to draw, or `None` when there is nothing to draw.
+    pub(super) fn geometry(&self, detail: Detail) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
+        let drawn = match detail {
+            Detail::Full => (&self.vertices, &self.triangles, self.triangle_count),
+            Detail::Level(index) => {
+                let level = &self.reduced.as_ref()?[index];
+                (&level.vertices, &level.triangles, level.count)
+            }
+            Detail::OffScreen => return None,
+        };
+        (drawn.2 > 0).then_some(drawn)
+    }
+
     /// Build the wireframe edge buffer once; `None` when it would not fit
     /// one GPU buffer.
     pub(super) fn ensure_lines(&mut self, device: &wgpu::Device) -> Option<&wgpu::Buffer> {
@@ -437,6 +546,8 @@ impl PreparedMesh {
             base_center: self.center,
             triangle_indices: self.triangles,
             deformed: false,
+            reduced: None,
+            size: 0.,
         }
     }
 }
@@ -471,6 +582,7 @@ mod tests {
                 min: [-1., 2., 3.],
                 max: [4., 5., 6.],
             },
+            declares_normals: false,
         };
         (record, BTreeMap::from([("b".into(), blob)]))
     }

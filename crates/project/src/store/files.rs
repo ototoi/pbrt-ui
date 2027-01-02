@@ -53,6 +53,14 @@ pub(super) fn regular_file(path: &Path) -> Result<File> {
     }
     Ok(File::open(path)?)
 }
+/// Reads a whole project JSON file. Its size has no limit: a project that can
+/// be edited must also save and open again.
+pub(super) fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    regular_file(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = regular_file(path)?;
     if file.metadata()?.len() > limit {

@@ -4,18 +4,23 @@
 use project::math::Mat4;
 use project::{AssetId, ProjectDocument, ProjectSnapshot, ResourceId};
 use protocol::project as dto;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-/// Lowest point of a mesh along a mesh-local direction, by content hash and
-/// direction, so repeated drops of one definition decode its meshes once.
 #[derive(Default)]
-pub(crate) struct MeshBoundsCache(HashMap<(String, [u64; 3]), f64>);
+pub(crate) struct MeshBoundsCache {
+    /// Lowest point of a mesh along a mesh-local direction, by content hash
+    /// and direction, so repeated drops of one definition decode its meshes
+    /// once.
+    lowest: HashMap<(String, [u64; 3]), f64>,
+    /// Box corners (min, max) of a mesh by content hash.
+    boxes: HashMap<String, [[f64; 3]; 2]>,
+}
 
 impl MeshBoundsCache {
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.len()
+        self.lowest.len()
     }
 }
 
@@ -54,7 +59,7 @@ pub(super) fn rest_dropped_instance(
     let project::NodeKind::Scope { children, .. } = &scene.scene.nodes.get(&parent)?.data else {
         return None;
     };
-    let evaluated = project::evaluate(&scene).ok()?;
+    let evaluated = session.evaluated().ok()?;
     // The new group inherits the transform at its insertion point.
     let at = after
         .map(project::NodeId)
@@ -94,9 +99,9 @@ pub(super) fn scene_floor(
 ) -> Option<f64> {
     let snapshot = session.snapshot();
     let scene = snapshot.scene_view().ok()?;
-    let evaluated = project::evaluate(&scene).ok()?;
+    let evaluated = session.evaluated().ok()?;
     let up = scene.scene.coordinate_system.up_vector();
-    let mut lowest: Option<f64> = None;
+    let mut floor = Floor::default();
     let mut stack = vec![scene.scene.world];
     while let Some(id) = stack.pop() {
         let Some(node) = scene.scene.nodes.get(&id) else {
@@ -118,7 +123,7 @@ pub(super) fn scene_floor(
                 let Some(state) = evaluated.nodes.get(&id) else {
                     continue;
                 };
-                if let Some(value) = shape_lowest(
+                floor.add_shape(
                     scene.document,
                     assets_root,
                     &snapshot,
@@ -127,9 +132,7 @@ pub(super) fn scene_floor(
                     state.transform,
                     up,
                     cache,
-                ) {
-                    lowest = Some(lowest.map_or(value, |current| current.min(value)));
-                }
+                );
             }
             project::NodeKind::Instance { definition } => {
                 let Some(state) = evaluated.nodes.get(&id) else {
@@ -144,14 +147,136 @@ pub(super) fn scene_floor(
                     state.transform,
                     up,
                     cache,
-                    &mut lowest,
+                    &mut floor,
                     0,
                 );
             }
             _ => {}
         }
     }
-    lowest.filter(|value| value.is_finite())
+    floor
+        .lowest(scene.document, assets_root, &snapshot, cache)
+        .filter(|value| value.is_finite())
+}
+
+/// The lowest point of many placed shapes. Every turned instance asks for
+/// another direction of its mesh, and a direction means reading the file, so
+/// meshes wait here with a bound from their box: only those that can still
+/// be the lowest are read, once each.
+#[derive(Default)]
+struct Floor {
+    lowest: Option<f64>,
+    meshes: Vec<PlacedMesh>,
+}
+
+struct PlacedMesh {
+    /// The lowest corner of the mesh's box: no vertex is below it. Known
+    /// once `Floor::lowest` has measured the boxes.
+    bound: f64,
+    asset: AssetId,
+    direction: [f64; 3],
+    offset: f64,
+}
+
+impl Floor {
+    #[allow(clippy::too_many_arguments)]
+    fn add_shape(
+        &mut self,
+        document: &ProjectDocument,
+        assets_root: &Path,
+        snapshot: &ProjectSnapshot,
+        implementation: &str,
+        parameters: &[project::Parameter],
+        transform: Mat4,
+        up: [f64; 3],
+        cache: &mut MeshBoundsCache,
+    ) {
+        if implementation == "plymesh" {
+            let Some(asset) = mesh_asset(parameters) else {
+                return;
+            };
+            self.meshes.push(PlacedMesh {
+                bound: f64::NEG_INFINITY,
+                asset,
+                direction: linear_transpose_times(transform, up),
+                offset: dot(up, transform.transform_point([0., 0., 0.])),
+            });
+        } else if let Some(value) = shape_lowest(
+            document,
+            assets_root,
+            snapshot,
+            implementation,
+            parameters,
+            transform,
+            up,
+            cache,
+        ) {
+            self.lower(value);
+        }
+    }
+
+    fn lower(&mut self, value: f64) {
+        self.lowest = Some(self.lowest.map_or(value, |current| current.min(value)));
+    }
+
+    fn lowest(
+        mut self,
+        document: &ProjectDocument,
+        assets_root: &Path,
+        snapshot: &ProjectSnapshot,
+        cache: &mut MeshBoundsCache,
+    ) -> Option<f64> {
+        let mut meshes = std::mem::take(&mut self.meshes);
+        let assets: BTreeSet<_> = meshes.iter().map(|mesh| mesh.asset).collect();
+        let paths = if assets.is_empty() {
+            BTreeMap::new()
+        } else {
+            snapshot
+                .folder_asset_paths(assets_root, assets)
+                .unwrap_or_default()
+        };
+        let boxes: BTreeMap<_, _> = paths
+            .iter()
+            .filter_map(|(asset, path)| Some((*asset, mesh_box(document, path, *asset, cache)?)))
+            .collect();
+        meshes.retain_mut(|mesh| {
+            let Some([min, max]) = boxes.get(&mesh.asset) else {
+                return false;
+            };
+            let corner = std::array::from_fn(|i| {
+                if mesh.direction[i] < 0. {
+                    max[i]
+                } else {
+                    min[i]
+                }
+            });
+            mesh.bound = dot(mesh.direction, corner) + mesh.offset;
+            true
+        });
+        meshes.sort_by(|a, b| a.bound.total_cmp(&b.bound));
+        // Take the mesh that may reach lowest and measure all its copies, so
+        // that no file is read twice.
+        while let Some(asset) = meshes.first().map(|mesh| mesh.asset) {
+            let points = mesh_points(&paths[&asset]).unwrap_or_default();
+            for mesh in meshes.iter().filter(|mesh| mesh.asset == asset) {
+                if self.lowest.is_some_and(|lowest| lowest <= mesh.bound) {
+                    break;
+                }
+                if let Some(value) = points
+                    .iter()
+                    .map(|point| dot(mesh.direction, *point))
+                    .reduce(f64::min)
+                {
+                    self.lower(value + mesh.offset);
+                }
+            }
+            let lowest = self.lowest;
+            meshes.retain(|mesh| {
+                mesh.asset != asset && lowest.is_none_or(|lowest| mesh.bound < lowest)
+            });
+        }
+        self.lowest
+    }
 }
 
 /// The shapes of an instanced definition, measured in world space through
@@ -167,7 +292,7 @@ fn definition_floor(
     instance_world: Mat4,
     up: [f64; 3],
     cache: &mut MeshBoundsCache,
-    lowest: &mut Option<f64>,
+    floor: &mut Floor,
     depth: usize,
 ) {
     if depth > 64 {
@@ -202,7 +327,7 @@ fn definition_floor(
                 parameters,
                 ..
             } => {
-                if let Some(value) = shape_lowest(
+                floor.add_shape(
                     document,
                     assets_root,
                     snapshot,
@@ -211,9 +336,7 @@ fn definition_floor(
                     world,
                     up,
                     cache,
-                ) {
-                    *lowest = Some(lowest.map_or(value, |current| current.min(value)));
-                }
+                );
             }
             project::NodeKind::Instance { definition } => {
                 definition_floor(
@@ -225,7 +348,7 @@ fn definition_floor(
                     world,
                     up,
                     cache,
-                    lowest,
+                    floor,
                     depth + 1,
                 );
             }
@@ -422,10 +545,7 @@ fn shape_lowest(
                 .reduce(f64::min)
         }
         "plymesh" => {
-            let asset = match parameter("filename").map(|p| &p.values) {
-                Some(project::ParameterValues::Assets(ids)) => *ids.first()?,
-                _ => return None,
-            };
+            let asset = mesh_asset(parameters)?;
             mesh_lowest(document, assets_root, snapshot, asset, local, cache)
         }
         _ => {
@@ -481,6 +601,45 @@ fn azimuth(p: [f64; 3]) -> f64 {
     }
 }
 
+fn mesh_asset(parameters: &[project::Parameter]) -> Option<AssetId> {
+    match &parameters.iter().find(|p| p.name == "filename")?.values {
+        project::ParameterValues::Assets(ids) => ids.first().copied(),
+        _ => None,
+    }
+}
+
+fn mesh_points(path: &Path) -> Option<Vec<[f64; 3]>> {
+    Some(
+        match mesh::decode(&std::fs::read(path).ok()?).ok()?.positions {
+            mesh::Positions::F32(points) => points.into_iter().map(|p| p.map(f64::from)).collect(),
+            mesh::Positions::F64(points) => points,
+        },
+    )
+}
+
+fn mesh_box(
+    document: &ProjectDocument,
+    path: &Path,
+    asset: AssetId,
+    cache: &mut MeshBoundsCache,
+) -> Option<[[f64; 3]; 2]> {
+    let sha256 = &document.assets.get(&asset)?.sha256;
+    if let Some(corners) = cache.boxes.get(sha256) {
+        return Some(*corners);
+    }
+    let corners = mesh_points(path)?
+        .into_iter()
+        .map(|p| [p, p])
+        .reduce(|[min, max], [p, _]| {
+            [
+                std::array::from_fn(|i| min[i].min(p[i])),
+                std::array::from_fn(|i| max[i].max(p[i])),
+            ]
+        })?;
+    cache.boxes.insert(sha256.clone(), corners);
+    Some(corners)
+}
+
 /// The lowest vertex along a mesh-local direction. Box corners would
 /// overshoot once the direction is not along an axis.
 fn mesh_lowest(
@@ -493,19 +652,14 @@ fn mesh_lowest(
 ) -> Option<f64> {
     let record = document.assets.get(&asset)?;
     let key = (record.sha256.clone(), direction.map(f64::to_bits));
-    if let Some(lowest) = cache.0.get(&key) {
+    if let Some(lowest) = cache.lowest.get(&key) {
         return Some(*lowest);
     }
-    let path = snapshot.folder_asset_path(assets_root, asset).ok()?;
-    let mesh = mesh::decode(&std::fs::read(path).ok()?).ok()?;
-    let lowest = match mesh.positions {
-        mesh::Positions::F32(points) => points
-            .iter()
-            .map(|p| dot(direction, p.map(f64::from)))
-            .reduce(f64::min),
-        mesh::Positions::F64(points) => points.iter().map(|p| dot(direction, *p)).reduce(f64::min),
-    }?;
-    cache.0.insert(key, lowest);
+    let lowest = mesh_points(&snapshot.folder_asset_path(assets_root, asset).ok()?)?
+        .into_iter()
+        .map(|p| dot(direction, p))
+        .reduce(f64::min)?;
+    cache.lowest.insert(key, lowest);
     Some(lowest)
 }
 
@@ -598,6 +752,50 @@ mod tests {
         let lowest = measure(&build(Shape::Mesh(triangle), vec![rotate], vec![]), up_y());
         let expected = std::f64::consts::FRAC_1_SQRT_2;
         assert!((lowest.unwrap() - expected).abs() < 1e-12, "{lowest:?}");
+    }
+
+    /// Turned copies of one mesh: the floor is the lowest vertex of all of
+    /// them.
+    #[test]
+    fn a_floor_under_many_turned_meshes_is_their_lowest_vertex() {
+        let triangle = vec![[1., 0., 0.], [0., 1., 0.], [1., 1., 0.]];
+        let (temp, document, _store, snapshot) = build(Shape::Mesh(triangle), vec![], vec![]);
+        let assets_root = temp.path().join("project/Assets");
+        let asset = *document.assets.keys().next().unwrap();
+        let parameters = [Parameter {
+            value_type: "string".into(),
+            name: "filename".into(),
+            color_space: Default::default(),
+            values: ParameterValues::Assets(vec![asset]),
+        }];
+        let mut cache = MeshBoundsCache::default();
+        let mut floor = Floor::default();
+        let mut expected = f64::INFINITY;
+        for i in 0..100 {
+            let transform = Mat4::translation(0., i as f64 * 0.01, 0.).compose(Mat4::rotation(
+                i as f64 * 7.,
+                0.,
+                0.,
+                1.,
+            ));
+            floor.add_shape(
+                &document,
+                &assets_root,
+                &snapshot,
+                "plymesh",
+                &parameters,
+                transform,
+                up_y(),
+                &mut cache,
+            );
+            for point in [[1., 0., 0.], [0., 1., 0.], [1., 1., 0.]] {
+                expected = expected.min(transform.transform_point(point)[1]);
+            }
+        }
+        let lowest = floor
+            .lowest(&document, &assets_root, &snapshot, &mut cache)
+            .unwrap();
+        assert!((lowest - expected).abs() < 1e-12, "{lowest} {expected}");
     }
 
     /// A Z-up hemisphere (zmin 0) already rests on its origin.

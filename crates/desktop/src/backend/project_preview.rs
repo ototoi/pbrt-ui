@@ -595,12 +595,13 @@ mod medium_hint_tests {
                 shutter: [0., 1.],
                 film_resolution: None,
                 film_exposure: None,
+                lens_radius: 0.,
             }),
             blobs: Default::default(),
             materials: vec![],
             lights: vec![],
             textures: vec![],
-            animation_seconds: 0.0,
+            ..Default::default()
         };
         assert!(
             (camera_medium_optical_depth(&tree, &manifest).unwrap() - 2. * 3_f64.sqrt()).abs()

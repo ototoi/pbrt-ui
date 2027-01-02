@@ -1,13 +1,18 @@
 //! Serial display adapter. Parsing, package I/O and GPU readback stay off GPUI.
 use crate::preview_clipping::PreviewClipping;
 use app_core::CoreHandle;
+use protocol::view::DisplayMode;
 use protocol::{Method, Request};
-use scene_view::{PreviewFrame, PreviewMode, PreviewRenderer, ViewerCamera};
+use scene_view::{PreviewFrame, PreviewRenderer, ViewerCamera};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -95,7 +100,9 @@ pub enum Command {
     /// Jobs panel: cancel one job by id.
     CancelJob(String),
     Export(protocol::ArtifactId, PathBuf),
-    Mode(PreviewMode),
+    Mode(DisplayMode),
+    /// Show path traces without their noise.
+    Denoise(bool),
     /// Show or hide Scene viewport gizmos, light guides and selection outline.
     Overlays(bool),
     /// Auto (from the current eye and scene bounds) or explicit near/far.
@@ -179,6 +186,12 @@ pub enum Command {
         project: Value,
         node_id: String,
         offset: u64,
+    },
+    /// Page in the children of `parent` around `child`.
+    ProjectExpandAround {
+        project: Value,
+        parent: String,
+        child: String,
     },
     ProjectSearch {
         project: Value,
@@ -411,7 +424,10 @@ pub enum Update {
         /// the status line shows it only while that job still runs.
         received: Option<(String, f64)>,
     },
-    Mode(PreviewMode),
+    Mode(DisplayMode),
+    Denoise(bool),
+    /// Why this machine cannot show Path Trace.
+    PathTraceUnavailable(String),
     Log(String),
     /// Developer-only detail. The window records it only when
     /// `PBRT_UI_DEBUG=1`; normal Consoles never see it.
@@ -459,11 +475,10 @@ pub enum Update {
     ProjectScenes(Value),
     /// `project.list_presets` for the current activation.
     ProjectPresets(Value),
-    /// A created object to select and reveal: (object, its wrapper group,
-    /// the parent it was added under).
+    /// A created object to select and reveal: the object and the parent it was
+    /// added under.
     Created {
         node: String,
-        wrapper: Option<String>,
         parent: String,
     },
     /// A node picked in the Scene viewport, to reveal in the Hierarchy:
@@ -649,6 +664,7 @@ pub struct Backend {
     pub commands: mpsc::SyncSender<Command>,
     pub updates: mpsc::Receiver<Update>,
     latest_frame: Arc<Mutex<Option<FrameUpdate>>>,
+    painted_frame: Arc<AtomicU64>,
     thumbnail_mailbox: Arc<Mutex<ThumbnailMailbox>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -658,6 +674,8 @@ pub struct FrameUpdate {
     pub frame: PreviewFrame,
     /// The camera and size the frame was drawn with, for the gizmo.
     pub camera: ViewerCamera,
+    /// Samples per pixel, of a path trace.
+    pub samples: Option<u32>,
 }
 impl Backend {
     pub fn start(core: CoreHandle, initial: Option<Startup>) -> Self {
@@ -666,15 +684,23 @@ impl Backend {
         let latest_frame = Arc::new(Mutex::new(None));
         let thumbnail_mailbox = Arc::new(Mutex::new(ThumbnailMailbox::default()));
         let frames = latest_frame.clone();
+        let painted_frame = Arc::new(AtomicU64::new(0));
+        let painted = painted_frame.clone();
         let mailbox = thumbnail_mailbox.clone();
-        let thread = thread::spawn(move || run(core, rx, tx, frames, mailbox, initial));
+        let thread = thread::spawn(move || run(core, rx, tx, frames, painted, mailbox, initial));
         Self {
             commands,
             updates,
             latest_frame,
+            painted_frame,
             thumbnail_mailbox,
             thread: Some(thread),
         }
+    }
+
+    /// The Scene panel painted this frame.
+    pub fn frame_painted(&self, id: u64) {
+        self.painted_frame.store(id, Ordering::Relaxed);
     }
 
     /// Keep just the latest completed frame; never accumulate full RGBA images
@@ -722,6 +748,7 @@ mod frame;
 mod gpu;
 mod ipr;
 mod job_log;
+pub(crate) mod path_trace;
 mod preview_sweep;
 pub(crate) mod preview_timing;
 mod previews;
@@ -788,7 +815,7 @@ struct Display {
     gpu: gpu::GpuHandle,
     gpu_rx: mpsc::Receiver<gpu::GpuResult>,
     /// A render request is with the GPU worker; the next dirty flag only
-    /// reissues after its result arrives. `Command::Pick` gates on this.
+    /// reissues after its result arrives.
     render_in_flight: bool,
     render_pose_generation: u64,
     /// One install runs on the worker; a newer package waits in the slot.
@@ -810,17 +837,33 @@ struct Display {
     /// view. A shared camera that differs from it was set by another client.
     synced_camera: Option<Value>,
     /// The last mode this display saw or published in the shared view.
-    synced_mode: Option<PreviewMode>,
+    synced_mode: Option<DisplayMode>,
     /// When the idle, read-only look at the shared view runs next.
     view_watch_due: Option<Instant>,
-    mode: PreviewMode,
+    mode: DisplayMode,
     /// Auto follows the eye and scene bounds every frame; Manual keeps the
     /// user's per-project near/far.
     preview_clipping: PreviewClipping,
     size: [u32; 2],
     dirty: bool,
     frame_id: u64,
-    last_frame: Option<PreviewFrame>,
+    /// The oldest frame with the view, the scene and the outline shown now.
+    first_frame_id: u64,
+    /// The render in flight only adds samples to the shown path trace.
+    refining: bool,
+    /// Samples per pixel of the shown path trace.
+    trace_samples: Option<u32>,
+    /// When it was published; the window should paint it soon after.
+    trace_published: Option<Instant>,
+    /// The last frame the Scene panel painted. A path trace nobody sees rests.
+    painted_frame: Arc<AtomicU64>,
+    /// Why the last path trace failed, already shown to the user.
+    trace_error: Option<String>,
+    /// Path Trace was entered, and the scene may lack its normal maps.
+    normal_maps_due: bool,
+    logged_trace_notes: Vec<String>,
+    /// The pick ids of the last two views, by the id of their first frame.
+    pick_frames: BTreeMap<u64, PreviewFrame>,
     last_state: Value,
     last_jobs: Value,
     /// First sight of each unfinished job, for the elapsed time in the

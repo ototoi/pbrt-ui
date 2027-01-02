@@ -37,6 +37,7 @@ const QUERY_OPTIONS: &[&str] = &[
     "cursor",
     "limit",
     "supersample",
+    "samples",
     "folder",
     "scene",
     "view",
@@ -88,6 +89,7 @@ fn arguments() -> clap::Command {
         "capture",
         "debug-albedo",
         "debug-ao",
+        "no-denoise",
         "loop",
     ] {
         command = command.arg(Arg::new(flag).long(flag).action(ArgAction::SetTrue));
@@ -104,7 +106,7 @@ fn arguments() -> clap::Command {
 }
 
 fn help() -> Value {
-    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf] [--vrm-target VRM_GROUP_ID]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID] [--timeline ID --time T]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao] [--supersample N]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit] [--size WxH]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|morph-weights NODE [EXPRESSIONS_JSON]|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout [--preset default|animation|render]|quit [--discard-unsaved]|animation state|camera NODE|node-world NODE|select-timeline ID|unselect|seek T|play [--loop]|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. lit_supersample (1-4) draws Lit renders and sequences larger and averages down. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--vrm-target VRM_GROUP_ID","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit","--size WxH","--supersample N","--timeline ID","--time T","--loop","--preset default|animation|render"]})
+    json!({"usage":"pbrt-ui-ctl --endpoint PATH [--json] [--wait] [--timeout-ms N] [--request-id ID] project state|import SOURCE [DEST]|import-scene SOURCE [--folder FOLDER]|import-resource SOURCE --folder FOLDER|import-gltf SOURCE [--folder FOLDER] [--axes project|gltf] [--vrm-target VRM_GROUP_ID]|open DIR|new DIR [--title T] [--up +X|-X|+Y|-Y|+Z|-Z] [--handedness left|right]|close|save [DEST]|export DIR [--scene ID] [--timeline ID --time T]|render [--scene ID] [--camera scene|view]|capture [--scene ID] [--camera scene|view] [--debug-albedo|--debug-ao] [--supersample N] [--mode solid|normal|wireframe|lit|path_trace] [--samples N] [--no-denoise]|pick X Y [--scene ID]|scenes|open-scene ID|close-scene|contents [FOLDER]|view [JSON] [--mode solid|normal|wireframe|lit|path_trace] [--size WxH]|nodes [PARENT] [--view directives|scene_graph]|node ID|resource ID|asset ID|morph-weights NODE [EXPRESSIONS_JSON]|cache-get ITEM KEY|cache-put ITEM KEY KIND MEDIA_TYPE FILE|schema DIRECTIVE IMPLEMENTATION [FLOAT|SPECTRUM]|parameters node|resource ID [OFFSET]|values node|resource ID NAME [OFFSET] [--limit N]|set-values node|resource ID NAME WINDOWS_JSON|spectrum-color node|resource ID PARAMETER [--role albedo|unbounded|illuminant|chromaticity|conductor]|plan-implementation node|resource ID IMPLEMENTATION|list-references RESOURCE|ASSET|SCENE ID [OFFSET]|graph RESOURCE_ID [LIMIT]|spectra|texture-preview RESOURCE_ID [SIZE]|material-preview RESOURCE_ID [SIZE]|asset-preview ASSET_ID [SIZE]|search LABEL [OFFSET] [--view directives|scene_graph]|presets|create PRESET [--parent GROUP_ID] [--after NODE_ID] [--definition OBJECT_ID]|apply EDITS_JSON [--capture]|undo|redo; project switches accept --discard-unsaved; state|capabilities|hello|job ID|jobs|cancel ID|events AFTER|settings [JSON]|ipr [status]|on [SETTINGS_JSON]|off|submit [--scene ID]|artifact ID|export ID PATH|reset-layout [--preset default|animation|render]|quit [--discard-unsaved]|animation state|camera NODE|node-world NODE|select-timeline ID|unselect|seek T|play [--loop]|pause|advance FRAME|render-sequence TIMELINE DIR [--format exr|png] [--frames A:B] [--scene ID]|raw METHOD PARAMS_JSON", "settings_note":"settings accepts threads and an optional samples_per_pixel override; null uses the scene Sampler. max_depth must be null. renderer is pbrt, lit or path_trace (64 samples when null). lit_supersample (1-4) draws Lit renders and sequences larger and averages down. IPR keeps its own sample budget.", "query_options":["--parent GROUP_ID","--limit N","--scene SCENE_ID","--view VIEW","--after NODE_ID","--definition OBJECT_ID","--folder FOLDER","--axes project|gltf","--vrm-target VRM_GROUP_ID","--camera scene|view","--title T","--up +X|-X|+Y|-Y|+Z|-Z","--handedness left|right","--role albedo|unbounded|illuminant|chromaticity|conductor","--mode solid|normal|wireframe|lit|path_trace","--size WxH","--supersample N","--samples N","--timeline ID","--time T","--loop","--preset default|animation|render"]})
 }
 
 fn run() -> Result<Value, ClientError> {
@@ -128,6 +130,7 @@ fn run() -> Result<Value, ClientError> {
     let capture_after = args.get_flag("capture");
     let debug_albedo = args.get_flag("debug-albedo");
     let debug_ao = args.get_flag("debug-ao");
+    let no_denoise = args.get_flag("no-denoise");
     let looping = args.get_flag("loop");
     let positional = args
         .remove_many::<std::ffi::OsString>("positional")
@@ -135,11 +138,11 @@ fn run() -> Result<Value, ClientError> {
     let mut query_options = serde_json::Map::new();
     for &key in QUERY_OPTIONS {
         if let Some(value) = args.remove_one::<String>(key) {
-            let value = if key == "supersample" {
+            let value = if key == "supersample" || key == "samples" {
                 json!(
                     value
                         .parse::<u32>()
-                        .map_err(|_| invalid("invalid supersample"))?
+                        .map_err(|_| invalid(format!("invalid {key}")))?
                 )
             } else if key == "limit" {
                 json!(
@@ -230,7 +233,7 @@ fn run() -> Result<Value, ClientError> {
                 "create" => &["parent", "after", "definition"],
                 "new" => &["title", "up", "handedness"],
                 "render" => &["scene", "camera"],
-                "capture" => &["scene", "camera", "supersample"],
+                "capture" => &["scene", "camera", "supersample", "mode", "samples"],
                 "pick" => &["scene"],
                 "export" => &["scene", "timeline", "time"],
                 "import-scene" | "import-resource" => &["folder"],
@@ -266,6 +269,9 @@ fn run() -> Result<Value, ClientError> {
     }
     if debug_ao && !(command == "project" && argument(1)? == "capture") {
         return Err(invalid("--debug-ao applies to project capture"));
+    }
+    if no_denoise && !(command == "project" && argument(1)? == "capture") {
+        return Err(invalid("--no-denoise applies to project capture"));
     }
     if capture_after && !(command == "project" && argument(1)? == "apply") {
         return Err(invalid("--capture applies to project apply"));
@@ -454,10 +460,17 @@ fn run() -> Result<Value, ClientError> {
                         )
                     }
                 }
-                "capture" => (
-                    Method::ProjectCapture,
-                    json!({"project":reference,"scene":query_options.get("scene"),"camera":query_options.get("camera"),"debug_albedo":debug_albedo,"debug_ao":debug_ao,"supersample":query_options.get("supersample")}),
-                ),
+                "capture" => {
+                    let mode = query_options
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .map(cli::view_argument::parse_mode)
+                        .transpose()?;
+                    (
+                        Method::ProjectCapture,
+                        json!({"project":reference,"scene":query_options.get("scene"),"camera":query_options.get("camera"),"debug_albedo":debug_albedo,"debug_ao":debug_ao,"supersample":query_options.get("supersample"),"mode":mode,"samples":query_options.get("samples"),"denoise":no_denoise.then_some(false)}),
+                    )
+                }
                 "pick" => {
                     let coordinate = |index| -> Result<f64, ClientError> {
                         argument(index)?

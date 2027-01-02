@@ -931,15 +931,15 @@ fn link_alpha_programs(
             emitters,
         );
     }
-    let partial = "alpha between 0 and 1 is a cutout at 0.5, not partly transparent";
+    let mut partial = 0;
     for (key, (alpha, draws)) in inputs {
         let program = if let Some(root) = texture_root(alpha) {
-            linker.note(partial.into(), None, draws);
+            partial += draws;
             linker.root(root, texture_vm::ValueType::Float, None, draws)
         } else {
             let value = alpha.floats.first().copied().unwrap_or(1.);
             if value > 0. && value < 1. {
-                linker.note(partial.into(), None, draws);
+                partial += draws;
             }
             (value < 0.5)
                 .then(|| linker.constant(0., None, draws))
@@ -948,6 +948,13 @@ fn link_alpha_programs(
         if let Some(program) = program {
             programs.insert(key, program);
         }
+    }
+    if partial > 0 {
+        linker.note(
+            "alpha between 0 and 1 is a cutout at 0.5, not partly transparent".into(),
+            None,
+            partial,
+        );
     }
     programs
 }
@@ -2258,7 +2265,7 @@ mod tests {
                 .iter()
                 .filter(|n| n.reason.starts_with("alpha between 0 and 1"))
                 .map(|n| n.draws)
-                .sum::<usize>()
+                .collect::<Vec<_>>()
         };
         let mut manifest = scene_of(vec![]);
         manifest.draws = vec![
@@ -2283,7 +2290,7 @@ mod tests {
         assert_ne!(programs[4], 0, "a literal below it discards");
         assert_ne!(programs[5], 0);
         assert_eq!(programs[5], programs[6], "one texture, one program");
-        assert_eq!(partial(&lit), 4, "{:?}", lit.notes);
+        assert_eq!(partial(&lit), [4], "{:?}", lit.notes);
 
         manifest.draws[2].area_light = Some(protocol::geometry::AreaLightRecord {
             implementation: "diffuse".into(),
@@ -3251,6 +3258,7 @@ mod tests {
                 min: [0.; 3],
                 max: [1.; 3],
             },
+            declares_normals: false,
         });
         let mut draw = DrawRecord {
             mesh_id: 0,
@@ -3336,6 +3344,7 @@ mod tests {
                 min: [0.; 3],
                 max: [1.; 3],
             },
+            declares_normals: false,
         });
         let draw = DrawRecord {
             mesh_id: 0,

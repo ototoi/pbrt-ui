@@ -159,11 +159,11 @@ impl CoreState {
             Method::ProjectListNodes => {
                 let view = scene_view()?;
                 let scene = view.scene;
-                let p: dto::ListProjectNodesParams = params(request)?;
+                let mut p: dto::ListProjectNodesParams = params(request)?;
                 self.projects.check(&p.project)?;
                 self.check_limit(p.limit)?;
                 if p.view == dto::NodeView::SceneGraph {
-                    return list_scene_graph(&view, p);
+                    return list_scene_graph(active, &view, p);
                 }
                 let ids = if let Some(parent) = p.parent {
                     let node = view.node(NodeId(parent)).ok_or_else(|| {
@@ -181,16 +181,14 @@ impl CoreState {
                         .chain([scene.world])
                         .collect::<Vec<_>>()
                 };
-                if p.offset > ids.len() {
-                    return Err(invalid("node offset exceeds child count"));
-                }
+                p.offset = page_start(&ids, &p)?;
                 let nodes=ids.iter().skip(p.offset).take(p.limit).map(|id|{
                     let node=view.node(*id).expect("listed node exists");let count=match &node.data{NodeKind::Scope{children,..}=>children.len(),_=>0};
                     json!({"node_id":id,"label":shortened(&node.label),"label_truncated":node.label.chars().count()>256,"edition":node.edition,"kind":node_kind(&node.data),"child_count":count})
                 }).collect::<Vec<_>>();
                 let next = p.offset + nodes.len();
                 Ok(
-                    json!({"project":p.project,"nodes":nodes,"total":ids.len(),"next_offset":(next<ids.len()).then_some(next)}),
+                    json!({"project":p.project,"nodes":nodes,"offset":p.offset,"total":ids.len(),"next_offset":(next<ids.len()).then_some(next)}),
                 )
             }
             Method::ProjectListReferences => {
@@ -327,9 +325,8 @@ impl CoreState {
                 if p.query.chars().count() > 256 {
                     return Err(invalid("node search query exceeds 256 characters"));
                 }
-                // Parent links from every scope once, so hit paths resolve without
-                // walking the full tree per hit.
-                let parents = parent_links(scene.nodes.values());
+                let parents = active.session.parents();
+                let parent_of = |id| parents.get(&id).copied();
                 let needle = p.query.to_lowercase();
                 let matches: Vec<_> = scene
                     .nodes
@@ -352,7 +349,7 @@ impl CoreState {
                         _ => 0,
                     };
                     let path = if scene_graph {
-                        scene_graph::path(&view, **id)
+                        scene_graph::path(&view, parent_of, **id)
                     } else {
                         ancestors(&parents, **id)
                     };
@@ -423,23 +420,26 @@ impl CoreState {
                 };
                 // Components are derived by evaluating the scene; a scene the
                 // evaluator rejects still reports the node itself.
-                let (components, components_error) = match scene_graph::Components::new(view) {
-                    Ok(components) => (
-                        json!(
-                            components
-                                .with_asset_root(active.asset_root.as_deref())
-                                .detail(node.id)
+                let (components, components_error) =
+                    match scene_graph::Components::new(active, view) {
+                        Ok(components) => (
+                            json!(
+                                components
+                                    .with_asset_root(active.asset_root.as_deref())
+                                    .detail(node.id)
+                            ),
+                            Value::Null,
                         ),
-                        Value::Null,
-                    ),
-                    Err(error) => (Value::Null, json!(error.message)),
-                };
+                        Err(error) => (Value::Null, json!(error.message)),
+                    };
                 // Ancestors nearest first, as a directives search hit has
                 // them, so a viewport pick can reveal the node in a tree.
+                let parents = active.session.parents();
+                let parent_of = |id| parents.get(&id).copied();
                 let path = if scene_graph::visible_object_kind(&view, node.id).is_some() {
-                    scene_graph::path(&view, node.id)
-                } else if let Some(owner) =
-                    scene_graph::visible_owner(&view, node.id).or(match &node.data {
+                    scene_graph::path(&view, parent_of, node.id)
+                } else if let Some(owner) = scene_graph::visible_owner(&view, parent_of, node.id)
+                    .or(match &node.data {
                         NodeKind::Scope {
                             owned_object: Some(owner),
                             ..
@@ -447,9 +447,11 @@ impl CoreState {
                         _ => None,
                     })
                 {
-                    scene_graph::path(&view, owner)
+                    scene_graph::path(&view, parent_of, owner)
+                } else if scene.nodes.contains_key(&node.id) {
+                    ancestors(&parents, node.id)
                 } else {
-                    ancestors(&parent_links(scene.nodes.values()), node.id)
+                    Vec::new()
                 };
                 // The object definition holding a definition node, so a client
                 // can tell without having paged the definition's tree.
@@ -816,6 +818,14 @@ fn homogeneous_sigma_t(resource: &project::Resource) -> Option<f64> {
 }
 
 fn scene_uses_medium(view: &project::SceneView, components: &scene_graph::Components<'_>) -> bool {
+    if !view
+        .document
+        .resources
+        .values()
+        .any(|resource| resource.kind == project::ResourceKind::Medium)
+    {
+        return false;
+    }
     let mut pending = scene_graph::scene_children(view);
     while let Some(id) = pending.pop() {
         let object = scene_graph::visible_object_kind(view, id).unwrap_or("");
@@ -834,12 +844,26 @@ fn scene_uses_medium(view: &project::SceneView, components: &scene_graph::Compon
     false
 }
 
+/// Where a node page starts: `offset`, or half a page before `around`.
+fn page_start(ids: &[NodeId], p: &dto::ListProjectNodesParams) -> Result<usize, ErrorPayload> {
+    match p.around {
+        Some(around) => ids
+            .iter()
+            .position(|id| id.0 == around)
+            .map(|index| index.saturating_sub(p.limit / 2))
+            .ok_or_else(|| ErrorPayload::new(ErrorCode::NotFound, "around is not a listed child")),
+        None if p.offset > ids.len() => Err(invalid("node offset exceeds child count")),
+        None => Ok(p.offset),
+    }
+}
+
 fn list_scene_graph(
+    active: &ActiveProject,
     view: &project::SceneView,
-    p: dto::ListProjectNodesParams,
+    mut p: dto::ListProjectNodesParams,
 ) -> Result<Value, ErrorPayload> {
     let scene = view.scene;
-    let components = scene_graph::Components::new(*view)?;
+    let components = scene_graph::Components::new(active, *view)?;
     let ids = match p.parent {
         None => Vec::new(),
         Some(parent) if parent == scene.id.0 => scene_graph::scene_children(view),
@@ -853,7 +877,9 @@ fn list_scene_graph(
         }
     };
     let total = if p.parent.is_none() { 1 } else { ids.len() };
-    if p.offset > total {
+    if p.parent.is_some() || p.around.is_some() {
+        p.offset = page_start(&ids, &p)?;
+    } else if p.offset > total {
         return Err(invalid("node offset exceeds child count"));
     }
     let mut nodes = Vec::new();
@@ -907,7 +933,7 @@ fn list_scene_graph(
     }
     let next = p.offset + nodes.len();
     Ok(
-        json!({"project":p.project,"nodes":nodes,"total":total,"next_offset":(next<total).then_some(next)}),
+        json!({"project":p.project,"nodes":nodes,"offset":p.offset,"total":total,"next_offset":(next<total).then_some(next)}),
     )
 }
 
@@ -953,6 +979,7 @@ pub(super) fn reference_row(
         Some(scene_id) => {
             let scene = &document.scenes[&scene_id];
             let node = &scene.nodes[&node_id];
+            let parent_of = |id| parents.get(&(scene_id, id)).copied();
             #[allow(clippy::type_complexity)]
             let (shown_id, shown_label, object): (
                 project::NodeId,
@@ -966,6 +993,7 @@ pub(super) fn reference_row(
                 (None, Some(parent)) => {
                     let visible_owner = scene_graph::visible_owner(
                         &project::SceneView { document, scene },
+                        parent_of,
                         node_id,
                     );
                     let parent_id = visible_owner.unwrap_or(*parent);
@@ -991,6 +1019,7 @@ pub(super) fn reference_row(
             // `project.search_nodes` reports.
                                    "path":scene_graph::path(
                                        &project::SceneView { document, scene },
+                                       parent_of,
                                        shown_id,
                                    )},
                            "via":via,

@@ -1,5 +1,33 @@
 //! Project I/O completion and pinned render handoff.
 use super::*;
+
+/// Most diagnostics, and most bytes of them, that an import job's result
+/// lists. The result must fit in one response line, twice over for MCP.
+const LISTED_DIAGNOSTICS: usize = 1_000;
+const LISTED_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+
+/// Add the first diagnostics of an import to `result`, and how many there are.
+fn with_diagnostics(mut result: Value, diagnostics: &[project::ImportDiagnostic]) -> Value {
+    let mut bytes = 0;
+    let listed: Vec<Value> = diagnostics
+        .iter()
+        .take(LISTED_DIAGNOSTICS)
+        .map(|diagnostic| json!(diagnostic))
+        .take_while(|diagnostic| {
+            bytes += diagnostic.to_string().len();
+            bytes <= LISTED_DIAGNOSTIC_BYTES
+        })
+        .collect();
+    let warnings = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity != Some(project::ImportSeverity::Info))
+        .count();
+    result["diagnostics"] = json!(listed);
+    result["diagnostics_total"] = json!(diagnostics.len());
+    result["warnings_total"] = json!(warnings);
+    result
+}
+
 impl CoreState {
     pub(crate) fn project_io_finished(
         &mut self,
@@ -23,14 +51,21 @@ impl CoreState {
                     skins,
                     base_world,
                 }) => {
-                    let _ = reply.send(self.finish_preview_update(
+                    let started = std::time::Instant::now();
+                    let update = self.finish_preview_update(
                         &request,
                         preview,
                         previous_resources.as_deref(),
                         snapshot,
                         skins,
                         base_world,
-                    ));
+                    );
+                    crate::preview_timing::record_method("update_finish", started);
+                    let _ = reply.send(update);
+                }
+                Ok(IoOutput::PreviewRetargeted { base, manifest }) => {
+                    let _ = reply
+                        .send(self.finish_retargeted_preview(&request, base, *manifest, snapshot));
                 }
                 Ok(_) => {
                     let _ = reply.send(Err(
@@ -59,11 +94,9 @@ impl CoreState {
                 view,
                 view_revision,
                 pick,
-                debug_albedo,
-                debug_ao,
+                options,
                 camera,
-                lit_render,
-                supersample,
+                final_render,
                 sequence,
                 animation,
                 destination,
@@ -123,6 +156,7 @@ impl CoreState {
                                 Some(crate::preview_update::CapturePreviewBase {
                                     reference: reference.clone(),
                                     snapshot,
+                                    normal_maps: options.path_trace(),
                                     capture: capture.clone(),
                                 });
                         }
@@ -140,14 +174,14 @@ impl CoreState {
                         record.job.phase = "rendering".into();
                         self.service_tasks.push_back(crate::services::ServiceTask {
                             task: record.task.clone(),
-                            work: crate::services::Work::ProjectLitSequence {
+                            work: crate::services::Work::ProjectCaptureSequence {
                                 plan: *sequence.unwrap(),
-                                lit: Box::new(crate::services::LitSequence {
+                                source: Box::new(crate::services::CaptureSequence {
                                     capture,
                                     scene,
                                     project: reference,
                                     view_revision,
-                                    supersample,
+                                    options,
                                 }),
                             },
                             config,
@@ -165,11 +199,9 @@ impl CoreState {
                                 view,
                                 view_revision,
                                 pick,
-                                debug_albedo,
-                                debug_ao,
+                                options,
                                 camera,
-                                lit_render,
-                                supersample,
+                                final_render,
                                 animation,
                                 capture,
                                 scene,
@@ -512,9 +544,8 @@ impl CoreState {
                         project::ItemId::Asset(id) => json!({"kind":"asset","id":id,"location":document.assets[id].location}),
                     }).collect::<Vec<_>>();
                     self.ipr_project_changed();
-                    Ok(
-                        json!({"project":self.projects.reference(),"revision":change.revision,"created":created,"diagnostics":diagnostics,"published":true}),
-                    )
+                    let result = json!({"project":self.projects.reference(),"revision":change.revision,"created":created,"published":true});
+                    Ok(with_diagnostics(result, &diagnostics))
                 }
 
                 (
@@ -576,7 +607,7 @@ impl CoreState {
                         mesh_bounds: Default::default(),
                     });
                     Ok(
-                        json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report}),
+                        json!({"path":path,"mode":mode,"published":published,"activated":true,"project":self.projects.reference(),"report":report.map(|report| with_diagnostics(json!({}), &report.diagnostics))}),
                     )
                 }
                 (

@@ -19,15 +19,17 @@ The screenshots show the Contemporary Bathroom scene from
 - **Unity-style editor.** It has a Hierarchy (scene graph), a Scene viewport, an Inspector
   (transform, shape, light, material and medium parameters), Contents (the project's assets)
   and a Render panel. Panels can be docked, split and combined.
-- **Preview and render.** The viewport shows Solid, Normal, Wireframe and Lit previews. Render
-  Scene and Render View run pbrt-r4 in the background, with live intermediate images.
+- **Preview and render.** The viewport shows Solid, Normal, Wireframe and Lit previews, and on
+  a GPU with Vulkan or Metal ray query a Path Trace of the scene's light and materials,
+  denoised and refined over time. Render Scene and Render View run pbrt-r4 in the background,
+  with live intermediate images.
 - **glTF and VRM.** Import `.gltf`, `.glb` and VRM 1.0 models, with their materials, skins,
   morph targets and animations. VRM models keep MToon shading, expressions, spring bones and
   constraints (baked into a track), and VRMA motions play on them.
 - **Animation.** Place clips on a Timeline, play them live, and record ◆ keys for position,
   rotation, scale, camera fov and whether a node is active.
 - **Image sequences.** Render a frame range to EXR or PNG with pbrt-r4 (CPU or GPU, with motion
-  blur), or quickly with the Lit renderer.
+  blur), or quickly to PNG with the Lit or Path Trace renderer.
 - **Undo and redo** cover every edit, import, move, rename and delete.
 - **Export** the project back to a `.pbrt` scene, in a folder with every file it needs. A mesh
   that is placed many times is written once and instanced.
@@ -200,7 +202,8 @@ On macOS, use Cmd instead of Ctrl.
 | Close / Quit | Ctrl+W / Ctrl+Q |
 | Undo / Redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | New group | Ctrl+Shift+N |
-| Duplicate / Delete / Rename (Hierarchy) | Ctrl+D / Delete / F2 |
+| Duplicate / Delete (Hierarchy, Scene) | Ctrl+D / Delete |
+| Rename (Hierarchy) | F2 |
 | Render scene camera / Render view / Cancel render | Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+. |
 | Align Camera to View | Ctrl+Shift+F |
 | Align View to Selected | — |
@@ -241,8 +244,10 @@ Integrator set samples per pixel and maximum depth by default; the Render panel 
 samples per pixel for renders started in pbrt-ui. Leave Samples blank to use the scene Sampler,
 and Threads blank to use all cores. These settings are kept across restarts.
 
-The **Lit** button in the Render panel switches Render Scene, Render View and Render Sequence to
-the Lit renderer: the GPU preview shading, at full resolution, in seconds. Supersample (1 to 4)
+The list in the Render panel chooses what Render Scene, Render View and Render Sequence use:
+**pbrt-r4:cpu**, **pbrt-r4:gpu**, **pbrt-ui:lit** or **pbrt-ui:path**. Lit is the GPU preview shading, at full resolution, in
+seconds. Path Trace follows the scene's light on a GPU with ray query and removes the noise;
+Samples sets its paths per pixel (64 when blank), and the panel shows the picture so far. Supersample (1 to 4)
 renders Lit images larger and scales them down for smoother edges. pbrt-r4 stays the renderer
 for the final, physically based image.
 
@@ -273,14 +278,18 @@ the control socket works.
 
 - **Preview.** The preview is approximate and does not reproduce every material. Lit shows alpha as
   a hard cutout, and displacement is not shown. The final image always comes from the renderer.
+- **Path Trace.** It needs a GPU with ray tracing support, and its first start compiles shaders,
+  which can take tens of seconds. It does not draw bump maps, pbrt-r4's toon material, or media
+  such as fog and smoke.
 - **Shapes shown in the preview:**
   - triangle meshes, PLY files and Loop subdivision surfaces;
   - bilinear patches, curves, NURBS and height fields;
   - spheres, cylinders, disks, cones, paraboloids and hyperboloids;
   - object instances.
-- **Size limits.** A PBRT source file is limited to 128 MiB, and a mesh or image shown in the
-  preview to 512 MiB. Past 512 MiB of geometry, meshes are shown as boxes or left out. Past 1 GiB
-  of images, Lit shows them at a lower resolution.
+- **Size limits.** A project has no limit on its size or its number of objects beyond the memory
+  of the computer. An imported PBRT scene is limited to 256 MiB of text in all, and a mesh or image
+  shown in the preview to 512 MiB. Past 512 MiB of geometry, meshes are shown as boxes or left out.
+  Past 1 GiB of images, Lit shows them at a lower resolution.
 - **Vertex colors.** glTF vertex colors are kept in the project, but not drawn or rendered: PBRT has
   no vertex colors.
 - **VRM.** Only VRM 1.0 is supported, not VRM 0.x. Spring bones and constraints move only after
@@ -306,7 +315,10 @@ pbrt-ui is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Some data and code come from [pbrt-v4](https://github.com/mmp/pbrt-v4) and
 [pbrt-r4](https://github.com/ototoi/pbrt-r4), both also Apache-2.0: measured spectra, the noise
-functions and the scene parameter tables. [NOTICE](NOTICE) lists them, with the screenshot credit.
+functions and the scene parameter tables. Path Trace removes noise with the trained weights of
+[Intel Open Image Denoise](https://github.com/RenderKit/oidn) (Apache-2.0), which are built into the
+programs, and a method from [oidn-webgpu](https://github.com/pissang/oidn-webgpu) (MIT).
+[NOTICE](NOTICE) lists them all, with the screenshot credits.
 
 A release folder built with `--bundle-r4` also contains pbrt-r4, under its own license in
 `LICENSE-pbrt-r4`.

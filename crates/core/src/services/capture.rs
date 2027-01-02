@@ -1,11 +1,13 @@
 //! Capture/pick adapter requests and image/pick decoding.
 use super::*;
 
-/// Carry a Lit capture's `lit_notes` from the capture daemon's reply into
-/// the job result.
-fn copy_lit_notes(reply: &Value, result: &mut Value) {
-    if let Some(notes) = reply.get("lit_notes") {
-        result["lit_notes"] = notes.clone();
+/// Carry what a capture left out or approximated from the capture daemon's
+/// reply into the job result.
+fn copy_notes(reply: &Value, result: &mut Value) {
+    for key in ["lit_notes", "trace_notes"] {
+        if let Some(notes) = reply.get(key) {
+            result[key] = notes.clone();
+        }
     }
 }
 
@@ -81,30 +83,29 @@ fn scene_capture_view(
 
 /// The capture renderer's pixel budget (`scene_view::preview::MAX_PREVIEW_PIXELS`;
 /// core does not link scene-view).
-const LIT_MAX_PIXELS: u64 = 12_000_000;
+const CAPTURE_MAX_PIXELS: u64 = 12_000_000;
 
-/// The view a Lit Render Scene draws: the scene camera in Lit mode at the
-/// Film's own resolution. The capture size (already at the camera's aspect)
+/// The view a preview renderer's Render Scene draws: the scene camera at the
+/// Film's own resolution, in the mode its options name. The capture size (already at the camera's aspect)
 /// stands where the Film is missing, past the renderer's budget, or of
 /// another aspect than an explicit `frameaspectratio` (the preview's
 /// projection follows the output's aspect, so adopting it would crop).
-fn lit_render_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
+fn film_view(manifest: &protocol::geometry::GeometryManifest) -> protocol::view::ViewState {
     let mut view = scene_capture_view(manifest, None);
-    if let Some(size) = manifest.camera.as_ref().and_then(lit_film_size) {
+    if let Some(size) = manifest.camera.as_ref().and_then(film_size) {
         view.size = size;
     }
-    view.mode = protocol::view::DisplayMode::Lit;
     view
 }
 
-fn lit_film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
+fn film_size(camera: &protocol::geometry::CameraRecord) -> Option<[u32; 2]> {
     let [width, height] = camera.film_resolution?;
     let film_aspect = width as f64 / height.max(1) as f64;
     let same_aspect = camera
         .frame_aspect_ratio
         .is_none_or(|aspect| (aspect - film_aspect).abs() <= 1e-3 * aspect.abs());
     (fits_render_limits(width, height)
-        && u64::from(width) * u64::from(height) <= LIT_MAX_PIXELS
+        && u64::from(width) * u64::from(height) <= CAPTURE_MAX_PIXELS
         && same_aspect)
         .then_some([width, height])
 }
@@ -120,11 +121,14 @@ pub(crate) fn fits_render_limits(width: u32, height: u32) -> bool {
 
 /// Run one capture through the resident daemon when possible; spawn, break
 /// or timeout fall back to the historical one-shot `--spec` adapter run.
+/// A path-traced capture reports the reason instead: the one-shot run cannot
+/// draw it. Returns the daemon's reply.
 pub(super) fn run_capture(
     work: &ServiceTask,
     directory: &Path,
     spec: &CaptureSpec,
     output: &Path,
+    progress: Option<capture_daemon::Progress>,
 ) -> Result<Option<Value>, ErrorPayload> {
     if work.task.is_cancelled() {
         return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
@@ -132,10 +136,11 @@ pub(super) fn run_capture(
     // The renderer draws size × supersample; refuse past its budget rather
     // than let the adapter fail and the fallback draw it differently.
     let factor = spec.supersample as u64;
-    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > LIT_MAX_PIXELS {
-        let most = ((LIT_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
-            as u64)
-            .max(1);
+    if spec.size[0] as u64 * spec.size[1] as u64 * factor * factor > CAPTURE_MAX_PIXELS {
+        let most =
+            ((CAPTURE_MAX_PIXELS as f64 / (spec.size[0] as f64 * spec.size[1] as f64)).sqrt()
+                as u64)
+                .max(1);
         return Err(ErrorPayload::new(
             ErrorCode::InvalidRequest,
             format!(
@@ -144,6 +149,7 @@ pub(super) fn run_capture(
             ),
         ));
     }
+    let path_trace = spec.mode == protocol::view::DisplayMode::PathTrace;
     let geometry_key = fs::read(&spec.geometry_path)
         .map(|bytes| format!("{:x}", sha2::Sha256::digest(&bytes)))
         .map_err(fail)?;
@@ -158,17 +164,18 @@ pub(super) fn run_capture(
         {
             match capture_daemon::CaptureDaemon::spawn(program) {
                 Ok(session) => *daemon = Some(session),
+                Err(error) if path_trace => return Err(error),
                 Err(_) => *daemon = None,
             }
         }
         if let Some(session) = daemon.as_mut() {
-            match session.capture(&work.task, &geometry_key, spec, output) {
-                Ok(reply) => return Ok(reply.get("lit_notes").cloned()),
+            match session.capture(&work.task, &geometry_key, spec, output, progress) {
+                Ok(reply) => return Ok(Some(reply)),
                 Err(error) => {
                     *daemon = None;
                     // A cancelled request must not repaint through the
                     // one-shot fallback; let the job end cancelled.
-                    if error.code == ErrorCode::Busy {
+                    if path_trace || error.code == ErrorCode::Busy {
                         return Err(error);
                     }
                 }
@@ -192,6 +199,8 @@ pub(super) fn execute(
     work: &ServiceTask,
     directory: &std::path::Path,
     artifacts: &mut Vec<Artifact>,
+    progress: std::sync::mpsc::Sender<(protocol::JobId, Artifact)>,
+    status: std::sync::mpsc::Sender<StatusUpdate>,
 ) -> Result<Value, ErrorPayload> {
     match &work.work {
         Work::ProjectCapture {
@@ -200,11 +209,9 @@ pub(super) fn execute(
             view,
             view_revision,
             pick,
-            debug_albedo,
-            debug_ao,
+            options,
             camera,
-            lit_render,
-            supersample,
+            final_render,
             animation,
             capture,
             scene,
@@ -238,14 +245,22 @@ pub(super) fn execute(
             // posed scene camera at the film's aspect ratio, ignoring any
             // shared camera pose and size, with the shared view's mode where
             // one exists; a shared-view capture keeps it whole.
-            let view = if *lit_render && *camera == Some(protocol::project::RenderCamera::Scene) {
-                lit_render_view(manifest)
-            } else if *camera == Some(protocol::project::RenderCamera::Scene) {
-                scene_capture_view(manifest, view.as_ref())
-            } else {
-                view.clone()
-                    .unwrap_or_else(|| scene_capture_view(manifest, None))
-            };
+            let mut view =
+                if *final_render && *camera == Some(protocol::project::RenderCamera::Scene) {
+                    film_view(manifest)
+                } else if *camera == Some(protocol::project::RenderCamera::Scene) {
+                    scene_capture_view(manifest, view.as_ref())
+                } else {
+                    view.clone()
+                        .unwrap_or_else(|| scene_capture_view(manifest, None))
+                };
+            // A pick may draw another mode than the view it reports.
+            let mode = options.mode.unwrap_or(view.mode);
+            if pick.is_none() {
+                view.mode = mode;
+            }
+            let samples = options.resolved_samples();
+            let denoise = options.resolved_denoise();
             let spec = CaptureSpec {
                 geometry_path: animated_geometry
                     .as_ref()
@@ -256,10 +271,12 @@ pub(super) fn execute(
                     .into(),
                 camera: view.camera.clone(),
                 size: view.size,
-                mode: view.mode,
-                debug_albedo: *debug_albedo,
-                debug_ao: *debug_ao,
-                supersample: *supersample,
+                mode,
+                debug_albedo: options.debug_albedo,
+                debug_ao: options.debug_ao,
+                supersample: options.supersample,
+                samples,
+                denoise,
                 time: 0.0,
                 frame_key: protocol::view::FrameKey {
                     scene_id: project.project_id,
@@ -268,7 +285,31 @@ pub(super) fn execute(
                 },
             };
             let output = directory.join("preview.png");
-            let lit_notes = run_capture(work, directory, &spec, &output)?;
+            let prefix = directory.join("progress-");
+            let mut report = |value: &Value| {
+                let (Some(done), Some(total)) = (value["done"].as_u64(), value["total"].as_u64())
+                else {
+                    return;
+                };
+                let _ = status.send(StatusUpdate {
+                    job_id: work.task.job_id,
+                    done,
+                    total,
+                    phase: format!("{done} / {total} samples"),
+                    last_frame_file: None,
+                });
+                let metadata = json!({"kind":"render_preview","partial":true,"project":project});
+                if let Some(image) = value["image"].as_str()
+                    && let Ok(artifact) = artifact(Path::new(image), "image/png", metadata)
+                {
+                    let _ = progress.send((work.task.job_id, artifact));
+                }
+            };
+            let reports = (*final_render && mode == protocol::view::DisplayMode::PathTrace)
+                .then(|| prefix.to_str())
+                .flatten()
+                .map(|prefix| (prefix, &mut report as &mut dyn FnMut(&Value)));
+            let reply = run_capture(work, directory, &spec, &output, reports)?;
             if let Some(xy) = pick {
                 let bytes = fs::read(output.with_extension("pick")).map_err(fail)?;
                 let x =
@@ -300,11 +341,14 @@ pub(super) fn execute(
                 }));
             }
             let unsupported = preview.manifest.unsupported.len() + resources.warning_count;
-            let result = artifact(
-                &output,
-                "image/png",
-                json!({"kind":"project_capture","project":project,"camera":spec.camera,"size":spec.size,"mode":spec.mode,"debug_albedo":spec.debug_albedo,"debug_ao":spec.debug_ao,"time":spec.time,"unsupported":unsupported}),
-            )?;
+            let mut metadata = json!({"kind":"project_capture","project":project,"camera":spec.camera,"size":spec.size,"mode":spec.mode,"debug_albedo":spec.debug_albedo,"debug_ao":spec.debug_ao,"time":spec.time,"unsupported":unsupported});
+            if let Some(samples) = samples {
+                metadata["samples"] = json!(samples);
+            }
+            if let Some(denoise) = denoise {
+                metadata["denoise"] = json!(denoise);
+            }
+            let result = artifact(&output, "image/png", metadata)?;
             let id = result.artifact_id;
             artifacts.push(result);
             let mut result = json!({
@@ -313,8 +357,8 @@ pub(super) fn execute(
                 "view": view,
                 "view_revision": view_revision,
             });
-            if let Some(notes) = lit_notes {
-                copy_lit_notes(&json!({"lit_notes":notes}), &mut result);
+            if let Some(reply) = reply {
+                copy_notes(&reply, &mut result);
             }
             Ok(result)
         }
@@ -391,11 +435,11 @@ fn pose(
     .map(Some)
 }
 
-/// One Lit sequence frame: the base posed at `time_seconds`, drawn from the
-/// posed scene camera like a Lit Render Scene, written to `output`.
-pub(super) fn draw_lit_frame(
+/// One frame of a preview renderer's sequence: the base posed at `time_seconds`, drawn from the
+/// posed scene camera like its Render Scene, written to `output`.
+pub(super) fn draw_sequence_frame(
     work: &ServiceTask,
-    lit: &super::LitSequence,
+    source: &super::CaptureSequence,
     base: &StagedBase,
     prepared: &project::PreparedAnimation,
     time_seconds: f64,
@@ -404,15 +448,15 @@ pub(super) fn draw_lit_frame(
 ) -> Result<(), ErrorPayload> {
     let posed = pose(
         base,
-        &lit.capture,
-        lit.scene.as_ref(),
+        &source.capture,
+        source.scene.as_ref(),
         Some((prepared, time_seconds)),
     )?;
     let manifest = posed
         .as_ref()
         .map(|geometry| &geometry.manifest)
         .unwrap_or(&base.preview.manifest);
-    let view = lit_render_view(manifest);
+    let view = film_view(manifest);
     let spec = CaptureSpec {
         geometry_path: posed
             .as_ref()
@@ -423,18 +467,20 @@ pub(super) fn draw_lit_frame(
             .into(),
         camera: view.camera,
         size: view.size,
-        mode: view.mode,
+        mode: source.options.mode.unwrap_or(view.mode),
         debug_albedo: false,
         debug_ao: false,
-        supersample: lit.supersample,
+        supersample: source.options.supersample,
+        samples: source.options.resolved_samples(),
+        denoise: source.options.resolved_denoise(),
         time: 0.0,
         frame_key: protocol::view::FrameKey {
-            scene_id: lit.project.project_id,
-            scene_revision: lit.project.revision.clone(),
-            view_revision: lit.view_revision.clone(),
+            scene_id: source.project.project_id,
+            scene_revision: source.project.revision.clone(),
+            view_revision: source.view_revision.clone(),
         },
     };
-    run_capture(work, directory, &spec, output)?;
+    run_capture(work, directory, &spec, output, None)?;
     Ok(())
 }
 
@@ -546,7 +592,7 @@ mod tests {
             materials: Vec::new(),
             lights: Vec::new(),
             textures: Vec::new(),
-            animation_seconds: 0.0,
+            ..Default::default()
         }
     }
 
@@ -580,6 +626,7 @@ mod tests {
             shutter: [0., 1.],
             film_resolution,
             film_exposure: None,
+            lens_radius: 0.,
         }
     }
 
@@ -645,18 +692,18 @@ mod tests {
     #[test]
     fn lit_render_uses_the_film_size_only_within_budget_and_aspect() {
         assert_eq!(
-            lit_film_size(&record(None, Some([1920, 1080]))),
+            film_size(&record(None, Some([1920, 1080]))),
             Some([1920, 1080])
         );
         assert_eq!(
-            lit_film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
+            film_size(&record(Some(16. / 9.), Some([1920, 1080]))),
             Some([1920, 1080])
         );
         // 4096² is within the render limits but past the capture budget.
-        assert_eq!(lit_film_size(&record(None, Some([4096, 4096]))), None);
+        assert_eq!(film_size(&record(None, Some([4096, 4096]))), None);
         // A square Film framed at 2:1 keeps the capture's 2:1 size.
-        assert_eq!(lit_film_size(&record(Some(2.0), Some([800, 800]))), None);
-        assert_eq!(lit_film_size(&record(None, None)), None);
+        assert_eq!(film_size(&record(Some(2.0), Some([800, 800]))), None);
+        assert_eq!(film_size(&record(None, None)), None);
     }
 
     #[test]
@@ -665,10 +712,10 @@ mod tests {
             {"reason": "hair: shown as gray diffuse", "material": "hair", "draws": 3}
         ]});
         let mut result = json!({"artifact_id": "a"});
-        copy_lit_notes(&reply, &mut result);
+        copy_notes(&reply, &mut result);
         assert_eq!(result["lit_notes"], reply["lit_notes"]);
         let mut plain = json!({"artifact_id": "a"});
-        copy_lit_notes(&json!({"ok": true}), &mut plain);
+        copy_notes(&json!({"ok": true}), &mut plain);
         assert!(
             plain.get("lit_notes").is_none(),
             "no notes key without notes"

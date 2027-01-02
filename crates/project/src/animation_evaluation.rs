@@ -11,7 +11,7 @@ mod animation_preview;
 
 pub use animation_preview::{
     animation_delta, apply_bounds_to_preview, apply_frame_to_preview, apply_pose_to_preview,
-    hide_inactive_in_preview,
+    draws_world_bounds, hide_inactive_in_preview, placed_bounds,
 };
 
 const EPSILON: f64 = 1e-9;

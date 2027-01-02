@@ -16,3 +16,7 @@ base64 = "0.22"
 [[bin]]
 name = "pbrt-ui-mcp"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"
+uuid.workspace = true

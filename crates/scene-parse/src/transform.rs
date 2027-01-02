@@ -62,6 +62,13 @@ impl Mat4 {
             1.,
         ])
     }
+    /// The linear part turns space over.
+    pub fn is_mirrored(self) -> bool {
+        let m = self.0;
+        m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+            + m[2] * (m[4] * m[9] - m[5] * m[8])
+            < 0.
+    }
     pub fn transform_point(self, p: [f64; 3]) -> [f64; 3] {
         let m = self.0;
         [

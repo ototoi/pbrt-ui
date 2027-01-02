@@ -9,10 +9,12 @@
 // The frame's channel swap runs on the worker thread; nothing here needs
 // the interim allow anymore.
 use super::frame::outline_selection;
+use super::path_trace::PathTrace;
 use super::*;
 use crate::project_preview::{MeshBounds, MeshEditions};
 use protocol::geometry::{DrawRecord, GeometryManifest};
 use protocol::preview_update::{AppliedIds, PreviewUpdate};
+use scene_view::PreviewMode;
 use scene_view::preview::update::ApplyResult;
 
 /// What the coordinator loop hands to the GPU thread.
@@ -67,9 +69,13 @@ pub(super) enum GpuRequest {
         key: String,
         camera: ViewerCamera,
         size: [u32; 2],
-        mode: PreviewMode,
+        mode: DisplayMode,
         highlight: BTreeSet<u32>,
+        /// An animation plays.
+        playing: bool,
     },
+    /// Whether to show path traces without their noise.
+    Denoise(bool),
     Shutdown,
 }
 
@@ -128,9 +134,26 @@ pub(super) enum GpuResult {
         key: String,
         frame: PreviewFrame,
         camera: ViewerCamera,
+        /// Samples per pixel, of a path trace.
+        samples: Option<u32>,
     },
     RenderFailed {
         message: String,
+    },
+    TraceFailed {
+        message: String,
+    },
+    TraceNotes {
+        key: String,
+        lines: Vec<String>,
+    },
+    /// It is off now.
+    DenoiserFailed {
+        reason: String,
+    },
+    /// Sent once, with the first scene.
+    PathTraceUnavailable {
+        reason: String,
     },
     RenderSkipped {
         key: String,
@@ -156,6 +179,8 @@ pub(super) enum GpuResult {
 /// Handle for retiring the worker thread when the display loop exits.
 pub(super) struct GpuHandle {
     pub requests: mpsc::Sender<GpuRequest>,
+    /// Newer work waits for the render under way: finish it early.
+    pub hurry: Arc<AtomicBool>,
     join: std::thread::JoinHandle<()>,
 }
 
@@ -165,11 +190,18 @@ pub(super) struct GpuHandle {
 pub(super) fn spawn() -> (GpuHandle, mpsc::Receiver<GpuResult>) {
     let (requests, requests_rx) = mpsc::channel::<GpuRequest>();
     let (results, results_rx) = mpsc::channel::<GpuResult>();
+    let hurry = Arc::new(AtomicBool::new(false));
+    let path_trace = PathTrace::new(hurry.clone());
     let join = thread::Builder::new()
         .name("preview-gpu".to_owned())
-        .spawn(move || worker(requests_rx, results))
+        .spawn(move || worker(requests_rx, results, path_trace))
         .expect("spawn preview gpu thread");
-    (GpuHandle { requests, join }, results_rx)
+    let handle = GpuHandle {
+        requests,
+        hurry,
+        join,
+    };
+    (handle, results_rx)
 }
 
 impl GpuHandle {
@@ -187,6 +219,7 @@ impl GpuHandle {
     pub(super) fn for_tests(requests: mpsc::Sender<GpuRequest>) -> Self {
         Self {
             requests,
+            hurry: Default::default(),
             join: thread::Builder::new()
                 .name("preview-gpu-test".to_owned())
                 .spawn(|| {})
@@ -207,14 +240,38 @@ pub(super) fn orphan_rx() -> mpsc::Receiver<GpuResult> {
     mpsc::channel().1
 }
 
-fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>) {
+fn worker(
+    requests: mpsc::Receiver<GpuRequest>,
+    results: mpsc::Sender<GpuResult>,
+    mut path_trace: PathTrace,
+) {
     let mut renderer: Option<PreviewRenderer> = None;
     let mut editions = MeshEditions::default();
     let mut mesh_bounds = MeshBounds::default();
     let mut installed_key: Option<String> = None;
-    for request in requests {
+    let mut checked_path_trace = false;
+    loop {
+        let request = match path_trace.kept_for() {
+            Some(left) => requests.recv_timeout(left),
+            None => (requests.recv()).map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                path_trace.release();
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if renderer.is_some() && !checked_path_trace {
+            checked_path_trace = true;
+            if let Err(reason) = scene_trace::TraceRenderer::support() {
+                let _ = results.send(GpuResult::PathTraceUnavailable { reason });
+            }
+        }
         match request {
             GpuRequest::Shutdown => break,
+            GpuRequest::Denoise(on) => path_trace.denoise(on),
             GpuRequest::Clear => {
                 if let Some(renderer) = renderer.as_mut() {
                     renderer.clear_scene();
@@ -222,6 +279,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 editions = MeshEditions::default();
                 mesh_bounds = MeshBounds::default();
                 installed_key = None;
+                path_trace.clear();
             }
             GpuRequest::UpdateDraws { key, draws, adopt } => {
                 // A gizmo delta computed against the previous geometry must
@@ -231,6 +289,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 {
                     match renderer.update_draws(&draws) {
                         Ok(()) => {
+                            path_trace.place(draws, None);
                             if let Some(adopted) = adopt {
                                 installed_key = Some(adopted);
                             }
@@ -244,9 +303,11 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
             GpuRequest::MoveDraws { key, moved } => {
                 if installed_key.as_deref() == Some(key.as_str())
                     && let Some(renderer) = renderer.as_mut()
-                    && let Err(message) = renderer.move_draws(moved)
                 {
-                    let _ = results.send(GpuResult::PlacementFailed { message });
+                    path_trace.move_draws(&moved);
+                    if let Err(message) = renderer.move_draws(moved) {
+                        let _ = results.send(GpuResult::PlacementFailed { message });
+                    }
                 }
             }
             GpuRequest::UpdatePlacements {
@@ -259,7 +320,10 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                     && let Some(renderer) = renderer.as_mut()
                 {
                     match renderer.update_placements(&draws, Some(&lights)) {
-                        Ok(()) => installed_key = Some(adopt),
+                        Ok(()) => {
+                            path_trace.place(draws, Some(lights));
+                            installed_key = Some(adopt);
+                        }
                         Err(message) => {
                             let _ = results.send(GpuResult::PlacementFailed { message });
                         }
@@ -271,6 +335,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 adopt,
                 mut update,
             } => {
+                let started = Instant::now();
                 let request_id = update.request_id();
                 let resources_changed = matches!(
                     *update,
@@ -302,8 +367,10 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                         .to_owned()
                         .into())
                 };
+                preview_timing::record("update_gpu", started, None, &adopt, None);
                 match result {
                     Ok((ids, bounds)) => {
+                        path_trace.apply(*update);
                         installed_key = Some(adopt.clone());
                         let _ = results.send(GpuResult::PreviewApplied {
                             key: adopt.clone(),
@@ -344,6 +411,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 ) {
                     Ok(data) => {
                         installed_key = Some(key);
+                        path_trace.install(data.manifest.clone(), data.slot.clone());
                         let _ = results.send(GpuResult::Installed(Box::new(data)));
                     }
                     Err((stage, message)) => {
@@ -362,6 +430,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 size,
                 mode,
                 highlight,
+                playing,
             } => {
                 let Some(renderer) = renderer
                     .as_mut()
@@ -371,7 +440,38 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                     continue;
                 };
                 let started = Instant::now();
-                match renderer.render(camera, size[0], size[1], mode, 0.0) {
+                let Some(mode) = raster_mode(mode) else {
+                    let result = match path_trace.render(camera, size, playing) {
+                        Ok(traced) => {
+                            preview_timing::record("path_trace", started, None, &key, Some(id));
+                            if let Some(lines) = traced.notes {
+                                let key = key.clone();
+                                let _ = results.send(GpuResult::TraceNotes { key, lines });
+                            }
+                            if let Some(reason) = traced.denoiser_failed {
+                                let _ = results.send(GpuResult::DenoiserFailed { reason });
+                            }
+                            GpuResult::RenderedOk {
+                                id,
+                                key,
+                                frame: finish_frame(traced.frame, &highlight, PreviewMode::Lit),
+                                camera,
+                                samples: Some(traced.samples),
+                            }
+                        }
+                        Err(message) => GpuResult::TraceFailed { message },
+                    };
+                    let _ = results.send(result);
+                    continue;
+                };
+                path_trace.leave();
+                let mut rendered = renderer.render(camera, size[0], size[1], mode, 0.0);
+                if rendered.is_err() && path_trace.kept_for().is_some() {
+                    // It may need the memory of the scene kept for later.
+                    path_trace.release();
+                    rendered = renderer.render(camera, size[0], size[1], mode, 0.0);
+                }
+                match rendered {
                     Ok(frame) => {
                         // Design order: render → outline → rgb-a conversion,
                         // then the frame_render record covers the whole
@@ -404,6 +504,7 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                             key,
                             frame,
                             camera,
+                            samples: None,
                         });
                     }
                     Err(message) => {
@@ -412,6 +513,17 @@ fn worker(requests: mpsc::Receiver<GpuRequest>, results: mpsc::Sender<GpuResult>
                 }
             }
         }
+    }
+}
+
+/// The raster renderer's mode, or `None` for the path tracer.
+fn raster_mode(mode: DisplayMode) -> Option<PreviewMode> {
+    match mode {
+        DisplayMode::Solid => Some(PreviewMode::Solid),
+        DisplayMode::Normal => Some(PreviewMode::Normal),
+        DisplayMode::Wireframe => Some(PreviewMode::Wireframe),
+        DisplayMode::Lit => Some(PreviewMode::Lit),
+        DisplayMode::PathTrace => None,
     }
 }
 
@@ -583,8 +695,8 @@ fn install(
     })
 }
 
-/// WGPU reads back BGRA while the image crate wants rgba; swap in place.
-pub(super) fn swap_bgra_to_rgba(rgba: &mut [u8]) {
+/// The renderers give RGBA, and GPUI paints BGRA.
+pub(super) fn swap_rgba_to_bgra(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -594,7 +706,7 @@ pub(super) fn swap_bgra_to_rgba(rgba: &mut [u8]) {
 /// frame the coordinator publishes paints as-is and the UI thread keeps
 /// none of the old per-frame conversion. The image is detached from the GPUI
 /// thread). The order matches the old serial pipeline exactly — the
-/// outline is painted on the BGRA readback, then the channels swap — so
+/// outline is painted on the RGBA readback, then the channels swap — so
 /// the on-screen outline color stays byte-identical to before.
 fn finish_frame(
     mut frame: PreviewFrame,
@@ -608,7 +720,7 @@ fn finish_frame(
         highlight,
         mode != PreviewMode::Lit,
     );
-    swap_bgra_to_rgba(&mut frame.rgba);
+    swap_rgba_to_bgra(&mut frame.rgba);
     frame
 }
 
@@ -627,9 +739,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swap_bgra_to_rgba_swaps_channels() {
+    fn swap_rgba_to_bgra_swaps_channels() {
         let mut rgba = [10u8, 11, 12, 255, 1, 2, 3, 255];
-        swap_bgra_to_rgba(&mut rgba);
+        swap_rgba_to_bgra(&mut rgba);
         assert_eq!(rgba, [12, 11, 10, 255, 3, 2, 1, 255]);
     }
 
@@ -704,8 +816,9 @@ mod tests {
                 key: "stale".into(),
                 camera: ViewerCamera::frame(None, 16. / 9.),
                 size: [8, 8],
-                mode: PreviewMode::Solid,
+                mode: DisplayMode::Solid,
                 highlight: BTreeSet::new(),
+                playing: false,
             })
             .unwrap();
         let timeout = std::time::Duration::from_secs(5);

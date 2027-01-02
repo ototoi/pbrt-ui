@@ -81,11 +81,82 @@ impl ServiceConfig {
                     .map_err(fail)?,
             ),
             geometry_cache: Arc::new(std::sync::Mutex::new(scene_parse::GeometryCache::new(
-                256 * 1024 * 1024,
+                1024 * 1024 * 1024,
             ))),
             capture_daemon: Arc::new(std::sync::Mutex::new(None)),
             project_directories: Default::default(),
         })
+    }
+}
+
+/// How a capture draws, besides its view.
+#[derive(Clone, Copy)]
+pub struct CaptureOptions {
+    /// Over the view's own mode.
+    pub mode: Option<protocol::view::DisplayMode>,
+    pub debug_albedo: bool,
+    pub debug_ao: bool,
+    /// Draw at this many times the size per axis and average down.
+    pub supersample: u32,
+    /// Paths per pixel in `path_trace` mode.
+    pub samples: Option<u32>,
+    /// Remove the noise in `path_trace` mode; None does.
+    pub denoise: Option<bool>,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            debug_albedo: false,
+            debug_ao: false,
+            supersample: 1,
+            samples: None,
+            denoise: None,
+        }
+    }
+}
+
+impl CaptureOptions {
+    /// How the renderer the settings choose draws; None for pbrt-r4.
+    pub fn for_render(settings: &RenderSettings) -> Result<Option<Self>, ErrorPayload> {
+        let Some(mode) = settings.renderer.preview_mode() else {
+            return Ok(None);
+        };
+        let mut options = Self {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        if options.path_trace() {
+            let most = protocol::jobs::MAX_CAPTURE_SAMPLES;
+            if settings.samples_per_pixel.is_some_and(|n| n > most) {
+                return Err(ErrorPayload::new(
+                    ErrorCode::InvalidRequest,
+                    format!("Path Trace takes at most {most} samples per pixel"),
+                ));
+            }
+            options.samples = settings.samples_per_pixel;
+        } else {
+            options.supersample = settings.lit_supersample.unwrap_or(1);
+        }
+        Ok(Some(options))
+    }
+
+    /// Paths per pixel to draw; None in the modes that take none.
+    pub fn resolved_samples(&self) -> Option<u32> {
+        self.path_trace().then(|| {
+            self.samples
+                .unwrap_or(protocol::jobs::DEFAULT_CAPTURE_SAMPLES)
+        })
+    }
+
+    /// Whether to remove the noise; None in the modes without any.
+    pub fn resolved_denoise(&self) -> Option<bool> {
+        self.path_trace().then(|| self.denoise.unwrap_or(true))
+    }
+
+    pub fn path_trace(&self) -> bool {
+        self.mode == Some(protocol::view::DisplayMode::PathTrace)
     }
 }
 
@@ -102,11 +173,11 @@ pub enum Work {
         plan: crate::sequence::SequencePlan,
         sequence: Box<pbrt_io::SequenceExport<'static>>,
     },
-    /// A sequence with the Lit renderer: frames drawn through the capture
+    /// A sequence with a preview renderer: frames drawn through the capture
     /// adapter instead of exported and rendered by r4.
-    ProjectLitSequence {
+    ProjectCaptureSequence {
         plan: crate::sequence::SequencePlan,
-        lit: Box<LitSequence>,
+        source: Box<CaptureSequence>,
     },
     ProjectCapture {
         destination: Option<String>,
@@ -115,14 +186,11 @@ pub enum Work {
         /// View revision pinned with the request, reported in the frame key.
         view_revision: protocol::Revision,
         pick: Option<[f64; 2]>,
-        debug_albedo: bool,
-        debug_ao: bool,
+        options: CaptureOptions,
         /// Capture's camera selection; pick always passes `None`.
         camera: Option<protocol::project::RenderCamera>,
-        /// A Render Scene / Render View with the Lit renderer.
-        lit_render: bool,
-        /// Draw at this many times the size per axis and average down.
-        supersample: u32,
+        /// A Render Scene / Render View with a preview renderer.
+        final_render: bool,
         /// Prepared at job acceptance; later seeks cannot change this job.
         /// Prepared pose and accepted timeline time; `view.time` stays zero.
         animation: Option<(Box<project::PreparedAnimation>, f64)>,
@@ -137,16 +205,15 @@ pub enum Work {
         overwrite: bool,
     },
 }
-/// What each frame of a Lit sequence is drawn from.
+/// What each frame of a preview renderer's sequence is drawn from.
 #[derive(Clone)]
-pub struct LitSequence {
+pub struct CaptureSequence {
     pub capture: crate::preview_update::PreparedCapture,
     /// Active scene of the pinned snapshot, for definition/skin fallback.
     pub scene: Option<project::SceneDocument>,
     pub project: protocol::project::ProjectRef,
     pub view_revision: protocol::Revision,
-    /// Draw at this many times the size per axis and average down.
-    pub supersample: u32,
+    pub options: CaptureOptions,
 }
 pub struct ServiceTask {
     pub task: LoadTask,
@@ -265,15 +332,17 @@ pub fn execute(
             return Err(ErrorPayload::new(ErrorCode::Busy, "job cancelled"));
         }
         match &work.work {
-            Work::ProjectCapture { .. } => capture::execute(&work, &directory, &mut artifacts),
+            Work::ProjectCapture { .. } => {
+                capture::execute(&work, &directory, &mut artifacts, progress, status)
+            }
             Work::ProjectRender { .. } => {
                 render::execute(&work, &directory, &mut artifacts, progress)
             }
             Work::ProjectSequence { plan, sequence } => {
                 sequence::execute(&work, plan, sequence.as_ref(), &mut artifacts, status)
             }
-            Work::ProjectLitSequence { plan, lit } => {
-                sequence::execute_lit(&work, plan, lit, &mut artifacts, status)
+            Work::ProjectCaptureSequence { plan, source } => {
+                sequence::execute_captured(&work, plan, source, &mut artifacts, status)
             }
             Work::Export { .. } => artifact_io::export(&work),
         }
@@ -286,7 +355,9 @@ pub fn execute(
             artifact.metadata["project"] = json!(project);
         }
     }
-    if let Work::ProjectSequence { plan, .. } | Work::ProjectLitSequence { plan, .. } = &work.work {
+    if let Work::ProjectSequence { plan, .. } | Work::ProjectCaptureSequence { plan, .. } =
+        &work.work
+    {
         for artifact in &mut artifacts {
             artifact.metadata["project"] = json!(plan.scene);
         }

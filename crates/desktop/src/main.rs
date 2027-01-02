@@ -26,4 +26,11 @@ fn main() {
         eprintln!("pbrt-ui: {error}");
         std::process::exit(1);
     }
+    // A thread may still be compiling a shader, for tens of seconds. `exit`
+    // would have the NVIDIA driver unload its compiler under it, which crashes.
+    #[cfg(target_os = "linux")]
+    // SAFETY: everything is saved and shut down, so no exit handler is needed.
+    unsafe {
+        libc::_exit(0)
+    }
 }

@@ -1,0 +1,18 @@
+# Triangles large enough for rounding to matter where a ray leaves them.
+LookAt 0 5 4  0.5 0 0  0 1 0
+Camera "perspective" "float fov" 45
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "ground-1.exr"
+Sampler "zsobol" "integer pixelsamples" 4096
+Integrator "volpath" "integer maxdepth" 1
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+Translate 3 4 3
+Rotate 60 1 0 1
+AreaLightSource "diffuse" "rgb L" [30 28 25] "bool twosided" true
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-.5 0 -.5 .5 0 -.5 .5 0 .5 -.5 0 .5]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-40 0 -40 -40 0 40 40 0 40 40 0 -40]
+Material "diffuse" "rgb reflectance" [.2 .3 .8]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-.8 0 0 .8 0 0 .8 1.2 0 -.8 1.2 0]

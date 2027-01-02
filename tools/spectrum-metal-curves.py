@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the `spectrum` crate's r4 metal curves and D65 table.
+"""Generate the `spectrum` crate's r4 metal and glass curves and D65 table.
 
 Reads pbrt-r4's `src/util/spectrum/named_arrays.rs` (never a build
 dependency: this script copies the numbers once and records the r4
@@ -15,6 +15,8 @@ commit they were taken at) and writes
   (`metal-{Ag,Al,Au,Cu,CuZn,MgO,TiO2}-{eta,k}`) as interleaved
   λ/value pairs, piecewise-linear and zero outside their domain, the
   shape r4's `PiecewiseLinearSpectrum` reads.
+- `GLASS_CURVES`: the same for the named glasses' eta. Apart from the
+  metals, because the Lit preview knows a metal by its curve.
 """
 import argparse
 import re
@@ -22,6 +24,16 @@ import subprocess
 from pathlib import Path
 
 METALS = ("Ag", "Al", "Au", "Cu", "CuZn", "MgO", "TiO2")
+# pbrt's names, and what named_arrays.rs calls them.
+GLASSES = {
+    "BAF10": "BAF10",
+    "BK7": "BK7",
+    "F10": "SF10",
+    "F11": "SF11",
+    "F5": "SF5",
+    "FK51A": "FK51A",
+    "LASF9": "LASF9",
+}
 
 
 def rust_array(source: str, name: str) -> list[float]:
@@ -52,7 +64,11 @@ def main() -> None:
         for metal in METALS
         for kind in ("eta", "k")
     }
-    for name, pairs in curves.items():
+    glasses = {
+        f"glass-{name}": rust_array(source, f"Glass{array}_eta")
+        for name, array in GLASSES.items()
+    }
+    for name, pairs in (curves | glasses).items():
         if not pairs or len(pairs) % 2:
             raise ValueError(f"{name} is not an even, non-empty λ/value list")
     d65_full = rust_array(source, "CIE_Illum_D6500")
@@ -111,9 +127,23 @@ def main() -> None:
     lines += [
         "];",
         "",
-        "/// One named metal curve's samples, if the table knows the name.",
-        "pub(super) fn curve(name: &str) -> Option<&'static [f64]> {",
-        "    METAL_CURVES",
+        "/// The r4 named glasses' eta, in the same form.",
+        "#[rustfmt::skip]",
+        "pub(super) const GLASS_CURVES: &[(&str, &[f64])] = &[",
+    ]
+    for name in sorted(glasses):
+        lines.append(f'    ("{name}", &[')
+        lines.append(floats(glasses[name]))
+        lines.append("    ]),")
+    lines += [
+        "];",
+        "",
+        "/// One named curve's samples, if `table` knows the name.",
+        "pub(super) fn curve(",
+        "    table: &[(&str, &'static [f64])],",
+        "    name: &str,",
+        ") -> Option<&'static [f64]> {",
+        "    table",
         "        .iter()",
         "        .find(|(known, _)| *known == name)",
         "        .map(|(_, samples)| *samples)",

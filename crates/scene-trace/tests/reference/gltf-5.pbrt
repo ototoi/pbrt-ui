@@ -1,0 +1,33 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "gltf-5.exr"
+Sampler "zsobol" "integer pixelsamples" 65536
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [12 10 8]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.35 1.98 -0.35 0.35 1.98 -0.35 0.35 1.98 0.35 -0.35 1.98 0.35]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1]
+# tests/r4_reference.rs gives these materials their glTF parameters.
+MakeNamedMaterial "floor" "string type" "diffuse"
+MakeNamedMaterial "back" "string type" "diffuse"
+MakeNamedMaterial "left" "string type" "diffuse"
+MakeNamedMaterial "right" "string type" "diffuse"
+MakeNamedMaterial "near" "string type" "diffuse"
+MakeNamedMaterial "far" "string type" "diffuse"
+NamedMaterial "floor"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 1 0 1 1 0 -1 -1 0 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+NamedMaterial "back"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+NamedMaterial "left"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+NamedMaterial "right"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+NamedMaterial "near"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.9 0.4 -0.3 -0.2 0.4 -0.6 -0.2 1.2 -0.6 -0.9 1.2 -0.3] "point2 uv" [0 0 1 0 1 1 0 1]
+NamedMaterial "far"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0.1 0.3 -0.6 0.8 0.3 -0.2 0.8 1 -0.3 0.1 1 -0.7] "point2 uv" [1 0 0 0 0 1 1 1]

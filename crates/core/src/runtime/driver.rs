@@ -138,7 +138,7 @@ pub(super) fn run(mut state: CoreState, commands: Receiver<Command>) {
                 work.work,
                 crate::services::Work::ProjectRender { .. }
                     | crate::services::Work::ProjectSequence { .. }
-                    | crate::services::Work::ProjectLitSequence { .. }
+                    | crate::services::Work::ProjectCaptureSequence { .. }
             ) {
                 &render_tx
             } else {

@@ -1,0 +1,22 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "delta-5.exr"
+Sampler "zsobol" "integer pixelsamples" 4096
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+LightSource "point" "point3 from" [-.6 1.5 .4] "rgb I" [1 .6 .3] "float scale" .8
+AttributeBegin
+Rotate 20 0 0 1
+LightSource "spot" "point3 from" [.6 1.6 .5] "point3 to" [.9 0 -.4] "float coneangle" 35 "float conedelta" 10 "float power" 9
+AttributeEnd
+LightSource "distant" "point3 from" [.5 2 .6] "point3 to" [0 0 0] "blackbody L" 4000 "float illuminance" 2
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 -1 0 1 1 0 1 1 0 -1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1]
+Material "diffuse" "rgb reflectance" [.63 .06 .05]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1]
+Material "diffuse" "rgb reflectance" [.14 .45 .09]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1]
+Material "diffuse" "rgb reflectance" [.2 .3 .8]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.5 0.6 -0.3 0.1 0.6 -0.3 0.1 0.6 0.3 -0.5 0.6 0.3]

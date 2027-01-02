@@ -460,11 +460,68 @@ const ROUGH_DIELECTRIC_AS_DIFFUSE: f64 = 0.5;
 // Up to this F0 (the glTF default is 0.04); a higher IOR or specular keeps its reflection.
 const DIFFUSE_DIELECTRIC_MAX_F0: f64 = 0.05;
 
+/// One channel (or a mask's cut) of `image`, as an imagemap reads it: the
+/// derived image in `channels`, or without those the image itself with the
+/// preview-only `channel`. `None` when `channels` lacks it.
+fn channel_image(
+    channels: Option<&std::collections::BTreeMap<(project::AssetId, String), String>>,
+    image: project::AssetId,
+    key: &str,
+) -> Option<Vec<Parameter>> {
+    let encoding = strings("encoding", ["linear".into()]);
+    Some(match channels {
+        Some(channels) => {
+            let filename = channels.get(&(image, key.into()))?.clone();
+            vec![strings("filename", [filename]), encoding]
+        }
+        None => vec![
+            param("filename", "string", ParameterValues::Assets(vec![image])),
+            encoding,
+            strings("channel", [key.into()]),
+        ],
+    })
+}
+
+/// What Path Trace adds to `preview_declarations`: the material as render
+/// writes it, which the preview's own one then names in `materials`, and how
+/// much of its shapes is there in `export_alpha`.
+pub(crate) fn add_traced(
+    resource: &Resource,
+    occupied: &BTreeSet<String>,
+    out: &mut Vec<Declaration>,
+) {
+    let mut used = occupied.clone();
+    used.extend(
+        out.iter()
+            .map(|declaration| declaration.name.to_lowercase()),
+    );
+    let preview = out.last_mut().expect("the preview's material is the last");
+    let name = unique(format!("{}:pbrt", preview.name), &mut used);
+    let (mut traced, _, alpha, _) =
+        declarations(resource, &name, &used, None, crate::Dialect::PbrtR4);
+    for declaration in &mut traced {
+        if declaration.parameters.iter().any(|p| p.name == "normalmap") {
+            // Export flips the image instead where the texture is mirrored.
+            let follows = ParameterValues::Booleans(vec![true]);
+            declaration
+                .parameters
+                .push(param("normalmap_follows_v", "bool", follows));
+        }
+    }
+    preview.parameters.push(strings("materials", [name]));
+    let mut alpha = alpha.unwrap_or_else(|| floats("alpha", [1.]));
+    alpha.name = "export_alpha".into();
+    preview.parameters.push(alpha);
+    let last = out.pop();
+    out.extend(traced);
+    out.extend(last);
+}
+
 pub(crate) fn declarations(
     resource: &Resource,
     name: &str,
     occupied: &BTreeSet<String>,
-    channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
+    channels: Option<&std::collections::BTreeMap<(project::AssetId, String), String>>,
     dialect: crate::Dialect,
 ) -> (
     Vec<Declaration>,
@@ -629,14 +686,12 @@ pub(crate) fn declarations(
     if let Some(image) = mr_map {
         if roughness != 0. {
             let image_name = unique(format!("{name}:rough_g"), &mut used);
-            let filename = channels
-                .get(&(image, "g".into()))
-                .cloned()
-                .unwrap_or_default();
-            let mut parameters = vec![
-                strings("filename", [filename]),
-                strings("encoding", ["linear".into()]),
-            ];
+            let mut parameters = channel_image(channels, image, "g").unwrap_or_else(|| {
+                vec![
+                    strings("filename", [String::new()]),
+                    strings("encoding", ["linear".into()]),
+                ]
+            });
             parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
             declarations.push(Declaration {
                 name: image_name.clone(),
@@ -678,14 +733,12 @@ pub(crate) fn declarations(
         }
         if metallic > 0. {
             let image_name = unique(format!("{name}:metal_b"), &mut used);
-            let filename = channels
-                .get(&(image, "b".into()))
-                .cloned()
-                .unwrap_or_default();
-            let mut parameters = vec![
-                strings("filename", [filename]),
-                strings("encoding", ["linear".into()]),
-            ];
+            let mut parameters = channel_image(channels, image, "b").unwrap_or_else(|| {
+                vec![
+                    strings("filename", [String::new()]),
+                    strings("encoding", ["linear".into()]),
+                ]
+            });
             parameters.extend(map_placement(resource, gltf::METALLIC_ROUGHNESS_MAP));
             declarations.push(Declaration {
                 name: image_name.clone(),
@@ -711,13 +764,9 @@ pub(crate) fn declarations(
     // The shape's coverage, naming the texture this material declares.
     let shape_alpha = match (coverage(resource), color_map) {
         (Coverage::Image { key, scale }, Some(image)) => {
-            match channels.get(&(image, key)).cloned() {
-                Some(filename) => {
+            match channel_image(channels, image, &key) {
+                Some(mut parameters) => {
                     let texture_name = unique(format!("{name}:alpha"), &mut used);
-                    let mut parameters = vec![
-                        strings("filename", [filename]),
-                        strings("encoding", ["linear".into()]),
-                    ];
                     if let Some(scale) = scale {
                         parameters.push(floats("scale", [scale]));
                     }
@@ -1100,7 +1149,7 @@ pub(crate) fn mirrored_declarations(
     channels: &std::collections::BTreeMap<(project::AssetId, String), String>,
     dialect: crate::Dialect,
 ) -> (Vec<Declaration>, std::collections::BTreeMap<String, String>) {
-    let mut declarations = declarations(resource, name, occupied, channels, dialect).0;
+    let mut declarations = declarations(resource, name, occupied, Some(channels), dialect).0;
     // The originals are declared too: their names are taken as well.
     let mut used = occupied.clone();
     used.extend(declarations.iter().map(|d| d.name.to_lowercase()));

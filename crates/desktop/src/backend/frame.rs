@@ -52,6 +52,8 @@ impl Display {
     /// Take the pick ids of a newly uploaded preview.
     pub(super) fn install_pick_nodes(&mut self, bindings: BTreeMap<u32, String>) {
         self.project_pick_nodes = bindings;
+        // The shown frame's pixels hold the ids of the preview before.
+        self.pick_frames.clear();
         // The ids follow draw order, so the selection's ids may have moved
         // under an unchanged selection and preview key.
         self.highlight_key = None;
@@ -80,6 +82,10 @@ impl Display {
                             // queued successor; its completion retries.
                             if self.try_transform_fast_path(&key, &reference, false, false) {
                                 self.pose_needs_sync = false;
+                                if self.animation_timeline.is_some() {
+                                    // Playback waits until a render shows this pose.
+                                    self.animation_applied_frame = Some(self.animation_frame);
+                                }
                             }
                         }
                     }
@@ -115,7 +121,7 @@ impl Display {
                     self.preview_update_failed(&key, request_id, message, confirmed);
                 }
                 gpu::GpuResult::PlacementFailed { message } => {
-                    self.last_frame = None;
+                    self.pick_frames.clear();
                     let _ = self
                         .tx
                         .send(Update::Status(format!("Preview placement: {message}")));
@@ -125,6 +131,7 @@ impl Display {
                     key,
                     frame,
                     camera,
+                    samples,
                 } => {
                     self.render_in_flight = false;
                     let shows_frame = self.render_animation_frame.take();
@@ -134,6 +141,8 @@ impl Display {
                         || self.preview_update.is_some()
                         || self.render_pose_generation != self.animation_pose_generation
                     {
+                        // The next frame is of another scene or pose.
+                        self.trace_samples = None;
                         continue;
                     }
                     if let Some(shown) = shows_frame
@@ -147,38 +156,74 @@ impl Display {
                         self.animation_frame_shown_at = Some(Instant::now());
                     }
                     self.frame_id = id;
-                    // One pick buffer is retained; RGBA is sent once to GPUI.
-                    self.last_frame = Some(PreviewFrame {
-                        rgba: Vec::new(),
-                        pick_ids: frame.pick_ids.clone(),
-                        width: frame.width,
-                        height: frame.height,
-                        backend: frame.backend.clone(),
-                    });
+                    if !self.refining {
+                        self.first_frame_id = id;
+                    }
+                    self.trace_samples = samples;
+                    self.trace_published = samples.map(|_| Instant::now());
+                    self.trace_error = None;
+                    // The panel may still show the view before this one. The
+                    // frames of a path trace that only gets less noisy share one.
+                    while self.pick_frames.len() > 1
+                        && !self.pick_frames.contains_key(&self.first_frame_id)
+                    {
+                        self.pick_frames.pop_first();
+                    }
+                    // Only pick ids are retained; RGBA is sent once to GPUI.
+                    self.pick_frames.insert(
+                        self.first_frame_id,
+                        PreviewFrame {
+                            rgba: Vec::new(),
+                            pick_ids: frame.pick_ids.clone(),
+                            width: frame.width,
+                            height: frame.height,
+                            backend: frame.backend.clone(),
+                        },
+                    );
                     if let Ok(mut latest) = self.frames.lock() {
                         *latest = Some(FrameUpdate {
                             scene_key: key,
                             id,
                             frame,
                             camera,
+                            samples,
                         });
                     }
                 }
                 gpu::GpuResult::RenderFailed { message } => {
                     self.render_in_flight = false;
-                    // A failed render still releases playback rather than
-                    // stalling it on a frame that will never appear.
-                    if let Some(shown) = self.render_animation_frame.take()
-                        && self.animation_timeline.is_some()
-                    {
-                        self.animation_shown_frame = Some(shown);
-                        self.animation_shown_absolute =
-                            Some(self.animation_pending_absolute.take().unwrap_or(shown));
-                        self.animation_awaiting_frame = None;
-                        self.animation_frame_shown_at = Some(Instant::now());
-                    }
-                    self.last_frame = None;
+                    self.release_playback();
+                    self.pick_frames.clear();
                     let _ = self.tx.send(Update::Status(format!("Preview: {message}")));
+                }
+                gpu::GpuResult::TraceFailed { message } => {
+                    self.render_in_flight = false;
+                    self.release_playback();
+                    self.pick_frames.clear();
+                    self.trace_samples = None;
+                    if self.trace_error.as_ref() != Some(&message) {
+                        let text = format!("Path Trace: {message}");
+                        let _ = self.tx.send(Update::PreviewUnavailable(Some(text)));
+                        self.trace_error = Some(message);
+                    }
+                }
+                gpu::GpuResult::TraceNotes { key, lines } => {
+                    if Some(&key) == self.project_preview_key.as_ref() {
+                        for line in &lines {
+                            if !self.logged_trace_notes.contains(line) {
+                                let _ = self.tx.send(Update::Log(line.clone()));
+                            }
+                        }
+                        self.logged_trace_notes = lines;
+                    }
+                }
+                gpu::GpuResult::DenoiserFailed { reason } => {
+                    let text = format!("Path Trace: denoising was turned off: {reason}");
+                    let _ = self.tx.send(Update::Log(text));
+                    let _ = self.tx.send(Update::Denoise(false));
+                }
+                gpu::GpuResult::PathTraceUnavailable { reason } => {
+                    let _ = self.tx.send(Update::PathTraceUnavailable(reason));
                 }
                 gpu::GpuResult::RenderSkipped { key } => {
                     self.render_in_flight = false;
@@ -211,7 +256,11 @@ impl Display {
     /// preview work runs.
     pub(super) fn issue_gpu(&mut self) {
         self.sync_highlight();
-        if !self.dirty
+        let refining = !self.dirty && self.path_trace_continues();
+        if self.render_in_flight && (self.dirty || self.preview_update.is_some()) {
+            self.gpu.hurry.store(true, Ordering::Relaxed);
+        }
+        if !(self.dirty || refining)
             || self.render_in_flight
             || !self.preview_ready
             || self.preview_update.is_some()
@@ -226,6 +275,7 @@ impl Display {
         // use the same near/far.
         self.apply_preview_clipping();
         let next = self.frame_id + 1;
+        self.gpu.hurry.store(false, Ordering::Relaxed);
         if self
             .gpu
             .requests
@@ -236,14 +286,75 @@ impl Display {
                 size: self.size,
                 mode: self.mode,
                 highlight: highlight_for_overlays(self.overlays_visible, &self.highlight),
+                playing: self.animation_playing,
             })
             .is_ok()
         {
             self.render_in_flight = true;
+            self.refining = refining;
             self.render_pose_generation = self.animation_pose_generation;
             self.render_animation_frame = self.animation_applied_frame.take();
             self.dirty = false;
         }
+    }
+
+    fn release_playback(&mut self) {
+        // A failed render still releases playback rather than
+        // stalling it on a frame that will never appear.
+        if let Some(shown) = self.render_animation_frame.take()
+            && self.animation_timeline.is_some()
+        {
+            self.animation_shown_frame = Some(shown);
+            self.animation_shown_absolute =
+                Some(self.animation_pending_absolute.take().unwrap_or(shown));
+            self.animation_awaiting_frame = None;
+            self.animation_frame_shown_at = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn set_mode(&mut self, mode: DisplayMode) {
+        self.normal_maps_due = mode == DisplayMode::PathTrace;
+        self.mode = mode;
+        self.trace_samples = None;
+        self.trace_error = None;
+        self.dirty = true;
+        let _ = self.tx.send(Update::Mode(mode));
+    }
+
+    pub(super) fn set_denoise(&mut self, on: bool) {
+        let _ = self.gpu.requests.send(gpu::GpuRequest::Denoise(on));
+        let _ = self.tx.send(Update::Denoise(on));
+        // The samples stay: only what is shown of them changes.
+        self.dirty = true;
+    }
+
+    /// The scene was prepared for the other modes, which show no normal maps.
+    pub(super) fn request_normal_maps(&mut self) {
+        if self.normal_maps_due && self.preview_ready && self.preview_update.is_none() {
+            // Not again when it fails: the package that follows is complete
+            // but for these maps.
+            self.normal_maps_due = false;
+            self.request_latest_preview();
+        }
+    }
+
+    /// The shown path trace can use more samples, and somebody sees it.
+    fn path_trace_continues(&self) -> bool {
+        self.mode == DisplayMode::PathTrace
+            && self
+                .trace_samples
+                .is_some_and(|samples| samples < path_trace::MAX_SAMPLES)
+            && self.painted_frame.load(Ordering::Relaxed) >= self.frame_id
+    }
+
+    /// Whether its next frame or paint is due any moment.
+    pub(super) fn awaits_path_trace(&self) -> bool {
+        self.mode == DisplayMode::PathTrace
+            && (self.render_in_flight
+                || self.trace_samples.unwrap_or(0) < path_trace::MAX_SAMPLES
+                    && self
+                        .trace_published
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(1)))
     }
 }
 

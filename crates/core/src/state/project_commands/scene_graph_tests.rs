@@ -532,6 +532,14 @@ fn scene_graph_flattens_only_explicitly_owned_attribute_scopes() {
     );
     assert_eq!(listing["total"], 2);
     assert_eq!(listing["next_offset"], 1);
+    let around = json!({"parent":scene,"view":"scene_graph","limit":1,"around":ordinary_group.id});
+    let listing = ok(&mut core, Method::ProjectListNodes, around);
+    assert_eq!(
+        ids(listing["nodes"].as_array().unwrap()),
+        [id(&ordinary_group)]
+    );
+    assert_eq!(listing["offset"], 1);
+    assert!(listing["next_offset"].is_null());
 
     let generated = ok(
         &mut core,
@@ -1959,4 +1967,27 @@ fn a_drop_whose_lift_reaches_the_eye_is_still_placed() {
         vec![drop_edit(definition, world, [1., 1., 2.])]
     });
     assert_eq!(position, [1., 1., 2.]);
+}
+
+/// The queries keep the last evaluation; an edit and its Undo must not see
+/// the previous one.
+#[test]
+fn node_components_follow_every_edit_between_queries() {
+    let shape = entity("Moved", EntityKind::Shape, "sphere");
+    let mut core = loaded(document(&[], &[&shape], vec![shape.clone()]));
+    let transform = |core: &mut CoreState| {
+        let node = ok(core, Method::ProjectGetNode, json!({"node_id":shape.id}));
+        component(&node, "transform").clone()
+    };
+    let before = transform(&mut core);
+    assert_eq!(transform(&mut core), before);
+    ok(
+        &mut core,
+        Method::ProjectApply,
+        json!({"edits":[{"kind":"set_local_trs","node_id":shape.id,"translation":[1.,2.,3.],
+            "rotation_euler_degrees":[0.,0.,0.],"scale":[1.,1.,1.]}]}),
+    );
+    assert_ne!(transform(&mut core), before);
+    ok(&mut core, Method::ProjectUndo, json!({}));
+    assert_eq!(transform(&mut core), before);
 }

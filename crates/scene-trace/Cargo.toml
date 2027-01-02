@@ -1,0 +1,26 @@
+[package]
+name = "scene-trace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Ray query path tracer behind the Path Trace view and renders."
+
+[dependencies]
+protocol = { workspace = true }
+spectrum = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+pollster = { workspace = true }
+image = { workspace = true }
+half = "2.7.1"
+
+[dev-dependencies]
+scene-parse = { workspace = true }
+# For the materials that render gets for a glTF one.
+pbrt-io = { workspace = true }
+project = { workspace = true }
+# Only to compare images: the library must not depend on scene-view.
+scene-view = { path = "../scene-view" }
+naga = { version = "31", features = ["wgsl-in"] }
+tempfile = "3"

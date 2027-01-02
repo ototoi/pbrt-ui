@@ -132,6 +132,7 @@ impl<'a> SequenceExport<'a> {
         {
             let emitter = Emitter {
                 preview: false,
+                traced: false,
                 dialect: crate::Dialect::PbrtR4,
                 snapshot: Some(&self.snapshot),
                 view,
@@ -621,6 +622,7 @@ pub fn export_project_as(
         {
             let emitter = Emitter {
                 preview: false,
+                traced: false,
                 dialect,
                 snapshot: Some(snapshot),
                 view,
@@ -1362,10 +1364,46 @@ pub fn program_from_project(
     assets: &BTreeMap<AssetId, String>,
     cancelled: impl Fn() -> bool,
 ) -> Result<scene_parse::PreviewProgram> {
+    preview_program(snapshot, store, assets, None, false, cancelled)
+}
+
+/// [`program_from_project`] for Path Trace: glTF materials also name the
+/// materials that render gets in their place.
+pub fn traced_program_from_project(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+    cancelled: impl Fn() -> bool,
+) -> Result<scene_parse::PreviewProgram> {
+    preview_program(snapshot, store, assets, None, true, cancelled)
+}
+
+/// The part of [`program_from_project`] that draws these world scopes: the
+/// materials and the scopes, without the camera, textures and lights. `traced`
+/// as in [`traced_program_from_project`].
+pub fn program_from_scopes(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+    scopes: &[NodeId],
+    traced: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<scene_parse::PreviewProgram> {
+    preview_program(snapshot, store, assets, Some(scopes), traced, cancelled)
+}
+
+fn preview_program(
+    snapshot: &ProjectSnapshot,
+    store: &ProjectStore,
+    assets: &BTreeMap<AssetId, String>,
+    scopes: Option<&[NodeId]>,
+    traced: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<scene_parse::PreviewProgram> {
     check(&cancelled)?;
     let document = snapshot.document();
     let view = snapshot.scene_view()?;
-    let evaluated = evaluate(&view)?;
+    let evaluated = snapshot.evaluated()?;
     crate::schema::exportable(document)?;
     // No missing-reference check: the preview never reaches pbrt-r4, and a
     // fresh mix must not blank the viewport before its materials are set.
@@ -1378,6 +1416,7 @@ pub fn program_from_project(
     let mirrored_materials = BTreeSet::new();
     let emitter = Emitter {
         preview: true,
+        traced,
         dialect: crate::Dialect::PbrtR4,
         snapshot: Some(snapshot),
         view,
@@ -1398,7 +1437,10 @@ pub fn program_from_project(
     };
     let sink = {
         let mut sink = crate::emit::ProgramSink::new();
-        emitter.whole_scene(&mut sink)?;
+        match scopes {
+            Some(scopes) => emitter.scopes_only(&mut sink, scopes)?,
+            None => emitter.whole_scene(&mut sink)?,
+        }
         sink
     };
     Ok(sink.finish())
@@ -1507,7 +1549,7 @@ pub fn export_warnings(snapshot: &ProjectSnapshot) -> Result<Vec<ExportWarning>>
             resource,
             &resource.label,
             &occupied,
-            &BTreeMap::new(),
+            Some(&BTreeMap::new()),
             crate::Dialect::PbrtR4,
         );
         // The approximation itself is expected; only what it drops is news.

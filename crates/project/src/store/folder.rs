@@ -11,7 +11,6 @@ const FOLDER_META_FORMAT: &str = "pbrt-ui.meta/1";
 const FOLDER_SCENE_FORMAT: &str = "pbrt-ui.scene/4";
 const LEGACY_SCENE_FORMAT: &str = "pbrt-ui.scene/3";
 const FOLDER_RESOURCE_FORMAT: &str = "pbrt-ui.resource/2";
-const MAX_FOLDER_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -339,7 +338,7 @@ impl FolderStore {
         // it when the user deleted it instead of refusing to open.
         cache::ensure_cache(&directory.join("Library/Cache"))?;
         recover_journal(&directory)?;
-        let bytes = read_bounded(&directory.join(FOLDER_MANIFEST), MAX_RECORD_BYTES)?;
+        let bytes = read_regular(&directory.join(FOLDER_MANIFEST))?;
         let manifest: FolderManifest = serde_json::from_slice(&bytes)?;
         if manifest.format != FOLDER_FORMAT && manifest.format != FOLDER_FORMAT_V4 {
             let version = manifest
@@ -433,7 +432,7 @@ impl FolderStore {
             }
             match meta.kind.as_str() {
                 "scene" => {
-                    let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
+                    let bytes = read_regular(&path)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
                     reject_legacy_animated_scene(&raw)?;
                     if !matches!(
@@ -519,7 +518,7 @@ impl FolderStore {
                     );
                 }
                 "resource" => {
-                    let bytes = read_bounded(&path, MAX_FOLDER_JSON_BYTES)?;
+                    let bytes = read_regular(&path)?;
                     let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
                     reject_legacy_animated_nodes(&raw, "resource")?;
                     if raw["format"].as_str() != Some(FOLDER_RESOURCE_FORMAT)
@@ -678,8 +677,7 @@ impl FolderStore {
                 continue;
             }
             let import_path = entry.path().join("import.json");
-            let file: ImportFile =
-                serde_json::from_slice(&read_bounded(&import_path, MAX_FOLDER_JSON_BYTES)?)?;
+            let file: ImportFile = serde_json::from_slice(&read_regular(&import_path)?)?;
             if file.format != "pbrt-ui.import/1" {
                 return Err(invalid("unrecognized import record format"));
             }
@@ -1199,6 +1197,16 @@ impl FolderStore {
         snapshot: &ProjectSnapshot,
         cancelled: impl Fn() -> bool,
     ) -> Result<SaveReceipt> {
+        self.save_and_read_back(snapshot, cancelled)
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Save, and return the document read back from the published files too.
+    pub fn save_and_read_back(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(SaveReceipt, ProjectDocument)> {
         self.require_recovered()?;
         let current_revision = crate::validation::revision(&self.manifest.saved_revision)?;
         let incoming_revision = crate::validation::revision(snapshot.revision())?;
@@ -1264,12 +1272,13 @@ impl FolderStore {
         finish_journal(&self.directory)?;
         self.baseline = baseline;
         super::derived::prune(&self.directory, snapshot.document());
-        Ok(SaveReceipt {
+        let receipt = SaveReceipt {
             project_id: self.manifest.project_id,
             revision: self.manifest.saved_revision.clone(),
             generation: uuid::Uuid::new_v4(),
             content_id: ContentId::of(&published),
-        })
+        };
+        Ok((receipt, published))
     }
 
     /// A move that only changes case names the same file on Windows and macOS:
@@ -2111,11 +2120,6 @@ fn meta_path(path: &Path) -> PathBuf {
 
 fn json_bytes(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
-    if bytes.len() as u64 > MAX_FOLDER_JSON_BYTES {
-        return Err(ProjectError::ResourceLimit(
-            "project JSON exceeds 64 MiB".into(),
-        ));
-    }
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -2418,7 +2422,7 @@ fn finish_journal(root: &Path) -> Result<()> {
 
 fn recover_journal(root: &Path) -> Result<()> {
     let path = root.join(".pbrtui/save-journal.json");
-    let bytes = match read_bounded(&path, MAX_FOLDER_JSON_BYTES) {
+    let bytes = match read_regular(&path) {
         Ok(bytes) => bytes,
         Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(());
@@ -3439,6 +3443,28 @@ mod tests {
         let (_, reopened) = FolderStore::open_project(&path).unwrap();
         assert_eq!(reopened.document().title, "Stable");
         assert_eq!(reopened.document().scenes.len(), 1);
+    }
+
+    #[test]
+    fn a_save_returns_what_a_fresh_read_finds() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Readback");
+        let session = ProjectSession::new(ProjectDocument::new("Readback")).unwrap();
+        let mut store = FolderStore::create(
+            &path,
+            session.document().id,
+            "Readback",
+            Revision("0".into()),
+        )
+        .unwrap();
+        fs::write(path.join("Assets/External.bin"), b"external asset").unwrap();
+        let (receipt, published) = store
+            .save_and_read_back(&session.snapshot(), || false)
+            .unwrap();
+        // The file registered by this save is part of it.
+        assert_eq!(published.assets.len(), 1);
+        assert_eq!(published, store.read_document().unwrap());
+        assert_eq!(*receipt.content_id(), ContentId::of(&published));
     }
 
     #[test]

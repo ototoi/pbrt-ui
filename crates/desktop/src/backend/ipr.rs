@@ -74,19 +74,13 @@ impl Display {
         if mode_changed {
             return;
         }
-        let mode = match self.mode {
-            PreviewMode::Solid => "solid",
-            PreviewMode::Normal => "normal",
-            PreviewMode::Wireframe => "wireframe",
-            PreviewMode::Lit => "lit",
-        };
         if current["view"]["size"] != json!(self.render_size())
-            || current["view"]["mode"] != json!(mode)
+            || current["view"]["mode"] != json!(self.mode)
         {
             match request(
                 &self.core,
                 Method::ProjectConfigureView,
-                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":mode}),
+                json!({"project":project,"expected_view_revision":current["view_revision"],"size":self.render_size(),"mode":self.mode}),
             ) {
                 Ok(_) => self.synced_mode = Some(self.mode),
                 Err(_) => self.view_due = Some(Instant::now()),
@@ -132,9 +126,7 @@ impl Display {
         if self.synced_mode.replace(mode) == Some(mode) || self.mode == mode {
             return false;
         }
-        self.mode = mode;
-        self.dirty = true;
-        let _ = self.tx.send(Update::Mode(mode));
+        self.set_mode(mode);
         true
     }
 
@@ -192,12 +184,6 @@ impl Display {
     }
 }
 
-fn shared_preview_mode(response: &Value) -> Option<PreviewMode> {
-    match response["view"]["mode"].as_str()? {
-        "solid" => Some(PreviewMode::Solid),
-        "normal" => Some(PreviewMode::Normal),
-        "wireframe" => Some(PreviewMode::Wireframe),
-        "lit" => Some(PreviewMode::Lit),
-        _ => None,
-    }
+fn shared_preview_mode(response: &Value) -> Option<DisplayMode> {
+    serde_json::from_value(response["view"]["mode"].clone()).ok()
 }

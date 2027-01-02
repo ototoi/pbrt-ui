@@ -230,7 +230,7 @@
           "type": "object",
           "properties": {
             "samples_per_pixel": {
-              "description": "Optional final-render sample count; null uses the scene Sampler.",
+              "description": "Optional final-render sample count; null uses the scene Sampler (64 with path_trace, which takes at most 65536; lit takes none).",
               "anyOf": [
                 {
                   "type": "integer",
@@ -261,10 +261,11 @@
             "renderer": {
               "enum": [
                 "pbrt",
-                "lit"
+                "lit",
+                "path_trace"
               ],
               "default": "pbrt",
-              "description": "Render Scene / Render View renderer: pbrt-r4, or the Lit preview at the Film resolution."
+              "description": "Renderer of Render Scene, Render View and sequences: pbrt-r4, or the Lit or Path Trace preview at the Film resolution. path_trace needs a GPU with ray query."
             },
             "lit_supersample": {
               "description": "Lit renders and sequences draw this many times larger per axis and average down; null draws once.",
@@ -451,7 +452,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1310,7 +1312,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1445,7 +1448,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -1508,6 +1512,43 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "mode": {
+          "description": "Display mode of this capture alone, over the view's own.",
+          "anyOf": [
+            {
+              "enum": [
+                "solid",
+                "normal",
+                "wireframe",
+                "lit",
+                "path_trace"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "samples": {
+          "description": "Paths per pixel in path_trace mode; null draws 64.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "denoise": {
+          "description": "Remove the noise in path_trace mode; null does.",
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },
@@ -1600,7 +1641,8 @@
                     "solid",
                     "normal",
                     "wireframe",
-                    "lit"
+                    "lit",
+                    "path_trace"
                   ]
                 },
                 "time": {
@@ -4685,7 +4727,8 @@
                             "solid",
                             "normal",
                             "wireframe",
-                            "lit"
+                            "lit",
+                            "path_trace"
                           ]
                         },
                         "time": {
@@ -4772,6 +4815,18 @@
         "offset": {
           "type": "integer",
           "minimum": 0
+        },
+        "around": {
+          "description": "Page the children around this child of parent instead of from offset.",
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "limit": {
           "type": "integer",
@@ -5920,7 +5975,8 @@
                 "solid",
                 "normal",
                 "wireframe",
-                "lit"
+                "lit",
+                "path_trace"
               ]
             },
             {

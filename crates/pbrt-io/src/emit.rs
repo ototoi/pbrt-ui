@@ -342,6 +342,8 @@ pub(crate) struct SequenceOverrides {
 /// same inputs `export_project` prepared for the old Writer.
 pub(crate) struct Emitter<'a, F: Fn() -> bool> {
     pub preview: bool,
+    /// Of a preview: glTF materials also carry what render writes for them.
+    pub traced: bool,
     pub dialect: crate::Dialect,
     pub snapshot: Option<&'a project::ProjectSnapshot>,
     pub view: SceneView<'a>,
@@ -612,7 +614,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                 material,
                 &base,
                 &occupied,
-                self.channels,
+                Some(self.channels),
                 self.dialect,
             )
             .3
@@ -851,6 +853,43 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
         self.children(sink, scene.world)
     }
 
+    /// The materials and only these world scopes, each in the graphics state
+    /// it is entered with.
+    pub fn scopes_only(&self, sink: &mut dyn Emission, roots: &[NodeId]) -> Result<(), Error> {
+        sink.begin("WorldBegin", false)?;
+        sink.end_directive()?;
+        for resource in self.view.document.resources.values() {
+            if resource.kind == ResourceKind::Material {
+                self.resource(sink, resource)?;
+            }
+        }
+        for id in roots {
+            let state = self
+                .evaluated
+                .nodes
+                .get(id)
+                .filter(|state| state.area_light.is_none())
+                .ok_or_else(|| invalid("the scope cannot be written on its own"))?;
+            sink.begin("AttributeBegin", false)?;
+            sink.end_directive()?;
+            self.matrix(sink, "Transform", &state.transform.0)?;
+            self.graphics_state(
+                sink,
+                &project::CapturedGraphics {
+                    material: state.material.clone(),
+                    inside_medium: state.inside_medium,
+                    outside_medium: state.outside_medium,
+                    reverse_orientation: state.reverse_orientation,
+                    color_space: state.color_space.clone(),
+                },
+            )?;
+            self.node(sink, *id)?;
+            sink.begin("AttributeEnd", false)?;
+            sink.end_directive()?;
+        }
+        Ok(())
+    }
+
     /// How long the camera's own shutter stays open when a sequence replaces it
     /// with one that opens for a time of 1. The exposure depends on this time, so
     /// the film has to make up for it.
@@ -1020,18 +1059,22 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                         .map(|name| name.to_ascii_lowercase())
                         .collect();
                     let declarations = if self.preview {
-                        crate::gltf_export::preview_declarations(
+                        let mut declarations = crate::gltf_export::preview_declarations(
                             r,
                             &self.resource_name(r.id),
                             &occupied,
                         )
-                        .0
+                        .0;
+                        if self.traced {
+                            crate::gltf_export::add_traced(r, &occupied, &mut declarations);
+                        }
+                        declarations
                     } else {
                         crate::gltf_export::declarations(
                             r,
                             &self.resource_name(r.id),
                             &occupied,
-                            self.channels,
+                            Some(self.channels),
                             self.dialect,
                         )
                         .0
@@ -1707,7 +1750,7 @@ impl<'a, F: Fn() -> bool> Emitter<'a, F> {
                             r,
                             &self.resource_name(r.id),
                             &occupied,
-                            self.channels,
+                            Some(self.channels),
                             self.dialect,
                         )
                         .2
@@ -2275,6 +2318,7 @@ mod tests {
             );
             let emitter = Emitter {
                 preview: false,
+                traced: false,
                 dialect: crate::Dialect::PbrtR4,
                 snapshot: None,
                 view,

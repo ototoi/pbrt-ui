@@ -62,6 +62,9 @@ pbrt-ui-ctl --endpoint /path/control.sock quit --discard-unsaved
 Responses have both count and byte limits. Follow `next_offset` / `next_cursor` to page through
 them.
 
+A change sent again with the same `request_id` gets its first answer and does not run twice. The
+host remembers the last 100,000 changes; an older one runs as a new request.
+
 ### Projects
 
 - **`project new`** (`project.create`; also New Project… in the app and MCP `project_create`)
@@ -72,6 +75,9 @@ them.
   - The Create menu orients its presets to match.
 - **PBRT import:** a Z-up or right-handed PBRT import infers the coordinate system from the
   render camera. It reports the result in the import diagnostics and the Scene inspector.
+- **Import diagnostics:** the result of an import job lists at most the first 1,000
+  `diagnostics` (and at most 1 MiB of them). `diagnostics_total` and `warnings_total` count all
+  of them.
 - **Closing a scene:** `project close-scene` closes the scene and keeps your edits and the
   undo history. `project open-scene ID` opens it again.
   - Render, export and node queries need an open scene.
@@ -88,18 +94,33 @@ them.
 - **`project view`** reads and sets the shared view (`project.get_view`, `set_camera`,
   `configure_view`).
   Setting its camera also moves the open desktop window's viewport.
-  - Its options are `[JSON] [--mode solid|normal|wireframe|lit] [--size WxH]`.
+  - Its options are `[JSON] [--mode solid|normal|wireframe|lit|path_trace] [--size WxH]`.
   - With no JSON and no flags it prints the view.
   - The JSON may be a camera, a view state, or a previous `project view` result. The flags
     override its fields.
   - View `time` is always `0`; non-zero time is refused with `view_time_removed`. Use
     `animation seek` to move the timeline playhead.
-- **`project capture`** (MCP `project_capture`) returns a fast approximate PNG without ray
-  tracing.
+- **`project capture`** (MCP `project_capture`) returns a PNG preview: a fast approximate
+  raster image, or a path-traced one.
   - It uses the optional `view` if one is given.
   - Without one, it uses the shared project view, or the scene camera at the Film's aspect
     ratio when there is no shared view.
   - `--camera scene` always uses the scene camera.
+  - `--mode MODE` sets the display mode of this capture alone.
+  - `--mode path_trace` follows pbrt's materials and lights closely. `--samples N` sets its
+    paths per pixel (1 to 65,536, default 64); more is less noisy and slower.
+    A denoiser then removes the noise that is left; `--no-denoise` keeps the samples as
+    they are, for measuring.
+    - It needs a GPU with Vulkan or Metal ray query and otherwise fails with the reason. It never
+      falls back to Lit.
+    - The result's `trace_notes` list what is missing or approximated, with the number of
+      shapes each note is about.
+    - It has no time limit; `cancel ID` stops it.
+    - It does not combine with `--supersample`, `--debug-albedo` or `--debug-ao`.
+    - The desktop viewport shows this mode too, adding samples up to 1,024 per pixel, and has a
+      Denoise switch in its toolbar. The denoiser waits while the camera moves or the scene is
+      edited, and runs during playback. When the viewport cannot show the mode, it says why and
+      does not switch to another mode.
 - **`project pick X Y`** (MCP `project_pick`) takes a normalized pixel (origin top-left) in the
   same view.
   - It returns the shape or instance node there, or `null` for the background.
@@ -109,10 +130,12 @@ them.
   - It is rejected before any edit if capture is unavailable.
   - Capture and pick need `pbrt-ui-capture` beside the host.
 - **Render settings:** `settings` (`render.set_settings`) accepts:
-  - `samples_per_pixel` from 1 through 1,048,576; null uses the scene's Sampler;
+  - `samples_per_pixel` from 1 through 1,048,576; null uses the scene's Sampler.
+    `path_trace` takes 64 for null and at most 65,536; `lit` takes none;
   - `threads` (null uses every core) and `gpu`;
-  - `renderer`: `pbrt` (pbrt-r4, the default) or `lit`, which makes Render Scene, Render View
-    and sequences draw with the Lit preview at the Film resolution;
+  - `renderer`: `pbrt` (pbrt-r4, the default), or `lit` or `path_trace`, which make Render Scene,
+    Render View and sequences draw with that preview at the Film resolution. `path_trace`
+    needs a GPU with ray query and always removes the noise;
   - `lit_supersample` from 1 through 4: Lit renders and sequences draw that many times larger
     per axis and average down; null draws once. `project capture --supersample N` does the
     same for one capture.
@@ -153,7 +176,8 @@ saved file.
 - **`animation node-world NODE`** returns a node's world matrix at the playhead, and `animated` when a track moves its own transform. The Scene gizmo draws there and does not drag an animated node.
 - **`animation render-sequence TIMELINE DIR [--format exr|png] [--frames A:B]`**
   (`animation.render_sequence`) renders a frame range into an absolute folder as one job, with
-  the current renderer setting (pbrt-r4 with motion blur, or Lit). The end frame is exclusive.
+  the current renderer setting (pbrt-r4 with motion blur, or Lit or Path Trace,
+  which write PNG only). The end frame is exclusive.
   Calling it again with the same input and folder resumes; a changed input or an output lock
   held by another job is refused.
 - **Keys and placements** are edited with `project.apply`. Key operations include `record`

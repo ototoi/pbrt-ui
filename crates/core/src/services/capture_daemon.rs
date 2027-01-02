@@ -14,6 +14,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 /// Pause between cancellation checks while waiting for a render reply.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
+/// The path prefix of the pictures and what to do with each report.
+pub type Progress<'a> = (&'a str, &'a mut dyn FnMut(&Value));
+
 pub struct CaptureDaemon {
     group: super::child_group::ChildGroup,
     stdin: ChildStdin,
@@ -76,19 +79,25 @@ impl CaptureDaemon {
     /// wait observes cancellation like the one-shot adapter run does; a
     /// cancelled request kills the daemon session immediately so cancelled
     /// jobs neither block on a stuck adapter nor retain late artifacts.
+    /// With `progress`, a path prefix for its pictures, the adapter reports
+    /// on the way; the function gets each report.
     pub fn capture(
         &mut self,
         task: &crate::state::LoadTask,
         geometry_key: &str,
         spec: &CaptureSpec,
         output: &Path,
+        mut progress: Option<Progress>,
     ) -> Result<Value, ErrorPayload> {
-        let mut line = serde_json::to_string(&json!({
+        let mut request = json!({
             "geometry_key": geometry_key,
             "spec": spec,
             "output": output.display().to_string(),
-        }))
-        .map_err(fail)?;
+        });
+        if let Some((prefix, _)) = &progress {
+            request["progress"] = json!(prefix);
+        }
+        let mut line = request.to_string();
         line.push('\n');
         self.stdin
             .write_all(line.as_bytes())
@@ -97,11 +106,21 @@ impl CaptureDaemon {
                 self.kill();
                 fail(format!("capture daemon write failed: {error}"))
             })?;
-        let reply = self
-            .next_reply(task)?
-            .ok_or_else(|| ErrorPayload::new(ErrorCode::Busy, "job cancelled"))?;
-        let parsed: Value =
-            serde_json::from_str(&reply).map_err(|_| fail("malformed daemon reply"))?;
+        // Path tracing takes as long as its samples do, like a render; the
+        // job can be cancelled.
+        let timeout =
+            (spec.mode != protocol::view::DisplayMode::PathTrace).then_some(REQUEST_TIMEOUT);
+        let parsed = loop {
+            let line = self
+                .next_reply(task, timeout)?
+                .ok_or_else(|| ErrorPayload::new(ErrorCode::Busy, "job cancelled"))?;
+            let line: Value =
+                serde_json::from_str(&line).map_err(|_| fail("malformed daemon reply"))?;
+            match (&mut progress, line.get("progress")) {
+                (Some((_, report)), Some(value)) => report(value),
+                _ => break line,
+            }
+        };
         if parsed["ok"] == true {
             return Ok(parsed);
         }
@@ -126,14 +145,17 @@ impl CaptureDaemon {
     fn next_reply(
         &mut self,
         task: &crate::state::LoadTask,
+        timeout: Option<Duration>,
     ) -> Result<Option<String>, ErrorPayload> {
-        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+        let started = std::time::Instant::now();
         loop {
             if task.is_cancelled() {
                 self.kill();
                 return Ok(None);
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let remaining = timeout.map_or(POLL_INTERVAL, |timeout| {
+                timeout.saturating_sub(started.elapsed())
+            });
             if remaining.is_zero() {
                 self.kill();
                 return Err(fail("capture adapter timed out waiting for a render reply"));

@@ -3,6 +3,7 @@
 //! Document changes prepare resources in memory on the project I/O thread.
 //! Scrubbing a prepared revision only samples and projects the requested
 //! frame. The confirmed GPU resource IDs determine which update to send.
+use crate::preview_retarget::PreviewBase;
 use crate::state::CoreState;
 use protocol::preview_update::{
     AppliedIds, BoneSegment, DeformedMesh, PreviewFrame, PreviewResources, PreviewUpdate,
@@ -236,21 +237,25 @@ pub struct PreviewUpdateRequest {
     pub project: protocol::project::ProjectRef,
     pub request_id: u64,
     pub applied: AppliedIds,
+    /// Also carry the materials' normal maps, which only the path tracer
+    /// shows.
+    pub normal_maps: bool,
 }
 
 pub(crate) struct PreparedPreview {
     pub reference: protocol::project::ProjectRef,
     snapshot: project::ProjectSnapshot,
     pub resources: Arc<PreviewResources>,
-    mesh_keys: BTreeMap<u64, String>,
-    appearance_key: String,
-    structure_key: String,
+    /// The full build these resources came from.
+    base: Arc<PreviewBase>,
     pub skinning: Arc<PreparedSkinning>,
 }
 
 pub(crate) struct CapturePreviewBase {
     pub reference: protocol::project::ProjectRef,
     pub snapshot: project::ProjectSnapshot,
+    /// Whether `capture` carries the normal maps.
+    pub normal_maps: bool,
     pub capture: PreparedCapture,
 }
 
@@ -432,6 +437,7 @@ impl CoreState {
         if let Some(prepared) = self.projects.prepared_preview.as_ref()
             && prepared.reference == reference
             && std::ptr::eq(prepared.snapshot.document(), active.session.document())
+            && prepared.base.has_normal_maps(request.normal_maps)
         {
             let update = self.preview_update_from_resources(&request, prepared);
             let _ = reply.send(Ok(update));
@@ -453,6 +459,7 @@ impl CoreState {
             }
         };
         let store_id = active.store_id;
+        let normal_maps = request.normal_maps;
         let stored_blobs = self
             .projects
             .prepared_preview
@@ -501,6 +508,17 @@ impl CoreState {
                         snapshot,
                         geometry_cache,
                         stored_blobs,
+                        normal_maps,
+                        shown: self
+                            .projects
+                            .prepared_preview
+                            .as_ref()
+                            .filter(|prepared| prepared.base.has_normal_maps(normal_maps))
+                            .map(|prepared| crate::preview_patch::Shown {
+                                snapshot: prepared.snapshot.clone(),
+                                resources: prepared.resources.clone(),
+                                base: prepared.base.clone(),
+                            }),
                     },
                 },
             ));
@@ -516,21 +534,7 @@ impl CoreState {
         skins: BTreeMap<u64, PreparedSkin>,
         base_world: BTreeMap<project::NodeId, project::math::Mat4>,
     ) -> Result<PreviewUpdate, PreviewUpdateError> {
-        if self.projects.reference().as_ref() != Some(&request.project) {
-            return Err(PreviewUpdateError::StaleProject(
-                "preparation superseded".into(),
-            ));
-        }
-        if !self
-            .projects
-            .active
-            .as_ref()
-            .is_some_and(|active| std::ptr::eq(active.session.document(), snapshot.document()))
-        {
-            return Err(PreviewUpdateError::StaleProject(
-                "asset snapshot superseded".into(),
-            ));
-        }
+        self.check_prepared_snapshot(request, &snapshot)?;
         let manifest = preview.manifest;
         let structure_key = key_of(&(
             &preview.structure_key,
@@ -545,9 +549,12 @@ impl CoreState {
         let appearance_key = key_of(&(&preview.appearance_keys, &manifest.camera));
         let mesh_keys = preview.mesh_keys;
         let prior = self.projects.prepared_preview.as_ref();
-        let same_geometry =
-            prior.is_some_and(|p| p.structure_key == structure_key && p.mesh_keys == mesh_keys);
-        let same_appearance = prior.is_some_and(|p| p.appearance_key == appearance_key);
+        let same_geometry = prior.is_some_and(|p| {
+            p.base.structure_key == structure_key && p.base.mesh_keys == mesh_keys
+        });
+        let same_appearance = prior.is_some_and(|p| {
+            p.base.appearance_key == appearance_key && p.base.has_normal_maps(request.normal_maps)
+        });
         self.projects.preview_resource_generation += 1;
         let generation = self.projects.preview_resource_generation;
         let base = prior
@@ -560,7 +567,7 @@ impl CoreState {
             .iter()
             .map(|(id, key)| {
                 let edition = prior
-                    .filter(|p| p.mesh_keys.get(id) == Some(key))
+                    .filter(|p| p.base.mesh_keys.get(id) == Some(key))
                     .and_then(|p| p.resources.editions.get(id).copied())
                     .unwrap_or(generation);
                 (*id, edition)
@@ -604,16 +611,78 @@ impl CoreState {
         });
         let prepared = PreparedPreview {
             reference: request.project.clone(),
+            base: Arc::new(PreviewBase {
+                snapshot: snapshot.clone(),
+                resources: resources.clone(),
+                mesh_keys,
+                appearance_key,
+                structure_key,
+                normal_maps: request.normal_maps,
+                diagnostics: preview.diagnostics,
+                deforms: !skins.is_empty() || !base_world.is_empty(),
+                placements: Default::default(),
+            }),
             snapshot,
             resources,
-            mesh_keys,
-            appearance_key,
-            structure_key,
             skinning: Arc::new(PreparedSkinning { skins, base_world }),
         };
         let result = self.preview_update_from_resources(request, &prepared);
         self.projects.prepared_preview = Some(prepared);
         Ok(result)
+    }
+
+    /// Install `manifest`, the base's with moved draws and lights. The GPU
+    /// resources are the base's own, so its ids stay valid.
+    pub(crate) fn finish_retargeted_preview(
+        &mut self,
+        request: &PreviewUpdateRequest,
+        base: Arc<PreviewBase>,
+        manifest: protocol::geometry::GeometryManifest,
+        snapshot: project::ProjectSnapshot,
+    ) -> Result<PreviewUpdate, PreviewUpdateError> {
+        self.check_prepared_snapshot(request, &snapshot)?;
+        let resources = Arc::new(PreviewResources {
+            manifest: Arc::new(manifest),
+            ..base.resources.as_ref().clone()
+        });
+        let prepared = PreparedPreview {
+            reference: request.project.clone(),
+            snapshot,
+            resources,
+            base,
+            // A base that deforms is never retargeted.
+            skinning: Arc::new(PreparedSkinning {
+                skins: BTreeMap::new(),
+                base_world: BTreeMap::new(),
+            }),
+        };
+        let result = self.preview_update_from_resources(request, &prepared);
+        self.projects.prepared_preview = Some(prepared);
+        Ok(result)
+    }
+
+    /// The project must still be where it was when the job was queued.
+    fn check_prepared_snapshot(
+        &self,
+        request: &PreviewUpdateRequest,
+        snapshot: &project::ProjectSnapshot,
+    ) -> Result<(), PreviewUpdateError> {
+        if self.projects.reference().as_ref() != Some(&request.project) {
+            return Err(PreviewUpdateError::StaleProject(
+                "preparation superseded".into(),
+            ));
+        }
+        if !self
+            .projects
+            .active
+            .as_ref()
+            .is_some_and(|active| std::ptr::eq(active.session.document(), snapshot.document()))
+        {
+            return Err(PreviewUpdateError::StaleProject(
+                "asset snapshot superseded".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn preview_update_from_resources(
@@ -691,6 +760,7 @@ impl CoreState {
         &self,
         reference: &protocol::project::ProjectRef,
         snapshot: &project::ProjectSnapshot,
+        normal_maps: bool,
     ) -> Option<PreparedCapture> {
         let matches = |other: &project::ProjectSnapshot| {
             other.scene() == snapshot.scene() && std::ptr::eq(other.document(), snapshot.document())
@@ -698,15 +768,17 @@ impl CoreState {
         self.projects
             .prepared_preview
             .as_ref()
-            .filter(|p| p.reference == *reference && matches(&p.snapshot))
+            .filter(|p| !normal_maps && p.reference == *reference && matches(&p.snapshot))
             .map(|p| PreparedCapture {
                 resources: p.resources.clone(),
                 skinning: p.skinning.clone(),
             })
             .or_else(|| {
                 let base = self.projects.capture_base.as_ref()?;
-                (base.reference == *reference && matches(&base.snapshot))
-                    .then(|| base.capture.clone())
+                (base.normal_maps == normal_maps
+                    && base.reference == *reference
+                    && matches(&base.snapshot))
+                .then(|| base.capture.clone())
             })
     }
 }

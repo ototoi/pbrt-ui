@@ -20,7 +20,7 @@ use std::{
 };
 
 /// Version of the bundled pbrt-r4 renderer.
-const R4_VERSION: &str = "4.7.0";
+const R4_VERSION: &str = "4.7.1";
 const BINARIES: [&str; 5] = [
     "pbrt-ui",
     "pbrt-ui-host",
@@ -92,7 +92,7 @@ fn dist(
     if !dev {
         build.arg("--release");
     }
-    for package in ["desktop", "core", "cli", "mcp", "scene-view"] {
+    for package in ["desktop", "core", "cli", "mcp", "capture"] {
         build.args(["-p", package]);
     }
     status(&mut build)?;

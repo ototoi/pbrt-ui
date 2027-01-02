@@ -466,10 +466,9 @@ fn execute(
                 let store = stores.get_mut(&store_id).ok_or_else(|| {
                     ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
                 })?;
-                let receipt = store
-                    .save_cancellable(&snapshot, cancelled)
+                let (receipt, registered) = store
+                    .save_and_read_back(&snapshot, cancelled)
                     .map_err(project_error)?;
-                let registered = store.read_document().map_err(project_error)?;
                 Ok(IoOutput::Saved {
                     receipt,
                     registered,
@@ -531,22 +530,73 @@ fn execute(
             snapshot,
             geometry_cache,
             stored_blobs,
+            normal_maps,
+            shown,
         } => {
             let store = stores.get(&store_id).ok_or_else(|| {
                 ErrorPayload::new(ErrorCode::StaleProject, "project store has been released")
             })?;
+            let job_id = task.control.job_id;
+            let started = Instant::now();
+            if let Some(base) = shown.as_ref().map(|shown| shown.base.clone()) {
+                let manifest = base.retarget(&snapshot);
+                preview_timing::record("update_retarget", started, job_id);
+                if let Some(manifest) = manifest {
+                    return Ok(IoOutput::PreviewRetargeted {
+                        base,
+                        manifest: Box::new(manifest),
+                    });
+                }
+            }
+            let started = Instant::now();
             let assets = pbrt_io::asset_store_paths(&snapshot, store).map_err(interchange_error)?;
             let asset_sha256 =
                 pbrt_io::program_asset_sha256(&snapshot, store, &assets).unwrap_or_default();
+            preview_timing::record("update_assets", started, job_id);
             let root_dir = store.directory().to_path_buf();
             let cancelled = || task.control.is_cancelled();
-            let program = pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
-                .map_err(interchange_error)?;
+            if let Some(shown) = &shown {
+                let started = Instant::now();
+                let options = scene_parse::ParseOptions {
+                    asset_sha256: asset_sha256.clone(),
+                    stored_blobs: stored_blobs.clone(),
+                    ..Default::default()
+                };
+                let mut own_cache = scene_parse::GeometryCache::default();
+                let mut cache = geometry_cache
+                    .as_deref()
+                    .map(|cache| cache.lock().unwrap_or_else(|p| p.into_inner()));
+                let preview = shown.patch(
+                    &snapshot,
+                    store,
+                    &assets,
+                    &options,
+                    cache.as_deref_mut().unwrap_or(&mut own_cache),
+                );
+                preview_timing::record("update_patch", started, job_id);
+                if let Some(preview) = preview {
+                    return Ok(IoOutput::PreviewGeometry {
+                        preview,
+                        skins: Default::default(),
+                        base_world: Default::default(),
+                    });
+                }
+            }
+            let started = Instant::now();
+            let program = if normal_maps {
+                pbrt_io::traced_program_from_project(&snapshot, store, &assets, cancelled)
+            } else {
+                pbrt_io::program_from_project(&snapshot, store, &assets, cancelled)
+            }
+            .map_err(interchange_error)?;
+            preview_timing::record("update_program", started, job_id);
+            let started = Instant::now();
             let origins = program.origins.clone();
             let options = scene_parse::ParseOptions {
                 asset_sha256,
                 stored_blobs,
                 unshared: unshared_entities(snapshot.document()),
+                normal_maps,
                 ..scene_parse::ParseOptions::default()
             };
             let preview = if let Some(cache_mutex) = geometry_cache.as_deref() {
@@ -570,6 +620,8 @@ fn execute(
                 )
                 .map_err(|e| ErrorPayload::new(ErrorCode::ParseFailed, e.to_string()))?
             };
+            preview_timing::record("update_geometry", started, job_id);
+            let started = Instant::now();
             let skins = crate::preview_update::prepare_skinning(&snapshot, store, &preview);
             let document = snapshot.document();
             let has_bones = document
@@ -587,6 +639,7 @@ fn execute(
                     .and_then(|view| project::world_matrices(&view).ok())
                     .unwrap_or_default()
             };
+            preview_timing::record("update_skins", started, job_id);
             Ok(IoOutput::PreviewGeometry {
                 preview,
                 skins,

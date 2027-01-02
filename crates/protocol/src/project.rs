@@ -249,6 +249,16 @@ pub struct CaptureProjectParams {
     /// (anti-aliasing), 1 to `MAX_SUPERSAMPLE`; None draws once.
     #[serde(default)]
     pub supersample: Option<u32>,
+    /// Display mode of this capture alone, over the view's own.
+    #[serde(default)]
+    pub mode: Option<crate::view::DisplayMode>,
+    /// Paths per pixel in `path_trace` mode, 1 to `MAX_CAPTURE_SAMPLES`; None
+    /// takes `DEFAULT_CAPTURE_SAMPLES`.
+    #[serde(default)]
+    pub samples: Option<u32>,
+    /// Remove the noise in `path_trace` mode; None does.
+    #[serde(default)]
+    pub denoise: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,6 +298,9 @@ pub struct ListProjectNodesParams {
     pub view: NodeView,
     #[serde(default)]
     pub offset: usize,
+    /// Page the children around this one instead of from `offset`.
+    #[serde(default)]
+    pub around: Option<Uuid>,
     #[serde(default = "page_limit")]
     pub limit: usize,
 }
