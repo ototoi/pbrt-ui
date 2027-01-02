@@ -393,9 +393,9 @@ fn pack_mesh(
         return Err(format!("mesh {id} has invalid triangle indices"));
     }
     let normals = match (deformed, &record.normals) {
-        (Some(mesh), _) => mesh.normals.clone(),
+        (Some(mesh), _) if !mesh.normals.is_empty() => mesh.normals.clone(),
         (None, Some(normals)) => read_f32x3_array(blob, normals)?,
-        (None, None) => vec![[0.; 3]; positions.len()],
+        _ => vec![[0.; 3]; positions.len()],
     };
     let uvs = match &record.uv {
         Some(uvs) => read_f32x2_array(blob, uvs)?,
