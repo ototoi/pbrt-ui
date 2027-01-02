@@ -278,6 +278,9 @@ the control socket works.
 
 - **Preview.** The preview is approximate and does not reproduce every material. Lit shows alpha as
   a hard cutout, and displacement is not shown. The final image always comes from the renderer.
+- **Path Trace.** It needs a GPU with ray tracing support, and its first start compiles shaders,
+  which can take tens of seconds. It does not draw bump maps, pbrt-r4's toon material, or media
+  such as fog and smoke.
 - **Shapes shown in the preview:**
   - triangle meshes, PLY files and Loop subdivision surfaces;
   - bilinear patches, curves, NURBS and height fields;
