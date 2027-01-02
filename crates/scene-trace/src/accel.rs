@@ -144,7 +144,7 @@ pub(crate) fn build_tlas(
     blases: &[Option<wgpu::Blas>],
     draws: &[Draw],
     placements: &[[f32; 12]],
-) -> wgpu::Tlas {
+) -> Result<wgpu::Tlas, String> {
     let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
         label: Some("scene-trace-draws"),
         max_instances: draws.len().max(1) as u32,
@@ -173,6 +173,42 @@ pub(crate) fn build_tlas(
     }
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));
+    if gpu.backend == wgpu::Backend::Metal {
+        bind(gpu, &mut encoder, &tlas)?;
+    }
     gpu.queue.submit([encoder.finish()]);
-    tlas
+    Ok(tlas)
+}
+
+/// Bind `tlas` in a pass that does nothing. wgpu 31.0.1 brings the BLASes back
+/// into GPU memory for commands that bind their TLAS, but not for those that
+/// only build it. macOS may have moved them out since they were made, and then
+/// no ray ever hits them. Remove this with a wgpu that has the fix for
+/// <https://github.com/gfx-rs/wgpu/issues/11311>.
+fn bind(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tlas: &wgpu::Tlas) -> Result<(), String> {
+    let pipeline = match gpu.binds_tlas.get() {
+        Some(made) => made,
+        None => {
+            let label = "scene-trace-bind";
+            let ty = wgpu::BindingType::AccelerationStructure {
+                vertex_return: false,
+            };
+            let descriptor = wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(&crate::layout(gpu, &[ty]))],
+                ..Default::default()
+            };
+            let layout = gpu.device.create_pipeline_layout(&descriptor);
+            let source = "@compute @workgroup_size(1) fn main() {}";
+            let made = crate::pipeline(gpu, label, source, Some(&layout), &[])?;
+            gpu.binds_tlas.get_or_init(|| made)
+        }
+    };
+    let layout = pipeline.get_bind_group_layout(0);
+    let group = crate::bind_group(gpu, &layout, &[tlas.as_binding()]);
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.dispatch_workgroups(1, 1, 1);
+    Ok(())
 }
