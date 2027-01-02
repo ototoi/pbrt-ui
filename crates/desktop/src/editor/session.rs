@@ -1753,7 +1753,7 @@ impl Session {
         if camera_command_stops_follow(&command) && !keep_follow {
             self.stop_follow_camera(cx);
         }
-        let render_request = matches!(&command, Command::Render(_));
+        let render_request = matches!(&command, Command::Render { .. });
         let preview_update = self.preview_update.after_command(&command);
         let gizmo = matches!(command, Command::GizmoPreview(_))
             || command.form() == Some(super::GIZMO_FORM);
@@ -1794,7 +1794,14 @@ impl Session {
         self.render_start.begin(&self.jobs, Instant::now());
         self.render_request_error = None;
         cx.notify();
-        self.send(Command::Render(current_view), cx);
+        let through_camera = self.follow_camera.is_some();
+        self.send(
+            Command::Render {
+                view: current_view,
+                through_camera,
+            },
+            cx,
+        );
     }
 
     pub(super) fn request_contents_search(

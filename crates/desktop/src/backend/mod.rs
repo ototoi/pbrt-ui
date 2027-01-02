@@ -84,7 +84,12 @@ impl PreviewKind {
 pub enum Command {
     Settings(protocol::jobs::RenderSettings, protocol::Revision),
     ResetLayout(protocol::commands::LayoutPreset),
-    Render(bool),
+    Render {
+        /// The viewport's camera instead of the scene's.
+        view: bool,
+        /// The viewport looks through a followed camera.
+        through_camera: bool,
+    },
     /// Start an animation.render_sequence job for the selected timeline.
     RenderSequence {
         project: Value,

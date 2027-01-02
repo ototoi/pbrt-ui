@@ -3349,10 +3349,10 @@ fn frame_selection_keeps_the_view_direction_and_fov() {
     assert!(display.dirty);
 }
 
-/// The preview draws at the Scene viewport's pixels; renders, IPR and the
-/// shared view keep its aspect at a 1280-pixel long side.
+/// The preview draws at the Scene viewport's pixels; IPR and the shared view
+/// keep its aspect at a 1280-pixel long side.
 #[test]
-fn the_preview_follows_the_viewport_and_renders_keep_its_aspect() {
+fn the_preview_follows_the_viewport_and_ipr_keeps_its_aspect() {
     let (_temp, host, _reference) = native_project("WorldBegin\nShape \"sphere\"\nWorldEnd\n");
     let (mut display, _rx) = bare_display(host.handle());
     assert_eq!(display.render_size(), [1280, 720]);
@@ -4968,7 +4968,10 @@ fn a_refused_render_carries_its_reason() {
     );
     let (tx, rx) = mpsc::channel();
     let mut display = test_display(host.handle(), tx);
-    display.handle_commands([Command::Render(false)]);
+    display.handle_commands([Command::Render {
+        view: false,
+        through_camera: false,
+    }]);
     let reason = rx
         .try_iter()
         .find_map(|update| match update {
@@ -5941,6 +5944,34 @@ fn sync_reports_the_active_film_aspect_for_the_render_frame() {
         .expect("the project sync reports the film aspect");
     let aspect = aspect.expect("the scene has a film");
     assert!((aspect - 16. / 9.).abs() < 1e-12, "{aspect}");
+}
+
+/// Render View has the Film's resolution, and shows what the render frame
+/// over the viewport encloses.
+#[test]
+fn render_view_has_the_film_resolution_and_the_render_frame() {
+    let (_temp, host, project) = native_project(
+        "LookAt 0 0 5 0 0 0 0 1 0\nCamera \"perspective\" \"float fov\" [45]\n\
+         Film \"rgb\" \"integer xresolution\" [1920] \"integer yresolution\" [1080]\n\
+         WorldBegin\nShape \"sphere\"\nWorldEnd\n",
+    );
+    let (mut display, _updates) = bare_display(host.handle());
+    display.sync_state();
+    display.camera.fov_y_degrees = 60.;
+    let scene = display.last_project["active_scene"].clone();
+    let mut view = |panel, through_camera| {
+        display.handle_commands([Command::Resize(panel)]);
+        let view = display.film_view(&project, &scene, through_camera).unwrap();
+        assert_eq!(view["size"], json!([1920, 1080]));
+        view["camera"]["fov_y_degrees"].as_f64().unwrap()
+    };
+    // A panel wider than the film: the frame has the panel's height.
+    assert!((view([1000, 400], false) - 60.).abs() < 1e-9);
+    // A square panel: the frame has its width, and 9/16 of its height.
+    let narrowed = 2. * (30f64.to_radians().tan() * 9. / 16.).atan().to_degrees();
+    assert!((view([800, 800], false) - narrowed).abs() < 1e-9);
+    // Through a followed camera the frame has the panel's height in any panel.
+    assert!((view([800, 800], true) - 60.).abs() < 1e-9);
 }
 
 #[test]
