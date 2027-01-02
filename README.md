@@ -117,8 +117,8 @@ pbrt-ui finds a `pbrt-r4` placed beside it. To use a different renderer, pass
 2. **Make it editable.** Save a Viewer (Ctrl+S) and pick an empty folder. It becomes a project.
 3. **Edit.** Add objects from the Create menu, select them in the Hierarchy or the viewport, and
    change them in the Inspector. Drag rows in the Hierarchy to re-parent them.
-4. **Render.** Render Scene uses the scene's camera. Render View uses the viewport's camera. The
-   Render panel shows the image as it builds up.
+4. **Render.** Render Scene uses the scene's camera. Render View uses the viewport's camera. Both
+   have the resolution of the scene's Film. The Render panel shows the image as it builds up.
 5. **Share.** File > Export as PBRT… writes a new folder with `scene.pbrt` and every file it
    refers to, ready for any PBRT v4 renderer.
 

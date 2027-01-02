@@ -1,7 +1,7 @@
 //! Display adapter phase; state stays owned by Display.
 use super::*;
 impl Display {
-    /// Size for renders, IPR and the shared view: the Scene viewport's
+    /// Size for IPR and the shared view: the Scene viewport's
     /// aspect at a 1280-pixel long side, whatever the panel's pixels.
     pub(super) fn render_size(&self) -> [u32; 2] {
         let [width, height] = self.size.map(|side| f64::from(side.max(1)));
@@ -10,6 +10,27 @@ impl Display {
             ((width * scale).round() as u32).max(1),
             ((height * scale).round() as u32).max(1),
         ]
+    }
+    /// The view Render View draws: the viewport's camera at the Film's
+    /// resolution, showing what the render frame encloses (`film_frame`).
+    pub(super) fn film_view(
+        &self,
+        project: &Value,
+        scene: &Value,
+        through_camera: bool,
+    ) -> Result<Value, String> {
+        let scene = scene.as_str().ok_or("Open a scene to render its view")?;
+        let size = film_resolution(&self.core, project, scene)?;
+        let mut camera = self.camera.to_protocol();
+        let panel = f64::from(self.size[0].max(1)) / f64::from(self.size[1].max(1));
+        let height = panel * size[1] / size[0];
+        if !through_camera && height < 1. {
+            let half = (camera.fov_y_degrees.to_radians() / 2.).tan();
+            camera.fov_y_degrees = 2. * (half * height).atan().to_degrees();
+        }
+        Ok(json!({
+            "camera":camera,"size":size.map(|side| side as u32),"mode":"solid","time":0.0,
+        }))
     }
     pub(super) fn arm_ipr_submit(&mut self) {
         let due = Instant::now() + Duration::from_millis(300);

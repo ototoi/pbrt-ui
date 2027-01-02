@@ -88,7 +88,8 @@ host remembers the last 100,000 changes; an older one runs as a new request.
 - **`project render`** needs the current project reference and settings revision.
   - By default (`camera: "scene"`) the scene's own camera and Film render.
   - An optional `view` supplies the camera, size and display mode.
-  - `--camera view` with no view uses the shared project view. It is refused with
+  - `--camera view` with no view uses the shared project view, at that view's size (the app's
+    own Render View uses the Film resolution). It is refused with
     `no_shared_view` when there is none.
   - Rendering does not need the original PBRT files.
 - **`project view`** reads and sets the shared view (`project.get_view`, `set_camera`,

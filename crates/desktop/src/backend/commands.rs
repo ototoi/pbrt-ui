@@ -33,11 +33,11 @@ impl Display {
 
     pub(super) fn handle_commands(&mut self, commands: impl IntoIterator<Item = Command>) {
         for command in commands {
-            let render_request = matches!(&command, Command::Render(_));
+            let render_request = matches!(&command, Command::Render { .. });
             let result = match command {
                 Command::Settings(settings,expected)=>request(&self.core,Method::RenderSetSettings,json!({"settings":settings,"expected_settings_revision":expected})).map(|_|()),
                 Command::ResetLayout(preset)=>request(&self.core,Method::WorkspaceResetLayout,json!({"preset":preset})).map(|_|()),
-                Command::Render(view) => request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
+                Command::Render { view, through_camera } => request(&self.core, Method::AppGetState, json!({})).and_then(|state| {
                     let project = &state["project"]["context"]["project"];
                     if !project.is_object() {
                         return Err("Open a project or a PBRT scene to render".into());
@@ -46,10 +46,9 @@ impl Display {
                     if view && (self.project_geometry.is_none() || self.project_preview_key.as_deref() != Some(view_key.as_str())) {
                         return Err("Wait for the current project preview before rendering its view".into());
                     }
-                    let view = view.then(|| json!({
-                        "camera":serde_json::to_value(self.camera.to_protocol()).unwrap_or(Value::Null),
-                        "size":self.render_size(),"mode":"solid","time":0.0,
-                    }));
+                    let view = view
+                        .then(|| self.film_view(project, &self.last_project["active_scene"], through_camera))
+                        .transpose()?;
                     // Render Scene: the scene's own camera and Film.
                     let camera = if view.is_some() { "view" } else { "scene" };
                     request(&self.core, Method::ProjectRender, json!({"project":project,"expected_settings_revision":state["settings_revision"],"view":view,"camera":camera}))
@@ -119,7 +118,7 @@ impl Display {
                     if size != self.size {
                         self.size = size;
                         self.dirty = true;
-                        // Renders, IPR and the shared view follow the aspect.
+                        // IPR and the shared view follow the aspect.
                         self.arm_ipr_submit();
                     }
                     Ok(())

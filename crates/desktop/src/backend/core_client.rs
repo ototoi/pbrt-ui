@@ -514,13 +514,22 @@ fn parameter_pages(core: &CoreHandle, project: &Value, target: &Value) -> Result
     }
 }
 
-/// Resolve the active Scene's Film component and read its resolution through
-/// the same ProjectGetParameters path used to populate the Inspector.
+/// Width over height of the active Scene's Film.
 pub(super) fn film_aspect(
     core: &CoreHandle,
     project: &Value,
     scene_id: &str,
 ) -> Result<f64, String> {
+    film_resolution(core, project, scene_id).map(|[width, height]| width / height)
+}
+
+/// Resolve the active Scene's Film component and read its resolution through
+/// the same ProjectGetParameters path used to populate the Inspector.
+pub(super) fn film_resolution(
+    core: &CoreHandle,
+    project: &Value,
+    scene_id: &str,
+) -> Result<[f64; 2], String> {
     let scene_id = uuid::Uuid::parse_str(scene_id).map_err(|error| error.to_string())?;
     let node = request(
         core,
@@ -536,7 +545,7 @@ pub(super) fn film_aspect(
         .filter(|target| target["id"].is_string())
     else {
         // No Film directive: the renderer uses PBRT's default 1280x720 film.
-        return Ok(1280.0 / 720.0);
+        return Ok([1280.0, 720.0]);
     };
     let page = parameter_pages(core, project, &target)?;
     let integer = |name: &str, default: f64| {
@@ -549,7 +558,10 @@ pub(super) fn film_aspect(
             .filter(|value| *value > 0.0)
             .unwrap_or(default)
     };
-    Ok(integer("xresolution", 1280.0) / integer("yresolution", 720.0))
+    Ok([
+        integer("xresolution", 1280.0),
+        integer("yresolution", 720.0),
+    ])
 }
 
 /// Parameter previews arrive as `{"kind":"integers","value":["600"]}`: the
