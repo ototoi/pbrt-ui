@@ -221,6 +221,31 @@ fn invalid_views_are_refused() {
     );
 }
 
+/// macOS moves what the GPU has not used for a few seconds out of its memory.
+/// With wgpu 31.0.1, no ray then hit the shapes of a scene put together anew.
+/// One shape alone is not moved out.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn shapes_are_still_there_after_a_rest() {
+    const ACROSS: usize = 40;
+    let mut world = String::new();
+    for i in 0..ACROSS * ACROSS {
+        let [x, y] = [i % ACROSS, i / ACROSS].map(|v| v as f64 * 0.1 - 2.);
+        let (right, top) = (x + 0.1, y + 0.1);
+        // Each at its own depth, so that it is a mesh of its own.
+        let z = i as f64 * 1e-5;
+        world += &format!(
+            "Shape \"trianglemesh\" \"point3 P\" [{x} {y} {z}  {right} {y} {z}  {right} {top} {z}  {x} {top} {z}] \"integer indices\" [0 1 2 0 2 3]\n"
+        );
+    }
+    let mut renderer = renderer(&world);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let frame = renderer.frame(FrameKind::Normal).unwrap();
+    let hit = frame.pick_ids.iter().filter(|pick| **pick != 0).count();
+    // The shapes cover 2 of the 2.07 to each side.
+    assert!(hit > 3800, "{hit} pixels");
+}
+
 /// Scenes to compare with the viewport: the shared fixtures, and every kind
 /// of placement with and without normals.
 fn comparison_scenes() -> Vec<(&'static str, scene_parse::PreviewGeometry)> {

@@ -185,7 +185,7 @@ fn sees_a_triangle(gpu: &Gpu, pipeline: &wgpu::ComputePipeline) -> Result<bool, 
             has_uv: false,
         };
         let blases = accel::build_blases(gpu, &vertices, &indices, &[mesh])?;
-        let tlas = accel::build_tlas(gpu, &blases, &[shape], &[identity]);
+        let tlas = accel::build_tlas(gpu, &blases, &[shape], &[identity])?;
         let uniform = wgpu::BufferUsages::UNIFORM;
         let params = gpu.buffer("probe", bytemuck::bytes_of(&params), uniform)?;
         let draws = gpu.buffer("probe", bytemuck::bytes_of(&draw), storage)?;

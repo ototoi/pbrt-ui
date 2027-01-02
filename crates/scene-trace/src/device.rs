@@ -12,6 +12,8 @@ pub(crate) struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub backend: wgpu::Backend,
+    /// For `accel::build_tlas`.
+    pub binds_tlas: OnceLock<wgpu::ComputePipeline>,
 }
 
 impl Gpu {
@@ -47,6 +49,7 @@ impl Gpu {
             device,
             queue,
             backend: adapter.get_info().backend,
+            binds_tlas: OnceLock::new(),
         })
     }
 

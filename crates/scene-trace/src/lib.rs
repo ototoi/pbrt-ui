@@ -933,7 +933,7 @@ fn place(gpu: &Gpu, scene: &mut Scene, eye: [f64; 3]) -> Result<(), String> {
     scene.placed = Some(gpu.checked(|| {
         Ok(Placed {
             eye,
-            tlas: accel::build_tlas(gpu, &scene.blases, &scene.draws, &placements),
+            tlas: accel::build_tlas(gpu, &scene.blases, &scene.draws, &placements)?,
             placements: storage(gpu, "placements", &placements, wgpu::BufferUsages::STORAGE)?,
             lights: storage(gpu, "other-lights", &lights, wgpu::BufferUsages::STORAGE)?,
         })
