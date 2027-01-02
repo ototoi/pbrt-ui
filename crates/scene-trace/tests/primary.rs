@@ -505,6 +505,48 @@ fn the_albedo_shows_the_image() {
     assert!(compared > 300, "{compared}");
 }
 
+/// More images than a Metal shader takes one by one (96 or 128).
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn every_image_of_a_large_scene_is_shown() {
+    const ACROSS: usize = 20;
+    let color = |i: usize| [(i * 37 % 256) as u8, (i / 2) as u8, 100];
+    let place = |i: usize| [i % ACROSS, i / ACROSS].map(|v| (v as f64 - 9.5) * 0.2);
+    let directory = tempfile::tempdir().unwrap();
+    let mut world = "WorldBegin\n".to_owned();
+    for i in 0..ACROSS * ACROSS {
+        image::RgbImage::from_pixel(1, 1, image::Rgb(color(i)))
+            .save(directory.path().join(format!("{i}.png")))
+            .unwrap();
+        let [x, y] = place(i);
+        world += &format!(
+            "AttributeBegin\nTexture \"{i}\" \"spectrum\" \"imagemap\" \"string filename\" \"{i}.png\"\n\
+             Material \"diffuse\" \"texture reflectance\" \"{i}\"\n\
+             Translate {x} {y} 0\nScale 0.1 0.1 1\n{PICTURE}AttributeEnd\n"
+        );
+    }
+    let path = directory.path().join("scene.pbrt");
+    std::fs::write(&path, world).unwrap();
+    let scene = scene_parse::parse_scene(path, Default::default()).unwrap();
+    let mut renderer = TraceRenderer::new().unwrap();
+    renderer.set_scene(&scene.manifest, &scene.blobs).unwrap();
+    assert!(renderer.notes().is_empty(), "{:?}", renderer.notes()[0]);
+    let camera = camera_at([0., 0., 5.], [0.; 3]);
+    renderer.set_view(&camera, [SIZE, SIZE]).unwrap();
+    let frame = renderer.frame(FrameKind::Albedo).unwrap();
+    let half = 5. * 22.5f64.to_radians().tan();
+    for i in 0..ACROSS * ACROSS {
+        // +X is on the left, +Y at the top.
+        let [x, y] = place(i).map(|v| ((1. - v / half) / 2. * f64::from(SIZE)) as u32);
+        let (actual, _) = pixel(&frame, x, y);
+        let expected = color(i);
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "image {i}: {actual:?} is not {expected:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter with ray query"]
 fn holes_are_not_picked() {

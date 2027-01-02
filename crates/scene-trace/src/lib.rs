@@ -1007,10 +1007,10 @@ fn storage<T: bytemuck::Pod>(
 }
 
 /// The length of the shaders' array of textures.
+/// `max_sampled_textures_per_shader_stage` is only for textures bound one by
+/// one: 96 on an Apple M3, whose arrays hold a million.
 fn image_slots(limits: &wgpu::Limits) -> u32 {
-    MAX_IMAGES
-        .min(limits.max_binding_array_elements_per_shader_stage)
-        .min(limits.max_sampled_textures_per_shader_stage)
+    MAX_IMAGES.min(limits.max_binding_array_elements_per_shader_stage)
 }
 
 fn capacity(limits: &wgpu::Limits) -> Capacity {
@@ -1102,6 +1102,19 @@ mod tests {
         // Once more, now with nothing to decode.
         assert_eq!(picture, show(&mut kept, &changed));
         assert_eq!(views(&kept), after);
+    }
+
+    #[test]
+    fn only_the_limit_on_arrays_bounds_the_images() {
+        let slots = |array| {
+            image_slots(&wgpu::Limits {
+                max_sampled_textures_per_shader_stage: 96,
+                max_binding_array_elements_per_shader_stage: array,
+                ..Default::default()
+            })
+        };
+        assert_eq!(slots(1_000_000), MAX_IMAGES);
+        assert_eq!(slots(500), 500);
     }
 
     /// The mean albedo and normal of the pixel in the middle.
