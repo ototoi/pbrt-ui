@@ -741,11 +741,16 @@ fn finite(v: vec3<f32>) -> bool {
     return all((bitcast<vec3<u32>>(v) & vec3(0x7f800000u)) != vec3(0x7f800000u));
 }
 
+// Another number makes another shader of this, to get past what a driver has
+// stored for the last one.
+override ATTEMPT: u32;
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let id = invocation + vec3(0u, params.first_row, 0u);
     let size = params.view.size;
-    if any(id.xy >= size) { return; }
+    // No image has as many samples.
+    if any(id.xy >= size) || params.sample == 0xffffffffu - ATTEMPT { return; }
     pixel = id.xy;
     if REUSES { reservoirs[reservoir_index()].confidence = 0.0; }
     let u = random();
