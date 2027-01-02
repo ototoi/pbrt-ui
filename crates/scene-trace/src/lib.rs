@@ -14,6 +14,7 @@ mod measured;
 mod scene;
 mod settings;
 mod spectra;
+mod subsurface;
 mod textures;
 mod trace_pipelines;
 
@@ -44,6 +45,7 @@ const BSDF_WGSL: &str = concat!(
     include_str!("bsdf.wgsl"),
     include_str!("measured.wgsl"),
     include_str!("hair.wgsl"),
+    include_str!("subsurface.wgsl"),
     include_str!("coat.wgsl")
 );
 const TRACE_WGSL: &str = concat!(
@@ -52,6 +54,7 @@ const TRACE_WGSL: &str = concat!(
     include_str!("bsdf.wgsl"),
     include_str!("measured.wgsl"),
     include_str!("hair.wgsl"),
+    include_str!("subsurface.wgsl"),
     include_str!("coat.wgsl"),
     include_str!("light.wgsl"),
     include_str!("reuse.wgsl"),
@@ -193,7 +196,7 @@ struct Scene {
     indices: wgpu::Buffer,
     gpu_draws: wgpu::Buffer,
     materials: wgpu::Buffer,
-    measured: wgpu::Buffer,
+    tables: wgpu::Buffer,
     blases: Vec<Option<wgpu::Blas>>,
     draws: Vec<Draw>,
     notes: Vec<TraceNote>,
@@ -390,10 +393,10 @@ impl TraceRenderer {
                     &prepared.materials,
                     wgpu::BufferUsages::STORAGE,
                 )?,
-                measured: storage(
+                tables: storage(
                     gpu,
-                    "measured",
-                    &prepared.measured,
+                    "material-tables",
+                    &prepared.tables,
                     wgpu::BufferUsages::STORAGE,
                 )?,
                 light_triangles: storage(
@@ -621,7 +624,7 @@ impl TraceRenderer {
                         old.as_entire_binding(),
                         new.as_entire_binding(),
                         accumulation.features.as_entire_binding(),
-                        scene.measured.as_entire_binding(),
+                        scene.tables.as_entire_binding(),
                     ],
                     Some(&scene.textures),
                 );

@@ -986,6 +986,101 @@ fn a_coat_looks_the_same_however_its_light_is_found() {
 }
 
 /// The accumulated sums of `samples` steps.
+/// Under an even sky a wide sheet gives back what the surface mirrors, and of
+/// the rest what its table has for the albedo.
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn a_wide_sheet_gives_back_the_share_of_its_albedo() {
+    // At normal incidence, for an eta of 1.33.
+    let mirrored = (0.33f64 / 2.33).powi(2);
+    for (sigmas, share) in [
+        (
+            "\"rgb reflectance\" [.5 .5 .5] \"rgb mfp\" [.01 .01 .01]",
+            0.5,
+        ),
+        (
+            "\"rgb reflectance\" [.1 .1 .1] \"rgb mfp\" [.05 .05 .05]",
+            0.1,
+        ),
+        // Without absorption pbrt's fit gives a little more than all.
+        ("\"rgb sigma_a\" [0 0 0] \"rgb sigma_s\" [50 50 50]", 1.0193),
+    ] {
+        let world = format!(
+            "LightSource \"infinite\" \"rgb L\" [1 1 1]\n\
+             Material \"subsurface\" {sigmas}\nScale 9 9 1\n{QUAD}"
+        );
+        let [_, green, _] = average(&depth(5), &world, &front(), 512);
+        let expected = mirrored + (1. - mirrored) * share;
+        println!("{sigmas}: {green}, expected {expected}");
+        assert!((green / expected - 1.).abs() < 0.01, "{sigmas}: {green}");
+    }
+}
+
+/// Two sheets, lit from behind the far one only. Each is opaque to light that
+/// does not spread from one to the other.
+fn sheets(near: &str, far: &str, gap: f64) -> f64 {
+    let wax = "\"string type\" \"subsurface\" \"rgb sigma_a\" [.1 .1 .1] \"rgb sigma_s\" [2 2 2]";
+    let world = format!(
+        "MakeNamedMaterial \"a\" {wax}\nMakeNamedMaterial \"b\" {wax}\n\
+         AttributeBegin\nTranslate 0 0 -3\nAreaLightSource \"diffuse\" \"rgb L\" [5 5 5]\n{QUAD}AttributeEnd\n\
+         NamedMaterial \"{near}\"\nAttributeBegin\nScale 9 9 1\n{QUAD}AttributeEnd\n\
+         NamedMaterial \"{far}\"\nAttributeBegin\nTranslate 0 0 -{gap}\nScale 9 9 -1\n{QUAD}AttributeEnd\n"
+    );
+    average(&depth(5), &world, &front(), 512)[1]
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn light_spreads_within_one_material_only() {
+    let same = sheets("a", "a", 0.1);
+    let thicker = sheets("a", "a", 1.);
+    let other = sheets("a", "b", 0.1);
+    println!("{same} {thicker} {other}");
+    assert!(same > 0.01 && thicker < 0.8 * same, "{same} {thicker}");
+    assert!(other < 1e-6, "{other}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter with ray query"]
+fn sheets_behind_take_no_light_from_the_front() {
+    // `between` is a sheet in the middle of two that are lit from the front.
+    let brightness = |between: &str| {
+        let wax =
+            "\"string type\" \"subsurface\" \"rgb reflectance\" [.8 .8 .8] \"rgb mfp\" [.5 .5 .5]";
+        let world = format!(
+            "MakeNamedMaterial \"a\" {wax}\nMakeNamedMaterial \"b\" {wax}\n\
+             LightSource \"distant\" \"point3 from\" [0 0 1] \"point3 to\" [0 0 0]\n\
+             NamedMaterial \"a\"\nAttributeBegin\nScale 9 9 1\n{QUAD}AttributeEnd\n\
+             {between}AttributeBegin\nTranslate 0 0 -.05\nScale 9 9 1\n{QUAD}AttributeEnd\n"
+        );
+        average(&depth(1), &world, &front(), 2048)[1]
+    };
+    let sheet = QUAD.trim_end();
+    let middle = |rest: &str| {
+        brightness(&format!(
+            "AttributeBegin\nTranslate 0 0 -.02\nScale 9 9 1\n{sheet} {rest}\nAttributeEnd\n"
+        ))
+    };
+    let none = brightness("");
+    let gone = middle("\"float alpha\" 0");
+    let solid = middle("");
+    let half = middle("\"float alpha\" .5");
+    let other = brightness(&format!(
+        "AttributeBegin\nNamedMaterial \"b\"\nTranslate 0 0 -.02\nScale 9 9 1\n{QUAD}AttributeEnd\n"
+    ));
+    println!("none {none} gone {gone} solid {solid} half {half} other {other}");
+    let same = |a: f64, b: f64| (a / b - 1.).abs() < 0.01;
+    assert!(
+        same(gone, none) && same(other, none),
+        "{none} {gone} {other}"
+    );
+    // What leaves from the others is hidden, and takes nothing from the front.
+    assert!(
+        same(solid, none) && same(half, none),
+        "{none} {solid} {half}"
+    );
+}
+
 fn traced(renderer: &mut TraceRenderer, samples: u32) -> Vec<f32> {
     renderer.set_view(&front_wide(), [SIZE, SIZE]).unwrap();
     for _ in 0..samples {

@@ -1,0 +1,41 @@
+LookAt 0 1 3.4  0 1 0  0 1 0
+Camera "perspective" "float fov" 40
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "subsurface-5.exr"
+Sampler "zsobol" "integer pixelsamples" 65536
+Integrator "volpath" "integer maxdepth" 5
+PixelFilter "box"
+WorldBegin
+AttributeBegin
+AreaLightSource "diffuse" "rgb L" [12 10 8]
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.35 1.98 -0.35 0.35 1.98 -0.35 0.35 1.98 0.35 -0.35 1.98 0.35] "point2 uv" [0 0 1 0 1 1 0 1]
+AttributeEnd
+Material "diffuse" "rgb reflectance" [.7 .7 .7]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 2 -1 1 2 -1 1 2 1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.63 .06 .05]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 -1 0 -1 -1 2 -1 -1 2 1] "point2 uv" [0 0 1 0 1 1 0 1]
+Material "diffuse" "rgb reflectance" [.14 .45 .09]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [1 0 -1 1 0 1 1 2 1 1 2 -1] "point2 uv" [0 0 1 0 1 1 0 1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 1 1 0 1 1 0 -1 -1 0 -1]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-1 0 -1 1 0 -1 1 2 -1 -1 2 -1]
+Texture "tiles" "spectrum" "imagemap" "string filename" "tiles.png" "float uscale" 1 "float vscale" 1
+Texture "free" "spectrum" "scale" "texture tex" "tiles" "float scale" .2
+Texture "dense" "spectrum" "scale" "texture tex" "tiles" "float scale" 20
+Texture "share" "float" "imagemap" "string filename" "tiles.png"
+Material "subsurface" "string name" "Skin1" "float scale" 12 "float roughness" .1
+Shape "loopsubdiv" "integer levels" 4 "integer indices" [2 0 4 1 2 4 3 1 4 0 3 4 0 2 5 2 1 5 1 3 5 3 0 5] "point3 P" [-0.05 0.35 0.35 -0.95 0.35 0.35 -0.5 0.35 -0.10 -0.5 0.35 0.80 -0.5 0.80 0.35 -0.5 -0.10 0.35]
+# Two sheets that light goes through, the one in front with half of it missing.
+# They are smooth: of rough ones pbrt counts what is behind as seen through glass.
+Material "subsurface" "rgb sigma_a" [.2 1 3] "rgb sigma_s" [12 10 5] "float g" .5 "float eta" 1.5
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-.75 1 -.5 -.1 1 -.5 -.1 1.65 -.5 -.75 1.65 -.5]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-.75 1 -.44 -.1 1 -.44 -.1 1.65 -.44 -.75 1.65 -.44] "float alpha" .5
+Material "subsurface" "texture reflectance" "tiles" "texture mfp" "free" "float roughness" .2
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [.1 .9 -.5 .8 .9 -.3 .8 1.6 -.3 .1 1.6 -.5] "point2 uv" [0 0 1 0 1 1 0 1]
+MakeNamedMaterial "wax" "string type" "subsurface" "texture sigma_a" "tiles" "texture sigma_s" "dense" "bool remaproughness" false "float roughness" .4
+MakeNamedMaterial "red" "string type" "diffuse" "rgb reflectance" [.7 .2 .1]
+Material "mix" "string materials" ["wax" "red"] "texture amount" "share"
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0 .05 .1 .8 .05 .1 .8 .6 -.3 0 .6 -.3] "point2 uv" [0 0 1 0 1 1 0 1]
+# So nothing is behind the rough ones.
+Material "diffuse" "rgb reflectance" [0 0 0]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [0.08 0.88 -0.5107 0.82 0.88 -0.2993 0.82 1.62 -0.2993 0.08 1.62 -0.5107]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-0.02 0.03 0.1095 0.82 0.03 0.1095 0.82 0.62 -0.3195 -0.02 0.62 -0.3195]

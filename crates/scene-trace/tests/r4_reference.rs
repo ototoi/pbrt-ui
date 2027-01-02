@@ -311,6 +311,8 @@ fn the_picture_matches_r4() {
         ("leaf-5", 65_536),
         ("measured-5", 65_536),
         ("hair-5", 65_536),
+        ("subsurface-5", 65_536),
+        ("subsurface-sky-5", 65_536),
         ("alpha-5", 65_536),
         ("normalmap-5", 65_536),
         ("delta-5", 16_384),

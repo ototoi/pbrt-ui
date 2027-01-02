@@ -1,9 +1,10 @@
 //! The scene's materials as the table the shader reads.
 use crate::images::{Encoding, Use};
 use crate::lights::is_true;
-use crate::measured::Measured;
+use crate::measured::Tables;
 use crate::scene::TraceNote;
 use crate::spectra::{Curves, Spectrum};
+use crate::subsurface;
 use crate::textures::{Color, Float, Textures};
 use protocol::geometry::{MaterialRecord, PreviewParameter};
 use std::collections::BTreeMap;
@@ -20,9 +21,11 @@ pub(crate) const COATED_METAL: u32 = 6;
 pub(crate) const LEAF: u32 = 7;
 pub(crate) const MEASURED: u32 = 8;
 pub(crate) const HAIR: u32 = 9;
+pub(crate) const SUBSURFACE: u32 = 10;
 /// The index of refraction changes with the wavelength.
 pub(crate) const DISPERSIVE: u32 = 1;
-/// `a` is a reflectance: not a conductor's eta, nor what hair absorbs.
+/// `a` is a reflectance: not a conductor's eta, nor what hair or a
+/// `subsurface` absorbs.
 pub(crate) const REFLECTANCE: u32 = 2;
 /// Take the square root of what the `roughness` programs give.
 pub(crate) const REMAP: u32 = 4;
@@ -43,15 +46,18 @@ pub(crate) struct Material {
     /// steps of a walk inside it, the metal below, and its thickness. Of a
     /// leaf, `amount` scales both colors. Of a measured one, where its file
     /// starts. Of hair, `amount` is the tilt of its scales in degrees and
-    /// `alpha` its roughness along and around.
+    /// `alpha` its roughness along and around. Of a subsurface one, where its
+    /// table starts, and the scale.
     pub children: [u32; 2],
     pub amount: f32,
     pub pad: u32,
     /// The reflectance or eta, and a conductor's k, the eta of a coat or
-    /// hair, or a leaf's transmittance.
+    /// hair, or a leaf's transmittance. Of a subsurface one, what it absorbs
+    /// and scatters, or its reflectance and mean free path.
     pub a: Spectrum,
     pub b: Spectrum,
-    /// Programs that replace `a`, each `alpha` and `amount` (or a leaf's `b`);
+    /// Programs that replace `a`, each `alpha` and `amount` (or `b` of a leaf
+    /// or a subsurface one);
     /// 0 for none.
     pub reflectance: u32,
     pub roughness: [u32; 2],
@@ -106,7 +112,7 @@ pub(crate) struct Materials {
     pub albedos: Vec<[f32; 3]>,
     /// The programs that replace them; 0 for none.
     pub albedo_programs: Vec<u32>,
-    pub measured: Measured,
+    pub tables: Tables,
     /// Where in the table a material of the manifest is.
     known: BTreeMap<u64, u32>,
     /// What `fits` found before.
@@ -121,7 +127,7 @@ impl Materials {
             table: vec![grey],
             albedos: vec![[DEFAULT_ALBEDO; 3]],
             albedo_programs: vec![0],
-            measured: Measured::default(),
+            tables: Tables::default(),
             known: BTreeMap::new(),
             fitting: BTreeMap::new(),
         }
@@ -165,7 +171,7 @@ impl Materials {
             "measured" => {
                 let file = named("filename").map_or("", |file| file);
                 let bytes = textures.images.file(&format!("measured/{file}"));
-                self.measured.add(file, bytes).map(|first| {
+                self.tables.add(file, bytes).map(|first| {
                     let mut material = Material::new(MEASURED);
                     material.children[0] = first;
                     // The parser adds the mean color of the file.
@@ -175,6 +181,7 @@ impl Materials {
                     (material, albedo)
                 })
             }
+            "subsurface" => self.subsurface(record, textures, curves),
             "conductor" => conductor(record, "", textures, curves),
             "dielectric" => glass(record, DIELECTRIC, textures, curves),
             "thindielectric" => glass(record, THIN, textures, curves),
@@ -294,8 +301,9 @@ impl Materials {
                         }
                     }
                 }
-                // What hair absorbs is not its color.
-                let is_color = material.kind != HAIR || material.flags & REFLECTANCE != 0;
+                // What these absorb is not their color.
+                let is_color = !matches!(material.kind, HAIR | SUBSURFACE)
+                    || material.flags & REFLECTANCE != 0;
                 if material.reflectance != 0 && is_color {
                     albedo_program = material.reflectance;
                 }
@@ -472,6 +480,90 @@ fn hair(record: &MaterialRecord, textures: &mut Textures, curves: &mut Curves) -
     let fit = 5.969 + n * (-0.215 + n * (2.532 + n * (-10.73 + n * (5.574 + n * 0.245))));
     let albedo = curves.color_of(|i| (-fit * curves.value(&material.a, i).sqrt()).exp());
     Ok((material, albedo))
+}
+
+impl Materials {
+    fn subsurface(
+        &mut self,
+        record: &MaterialRecord,
+        textures: &mut Textures,
+        curves: &mut Curves,
+    ) -> Read {
+        let mut material = Material::new(SUBSURFACE);
+        material.read_roughness(record, "", textures, curves)?;
+        // Unlike for glass, pbrt stops at 1 here.
+        material.alpha = material.alpha.map(|v| v.min(1.));
+        let number = |name: &str, missing: f32| {
+            let first = find(record, name).and_then(|p| p.floats.first());
+            first.map_or(missing, |v| *v as f32)
+        };
+        material.amount = number("scale", 1.);
+        let eta = Some(number("eta", 1.33)).filter(|eta| *eta > 0.);
+        let eta = eta.unwrap_or(1.33);
+        let mut g = number("g", 0.);
+        let mut albedo = None;
+        let name = find(record, "name").and_then(|p| p.texts.iter().find(|name| !name.is_empty()));
+        let [absorbs, scatters] = ["sigma_a", "sigma_s"].map(|name| find(record, name));
+        let reflectance = find(record, "reflectance");
+        let mut constant = |[absorbs, scatters]: [[f64; 3]; 2]| {
+            let mut read = |rgb: [f64; 3]| {
+                curves.unbounded(&PreviewParameter {
+                    name: "sigma".into(),
+                    value_type: "rgb".into(),
+                    floats: rgb.into(),
+                    texts: Vec::new(),
+                    truncated: false,
+                })
+            };
+            Ok::<_, String>([read(absorbs)?, read(scatters)?])
+        };
+        if let Some(name) = name {
+            g = 0.;
+            let found = subsurface::preset(name);
+            let found = found.ok_or_else(|| format!("there is no \"{name}\""))?;
+            [material.a, material.b] = constant(found)?;
+        } else if let (None, None, None) = (absorbs, scatters, reflectance) {
+            [material.a, material.b] = constant([[0.0011, 0.0024, 0.014], [2.55, 3.21, 3.77]])?;
+        } else {
+            let mut unbounded = |parameter: &PreviewParameter| {
+                let read = textures.unbounded(parameter, curves);
+                read.map_err(|reason| format!("\"{}\": {reason}", parameter.name))
+            };
+            let second = match (absorbs, scatters) {
+                (Some(absorbs), Some(scatters)) => {
+                    match unbounded(absorbs)? {
+                        Color::Constant(spectrum, _) => material.a = spectrum,
+                        Color::Program(program) => material.reflectance = program,
+                    }
+                    unbounded(scatters)?
+                }
+                (None, None) => {
+                    let free = find(record, "mfp").map(&mut unbounded).transpose()?;
+                    material.flags |= REFLECTANCE;
+                    let reflectance = reflectance.expect("one of the three is there");
+                    albedo = Some(material.read_reflectance(reflectance, textures, curves)?);
+                    free.unwrap_or(Color::Constant(Spectrum::constant(1.), [1.; 3]))
+                }
+                _ => return Err("\"sigma_a\" and \"sigma_s\" only go together".into()),
+            };
+            match second {
+                Color::Constant(spectrum, _) => material.b = spectrum,
+                Color::Program(program) => material.amount_program = program,
+            }
+        }
+        let table = subsurface::table(g, eta)?;
+        material.children[0] = self.tables.add_subsurface(g, eta, &table)?;
+        let albedo = albedo.unwrap_or_else(|| {
+            if material.reflectance != 0 || material.amount_program != 0 {
+                return [DEFAULT_ALBEDO; 3];
+            }
+            curves.color_of(|i| {
+                let [absorbs, scatters] = [&material.a, &material.b].map(|s| curves.value(s, i));
+                subsurface::reflectance(&table, scatters / (absorbs + scatters).max(1e-30))
+            })
+        });
+        Ok((material, albedo))
+    }
 }
 
 pub(crate) fn declared_color(
@@ -843,6 +935,85 @@ mod tests {
     }
 
     #[test]
+    fn a_subsurface_takes_the_first_of_its_forms() {
+        let rgb = |floats: [f64; 3]| PreviewParameter {
+            name: "sigma".into(),
+            value_type: "rgb".into(),
+            floats: floats.into(),
+            texts: Vec::new(),
+            truncated: false,
+        };
+        let header = |materials: &Materials, material: Material| {
+            let first = material.children[0] as usize * 256;
+            f32::from_bits(materials.tables.words[first])
+        };
+        let (materials, milk, mut curves) = plain("Material \"subsurface\"");
+        assert_eq!((milk.kind, milk.flags, milk.amount), (SUBSURFACE, 0, 1.));
+        assert_eq!(header(&materials, milk), 1.33);
+        let whole = [[0.0011, 0.0024, 0.014], [2.55, 3.21, 3.77]];
+        let whole = whole.map(|v| curves.unbounded(&rgb(v)).unwrap());
+        assert_eq!([milk.a, milk.b], whole);
+        let [r, g, b] = *materials.albedos.last().unwrap();
+        assert!(r > g && g > b && r < 1. && b > 0.5, "{r} {g} {b}");
+
+        let color = "\"rgb reflectance\" [.8 .5 .2]";
+        let (materials, colored, _) = plain(&format!("Material \"subsurface\" {color}"));
+        assert_eq!(colored.flags, REFLECTANCE);
+        assert_eq!(colored.b, Spectrum::constant(1.));
+        assert_eq!(materials.albedos.last(), Some(&[0.8, 0.5, 0.2]));
+
+        let sigmas = format!("{color} \"rgb sigma_a\" [3 2 1] \"rgb sigma_s\" [1 2 3]");
+        let (materials, sigma, mut curves) = plain(&format!(
+            "Material \"subsurface\" {sigmas} \"float eta\" -1 \"float roughness\" 4 \"float scale\" 7"
+        ));
+        assert_eq!((sigma.flags, sigma.alpha, sigma.amount), (0, [1.; 2], 7.));
+        assert_eq!(header(&materials, sigma), 1.33);
+        let both = [[3., 2., 1.], [1., 2., 3.]].map(|v| curves.unbounded(&rgb(v)).unwrap());
+        assert_eq!([sigma.a, sigma.b], both);
+
+        // A name goes before all, and leaves g out.
+        let (materials, skin, mut curves) = plain(&format!(
+            "Material \"subsurface\" \"string name\" \"Skin1\" {sigmas} \"float g\" .9"
+        ));
+        let known = [[0.032, 0.17, 0.48], [0.74, 0.88, 1.01]];
+        assert_eq!(
+            [skin.a, skin.b],
+            known.map(|v| curves.unbounded(&rgb(v)).unwrap())
+        );
+        let first = skin.children[0] as usize * 256;
+        let table = crate::subsurface::table(0., 1.33).unwrap();
+        assert_eq!(
+            materials.tables.words[first..][..table.len()],
+            *bytemuck::cast_slice::<f32, u32>(&table)
+        );
+    }
+
+    #[test]
+    fn subsurface_textures_replace_each_coefficient() {
+        let half = "\"float amount\" .5";
+        let textures = format!(
+            "Texture \"t\" \"spectrum\" \"mix\" \"rgb tex1\" [1 2 3] \"rgb tex2\" [3 2 1] {half}\n\
+             Texture \"u\" \"spectrum\" \"mix\" \"rgb tex1\" [.1 .2 .3] \"rgb tex2\" [.3 .2 .1] {half}\n"
+        );
+        for (names, flags) in [
+            (["sigma_a", "sigma_s"], 0),
+            (["reflectance", "mfp"], REFLECTANCE),
+        ] {
+            let parameters = format!(
+                "\"texture {}\" \"t\" \"texture {}\" \"u\"",
+                names[0], names[1]
+            );
+            let world = format!("{textures}Material \"subsurface\" {parameters}");
+            let (materials, both, _) = plain(&world);
+            assert_eq!((both.kind, both.flags), (SUBSURFACE, flags));
+            let programs = [both.reflectance, both.amount_program];
+            assert!(programs[0] != 0 && programs[1] != 0 && programs[0] != programs[1]);
+            let albedo = if flags == 0 { 0 } else { both.reflectance };
+            assert_eq!(materials.albedo_programs.last(), Some(&albedo));
+        }
+    }
+
+    #[test]
     fn a_leaf_has_a_color_for_each_side() {
         let (materials, leaf, _) = plain("Material \"diffusetransmission\"");
         assert_eq!((leaf.kind, leaf.amount), (LEAF, 1.));
@@ -1150,7 +1321,10 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
                 "amount",
             ),
             (long.as_str(), "eta"),
-            ("Material \"subsurface\"", "subsurface"),
+            ("Material \"velvet\"", "velvet"),
+            ("Material \"subsurface\" \"string name\" \"Glue\"", "Glue"),
+            ("Material \"subsurface\" \"rgb sigma_s\" [1 1 1]", "sigma_a"),
+            ("Material \"subsurface\" \"float g\" 1", "do not work"),
             (
                 "Material \"coatedconductor\" \"rgb reflectance\" [.5 .5 .5] \"rgb conductor.k\" [1 2 3]",
                 "reflectance",
@@ -1167,7 +1341,7 @@ Texture \"t\" \"spectrum\" \"constant\" \"rgb value\" [.3 .3 .3]\n";
 
     #[test]
     fn an_unsupported_child_keeps_the_mix() {
-        let world = "MakeNamedMaterial \"a\" \"string type\" \"subsurface\"\n\
+        let world = "MakeNamedMaterial \"a\" \"string type\" \"velvet\"\n\
 MakeNamedMaterial \"b\" \"string type\" \"conductor\"\n\
 Material \"mix\" \"string materials\" [\"a\" \"b\"]";
         let (materials, index, notes, _) = read(world);
