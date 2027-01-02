@@ -315,7 +315,10 @@ pbrt-ui is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Some data and code come from [pbrt-v4](https://github.com/mmp/pbrt-v4) and
 [pbrt-r4](https://github.com/ototoi/pbrt-r4), both also Apache-2.0: measured spectra, the noise
-functions and the scene parameter tables. [NOTICE](NOTICE) lists them, with the screenshot credit.
+functions and the scene parameter tables. Path Trace removes noise with the trained weights of
+[Intel Open Image Denoise](https://github.com/RenderKit/oidn) (Apache-2.0), which are built into the
+programs, and a method from [oidn-webgpu](https://github.com/pissang/oidn-webgpu) (MIT).
+[NOTICE](NOTICE) lists them all, with the screenshot credits.
 
 A release folder built with `--bundle-r4` also contains pbrt-r4, under its own license in
 `LICENSE-pbrt-r4`.
