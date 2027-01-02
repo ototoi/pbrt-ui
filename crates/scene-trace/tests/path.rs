@@ -1158,7 +1158,8 @@ fn deformed_meshes_replace_the_loaded_vertices() {
     };
     let mut mesh = protocol::preview_update::DeformedMesh {
         positions: positions(&bent),
-        normals: vec![[0.; 3]; 4],
+        // What skinning sends for a mesh without normals.
+        normals: Vec::new(),
         bounds: flat.manifest.meshes[0].bounds.clone(),
     };
     let id = flat.manifest.meshes[0].mesh_id;
